@@ -5,9 +5,11 @@ Each entry gives the difference from <!-- fact:pandoc_version -->Pandoc 3.14<!--
 Give a new row the next free number of its area. Then `tools/issues_tidy.py` sorts the row after the last row of that area.
 Change only the rows that your change is about. Do not sort or rewrap the other rows by hand.
 
-## Complete accounting of the <!-- fact:conformance_deliberate -->46<!-- /fact --> non-passing baseline units
+## Complete accounting of the <!-- fact:conformance_deliberate -->25<!-- /fact --> non-passing baseline units
 
-Of the <!-- fact:conformance_total -->66,872<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,826<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.93%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->46<!-- /fact --> units is an intentional difference in one of four categories.
+Of the <!-- fact:conformance_total -->66,872<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,847<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.96%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->25<!-- /fact --> units is an intentional difference in one of three categories.
+
+Weavon does not bundle the GPL data files of Pandoc (`reference.docx`, `reference.odt`, `reference.pptx` and `epub.css`, see `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02` and `I-ODT-01`). 21 units write a file with these defaults. Their cases name the files in `oracle_data`. The harness gets each file from the oracle at run time and gives it to Weavon with `--data-dir`, so these units pass. Without the oracle, `weavon-harness run` skips these units, names the cause and fails.
 
 ### 1. Omitted GHC `HasCallStack` backtraces (15 units, `I-CLI-06`)
 
@@ -29,16 +31,7 @@ Weavon prints the same error line and exits with the same status code, omitting 
 - `cli/sandbox/reference-doc-missing#cmd`
 - `cli/writer-options/syntax-definition-missing#cmd`
 
-### 2. Omitted GPL-licensed reference documents and default EPUB stylesheet (21 units, `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02`, `I-ODT-01`)
-
-Weavon does not bundle Pandoc's GPL-licensed `reference.docx`, `reference.odt`, `reference.pptx`, or `epub.css`, so default archive hashes differ until a user passes `--reference-doc` or `--css`.
-
-- DOCX default package SHA-256 (5 units): `cli/io/guess-output-docx#cmd`, `files/writers/docx#cmd`, `templates/defaults/docx-empty#cmd`, `templates/defaults/docx-many#cmd`, `templates/defaults/docx-title#cmd`
-- EPUB default stylesheet and random UUID (10 units): `files/paths/epub-cover#cmd`, `files/writers/epub#cmd`, `files/writers/epub2#cmd`, `files/writers/epub3#cmd`, `templates/defaults/epub-empty#cmd`, `templates/defaults/epub-title#cmd`, `templates/defaults/epub2-empty#cmd`, `templates/defaults/epub2-title#cmd`, `templates/defaults/epub3-empty#cmd`, `templates/defaults/epub3-title#cmd`
-- ODT and FODT default styles and manifest (5 units): `files/writers/fodt#cmd`, `files/writers/odt#cmd`, `templates/defaults/odt-empty#cmd`, `templates/defaults/odt-many#cmd`, `templates/defaults/odt-title#cmd`
-- PPTX default package SHA-256 (1 unit): `files/writers/pptx#cmd`
-
-### 3. Upstream Haskell `scientific` crash on extreme JSON integer exponents (6 units, `I-JSON-01`)
+### 2. Upstream Haskell `scientific` crash on extreme JSON integer exponents (6 units, `I-JSON-01`)
 
 Pandoc crashes inside Haskell's `scientific` library (`magnitude: with negative argument`, exit 1); Weavon rejects the out-of-range integer cleanly with exit 64.
 
@@ -46,7 +39,7 @@ Pandoc crashes inside Haskell's `scientific` library (`magnitude: with negative 
 - `json/numbers/int-42#read`, `json/numbers/int-42#e2e:json`
 - `json/numbers/int-43#read`, `json/numbers/int-43#e2e:json`
 
-### 4. Upstream Pandoc `mdoc` internal parser error at EOF (4 units, `I-ROFF-01`)
+### 3. Upstream Pandoc `mdoc` internal parser error at EOF (4 units, `I-ROFF-01`)
 
 Pandoc exits with an internal parser error when a trailing `SYNOPSIS` section ends at EOF; Weavon returns the parsed document cleanly.
 

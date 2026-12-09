@@ -167,8 +167,8 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("conformance_pct", "conformance_units", conf_pct, "spec/capabilities.json")
     add("conformance_deliberate_pct", "conformance_units", conf_delib_pct, "spec/capabilities.json")
     add("conformance_deliberate", "conformance_units", str(conf["deliberate"]), "spec/capabilities.json")
-    add("conformance_byte_identical", "conformance_units", f"{conf['byteIdentical']:,}", "spec/conformance-summary.json")
-    add("conformance_skipped", "conformance_units", str(conf["skipped"]), "spec/conformance-summary.json")
+    add("conformance_byte_identical", "conformance_units", f"{conf['byteIdentical']:,}", "spec/capabilities.json")
+    add("conformance_skipped", "conformance_units", str(conf["skipped"]), "spec/capabilities.json")
 
     corp = repo["corpus"]
     add("corpus_passing", "corpus", str(corp["passing"]), "spec/corpus.json")

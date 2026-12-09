@@ -10,7 +10,7 @@
 
 <p align="center">Drop-in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in one <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> Rust binary, with a built-in PDF engine that needs no TeX.</p>
 
-<p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.93%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.93%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
+<p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.96%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.96%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
 
 ```sh
 # Convert Markdown to HTML, Word, and PDF. The PDF needs no TeX installation.
@@ -27,11 +27,11 @@ into each other, and it works as a drop-in replacement for <!-- fact:pandoc_vers
 native mode it reads <!-- fact:native_inputs -->56<!-- /fact --> formats and writes <!-- fact:native_outputs -->83<!-- /fact --> (<!-- fact:compat_inputs -->52<!-- /fact --> and <!-- fact:compat_outputs -->77<!-- /fact --> in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
 compatibility mode).
 
-Version `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` is live today. It matches <!-- fact:conformance_of -->66,826 of 66,872<!-- /fact --> baseline test units
-of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_pct -->99.93%<!-- /fact -->, with <!-- fact:conformance_byte_identical -->65,958<!-- /fact --> byte-identical and 0 regressions). **Every
-one of the remaining <!-- fact:conformance_deliberate -->46<!-- /fact --> units (the other <!-- fact:conformance_deliberate_pct -->0.07%<!-- /fact -->) is an intentional difference
-where Weavon leaves out GPL-licensed Pandoc files or returns a clean result
-instead of reproducing an upstream Haskell crash or stack trace.** Run the binary
+Version `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` is live today. It matches <!-- fact:conformance_of -->66,847 of 66,872<!-- /fact --> baseline test units
+of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_pct -->99.96%<!-- /fact -->, with <!-- fact:conformance_byte_identical -->66,720<!-- /fact --> byte-identical and 0 regressions). **Every
+one of the remaining <!-- fact:conformance_deliberate -->25<!-- /fact --> units (the other <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact -->) is an intentional difference
+where Weavon returns a clean result instead of reproducing an upstream Haskell
+crash or stack trace.** Run the binary
 as `pandoc` (or pass `--compat=pandoc`) to mirror <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, or run it
 as `weavon` to unlock native features like a built-in PDF engine with no TeX,
 HTML books, RAG chunking, semantic diff and Word redlines, redaction, mail
@@ -52,7 +52,7 @@ every item.
 
 | Area | <!-- facts:history-start -->Weavon v0.2.0<!-- facts:history-end --> | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> |
 | --- | --- | --- |
-| Pandoc target | <!-- facts:history-start -->Pandoc 3.13 (65,891 of 65,937 units, 99.93%)<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_of -->66,826 of 66,872<!-- /fact --> units, <!-- fact:conformance_pct -->99.93%<!-- /fact -->, 0 regressions) via `--compat=pandoc` |
+| Pandoc target | <!-- facts:history-start -->Pandoc 3.13 (65,891 of 65,937 units, 99.93%)<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_of -->66,847 of 66,872<!-- /fact --> units, <!-- fact:conformance_pct -->99.96%<!-- /fact -->, 0 regressions) via `--compat=pandoc` |
 | Embedded PDF engine | Croscore fonts, presets, SVG vectors, basic layout | CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK and RTL hardening, PDF merge (`--pdf-prepend`, `--pdf-append`), watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks |
 | PDF reader and redaction | Tagged PDF and basic tables | Layout-aware academic multi-column PDF reader and `weavon redact --verify` |
 | Publishing and workflows | Batch build, watch, diff, chunk, MCP, LSP, HTML books | Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields (`--docx-live-fields`), CriticMarkup round-trips, Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync |
@@ -269,11 +269,11 @@ We compare Weavon with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Th
 
 | Test | Result | Evidence |
 | --- | --- | --- |
-| Conformance harness (Weavon test cases with Pandoc results) | <!-- fact:conformance_of -->66,826 of 66,872<!-- /fact --> units pass (<!-- fact:conformance_pct -->99.93%<!-- /fact -->, <!-- fact:conformance_byte_identical -->65,958<!-- /fact --> byte-identical), with 0 regressions. <!-- fact:conformance_deliberate -->46<!-- /fact --> units differ on purpose. | [`spec/baseline.json`](spec/baseline.json) |
+| Conformance harness (Weavon test cases with Pandoc results) | <!-- fact:conformance_of -->66,847 of 66,872<!-- /fact --> units pass (<!-- fact:conformance_pct -->99.96%<!-- /fact -->, <!-- fact:conformance_byte_identical -->66,720<!-- /fact --> byte-identical), with 0 regressions. <!-- fact:conformance_deliberate -->25<!-- /fact --> units differ on purpose. | [`spec/baseline.json`](spec/baseline.json) |
 | Input formats | <!-- fact:input_formats_of -->50 of 52<!-- /fact --> pass, <!-- fact:input_formats_partial -->2<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
 | Output formats | <!-- fact:output_formats_of -->75 of 77<!-- /fact --> pass, <!-- fact:output_formats_partial -->1<!-- /fact --> partial, 0 fail (`pdf` has no oracle comparison) | [`spec/capabilities.json`](spec/capabilities.json) |
 | Extensions | <!-- fact:extensions_of -->90 of 90<!-- /fact --> pass | [`spec/capabilities.json`](spec/capabilities.json) |
-| Options | <!-- fact:options_of -->99 of 109<!-- /fact --> pass, <!-- fact:options_partial -->9<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
+| Options | <!-- fact:options_of -->102 of 109<!-- /fact --> pass, <!-- fact:options_partial -->6<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
 | Real documents (<!-- fact:corpus_docs -->230<!-- /fact --> open-license documents, <!-- fact:corpus_formats -->3<!-- /fact --> output formats) | <!-- fact:corpus_of -->690 of 690<!-- /fact --> equal | [`spec/corpus.json`](spec/corpus.json) |
 | <!-- fact:pandoc_testsuite_oracle -->Pandoc 3.14<!-- /fact --> test suite (run outside this repository) | <!-- fact:pandoc_testsuite_of -->2,223 of 2,231<!-- /fact --> pass. [`docs/PANDOC_TESTSUITE.md`](docs/PANDOC_TESTSUITE.md#results) gives the cause of each of the <!-- fact:pandoc_testsuite_failing -->8<!-- /fact --> failures. | [`spec/pandoc-testsuite.json`](spec/pandoc-testsuite.json) |
 | Server mode over HTTP and CGI (recorded for <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->) | <!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> units equal (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->). <!-- fact:server_deliberate -->15<!-- /fact --> units differ on purpose. <!-- fact:server_groups_of -->25 of 25<!-- /fact --> parity groups equal over both transports. | [`tools/server/`](tools/server/) |
@@ -281,7 +281,7 @@ We compare Weavon with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Th
 
 A unit is equal when its output, its warnings and its exit code are equal to
 those of Pandoc. **None of the remaining gaps in the table are unintended bugs.
-All <!-- fact:conformance_deliberate -->46<!-- /fact --> non-matching units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit baseline (the remaining <!-- fact:conformance_deliberate_pct -->0.07%<!-- /fact -->),
+All <!-- fact:conformance_deliberate -->25<!-- /fact --> non-matching units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit baseline (the remaining <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact -->),
 and all <!-- fact:server_deliberate -->15<!-- /fact --> non-matching
 server units are intentional differences explained in
 [Differences from Pandoc](#differences-from-pandoc).**
@@ -601,15 +601,15 @@ weavon fmt --check docs/*.md
 ## Differences from Pandoc
 
 **Weavon does not report 100% on the Pandoc conformance suites because it refuses
-to copy GPL-licensed assets and refuses to reproduce upstream Haskell crashes
-or stack traces just to match byte-for-byte.** Every one of the <!-- fact:conformance_deliberate -->46<!-- /fact --> remaining
-units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> conformance baseline (the <!-- fact:conformance_deliberate_pct -->0.07%<!-- /fact --> gap) falls
-into four intentional categories.
+to reproduce upstream Haskell crashes or stack traces just to match
+byte-for-byte.** Every one of the <!-- fact:conformance_deliberate -->25<!-- /fact --> remaining
+units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> conformance baseline (the <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact --> gap) falls
+into three intentional categories. Pandoc's built-in reference DOCX, ODT,
+and PPTX files and its default EPUB stylesheet are GPL-licensed, so Weavon
+ships its own styles. The harness gives the files of the oracle to Weavon for
+the units that use these defaults, so these units compare the rest of the
+output.
 
-- **21 units use GPL-excluded default Office and EPUB assets.** Pandoc's
-  built-in reference DOCX, ODT, FODT, and PPTX templates and its default EPUB
-  stylesheet are GPL-licensed. Weavon ships its own styles instead, so raw
-  archive bytes differ until you pass `--reference-doc` or `--css`.
 - **15 units print GHC stack traces on OS file errors.** When a file path is
   missing, unreadable, or a directory, Pandoc prints raw Haskell `HasCallStack`
   and `withBinaryFile` lines. Weavon prints a short error message without a

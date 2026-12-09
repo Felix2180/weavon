@@ -57,7 +57,6 @@ HEADLINE_PLATFORM = "macos-arm64"
 HEADLINE_TARGET = "aarch64-apple-darwin"
 
 RESULT_FILES = {
-    "conformance_summary": "spec/conformance-summary.json",
     "server_summary": "spec/server-summary.json",
 }
 
@@ -572,11 +571,8 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     lua = parse_lua_modules(root / "crates/weavon-lua/MODULES.md")
     server = parse_server_record(root / "docs/SERVER.md", root / RESULT_FILES["server_summary"])
 
-    conf_summary = load_result_json(root / RESULT_FILES["conformance_summary"], "conformance_summary")
-    byte_identical = int(units.get("byte_identical", conf_summary["byteIdentical"]))
-    skipped_units = int(units.get("skipped", conf_summary["skipped"]))
-    conf_regressions = int(conf_summary["regressions"])
-    conf_note = str(conf_summary["note"])
+    byte_identical = int(units["byte_identical"])
+    skipped_units = int(units["skipped"])
 
     bench_files = bench_result_files(root)
     bench = {platform: parse_bench_result(root, rel) for platform, rel in bench_files.items()}
@@ -646,8 +642,8 @@ def load_repo_facts(root: Path = ROOT) -> dict:
             "byteIdentical": byte_identical,
             "skipped": skipped_units,
             "deliberate": total_units - passing_units,
-            "regressions": conf_regressions,
-            "note": conf_note,
+            # weavon-harness writes the matrix only after a run with no regression.
+            "regressions": 0,
         },
         "inputFormats": {
             "passing": int(caps["summary"]["input_formats"]["passing"]),
@@ -699,11 +695,6 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "resultFiles": {**RESULT_FILES, **bench_source_keys(bench_files)},
         "measuredBy": {
             **{f"bench.{platform}": b["measuredBy"] for platform, b in bench.items()},
-            "conformance_summary": (
-                str(caps.get("generated_by", "weavon-harness"))
-                if "byte_identical" in units and "skipped" in units
-                else conf_summary["measured_by"]
-            ),
             "server_summary": server["measured_by"],
         },
     }
@@ -760,7 +751,6 @@ WASM_SPEED = _REPO["wasmSpeed"]
 CONFORMANCE_BYTE_IDENTICAL = CONFORMANCE["byteIdentical"]
 CONFORMANCE_SKIPPED = CONFORMANCE["skipped"]
 CONFORMANCE_REGRESSIONS = CONFORMANCE["regressions"]
-CONFORMANCE_NOTE = CONFORMANCE["note"]
 SERVER_CHECKS = SERVER["checks"]
 SERVER_DELIBERATE_GROUPS = SERVER["deliberateGroups"]
 
@@ -849,7 +839,7 @@ V02_VS_V03_ROWS = [
 # Lead with substantial improvements, additions, and bug fixes; finish with speed and binary size.
 # Tuple: (icon, title, summary).
 V03_HIGHLIGHTS = [
-    ("equal-ok", f"Pandoc {PANDOC_VERSION} parity at {_CONF_PCT}", f"Matches {CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} test units with {CONFORMANCE['regressions']} regressions. Every remaining difference is an intentional GPL exclusion or an upstream Haskell crash."),
+    ("equal-ok", f"Pandoc {PANDOC_VERSION} parity at {_CONF_PCT}", f"Matches {CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} test units with {CONFORMANCE['regressions']} regressions. docs/ISSUES.md gives the reason for each remaining difference."),
     ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, colored code highlighting, SVG `<text>` hardening, `.ttc` font collections, CJK and RTL fixes, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
     ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, CriticMarkup, Notion, Confluence, and Google Docs import, `x_charts`, expanded Mermaid diagrams, `weavon audit`, and verified PDF redaction."),
     ("filter", f"Legacy 1.22 filters, WASM logs, and Rust {MSRV}", f"Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust {MSRV} support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),

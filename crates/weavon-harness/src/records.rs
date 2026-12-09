@@ -150,8 +150,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let declared = DeclaredOracle::load(&root).unwrap();
         let stale = stale_records(&root, &declared.version).unwrap();
-        // No tool writes the server summary yet. docs/SERVER.md marks its
-        // matrix as recorded for v0.2.0. The list stays exact, so the test
+        // No tool writes the server summary yet, and docs/SERVER.md marks its
+        // matrix as an old record. The list stays exact, so the test
         // fails also when this record names the declared oracle again.
         let known = ["spec/server-summary.json (Pandoc 3.13)"];
         assert_eq!(

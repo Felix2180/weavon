@@ -18,13 +18,12 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 66826,
+      "passing": 66847,
       "total": 66872,
-      "byteIdentical": 65958,
-      "skipped": 420,
-      "deliberate": 46,
-      "regressions": 0,
-      "note": "Each of the 46 deliberate units has a GPL data part or an oracle crash."
+      "byteIdentical": 66720,
+      "skipped": 0,
+      "deliberate": 25,
+      "regressions": 0
     },
     "inputFormats": {
       "passing": 50,
@@ -48,8 +47,8 @@
       "total": 90
     },
     "options": {
-      "passing": 99,
-      "partial": 9,
+      "passing": 102,
+      "partial": 6,
       "failing": 0,
       "notApplicable": 1,
       "total": 109
@@ -3168,11 +3167,11 @@
     },
     {
       "name": "epub-cover-image",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 4,
+          "passing": 5,
           "total": 5
         }
       ]
@@ -3685,11 +3684,11 @@
     },
     {
       "name": "output",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 17,
+          "passing": 18,
           "total": 18
         }
       ]
@@ -3993,11 +3992,11 @@
     },
     {
       "name": "toc",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 144,
+          "passing": 146,
           "total": 146
         }
       ]

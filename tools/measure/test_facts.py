@@ -54,7 +54,6 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
         "install.ps1",
         "spec/capabilities.json",
         "spec/baseline.json",
-        "spec/conformance-summary.json",
         "spec/server-summary.json",
         "spec/corpus.json",
         "spec/pandoc-testsuite.json",
@@ -1213,10 +1212,9 @@ class TestSingleSourceFacts(unittest.TestCase):
         proc = self._run_cli("--check-facts", "--require-recorded", "--root", str(self.tmp_root))
         self.assertNotEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
         self.assertIn("unrecorded run, replace", proc.stderr)
-        for key in ("conformance_summary", "server_summary"):
-            self.assertIn(key, proc.stderr)
+        self.assertIn("server_summary", proc.stderr)
 
-        for rel in ("spec/conformance-summary.json", "spec/server-summary.json"):
+        for rel in ("spec/server-summary.json",):
             self._mutate_file(
                 rel,
                 lambda text: json.dumps({**json.loads(text), "measured_by": "weavon-harness recorded run 2026-12-08"}, indent=2) + "\n",

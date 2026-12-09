@@ -51,7 +51,7 @@
       "source": ".github/workflows/release.yml"
     },
     "conformancePassing": {
-      "value": 66826,
+      "value": 66847,
       "source": "spec/capabilities.json"
     },
     "conformanceTotal": {
@@ -59,7 +59,7 @@
       "source": "spec/capabilities.json"
     },
     "conformanceDeliberate": {
-      "value": 46,
+      "value": 25,
       "source": "spec/capabilities.json"
     },
     "inputFormats": {
@@ -149,11 +149,11 @@
   },
   "facts": [
     {
-      "claim": "66,826 of 66,872 conformance units give the same output, warnings, and exit code as Pandoc 3.14 (99.93%), and 65,958 of them are byte-identical.",
+      "claim": "66,847 of 66,872 conformance units give the same output, warnings, and exit code as Pandoc 3.14 (99.96%), and 66,720 of them are byte-identical.",
       "source": "spec/baseline.json"
     },
     {
-      "claim": "46 conformance units differ on purpose, and 0 units regress. Each deliberate unit has a GPL data part or an oracle crash.",
+      "claim": "25 conformance units differ on purpose, and 0 units regress. docs/ISSUES.md gives the reason for each deliberate unit.",
       "source": "README.md"
     },
     {
@@ -161,7 +161,7 @@
       "source": "spec/capabilities.json"
     },
     {
-      "claim": "90 of 90 extensions and 99 of 109 options pass.",
+      "claim": "90 of 90 extensions and 102 of 109 options pass.",
       "source": "spec/capabilities.json"
     },
     {

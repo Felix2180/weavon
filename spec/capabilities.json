@@ -1175,9 +1175,9 @@
       }
     },
     "epub-cover-image": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 4,
+        "passing": 5,
         "total": 5
       }
     },
@@ -1504,9 +1504,9 @@
       }
     },
     "output": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 17,
+        "passing": 18,
         "total": 18
       }
     },
@@ -1700,9 +1700,9 @@
       }
     },
     "toc": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 144,
+        "passing": 146,
         "total": 146
       }
     },
@@ -2644,8 +2644,8 @@
     },
     "options": {
       "not_applicable": 1,
-      "partial": 9,
-      "passing": 99
+      "partial": 6,
+      "passing": 102
     },
     "output_formats": {
       "not_applicable": 1,
@@ -2653,7 +2653,9 @@
       "passing": 75
     },
     "units": {
-      "passing": 66826,
+      "byte_identical": 66720,
+      "passing": 66847,
+      "skipped": 0,
       "total": 66872
     }
   }

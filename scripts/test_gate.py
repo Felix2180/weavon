@@ -680,7 +680,7 @@ class FactsAndOracleStampsTests(GateTestCase):
     @planted_fault("record-labels")
     def test_record_labels_fails_when_a_record_check_fails_or_does_not_run(self) -> None:
         ctx = gate.GateContext(root=gate.ROOT, profile="quick")
-        with mock.patch.object(gate, "run_cmd", return_value=(101, "spec/x.json (pandoc 3.13)\nFAILED\n")):
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "spec/x.json has an old label\nFAILED\n")):
             self.assertIn("failed", self.assertFails(gate.check_record_labels(ctx)))
         with mock.patch.object(gate, "run_cmd", return_value=(0, "test result: ok. 4 passed; 0 failed\n")):
             self.assertIn("did not all run", self.assertFails(gate.check_record_labels(ctx)))
