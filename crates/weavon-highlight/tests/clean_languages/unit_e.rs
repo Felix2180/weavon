@@ -1,8 +1,6 @@
-//! Clean-room language oracle probes (unit E).
+use super::Case;
 
-use weavon_highlight::{Registry, SourceLine, TokenType};
-
-const CASES: &[(&str, &str, bool, &str, &str)] = &[
+pub(super) const CASES: &[Case] = &[
     (
         r#"ocaml/w10-probe"#,
         r#"ocaml"#,
@@ -1568,60 +1566,3 @@ kw	.
 "#,
     ),
 ];
-
-fn dump(lines: Option<Vec<SourceLine>>, inline: bool) -> String {
-    let Some(lines) = lines else {
-        return "NOT-HIGHLIGHTED\n".to_string();
-    };
-    let lines: Vec<SourceLine> = if inline {
-        let mut one = Vec::new();
-        for (i, line) in lines.into_iter().enumerate() {
-            if i > 0 {
-                one.push((TokenType::Normal, "\n".to_string()));
-            }
-            one.extend(line);
-        }
-        vec![one]
-    } else {
-        lines
-    };
-    let mut out = String::new();
-    for line in lines {
-        let mut tokens: Vec<(&str, String)> = Vec::new();
-        for (t, text) in line {
-            let class = match t.html_class() {
-                "" => "--",
-                class => class,
-            };
-            match tokens.last_mut() {
-                _ if class == "--" && text.is_empty() => {}
-                Some(last) if class == "--" && last.0 == "--" => last.1.push_str(&text),
-                _ => tokens.push((class, text)),
-            }
-        }
-        for (class, text) in tokens {
-            let text = text.replace('\\', "\\\\").replace('\t', "\\t");
-            out.push_str(&format!("{class}\t{text}\n"));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-#[test]
-fn clean_languages_give_the_tokens_of_the_oracle() {
-    let registry = Registry::embedded();
-    let mut failed = Vec::new();
-    for (name, classes, inline, code, expected) in CASES {
-        let classes: Vec<String> = classes.split(',').map(str::to_string).collect();
-        let lines = registry
-            .highlight_classes(&classes, code, 128)
-            .and_then(Result::ok)
-            .map(|c| c.lines);
-        let got = dump(lines, *inline);
-        if got != *expected {
-            failed.push(format!("{name}:\n{got}"));
-        }
-    }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
