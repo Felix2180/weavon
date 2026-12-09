@@ -7392,10 +7392,10 @@ fn css_leader_fills_the_gap_and_right_aligns_toc_page_numbers() {
     for (label, page_number) in [("Introduction", "2"), ("Results", "3")] {
         let label_x = text_x_of(toc, label).expect("toc label");
         let page_x = last_text_x_of(toc, page_number).expect("toc page number");
-        // The page number ends at the right edge of the content box, within
-        // half an em of the body size.
+        // A digit of the 11-point body font is 6.12 points wide, so the page
+        // number ends at the right edge of the content box.
         assert!(
-            page_x < content_right && page_x + 5.5 > content_right,
+            (page_x + 6.12 - content_right).abs() < 0.1,
             "{label} page number x {page_x} should sit at the right edge {content_right}:\n{toc}"
         );
         assert!(
@@ -7445,7 +7445,7 @@ fn toc_pdf(css: &str, titles: Vec<Vec<Inline>>) -> Vec<u8> {
     for (index, title) in titles.into_iter().enumerate() {
         blocks.push(Block::header(
             1,
-            Attr::new(&format!("c{index}"), vec![], vec![]),
+            Attr::new(format!("c{index}"), vec![], vec![]),
             title,
         ));
         blocks.push(para("Chapter text."));
@@ -7473,7 +7473,7 @@ fn a_space_leader_puts_the_toc_page_number_at_the_right_edge() {
     for page_number in ["2", "3"] {
         let page_x = last_text_x_of(toc, page_number).expect("page number");
         assert!(
-            page_x < width - 72.0 && page_x + 5.5 > width - 72.0,
+            (page_x + 6.12 - (width - 72.0)).abs() < 0.1,
             "{page_x}:\n{toc}"
         );
     }
