@@ -891,6 +891,15 @@ _NUM, _NB, _UNITS_CS, _NOUNS, _MOD_WORD, QTY_RE, _TABLE_CUE_RE, _BARE_NUM_CELL_R
     QUANTITY_GRAMMAR
 )
 _QTY_PREFILTER_RE = re.compile(rf"\d|\b(?i:{_ONES_W}|{_TEENS_W}|{_TENS_W})\b")
+_QTY_START_RE = re.compile(r"(?<![A-Za-z0-9_])\w")
+
+
+def first_quantity(text: str) -> re.Match[str] | None:
+    for start in _QTY_START_RE.finditer(text):
+        found = QTY_RE.match(text, start.start())
+        if found:
+            return found
+    return None
 
 
 def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
@@ -1313,7 +1322,7 @@ def scan_unbound_quantities(
         if _GH_THIRD_PARTY_PIN_RE.search(cleaned) or _APACHE_V2_RE.search(cleaned):
             cleaned = _GH_THIRD_PARTY_PIN_RE.sub("", cleaned)
             cleaned = _APACHE_V2_RE.sub("", cleaned)
-        m = QTY_RE.search(cleaned)
+        m = first_quantity(cleaned)
         if not m:
             continue
         matched_lines.add(ln)
@@ -1809,7 +1818,6 @@ def _generated_site_paths() -> set[str]:
 
 
 def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Finding]]:
-    """Verifies generated `site/` and `assets/` files byte-for-byte when `repo` matches module data."""
     import build_site  # noqa: E402
 
     site_out = build_site.outputs()
@@ -1817,8 +1825,19 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
     gen_paths = {"site/" + k for k in site_out.keys()} | {"assets/" + k for k in repo_out.keys()}
     findings: list[Finding] = []
 
-    # When `root` has the same repo facts as build_site's loaded module, compare every generated file byte-for-byte.
-    if repo == D._REPO:
+    if repo != D._REPO:
+        differing = sorted(key for key in repo.keys() | D._REPO.keys() if repo.get(key) != D._REPO.get(key))
+        findings.append(
+            Finding(
+                fact="site_generated",
+                path="site/",
+                line=0,
+                status="stale",
+                found=f"not compared: the facts of {root} differ from the facts that build_site loaded ({', '.join(differing)})",
+                expected="run `python3 -B tools/site/check_facts.py` from the checkout that holds this tree",
+            )
+        )
+    else:
         for rel, content in sorted(site_out.items()):
             p = root / "site" / rel
             data = content.encode("utf-8") if isinstance(content, str) else content
