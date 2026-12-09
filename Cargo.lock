@@ -779,12 +779,10 @@ dependencies = [
  "weavon-ast",
  "weavon-core",
  "weavon-data",
- "weavon-highlight",
  "weavon-html",
  "weavon-html-reader",
  "weavon-layout",
  "weavon-templates",
- "weavon-vector",
 ]
 
 [[package]]
