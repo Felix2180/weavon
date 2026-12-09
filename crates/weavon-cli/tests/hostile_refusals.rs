@@ -12,6 +12,7 @@
 )]
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -285,4 +286,47 @@ fn a_legacy_binary_office_file_is_not_called_encrypted() {
         63,
         "couldn't unpack docx container: Did not find end of central directory signature\n",
     );
+}
+
+/// Sends one `convert` call for `path` (with no `from`) to `weavon mcp` and
+/// returns the text of the tool result.
+fn mcp_convert(dir: &Path, path: &str) -> String {
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"convert","arguments":{{"path":"{path}","to":"plain"}}}}}}"#
+    );
+    let mut child = Command::new(WEAVON)
+        .args(["mcp", "--root", "."])
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", dir.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run weavon mcp");
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(format!("{call}\n").as_bytes())
+        .expect("write the call");
+    let out = child.wait_with_output().expect("weavon mcp ends");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn weavon_mcp_names_the_three_refusals() {
+    let work = Work::new("mcp");
+    let encrypted = compound_file(&["EncryptionInfo", "EncryptedPackage"]);
+    for (format, _, _) in UNPACK_PREFIXES {
+        let input = work.write(&format!("locked.{format}"), &encrypted);
+        let reply = mcp_convert(&work.0, &input);
+        assert!(reply.contains(r#""isError":true"#), "{reply}");
+        assert!(reply.contains("encrypted with a password"), "{reply}");
+    }
+    let cut = work.write("cut.docx", &cut_off(&docx(&document("", "lol"))));
+    assert!(mcp_convert(&work.0, &cut).contains("is cut off"));
+    let entity = work.write("entity.docx", &docx(&document(EXTERNAL_DTD, "&xxe;")));
+    assert!(mcp_convert(&work.0, &entity).contains("external entity &xxe;"));
 }
