@@ -28,7 +28,7 @@ At the end the kit prints the space that each folder uses. Run `scripts/same-beh
 | `conformance` | The result of each unit of `weavon-harness run`. | debug |
 | `bytes` | The exit code, the standard error output and the output bytes of each conversion. The inputs are `conformance/fixtures/files` and the documents of `$WEAVON_CORPUS`. The targets are `json`, `html`, `markdown`, `docx`, `epub`, `odt` and `pdf`, with `SOURCE_DATE_EPOCH=1700000000`. | debug |
 | `api` | The public items of each published library crate, from the rustdoc JSON that the pinned toolchain writes with `RUSTC_BOOTSTRAP=1`. The kit ignores item numbers and files, so a move into a private child module with a `pub use` is no difference. | `cargo doc` |
-| `size` | The sum of the section sizes of the `dist` program, from `tools/measure/size_ledger.py`. The size of the file is not enough, because the segments are padded to 16 KiB. A growth of more than 512 bytes is a difference. A smaller program is not. A program that is not Mach-O uses the stripped file size. | `dist` |
+| `size` | The sum of the section sizes of the `dist` program, from `tools/measure/size_ledger.py`. The size of the file is not enough, because the segments are padded to the page size. A growth above `TOLERANCE_BYTES` in `part_size.py` is a difference. A smaller program is not. A program that is not Mach-O uses the stripped file size. | `dist` |
 | `speed` | The verdict of `tools/bench/run.py` after 2 warm-up rounds and 10 paired rounds. A `slower`, `lost-support` or `error` verdict is a difference. An `inconclusive` verdict is not. | `dist` |
 
 `--crates` limits `tests` and `api`. A `tests` run without `--crates` is a full workspace run, so take the full-run lock first.
@@ -45,4 +45,4 @@ At the end the kit prints the space that each folder uses. Run `scripts/same-beh
 python3 -m unittest discover tools/same_behaviour
 ```
 
-Each test plants one fault and checks that the part reports it. The faults are a changed output byte, a removed `pub` item, 1 KB of growth, a slow program and a failing test. The `api` tests that use a real crate need `cargo` and skip without it.
+Each test plants one fault and checks that the part reports it. The faults are a changed output byte, a removed `pub` item, a small growth of the program, a slow program and a failing test. The `api` tests that use a real crate need `cargo` and skip without it.

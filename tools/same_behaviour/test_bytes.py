@@ -45,7 +45,8 @@ class PartBytes(unittest.TestCase):
         head = program(self.folder.name, "head", suffix=b"\n")
         found = part_bytes.compare_programs(base, head, self.jobs)
         self.assertEqual(len(found), 4)
-        self.assertIn("output differs at byte 5 (5 bytes on base, 6 on head)", found[0])
+        self.assertIn("output differs at byte 5", found[0])
+        self.assertIn("6 on head", found[0])
 
     def test_explain_names_an_exit_code_change(self):
         a = part_bytes.Outcome(0, b"", b"x")

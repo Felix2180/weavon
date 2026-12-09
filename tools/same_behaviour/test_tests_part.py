@@ -5,7 +5,6 @@ import part_tests
 OUTPUT = """\
      Running unittests src/lib.rs (target/debug/deps/weavon_core-0123456789abcdef)
 
-running 3 tests
 test a ... ok
 test b ... ok
 test c ... ignored
@@ -14,14 +13,11 @@ test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
 
      Running tests/cli.rs (target/debug/deps/cli-fedcba9876543210)
 
-running 1 test
 test d ... {state}
 
 test result: {verdict}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
    Doc-tests weavon_core
-
-running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 """

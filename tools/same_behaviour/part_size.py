@@ -1,8 +1,8 @@
 """Part `size` checks that the stripped `dist` program grows by no more than `TOLERANCE_BYTES`.
 
 The part sums the section sizes that `tools/measure/size_ledger.py` reads from a Mach-O
-program. The size of the file is not enough, because the segments are padded to 16 KiB
-and hide a growth of 1 KB. For another format the part uses the size of the stripped file.
+program. The size of the file is not enough, because the segments are padded to the page size
+and hide a small growth. For another format the part uses the size of the stripped file.
 """
 
 import json
