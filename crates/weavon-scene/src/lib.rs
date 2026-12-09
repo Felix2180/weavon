@@ -4,8 +4,8 @@
 //! the page setup, paragraph styles, runs, tables and floats of the source.
 //! The document tree stays as Pandoc gives it, so `-t native`, `-t json` and
 //! Lua filters see no layout property. [`link`] connects the two again after
-//! the filters ran: it tells a page writer which source nodes style each
-//! tree block.
+//! the filters ran. It tells a page writer which source nodes style each tree
+//! block.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]

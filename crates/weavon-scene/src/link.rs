@@ -9,8 +9,8 @@ pub enum Placement<'a> {
     Styled {
         /// The index of the top-level tree block.
         block: usize,
-        /// The nodes of the span in source order, with the `None` nodes that
-        /// are between them in the source.
+        /// The nodes of the span in source order, with each body node between
+        /// them that has no [`BlockRef`].
         nodes: Vec<&'a SceneNode>,
     },
     /// Draw tree block `block` with the default format.
@@ -26,16 +26,17 @@ pub enum Placement<'a> {
 ///
 /// `tree` holds the [`weavon_core::hash_block`] value of each top-level block
 /// after the filters ran. The result is the draw order. Each tree index
-/// occurs once, in increasing order. `None` is a source with no scene, for
-/// example Markdown, so each block gets [`Placement::Default`].
+/// occurs once, in increasing order. When `scene` is `None`, for example for
+/// a Markdown source, each block gets [`Placement::Default`].
 ///
 /// Body nodes with one [`BlockRef`] make one span. The source block hashes
 /// of [`SceneDoc::blocks`] align with the tree hashes by longest common
 /// subsequence. Unchanged blocks at the start and at the end match one to one
 /// first, so with no filter each span matches the block at its ordinal. A
-/// matched block uses all nodes of its span. An unmatched span is not drawn,
-/// and the next unmatched tree block takes its place. A `None` node outside a
-/// span stays between its neighbours.
+/// matched block uses all nodes of its span. An unmatched span is not drawn.
+/// When the next tree block is also unmatched, that block takes the place of
+/// the span with the default format. A body node with no [`BlockRef`] outside
+/// a span is [`Placement::Loose`] and stays between its neighbours.
 pub fn link<'a>(scene: Option<&'a SceneDoc>, tree: &[BlockHash]) -> Vec<Placement<'a>> {
     let (items, source) = scene.map_or((Vec::new(), &[][..]), |scene| {
         (group(scene), scene.blocks())
@@ -98,11 +99,9 @@ fn group(scene: &SceneDoc) -> Vec<Item<'_>> {
     items
 }
 
-/// Returns the matched index pairs `(a, b)` of one longest common
-/// subsequence, in increasing order. Memory is linear in the input length.
-fn lcs(a: &[BlockHash], b: &[BlockHash]) -> Vec<(usize, usize)> {
+fn lcs(source: &[BlockHash], tree: &[BlockHash]) -> Vec<(usize, usize)> {
     let mut pairs = Vec::new();
-    align(a, b, 0, 0, &mut pairs);
+    align(source, tree, 0, 0, &mut pairs);
     pairs
 }
 
@@ -125,8 +124,8 @@ fn align(a: &[BlockHash], b: &[BlockHash], a0: usize, b0: usize, out: &mut Vec<(
         }
     } else if !am.is_empty() && !bm.is_empty() {
         let mid = am.len() / 2;
-        let front = lcs_row(am[..mid].iter(), bm.iter());
-        let back = lcs_row(am[mid..].iter().rev(), bm.iter().rev());
+        let front = prefix_lcs_lengths(am[..mid].iter(), bm.iter());
+        let back = prefix_lcs_lengths(am[mid..].iter().rev(), bm.iter().rev());
         let split = (0..=bm.len())
             .max_by_key(|&k| (front[k] + back[bm.len() - k], std::cmp::Reverse(k)))
             .unwrap_or(0);
@@ -138,8 +137,7 @@ fn align(a: &[BlockHash], b: &[BlockHash], a0: usize, b0: usize, out: &mut Vec<(
     out.extend((0..suffix).map(|i| (a0 + i, b0 + i)));
 }
 
-/// `row[j]` is the LCS length of all of `a` and the first `j` items of `b`.
-fn lcs_row<'h>(
+fn prefix_lcs_lengths<'h>(
     a: impl Iterator<Item = &'h BlockHash>,
     b: impl Iterator<Item = &'h BlockHash> + Clone,
 ) -> Vec<usize> {

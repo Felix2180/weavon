@@ -5,10 +5,41 @@ use std::num::{NonZeroU16, NonZeroU32};
 use weavon_ast::Text;
 use weavon_core::BlockHash;
 
-/// A length in English Metric Units: 914,400 per inch, 12,700 per point and
-/// 635 per twip. Each Office unit is a whole number of EMU.
+/// A length. The unit is half an English Metric Unit (EMU), so one inch is
+/// 1,828,800 units. An EMU, a twip, a point and an eighth of a point (the
+/// unit of a Word border width) are each a whole number of units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Emu(pub i64);
+pub struct Length(i64);
+
+impl Length {
+    /// No length.
+    pub const ZERO: Self = Self(0);
+
+    /// A length of `n` EMU. One inch is 914,400 EMU.
+    pub const fn emu(n: i64) -> Self {
+        Self(n.saturating_mul(2))
+    }
+
+    /// A length of `n` twips. One point is 20 twips.
+    pub const fn twips(n: i64) -> Self {
+        Self(n.saturating_mul(1_270))
+    }
+
+    /// A length of `n` eighths of a point.
+    pub const fn eighth_points(n: i64) -> Self {
+        Self(n.saturating_mul(3_175))
+    }
+
+    /// A length of `n` points. One inch is 72 points.
+    pub const fn points(n: i64) -> Self {
+        Self(n.saturating_mul(25_400))
+    }
+
+    /// The length in half EMU.
+    pub const fn half_emu(self) -> i64 {
+        self.0
+    }
+}
 
 /// The identifier of a source node. The reader gives each node of one
 /// [`SceneDoc`] a different value.
@@ -82,6 +113,7 @@ pub enum SceneError {
     /// The ordinal of this body node is not an index of the block list.
     OrdinalRange(NodeId),
     /// The `frame` of this node is not an earlier text box of the same story.
+    /// A story is the header, the footer or the body nodes of one section.
     Frame(NodeId),
 }
 
@@ -121,8 +153,8 @@ impl SceneDoc {
     ///
     /// # Errors
     ///
-    /// Returns the first [`SceneError`] in source order. A story is the
-    /// header, the footer or the body of one section.
+    /// Returns a [`SceneError`] when the parts break one of its rules. When
+    /// the parts break more than one rule, the error names one of them.
     pub fn new(parts: SceneParts) -> Result<Self, SceneError> {
         let mut ids = BTreeSet::new();
         let mut last = BlockRef { ordinal: 0 };
@@ -284,26 +316,26 @@ impl PageSetup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Extent {
     /// The width.
-    pub width: Emu,
+    pub width: Length,
     /// The height.
-    pub height: Emu,
+    pub height: Length,
 }
 
 /// The margins of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Margins {
     /// From the top edge to the body.
-    pub top: Emu,
+    pub top: Length,
     /// From the right edge to the body.
-    pub right: Emu,
+    pub right: Length,
     /// From the bottom edge to the body.
-    pub bottom: Emu,
+    pub bottom: Length,
     /// From the left edge to the body.
-    pub left: Emu,
+    pub left: Length,
     /// From the top edge to the header.
-    pub header: Emu,
+    pub header: Length,
     /// From the bottom edge to the footer.
-    pub footer: Emu,
+    pub footer: Length,
 }
 
 /// The text columns of a section.
@@ -312,7 +344,7 @@ pub struct Columns {
     /// The number of columns.
     pub count: NonZeroU16,
     /// The space between two columns.
-    pub gap: Emu,
+    pub gap: Length,
 }
 
 /// A paragraph style with a name.
@@ -349,9 +381,9 @@ pub struct ParaStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Spacing {
     /// The space before the paragraph.
-    pub before: Emu,
+    pub before: Length,
     /// The space after the paragraph.
-    pub after: Emu,
+    pub after: Length,
     /// The line height.
     pub line: LineHeight,
 }
@@ -362,9 +394,9 @@ pub enum LineHeight {
     /// A multiple of the font line height, in thousandths.
     Multiple(u32),
     /// At least this height.
-    AtLeast(Emu),
+    AtLeast(Length),
     /// This height.
-    Exact(Emu),
+    Exact(Length),
 }
 
 impl Default for LineHeight {
@@ -377,11 +409,11 @@ impl Default for LineHeight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Indents {
     /// The indent at the start side.
-    pub start: Emu,
+    pub start: Length,
     /// The indent at the end side.
-    pub end: Emu,
+    pub end: Length,
     /// The first line indent. A negative value is a hanging indent.
-    pub first_line: Emu,
+    pub first_line: Length,
 }
 
 /// The alignment of a paragraph.
@@ -402,7 +434,7 @@ pub enum Align {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TabStop {
     /// The position from the start indent.
-    pub pos: Emu,
+    pub pos: Length,
     /// The alignment of the text at the stop.
     pub align: TabAlign,
     /// The characters that fill the space before the stop.
@@ -454,7 +486,7 @@ pub struct Border {
     /// The line style.
     pub style: BorderStyle,
     /// The line width.
-    pub width: Emu,
+    pub width: Length,
     /// The line colour.
     pub color: Color,
 }
@@ -500,7 +532,7 @@ pub struct Run {
     /// The font family, or `None` for the paragraph font.
     pub font: Option<Text>,
     /// The font size, or `None` for the paragraph size.
-    pub size: Option<Emu>,
+    pub size: Option<Length>,
     /// The text colour, or `None` for the paragraph colour.
     pub color: Option<Color>,
     /// The character format.
@@ -588,9 +620,9 @@ pub struct Comment {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TableFormat {
     /// The width of each column.
-    pub columns: Vec<Emu>,
+    pub columns: Vec<Length>,
     /// The height of each row, or `None` for the content height.
-    pub rows: Vec<Option<Emu>>,
+    pub rows: Vec<Option<Length>>,
     /// The merged cell ranges.
     pub merges: Vec<Merge>,
 }
@@ -629,7 +661,7 @@ pub struct Offset {
     /// The reference.
     pub from: Origin,
     /// The distance from the reference.
-    pub by: Emu,
+    pub by: Length,
 }
 
 /// The reference of an [`Offset`].

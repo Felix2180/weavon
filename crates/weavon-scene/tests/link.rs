@@ -1,5 +1,5 @@
-//! Tests of the link rule: the ten hard cases of the type sketch and the
-//! properties of the alignment.
+//! Tests of `link` and `SceneDoc::new` with fixed cases, and random tests of
+//! the alignment properties.
 
 #![allow(
     clippy::expect_used,
@@ -12,13 +12,11 @@ use std::num::{NonZeroU16, NonZeroU32};
 use weavon_ast::{Attr, Block, Cell, Inline, ListAttributes, Row, Table, TableBody, Target, Text};
 use weavon_core::hash_block;
 use weavon_scene::{
-    Align, Anchor, BlockHash, BlockRef, BodyNode, Columns, Emu, Extent, Family, Field, Indents,
+    Align, Anchor, BlockHash, BlockRef, BodyNode, Columns, Extent, Family, Field, Indents, Length,
     ListLabel, Margins, Merge, NodeId, NodeKind, Offset, Orientation, Origin, PageSetup, ParaStyle,
     Placement, Revision, RevisionKind, Run, RunFlags, SceneDoc, SceneError, SceneNode, SceneParts,
     Section, Spacing, TableFormat, Wrap, link,
 };
-
-const TWIP: i64 = 635;
 
 #[derive(Debug, PartialEq)]
 enum Shape {
@@ -80,23 +78,20 @@ fn unlinked(node: SceneNode) -> BodyNode {
     BodyNode { block: None, node }
 }
 
-fn page(width: i64, height: i64) -> PageSetup {
+fn page(width: Length, height: Length) -> PageSetup {
     PageSetup {
-        size: Extent {
-            width: Emu(width),
-            height: Emu(height),
-        },
+        size: Extent { width, height },
         margins: Margins::default(),
         columns: Columns {
             count: NonZeroU16::MIN,
-            gap: Emu(0),
+            gap: Length::ZERO,
         },
     }
 }
 
 fn section(nodes: Vec<BodyNode>) -> Section {
     Section {
-        page: page(11_906 * TWIP, 16_838 * TWIP),
+        page: page(Length::twips(11_906), Length::twips(16_838)),
         header: Vec::new(),
         footer: Vec::new(),
         nodes,
@@ -130,17 +125,17 @@ fn anchor(wrap: Wrap) -> Anchor {
     Anchor {
         x: Offset {
             from: Origin::Margin,
-            by: Emu(0),
+            by: Length::ZERO,
         },
         y: Offset {
             from: Origin::Paragraph,
-            by: Emu(0),
+            by: Length::ZERO,
         },
         wrap,
         z: 1,
         extent: Extent {
-            width: Emu(1_828_800),
-            height: Emu(914_400),
+            width: Length::emu(1_828_800),
+            height: Length::emu(914_400),
         },
     }
 }
@@ -264,7 +259,7 @@ mod type_sketch_cases {
             ..text_para(id, text)
         };
         let slide = Section {
-            page: page(12_192_000, 6_858_000),
+            page: page(Length::emu(12_192_000), Length::emu(6_858_000)),
             ..section(vec![
                 unlinked(node(1, NodeKind::TextBox(anchor(Wrap::InFront)))),
                 linked(0, in_frame(2, 1, "Results")),
@@ -325,7 +320,7 @@ mod type_sketch_cases {
             cols: NonZeroU32::MIN.saturating_add(1),
         };
         let format = TableFormat {
-            columns: vec![Emu(1_000_000); 3],
+            columns: vec![Length::emu(1_000_000); 3],
             rows: vec![None, None],
             merges: vec![merge],
         };
@@ -381,7 +376,7 @@ mod type_sketch_cases {
         let changed = para_block("SAME");
         let spaced = |before| ParaStyle {
             spacing: Spacing {
-                before: Emu(before * TWIP),
+                before: Length::twips(before),
                 ..Spacing::default()
             },
             ..ParaStyle::default()
@@ -400,7 +395,7 @@ mod type_sketch_cases {
             shapes(&second_changed),
             [Shape::Styled(0, vec![1]), Shape::Default(1)]
         );
-        assert_eq!(style_of(&second_changed[0], 0).spacing.before, Emu(0));
+        assert_eq!(style_of(&second_changed[0], 0).spacing.before, Length::ZERO);
 
         let first_changed = link(Some(&scene), &tree(&[changed, same]));
         assert_eq!(
@@ -409,7 +404,7 @@ mod type_sketch_cases {
         );
         assert_eq!(
             style_of(&first_changed[1], 0).spacing.before,
-            Emu(240 * TWIP)
+            Length::twips(240)
         );
     }
 
@@ -450,8 +445,8 @@ mod type_sketch_cases {
         let item = |id, indent: i64, label: &str, text| {
             let style = ParaStyle {
                 indents: Indents {
-                    start: Emu(indent * TWIP),
-                    first_line: Emu(-360 * TWIP),
+                    start: Length::twips(indent),
+                    first_line: Length::twips(-360),
                     ..Indents::default()
                 },
                 list_label: Some(ListLabel {
@@ -478,7 +473,7 @@ mod type_sketch_cases {
             .collect();
         assert_eq!(
             starts,
-            [Emu(720 * TWIP), Emu(1080 * TWIP), Emu(1440 * TWIP)]
+            [Length::twips(720), Length::twips(1080), Length::twips(1440)]
         );
         let labels: Vec<_> = (0..3)
             .map(|i| {
@@ -605,6 +600,15 @@ fn unchanged_blocks_at_the_end_match_one_to_one() {
     assert_eq!(shapes(&placed), [Shape::Styled(0, vec![3])]);
 }
 
+#[test]
+fn length_holds_each_office_unit_exactly() {
+    assert_eq!(Length::points(1), Length::twips(20));
+    assert_eq!(Length::points(1), Length::emu(12_700));
+    assert_eq!(Length::eighth_points(8), Length::points(1));
+    assert_eq!(Length::eighth_points(1).half_emu(), 3_175);
+    assert_eq!(Length::emu(i64::MAX).half_emu(), i64::MAX);
+}
+
 mod properties {
     use super::*;
 
@@ -633,10 +637,20 @@ mod properties {
         loose: Vec<u64>,
     }
 
-    /// Builds a scene and the tree that its reader made, with `alphabet`
-    /// different block hashes, and the identity draw order of the rule. With
-    /// `gaps`, the reader also made blocks that have no node.
-    fn case(rng: &mut Rng, alphabet: Option<u64>, gaps: bool) -> Case {
+    #[derive(Clone, Copy)]
+    enum Hashes {
+        Unique,
+        Among(u64),
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Blocks {
+        AllLinked,
+        SomeUnlinked,
+    }
+
+    fn case(rng: &mut Rng, hashes: Hashes, blocks: Blocks) -> Case {
+        let gaps = u64::from(blocks == Blocks::SomeUnlinked);
         let mut nodes = Vec::new();
         let mut tree = Vec::new();
         let mut identity = Vec::new();
@@ -652,9 +666,9 @@ mod properties {
             next_id
         };
         let push_block = |tree: &mut Vec<BlockHash>, rng: &mut Rng| {
-            let value = match alphabet {
-                Some(n) => rng.below(n),
-                None => tree.len() as u64,
+            let value = match hashes {
+                Hashes::Among(n) => rng.below(n),
+                Hashes::Unique => tree.len() as u64,
             };
             tree.push(hash(value));
             BlockRef {
@@ -667,7 +681,7 @@ mod properties {
                 identity.push(Shape::Loose(id));
                 loose.push(id);
             }
-            for _ in 0..rng.below(2) * u64::from(gaps) {
+            for _ in 0..rng.below(2) * gaps {
                 push_block(&mut tree, rng);
                 identity.push(Shape::Default(tree.len() - 1));
                 span_of_block.push(None);
@@ -688,7 +702,7 @@ mod properties {
             identity.push(Shape::Loose(id));
             loose.push(id);
         }
-        for _ in 0..rng.below(2) * u64::from(gaps) {
+        for _ in 0..rng.below(2) * gaps {
             push_block(&mut tree, rng);
             identity.push(Shape::Default(tree.len() - 1));
             span_of_block.push(None);
@@ -748,9 +762,9 @@ mod properties {
     #[test]
     fn no_filter_gives_the_identity() {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        for alphabet in [None, Some(2), Some(4)] {
+        for hashes in [Hashes::Unique, Hashes::Among(2), Hashes::Among(4)] {
             for _ in 0..400 {
-                let case = case(&mut rng, alphabet, true);
+                let case = case(&mut rng, hashes, Blocks::SomeUnlinked);
                 let placed = shapes(&link(Some(&case.scene), &case.tree));
                 assert_eq!(placed, case.identity);
             }
@@ -761,7 +775,7 @@ mod properties {
     fn removing_one_block_removes_exactly_its_span() {
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         for _ in 0..600 {
-            let case = case(&mut rng, None, true);
+            let case = case(&mut rng, Hashes::Unique, Blocks::SomeUnlinked);
             if case.tree.is_empty() {
                 continue;
             }
@@ -793,14 +807,14 @@ mod properties {
     #[test]
     fn any_filter_matches_a_longest_common_subsequence() {
         let mut rng = Rng(0xd1b5_4a32_d192_ed03);
-        for (alphabet, gaps) in [
-            (Some(2), false),
-            (Some(3), false),
-            (Some(6), false),
-            (Some(3), true),
+        for (hashes, blocks) in [
+            (Hashes::Among(2), Blocks::AllLinked),
+            (Hashes::Among(3), Blocks::AllLinked),
+            (Hashes::Among(6), Blocks::AllLinked),
+            (Hashes::Among(3), Blocks::SomeUnlinked),
         ] {
             for _ in 0..600 {
-                let case = case(&mut rng, alphabet, gaps);
+                let case = case(&mut rng, hashes, blocks);
                 let mut filtered = case.tree.clone();
                 for _ in 0..rng.below(4) {
                     let at = rng.below(filtered.len() as u64 + 1) as usize;
@@ -827,7 +841,7 @@ mod properties {
                         }
                     }
                 }
-                if !gaps {
+                if blocks == Blocks::AllLinked {
                     let styled = placed
                         .iter()
                         .filter(|shape| matches!(shape, Shape::Styled(..)))
