@@ -19,6 +19,7 @@ mod extensions;
 #[rustfmt::skip]
 mod extensions_data;
 mod format;
+mod format_id;
 mod logging;
 pub mod office_shadow;
 pub mod options;
@@ -52,6 +53,7 @@ pub use format::{
     BinaryReader, BinaryWriter, Output, Reader, Source, Sources, TemplateWriter, TextReader,
     TextWriter, TextWriterFn, Writer,
 };
+pub use format_id::{FormatId, ParseFormatIdError};
 pub use logging::{LogMessage, SourcePos, Verbosity};
 pub use office_shadow::{
     BlockHash, OfficeFamily, OfficeShadow, SlideShadow, SourcePackage, hash_block,
