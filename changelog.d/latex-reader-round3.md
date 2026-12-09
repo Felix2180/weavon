@@ -22,3 +22,7 @@
   the spaces and line ends at the ends of the argument. The commands other than
   `\title` and `\author` stop with the Pandoc error for a missing argument and
   for a blank line in the argument.
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the LaTeX reader for `\label*{x}` and `\label *{x}`. In a
+  float, the label stays as an empty span and also names the float, and with
+  raw_tex it stays as `\label{x}`. Before, the reader dropped the label or
+  stopped with an error.

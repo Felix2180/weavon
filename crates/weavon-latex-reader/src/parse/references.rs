@@ -59,8 +59,17 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 let text = self.argument_inlines_untrimmed()?;
                 out.push(Inline::link(Attr::default(), text, Target::new(url, "")));
             }
-            "label" if self.raw_tex() => self.unknown_inline(source, out)?,
+            "label" if self.raw_tex() => {
+                // Pandoc keeps the label without its star.
+                if self.starred_label_at(0) {
+                    self.label_star();
+                    self.unknown_inline_after(source, false, out)?;
+                } else {
+                    self.unknown_inline(source, out)?;
+                }
+            }
             "label" => {
+                self.label_star();
                 let label = self.argument_text()?;
                 if let Some(float) = self.floats.last_mut() {
                     float.label = Some(label.clone());

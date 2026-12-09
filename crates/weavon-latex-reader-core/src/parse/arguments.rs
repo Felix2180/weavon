@@ -114,6 +114,26 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
+    /// True when a star follows after `skip` tokens and spaces. Pandoc reads
+    /// a `\label` with a star as the label command of the text and not as
+    /// the label of a float.
+    pub fn starred_label_at(&self, skip: usize) -> bool {
+        self.scan()
+            .skip(skip)
+            .find(|tok| tok.kind() != Kind::Space)
+            .is_some_and(|tok| tok.kind() == Kind::Other('*'))
+    }
+
+    /// Skips the star of a label command and the spaces before it.
+    pub fn label_star(&mut self) {
+        if self.starred_label_at(0) {
+            while self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Space) {
+                self.bump();
+            }
+            self.bump();
+        }
+    }
+
     #[inline]
     pub fn star(&mut self) -> bool {
         if matches!(

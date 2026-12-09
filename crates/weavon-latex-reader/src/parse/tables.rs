@@ -357,7 +357,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 .peek_raw()
                 .and_then(|tok| self.tok_word_cow(tok))
                 .unwrap_or_default();
-            if word == "label" && !self.raw_tex() {
+            if word == "label" && !self.raw_tex() && !self.starred_label_at(1) {
                 self.check_argument("label", 1)?;
                 self.bump();
                 self.star();
