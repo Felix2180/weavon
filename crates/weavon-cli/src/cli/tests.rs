@@ -229,8 +229,8 @@ fn every_option_accepts_a_valid_value() {
         [1, 2, -3]
     );
     assert_eq!(
-        run(Opt::ResourcePath, Some("a::b")).1.resource_path,
-        ["a", ".", "b", "."]
+        run(Opt::ResourcePath, Some("proj")).1.resource_path,
+        ["proj", "."]
     );
     assert_eq!(
         run(Opt::IndentedCodeClasses, Some("a, b"))

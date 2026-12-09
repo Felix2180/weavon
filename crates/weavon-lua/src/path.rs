@@ -5,6 +5,7 @@
 //! (BSD-3-Clause), which that module calls.
 
 use mlua::Value;
+use weavon_core::search_path::{Platform, split_search_path};
 
 use crate::construct::Call;
 use crate::peek::{Peek, PeekError, is_none_or_nil};
@@ -53,12 +54,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
         }
         "split_search_path" => {
             let search = call.text(0, "search_path")?;
-            list(
-                search
-                    .split(':')
-                    .map(|item| if item.is_empty() { "." } else { item }.to_string())
-                    .collect(),
-            )
+            list(split_search_path(&search, Platform::current()))
         }
         "add_extension" => {
             let file = path(0, "filepath")?;

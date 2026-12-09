@@ -24,6 +24,7 @@ mod format_id;
 mod logging;
 pub mod office_shadow;
 pub mod options;
+pub mod search_path;
 pub mod shared;
 pub mod sniff;
 pub mod spans;
