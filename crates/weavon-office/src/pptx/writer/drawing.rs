@@ -4,7 +4,7 @@ use crate::CrateResult as Result;
 use crate::package::{PartXml, xml_limits};
 use weavon_ast::{
     Alignment, Attr, Block, Caption, ColWidth, Format, Inline, ListAttributes, ListNumberDelim,
-    ListNumberStyle, MathType, QuoteType, Table, Target,
+    ListNumberStyle, MathType, QuoteType, Table, Target, Text,
 };
 use weavon_core::shared::{stringify, stringify_blocks};
 use weavon_core::{Diagnostic, Error, LogMessage};
@@ -1738,53 +1738,7 @@ impl<'c> Builder<'_, '_, 'c> {
                             continue;
                         }
                         Inline::Math(kind, text) => {
-                            match weavon_math::to_omml(*kind, text, max_depth) {
-                                Ok(math) => {
-                                    flush_run(&mut xml, &mut run, previous);
-                                    xml.push_str("<a14:m>");
-                                    // Pandoc 3.14 declares the math namespace on the outer math element.
-                                    let namespace = r#" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">"#;
-                                    if *kind == MathType::DisplayMath {
-                                        xml.push_str("<m:oMathPara");
-                                        xml.push_str(namespace);
-                                        xml.push_str(r#"<m:oMathParaPr><m:jc m:val="center" /></m:oMathParaPr>"#);
-                                        xml.push_str(&math);
-                                    } else {
-                                        match math.strip_prefix("<m:oMath>") {
-                                            Some(rest) => {
-                                                xml.push_str("<m:oMath");
-                                                xml.push_str(namespace);
-                                                xml.push_str(rest);
-                                            }
-                                            None => xml.push_str(&math),
-                                        }
-                                    }
-                                    if *kind == MathType::DisplayMath {
-                                        xml.push_str("</m:oMathPara>");
-                                    }
-                                    xml.push_str("</a14:m>");
-                                }
-                                Err(error) => {
-                                    self.state
-                                        .context
-                                        .report(LogMessage::CouldNotConvertTexMath(
-                                            text.clone(),
-                                            weavon_core::shared::text_owned(error.detail(text)),
-                                        ));
-                                    let delimiter = if *kind == MathType::DisplayMath {
-                                        "$$"
-                                    } else {
-                                        "$"
-                                    };
-                                    push_text(
-                                        &mut xml,
-                                        &mut run,
-                                        &mut previous,
-                                        &weavon_data::concat3(delimiter, text, delimiter),
-                                        style,
-                                    );
-                                }
-                            }
+                            self.push_math(&mut xml, &mut run, &mut previous, style, *kind, text);
                             continue;
                         }
                         Inline::Note(blocks) => {
@@ -1825,6 +1779,62 @@ impl<'c> Builder<'_, '_, 'c> {
             )));
         }
         Ok(xml)
+    }
+
+    /// Writes a math inline as OMML, or as its TeX with a warning when the
+    /// conversion fails.
+    fn push_math(
+        &mut self,
+        xml: &mut String,
+        run: &mut String,
+        previous: &mut Style,
+        style: Style,
+        kind: MathType,
+        text: &Text,
+    ) {
+        match weavon_math::to_omml(kind, text, self.state.context.limits.max_nesting_depth) {
+            Ok(math) => {
+                flush_run(xml, run, *previous);
+                xml.push_str("<a14:m>");
+                // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> declares the math namespace on the outer math element.
+                let namespace =
+                    r#" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">"#;
+                if kind == MathType::DisplayMath {
+                    xml.push_str("<m:oMathPara");
+                    xml.push_str(namespace);
+                    xml.push_str(r#"<m:oMathParaPr><m:jc m:val="center" /></m:oMathParaPr>"#);
+                    xml.push_str(&math);
+                    xml.push_str("</m:oMathPara>");
+                } else if let Some(rest) = math.strip_prefix("<m:oMath>") {
+                    xml.push_str("<m:oMath");
+                    xml.push_str(namespace);
+                    xml.push_str(rest);
+                } else {
+                    xml.push_str(&math);
+                }
+                xml.push_str("</a14:m>");
+            }
+            Err(error) => {
+                self.state
+                    .context
+                    .report(LogMessage::CouldNotConvertTexMath(
+                        text.clone(),
+                        weavon_core::shared::text_owned(error.detail(text)),
+                    ));
+                let delimiter = if kind == MathType::DisplayMath {
+                    "$$"
+                } else {
+                    "$"
+                };
+                push_text(
+                    xml,
+                    run,
+                    previous,
+                    &weavon_data::concat3(delimiter, text, delimiter),
+                    style,
+                );
+            }
+        }
     }
 }
 
