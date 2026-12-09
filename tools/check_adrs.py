@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RECORD_NAME = re.compile(r"^\d{4}-[a-z0-9-]+\.md$")
 LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
 REQUIRED_SECTIONS = ("## Decision", "## Rejected options")
+STATUS = re.compile(r"^Status\. (\w+)\.", re.MULTILINE)
+STATUS_VALUES = ("Proposed", "Accepted")
 STORAGE_RECORD = "0008-storage-modes.md"
 STORAGE_MODES = ("WholeDocument", "WindowedStream", "EditOverlay")
 
@@ -29,8 +31,14 @@ def check(folder: Path) -> list[str]:
     records = sorted(path for path in folder.iterdir() if RECORD_NAME.match(path.name))
     errors += [f"{path.name}: not in README.md" for path in records if path.name not in named]
     for path in records:
-        lines = set(path.read_text(encoding="utf-8").splitlines())
+        text = path.read_text(encoding="utf-8")
+        lines = set(text.splitlines())
         errors += [f"{path.name}: no {section!r} section" for section in REQUIRED_SECTIONS if section not in lines]
+        status = STATUS.search(text)
+        if status is None:
+            errors.append(f"{path.name}: no 'Status.' line")
+        elif status.group(1) not in STATUS_VALUES:
+            errors.append(f"{path.name}: status {status.group(1)!r} is not one of {', '.join(STATUS_VALUES)}")
     storage = folder / STORAGE_RECORD
     if not storage.is_file():
         errors.append(f"{STORAGE_RECORD}: missing")
@@ -51,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     if errors:
         return 1
     count = sum(1 for path in folder.iterdir() if RECORD_NAME.match(path.name))
-    print(f"check_adrs: {count} records are in the index and have each required section")
+    print(f"check_adrs: {count} records are in the index and have a known status and each required section")
     return 0
 
 

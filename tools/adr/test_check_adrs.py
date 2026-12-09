@@ -70,6 +70,15 @@ class CheckAdrsTest(unittest.TestCase):
         self.remove_line("0008-storage-modes.md", "### WindowedStream")
         self.assertFailsWith("0008-storage-modes.md: no section for WindowedStream")
 
+    def test_a_record_with_no_status_line_fails(self) -> None:
+        self.remove_line("0009-scope-guard.md", "Status. Accepted. Recorded on 2026-12-09.")
+        self.assertFailsWith("0009-scope-guard.md: no 'Status.' line")
+
+    def test_an_unknown_status_fails(self) -> None:
+        path = self.folder / "0008-storage-modes.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("Status. Accepted.", "Status. Superseded."), encoding="utf-8")
+        self.assertFailsWith("0008-storage-modes.md: status 'Superseded' is not one of Proposed, Accepted")
+
 
 if __name__ == "__main__":
     unittest.main()
