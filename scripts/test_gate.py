@@ -878,6 +878,25 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci")))
             self.assertIn("exit code 1", reason)
 
+    @planted_fault("weakened-checks")
+    def test_weakened_checks_fails_on_a_new_ignore_with_no_id(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-weakened-") as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            for name in ("check_repo_hygiene.py", "hygiene_weakened.py", "check_notices.py", "issues_tidy.py"):
+                shutil.copy2(gate.ROOT / "tools" / name, root / "tools" / name)
+            lib = root / "crates/demo/src/lib.rs"
+            lib.parent.mkdir(parents=True)
+            lib.write_text("#[test]\nfn a() {}\n", encoding="utf-8")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            for argv in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"],
+                         ["update-ref", "refs/remotes/origin/main", "HEAD"], ["checkout", "-q", "-b", "topic"]):
+                subprocess.run([*git, *argv], cwd=root, check=True, capture_output=True)
+            lib.write_text("#[test]\n#[ignore]\nfn a() {}\n", encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["weakened-checks"]
+            reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci")))
+            self.assertIn("exit code 1", reason)
+
     @planted_fault("bindings-native")
     def test_bindings_native_fails_when_build_fails(self) -> None:
         with mock.patch.object(gate, "run_cmd", return_value=(101, "compile error\n")):
