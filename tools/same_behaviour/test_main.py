@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import same_behaviour
-from sides import KitError, checkouts, disk_usage, exclusive
+from sides import KitError, checkouts, disk_usage, entries, exclusive
 
 
 def part(name, found=(), action=None):
@@ -135,12 +135,22 @@ class KitFolder(Repository):
 
     def test_clean_deletes_the_worktrees_and_the_target_and_keeps_the_lock(self):
         self.main({"a": part("a")})
+        (self.kit / "._base").write_bytes(b"companion")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(same_behaviour.main(["--clean"], {}, self.repo, self.kit, self.target), 0)
-        self.assertEqual([path.name for path in self.kit.iterdir() if not path.name.startswith(".")], ["lock"])
+        self.assertEqual(sorted(path.name for path in self.kit.iterdir()), ["lock"])
         self.assertFalse(self.target.exists())
         self.assertIn("--clean deleted", err.getvalue())
+
+
+class Entries(unittest.TestCase):
+    def test_a_folder_listing_has_no_hidden_file_and_no_companion_file_of_macos(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("b", "a", "._a", ".hidden", "run-1", "._run-1"):
+                (Path(folder) / name).write_bytes(b"x")
+            self.assertEqual([path.name for path in entries(folder)], ["a", "b", "run-1"])
+            self.assertEqual([path.name for path in entries(folder, "run-*")], ["run-1"])
 
 
 class TargetLimit(Repository):
