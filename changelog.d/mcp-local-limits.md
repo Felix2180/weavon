@@ -5,4 +5,4 @@
 
 ### Added
 
-- `weavon mcp --max-input MIB` sets the largest input file (64 MiB by default). The output limit is 2 times this value, and a package can unpack to 4 times this value. The library gives this profile as `Limits::local_server`.
+- `weavon mcp --max-input MIB` sets the largest input file in mebibytes. The default value is 64. The output limit is 2 times this value, and a package can unpack to 4 times this value. The library gives this profile as `Limits::local_server`.

@@ -6851,6 +6851,42 @@
       "text": "self.assertIn(\"the sleeper ran longer than 1 s\", str(stop.exception))",
       "class": "not-a-fact",
       "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "crates/weavon-archive/src/cfb.rs",
+      "text": "/// Directory entries are 128 bytes long. The scan steps by 64 bytes so that",
+      "class": "not-a-fact",
+      "reason": "size of a compound file directory entry, a format constant"
+    },
+    {
+      "path": "crates/weavon-cli/tests/mcp_limits.rs",
+      "text": "/// A DOCX of a few kilobytes whose document part unpacks to 6 MiB. The",
+      "class": "not-a-fact",
+      "reason": "size of a test fixture"
+    },
+    {
+      "path": "crates/weavon-core/src/context.rs",
+      "text": "/// The default input limit of [`Limits::local_server`]: 64 MiB.",
+      "class": "not-a-fact",
+      "reason": "limit profile constants defined in this file"
+    },
+    {
+      "path": "crates/weavon-core/src/context.rs",
+      "text": "/// large and the unpacked archive 4 times as large, so a hostile archive",
+      "class": "not-a-fact",
+      "reason": "limit profile constants defined in this file"
+    },
+    {
+      "path": "docs/SERVER.md",
+      "text": "`weavon mcp` serves the files of one user on the same computer, so it uses a different limit profile. The largest input file is 64 MiB, and `--max-input MIB` changes it. The output can be 2 times as large as the input limit, and a package such as a DOCX file can unpack to 4 times as large. A package that unpacks past its limit is refused before Weavon inflates it.",
+      "class": "not-a-fact",
+      "reason": "default input limit of weavon mcp, a code constant (LOCAL_SERVER_INPUT)"
+    },
+    {
+      "path": "tools/test_check_ooxml_package.py",
+      "text": "self.assertEqual(lines[-1], \"check_ooxml_package: 1 of 2 packages pass\")",
+      "class": "not-a-fact",
+      "reason": "expected output of a unit test"
     }
   ],
   "classes": [
