@@ -163,6 +163,10 @@ def check_layers(record: Record, links: dict[str, frozenset[str]]) -> list[str]:
         for crate in sorted(record.layers.keys() - crates - record.planned.keys())
     ]
     errors += [f"{crate}: planned crate with no row in the layer table" for crate in sorted(record.planned.keys() - record.layers.keys())]
+    for crate, row in sorted(record.layers.items()):
+        parent = split_parent(crate, set(record.layers))
+        if parent is not None and record.layers[parent].layer != row.layer:
+            errors.append(f"{crate}: split crate in layer {row.layer}, but its parent {parent} is in layer {record.layers[parent].layer}")
     for crate, allowed in sorted(record.planned.items()):
         if crate in crates:
             errors += [f"{crate} -> {dep}: not an allowed dependency of this planned crate" for dep in sorted(links[crate] - allowed)]

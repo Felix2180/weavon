@@ -206,6 +206,10 @@ class CheckCratesTest(unittest.TestCase):
         )
         self.assertFailsWith(result, "weavon-latex -> weavon-html-cold: only weavon-html can depend on its split crate weavon-html-cold")
 
+    def test_a_split_crate_in_a_different_layer_from_its_parent_fails(self) -> None:
+        result = self.run_check(layers={**LAYERS, "weavon-latex-core": ("1", "")})
+        self.assertFailsWith(result, "weavon-latex-core: split crate in layer 1, but its parent weavon-latex is in layer 2a")
+
     def test_the_allowlist_entry_is_the_exception(self) -> None:
         result = self.run_check(allowlist=[])
         self.assertFailsWith(result, "weavon-latex-core -> weavon-layout-core: only weavon-layout can depend on its split crate")
