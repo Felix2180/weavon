@@ -2081,7 +2081,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn symbol(&mut self, c: char, out: &mut Inlines) -> R<()> {
-        if !matches!(c, ' ' | '\n' | '\t' | '(' | '[') {
+        if !matches!(c, ' ' | '\n' | '\t') {
             self.skip_overlay(false);
         }
         match c {
