@@ -493,8 +493,8 @@ pub fn chomp_trailing(doc: Doc) -> (Doc, Trailing) {
     (result, trailing)
 }
 
-/// Removes `suffix` from the end of the last text in `doc`, and reports
-/// whether it was there.
+/// Removes `suffix` from the end of the last item of `doc` when that item is
+/// text, and reports whether it did.
 pub fn strip_suffix(doc: Doc, suffix: &str) -> (Doc, bool) {
     let mut before = Vec::new();
     match split_last(doc, &mut before).into_node() {
@@ -506,8 +506,8 @@ pub fn strip_suffix(doc: Doc, suffix: &str) -> (Doc, bool) {
     }
 }
 
-/// Removes `prefix` from the start of the first text in `doc`, and reports
-/// whether it was there.
+/// Removes `prefix` from the start of the first item of `doc` when that item
+/// is text, and reports whether it did.
 pub fn strip_prefix(doc: Doc, prefix: &str) -> (Doc, bool) {
     let mut after = Vec::new();
     let rejoin = |first: Doc, after: Vec<Doc>| {

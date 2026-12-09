@@ -62,9 +62,9 @@ impl Renderer<'_> {
         out.above(self.lead(inlines, in_table))
     }
 
-    /// Asciidoctor reads a line that starts with a space as literal text, so
-    /// native mode writes a hard break at the start of a paragraph as
-    /// `{empty} +`. Pandoc writes ` +`.
+    /// Asciidoctor reads a paragraph whose first line starts with a space as
+    /// a literal block, so native mode writes a hard break at the start of a
+    /// paragraph as `{empty} +`. Pandoc writes ` +`.
     fn lead(&self, inlines: &[Inline], in_table: bool) -> Doc {
         let doc = self.inlines(inlines, false, in_table);
         if !self.options.native_features {

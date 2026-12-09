@@ -6,9 +6,9 @@
 //! delimiter first, `**a +**`, and Asciidoctor then prints ` +` literally
 //! and loses the break. Native mode keeps the break at the end of the
 //! line, `**a +` and then `**`, which Asciidoctor renders as bold text
-//! with a line break. A quote, a superscript and a subscript have no
-//! unconstrained mark, so native mode writes the break after their closing
-//! mark.
+//! with a line break. A quote has no unconstrained mark, and a superscript
+//! or subscript cannot hold a line break, so native mode writes the break
+//! after their closing mark.
 
 mod support;
 
@@ -120,10 +120,6 @@ fn spans_quotes_and_links_keep_the_break_first_in_both_modes() {
     }
 }
 
-/// Asciidoctor cannot close a quote, a superscript or a subscript at the
-/// start of a line, and these formats have no unconstrained mark. Native mode
-/// writes the break after the closing mark, and drops a superscript or
-/// subscript that holds only a break.
 #[test]
 fn quotes_superscripts_and_subscripts_close_before_the_break_in_native_mode() {
     for (html, pandoc, native) in [
@@ -160,7 +156,6 @@ fn quotes_superscripts_and_subscripts_close_before_the_break_in_native_mode() {
     }
 }
 
-/// A quote that holds only a break keeps its marks, as in Pandoc.
 #[test]
 fn a_quote_of_only_a_break_keeps_its_marks() {
     let doc = from_html("<p>x <q><br></q> y</p>");
@@ -178,8 +173,6 @@ fn a_quote_of_only_a_break_keeps_its_marks() {
     }
 }
 
-/// Asciidoctor reads a paragraph that starts with a space as a literal block,
-/// so native mode starts a paragraph that begins with a break with `{empty}`.
 #[test]
 fn a_paragraph_that_starts_with_a_break_starts_with_empty_in_native_mode() {
     for (html, pandoc, native) in [
