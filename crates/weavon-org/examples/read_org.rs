@@ -1,3 +1,5 @@
+//! Prints the result of the Org reader for each file that the arguments name.
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use weavon_core::{Context, Reader, ReaderOptions, Sources, default_extensions};
