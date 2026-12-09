@@ -669,6 +669,50 @@ fn writer_spaces_dividers_and_raw_typst_like_pandoc() -> Result<()> {
 }
 
 #[test]
+fn writer_indents_figure_bodies_like_pandoc() -> Result<()> {
+    let str = |text: &str| Inline::Str(text.into());
+    let para = |text: &str| Block::Para(vec![str(text)]);
+    let raw = |text: &str| Block::RawBlock(Box::new((Format("typst".into()), text.into())));
+    let figure = |blocks| {
+        Block::Figure(Box::new((
+            Attr::new("f", vec![], vec![]),
+            Caption {
+                long: vec![Block::Plain(vec![str("c")])],
+                ..Caption::default()
+            },
+            blocks,
+        )))
+    };
+    let tail = ",\n  caption: [\n    c\n  ]\n)\n<f>";
+    let cases = [
+        (vec![para("x")], "#figure([x\n\n  ]"),
+        (vec![para("a"), para("x")], "#figure([a\n\n  x\n\n  ]"),
+        (
+            vec![Block::BulletList(vec![
+                vec![Block::Plain(vec![str("a")])],
+                vec![Block::Plain(vec![str("b")])],
+            ])],
+            "#figure([- a\n  - b\n\n  ]",
+        ),
+        (
+            vec![Block::Header(Box::new((
+                2,
+                Attr::default(),
+                vec![str("h")],
+            )))],
+            "#figure([== h\n  ]",
+        ),
+        (vec![raw("#r\n#s")], "#figure([#r\n  #s]"),
+        (vec![Block::Plain(vec![str("x")])], "#figure([x]"),
+    ];
+    for (blocks, head) in cases {
+        let expected = format!("{head}{tail}");
+        assert_eq!(write_blocks(vec![figure(blocks)])?, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn writer_closes_a_div_after_a_divider_quote_line_block_or_figure_like_pandoc() -> Result<()> {
     let para = |text: &str| Block::Para(vec![Inline::Str(text.into())]);
     let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
