@@ -1011,14 +1011,34 @@ fn walk_lists(inlines: &mut [Inline]) {
     }
 }
 
+/// The parts of the quote that a period or a comma after `inline` moves into:
+/// `inline` itself when it is quoted, else the first quote at the end of an
+/// italic, bold or span part (oracle: `*Notes on **"the Sea"***.` gives
+/// `*Notes on **"the Sea."***`).
+fn trailing_quote_mut(inline: &mut Inline) -> Option<&mut Vec<Inline>> {
+    match inline {
+        Inline::Quoted(_, parts) => Some(parts),
+        Inline::Span(b) => {
+            let (attr, parts) = &mut **b;
+            if is_csl_quoted(attr) {
+                Some(parts)
+            } else {
+                parts.last_mut().and_then(trailing_quote_mut)
+            }
+        }
+        Inline::Emph(parts) | Inline::Strong(parts) => {
+            parts.last_mut().and_then(trailing_quote_mut)
+        }
+        _ => None,
+    }
+}
+
 fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
     let mut rest = inlines.into_iter().peekable();
-    while let Some(inline) = rest.next() {
-        let quoted = matches!(&inline, Inline::Span(b) if is_csl_quoted(&b.0))
-            || matches!(inline, Inline::Quoted(..));
+    while let Some(mut inline) = rest.next() {
         let movable = matches!(rest.peek(), Some(Inline::Str(t)) if t.starts_with(['.', ',']));
-        if !(quoted && movable) {
+        if !movable || trailing_quote_mut(&mut inline).is_none() {
             out.push(inline);
             continue;
         }
@@ -1026,24 +1046,15 @@ fn move_after_quotes(inlines: Vec<Inline>) -> Vec<Inline> {
             out.push(inline);
             continue;
         };
-        let mut chars = text.chars();
-        let first_len = chars.next().map_or(0, char::len_utf8);
-        let first = weavon_core::shared::text_from(text.get(..first_len).unwrap_or(""));
-        let after = weavon_core::shared::text_from(chars.as_str());
-        let add = |mut parts: Vec<Inline>| {
-            if !ends_with_punctuation(&parts) {
-                parts.push(Inline::Str(first.clone()));
+        let first_len = text.chars().next().map_or(0, char::len_utf8);
+        let (first, after) = text.split_at(first_len);
+        if let Some(parts) = trailing_quote_mut(&mut inline) {
+            if !ends_with_punctuation(parts) {
+                parts.push(Inline::Str(weavon_core::shared::text_from(first)));
             }
-            parts
-        };
-        out.push(match inline {
-            Inline::Span(b) => {
-                let (attr, parts) = *b;
-                Inline::span(attr, add(parts))
-            }
-            Inline::Quoted(kind, parts) => Inline::Quoted(kind, add(parts)),
-            other => other,
-        });
+        }
+        let after = weavon_core::shared::text_from(after);
+        out.push(inline);
         if !after.is_empty() {
             out.push(Inline::Str(after));
         }
@@ -1178,7 +1189,11 @@ mod tests {
         let quoted = |parts: Vec<Inline>| Inline::Quoted(QuoteType::DoubleQuote, parts);
         let inner = quoted(vec![Inline::Str("deep".into())]);
         let moved = move_punctuation_inside_quotes(vec![
-            Inline::Emph(vec![quoted(vec![Inline::Str("a".into()), Inline::Space, inner.clone()])]),
+            Inline::Emph(vec![quoted(vec![
+                Inline::Str("a".into()),
+                Inline::Space,
+                inner.clone(),
+            ])]),
             Inline::Str(".".into()),
         ]);
         assert_eq!(
@@ -1191,7 +1206,10 @@ mod tests {
             ])])]
         );
         let kept = vec![
-            Inline::Emph(vec![quoted(vec![Inline::Str("sea".into())]), Inline::Str(" now".into())]),
+            Inline::Emph(vec![
+                quoted(vec![Inline::Str("sea".into())]),
+                Inline::Str(" now".into()),
+            ]),
             Inline::Str(".".into()),
         ];
         assert_eq!(move_punctuation_inside_quotes(kept.clone()), kept);
