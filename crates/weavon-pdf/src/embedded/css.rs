@@ -198,7 +198,7 @@ impl CounterStyle {
         }
     }
 
-    /// Formats a 1-based counter value, e.g. `4` as `IV` in upper roman.
+    /// Formats a one-based counter value, e.g. `4` as `IV` in upper roman.
     pub(super) fn format(self, value: u64) -> String {
         match self {
             CounterStyle::Decimal => value.to_string(),
@@ -210,7 +210,7 @@ impl CounterStyle {
     }
 }
 
-/// Formats a 1-based value in the roman style. Values outside 1..=3999 use
+/// Formats a one-based value in the roman style. Values outside 1..=3999 use
 /// the decimal form, as CSS counter styles do when the range does not cover them.
 fn roman(value: u64) -> String {
     const NUMERALS: [(u64, &str); 13] = [
@@ -242,7 +242,7 @@ fn roman(value: u64) -> String {
     out
 }
 
-/// Formats a 1-based value in the repeating alphabetic style: `1` is `a`,
+/// Formats a one-based value in the repeating alphabetic style: `1` is `a`,
 /// `26` is `z`, `27` is `aa`.
 fn alpha(value: u64) -> String {
     if value == 0 {
