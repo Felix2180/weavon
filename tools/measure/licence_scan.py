@@ -41,6 +41,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import traceback
 from array import array
 from pathlib import Path
 
@@ -140,17 +141,21 @@ def build_index(src: Path, folder: Path) -> None:
         print(f"{name}: {count} files, {write_index(folder, name, hashes)} shingles")
 
 
+class ToolError(Exception):
+    """A fault that stops the scan before it can give a result (exit 2)."""
+
+
 def load_index(folder: Path = INDEX) -> dict[str, array]:
     out = {}
     for path in sorted(folder.glob("*.bin")):
         if path.name.startswith("._"):
             continue
-        values = array("Q")
-        with open(path, "rb") as handle:
-            values.frombytes(handle.read())
-        out[path.stem] = values
+        data = path.read_bytes()
+        if not data or len(data) % 8:
+            raise ToolError(f"the index part {path} is empty or truncated; the owner side must run build-index")
+        out[path.stem] = array("Q", data)
     if not out:
-        raise SystemExit(f"licence_scan: no index in {folder}; the owner side must run build-index")
+        raise ToolError(f"no index in {folder}; the owner side must run build-index")
     return out
 
 
@@ -330,6 +335,12 @@ def main() -> int:
         return scan_commits(args.base, index, args.min_hits)
     except subprocess.CalledProcessError as error:
         print(f"licence_scan: {error}: {error.stderr}", file=sys.stderr)
+        return 2
+    except ToolError as error:
+        print(f"licence_scan: {error}", file=sys.stderr)
+        return 2
+    except Exception:
+        traceback.print_exc()
         return 2
 
 
