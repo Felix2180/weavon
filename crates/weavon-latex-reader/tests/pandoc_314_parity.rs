@@ -1148,4 +1148,67 @@ mod tests {
             "[ Para [ Span ( \"x\" , [] , [ ( \"label\" , \"x\" ) ] ) [] ] ]\n",
         );
     }
+
+    #[test]
+    fn issue95_centerline_is_a_paragraph() {
+        assert_ok(
+            "latex",
+            "\\centerline{\\includegraphics{fig.png}}\n",
+            "[ Para\n    [ Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"fig.png\" , \"\" )\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\centerline{hello}\n",
+            "[ Para [ Str \"hello\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{figure}\n\\centerline{\\includegraphics{fig.png}}\n\\caption{Cap}\n\\end{figure}\n",
+            "[ Figure\n    ( \"\" , [] , [] )\n    (Caption Nothing [ Plain [ Str \"Cap\" ] ])\n    [ Plain [ Image ( \"\" , [] , [] ) [] ( \"fig.png\" , \"\" ) ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "a \\centerline{b} c\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"b\" ] , Para [ Str \"c\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\centerline{a \\emph{b} c}\n",
+            "[ Para\n    [ Str \"a\" , Space , Emph [ Str \"b\" ] , Space , Str \"c\" ]\n]\n",
+        );
+        assert_ok("latex", "\\centerline x\n", "[ Para [ Str \"x\" ] ]\n");
+        assert_ok("latex", "\\centerline{}\n", "[ Para [] ]\n");
+        assert_ok(
+            "latex",
+            "\\centerline{a}\\centerline{b}\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"b\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "para\n\n\\centerline{one}\n\nafter\n",
+            "[ Para [ Str \"para\" ]\n, Para [ Str \"one\" ]\n, Para [ Str \"after\" ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\begin{center}\\centerline{x}\\end{center}\n",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [ Para [ Str \"x\" ] ] ]\n",
+        );
+        assert_ok("latex", "\\centerline*{a}\n", "[ Para [ Str \"a\" ] ]\n");
+        assert_ok("latex", "\\centerline[o]{a}\n", "[ Para [ Str \"a\" ] ]\n");
+        assert_ok(
+            "latex",
+            "\\begin{itemize}\\item x \\centerline{y} z\\end{itemize}\n",
+            "[ BulletList\n    [ [ Para [ Str \"x\" ] , Para [ Str \"y\" ] , Para [ Str \"z\" ] ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex+raw_tex",
+            "a \\centerline{b} c\n",
+            "[ Para [ Str \"a\" ] , Para [ Str \"b\" ] , Para [ Str \"c\" ] ]\n",
+        );
+        assert_err(
+            "latex",
+            "\\centerline{a\n\nb}\n",
+            "Error at (line 3, column 1):\nunexpected ()\nb}\n^\n",
+        );
+    }
 }
