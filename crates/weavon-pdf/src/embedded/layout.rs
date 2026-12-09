@@ -240,9 +240,8 @@ impl PageNames {
         }
     }
 
-    /// The number of pages in the named group of `page_index`, or `None`
-    /// when the page has no name. The group runs until the next name or the
-    /// last page.
+    /// The pages of the named group of `page_index`, up to the next name or
+    /// the last page.
     pub(super) fn group_len(&self, page_index: usize, count: usize) -> Option<usize> {
         let name = self.name(page_index)?;
         let after = self.0.partition_point(|(p, _)| *p <= page_index);
