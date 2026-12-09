@@ -279,7 +279,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2, "owner": "fix/single-source-facts"},
+                    "site/": {"count": 2},
                 }
             }
         }
@@ -297,7 +297,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2, "owner": "fix/single-source-facts"},
+                    "site/": {"count": 2},
                 }
             }
         }
@@ -313,7 +313,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2, "owner": "fix/single-source-facts"},
+                    "site/": {"count": 2},
                 }
             }
         }

@@ -775,7 +775,6 @@ def evaluate_with_baseline(
 
         for group, spec in sorted(groups.items()):
             expected = spec.get("count")
-            owner = spec.get("owner", "unassigned")
             if not isinstance(expected, int) or expected <= 0:
                 errors.append(
                     f"[{check_name}] {baseline_label}:1: baseline count for '{group}' must be a positive integer "
@@ -786,15 +785,15 @@ def evaluate_with_baseline(
             actual = len(actual_items)
             if actual > expected:
                 errors.append(
-                    f"[{check_name}] {baseline_label}:1: baseline exceeded for '{group}' "
-                    f"(owner {owner}): found {actual}, baseline is {expected}"
+                    f"[{check_name}] {baseline_label}:1: baseline exceeded for '{group}': "
+                    f"found {actual}, baseline is {expected}"
                 )
                 for item in actual_items:
                     errors.append(f"[{check_name}] {item}")
             elif actual < expected:
                 errors.append(
-                    f"[{check_name}] {baseline_label}:1: baseline stale for '{group}' "
-                    f"(owner {owner}): found {actual}, baseline is {expected}; "
+                    f"[{check_name}] {baseline_label}:1: baseline stale for '{group}': "
+                    f"found {actual}, baseline is {expected}; "
                     f"lower {baseline_label} in the same commit"
                 )
 
@@ -850,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
         "--baseline",
         type=Path,
         default=None,
-        help=f"Baseline JSON file for owned ratchet counts (defaults to <root>/{DEFAULT_BASELINE_REL} if present)",
+        help=f"Baseline JSON file for ratchet counts (defaults to <root>/{DEFAULT_BASELINE_REL} if present)",
     )
     parser.add_argument(
         "--no-baseline",
@@ -922,7 +921,7 @@ def main(argv: list[str] | None = None) -> int:
             for spec in baseline_data.get("checks", {}).get(name, {}).values()
         ) + sum(sum(baseline_data.get("counts", {}).get(rule, {}).values()) for rule in findings)
         suffix = f"; {lowerable} count baselines can be lowered with --tighten" if lowerable else ""
-        print(f"repo-hygiene: ok ({len(results) + len(findings)} checks passed; {ratcheted} owned baseline hits ratcheted{suffix})")
+        print(f"repo-hygiene: ok ({len(results) + len(findings)} checks passed; {ratcheted} baseline hits ratcheted{suffix})")
         return 0
 
     total = 0
