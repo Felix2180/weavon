@@ -43,6 +43,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import oracle  # noqa: E402
+from paths import cargo_binary  # noqa: E402
 
 TARGETS = {
     "html": ["-t", "html"],
@@ -179,7 +180,7 @@ def compare(programs: Programs, formulas: list[str], targets: list[str], jobs: i
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("formulas", nargs="?", default=str(pathlib.Path(__file__).with_name("text_mode.txt")))
-    parser.add_argument("--weavon", default=str(ROOT / "target/debug/weavon"))
+    parser.add_argument("--weavon", default=str(cargo_binary()))
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--target", action="append", choices=sorted(TARGETS))
     parser.add_argument("--self-test", action="store_true")
