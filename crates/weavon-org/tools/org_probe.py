@@ -9,7 +9,7 @@ standard error. A case with files runs `#+include:` lines in a new folder
 that holds those files.
 
 The oracle is `$WEAVON_ORACLE_PANDOC`, with `GHCRTS=-M3g`. A run that takes
-more than 30 seconds, and an oracle run that fails with exit code 251 (heap
+more than `SECONDS`, and an oracle run that fails with exit code 251 (heap
 exhausted), is inconclusive, not a match.
 
 `--self-check` adds one byte to each Weavon output and requires a
