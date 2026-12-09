@@ -1055,4 +1055,41 @@ mod tests {
             "Pandoc\n  Meta\n    { unMeta =\n        fromList\n          [ ( \"dedication\" , MetaInlines [ Str \"D\" ] )\n          , ( \"extratitle\" , MetaInlines [ Str \"E\" ] )\n          , ( \"lowertitleback\" , MetaInlines [ Str \"L\" ] )\n          , ( \"publishers\" , MetaInlines [ Str \"P\" ] )\n          , ( \"subject\" , MetaInlines [ Str \"S\" ] )\n          , ( \"titlehead\" , MetaInlines [ Str \"H\" ] )\n          , ( \"uppertitleback\" , MetaInlines [ Str \"U\" ] )\n          ]\n    }\n  []\n",
         );
     }
+
+    #[test]
+    fn issue100_sep_is_a_comma() {
+        assert_ok(
+            "latex",
+            "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{frontmatter}\n\\title{T}\n\\author{A}\n\\address{Dept., University}\n\\begin{keyword}\nalpha \\sep beta\n\\end{keyword}\n\\end{frontmatter}\nBody.\n\\end{document}\n",
+            "[ Div\n    ( \"\" , [ \"frontmatter\" ] , [] )\n    [ Div\n        ( \"\" , [ \"keyword\" ] , [] )\n        [ Para [ Str \"alpha\" , Space , Str \",beta\" ] ]\n    ]\n, Para [ Str \"Body.\" ]\n]\n",
+        );
+        assert_ok("latex", "a\\sep b\n", "[ Para [ Str \"a,b\" ] ]\n");
+        assert_ok(
+            "latex",
+            "\\documentclass{elsarticle}\n\\begin{document}\n\\begin{keyword}\na\\sep\nb\n\\end{keyword}\n\\end{document}\n",
+            "[ Div\n    ( \"\" , [ \"keyword\" ] , [] )\n    [ Para [ Str \"a,\" , SoftBreak , Str \"b\" ] ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "x \\sep{} y\n",
+            "[ Para [ Str \"x\" , Space , Str \",\" , Space , Str \"y\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "x \\sep{y}\n",
+            "[ Para\n    [ Str \"x\"\n    , Space\n    , Str \",\"\n    , Span ( \"\" , [] , [] ) [ Str \"y\" ]\n    ]\n]\n",
+        );
+        assert_ok(
+            "latex",
+            "a \\sep\\sep b\n",
+            "[ Para [ Str \"a\" , Space , Str \",,b\" ] ]\n",
+        );
+        assert_ok(
+            "latex",
+            "\\emph{a \\sep b}\n",
+            "[ Para [ Emph [ Str \"a\" , Space , Str \",b\" ] ] ]\n",
+        );
+        assert_ok("latex", "\\sep*\n", "[ Para [ Str \",\" ] ]\n");
+        assert_ok("latex+raw_tex", "a\\sep b\n", "[ Para [ Str \"a,b\" ] ]\n");
+    }
 }
