@@ -689,8 +689,8 @@ impl Parser<'_> {
             let old_source =
                 std::mem::replace(&mut self.source, path.to_string_lossy().into_owned());
             self.active_includes.push(current);
-            let unterminated_end = std::mem::replace(
-                &mut self.unterminated_end,
+            let unterminated_end_address = std::mem::replace(
+                &mut self.unterminated_end_address,
                 (!slice.ends_with('\n')).then(|| slice.as_ptr() as usize + slice.len()),
             );
             self.collect(&lines, depth + 1);
@@ -699,7 +699,7 @@ impl Parser<'_> {
             let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
             let result = self.included_blocks(&lines, !slice.ends_with('\n'), depth + 1, select);
             self.blank_or_end_after = blank_or_end_after;
-            self.unterminated_end = unterminated_end;
+            self.unterminated_end_address = unterminated_end_address;
             self.active_includes.pop();
             self.source = old_source;
             self.heading_shift = old_shift;
