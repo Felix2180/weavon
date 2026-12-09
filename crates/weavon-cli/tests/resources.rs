@@ -93,9 +93,8 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
                     use std::sync::atomic::Ordering;
                     let mut differences = Vec::new();
                     for group in groups.iter().skip(worker).step_by(workers) {
-                        // LIM-284: a `{root}` file copies an absolute name under the
-                        // data folder. NTFS refuses the `:` of the drive in a name,
-                        // and the same case without the copy gives the same result.
+                        // LIM-299: a `{root}` file copies an absolute name under the
+                        // data folder. NTFS refuses the `:` of the drive in a name.
                         // LIM-282: a defaults file that names the Unix device
                         // `/dev/null` reads it as an empty file. Windows has no such
                         // device.
@@ -164,7 +163,6 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
     }
 }
 
-/// Returns `true` when `record["args"]` runs a `.sh` executable JSON filter.
 fn invokes_posix_shell_filter(record: &Value) -> bool {
     let Some(args) = record["args"].as_array() else {
         return false;

@@ -3421,9 +3421,9 @@ fn item7_bracket_compression_uses_gpos_and_em_box_across_default_fonts() {
     // (5.50 pt at 11 pt) per JLReq §3.1.4 regardless of centered glyph ink
     // bounds (such as Arial Unicode MS where `（` ink spans 0.382..0.619 em).
     let sample = "前（「（例）」後。";
-    // Malgun Gothic, the Windows default for `ko`, has proportional corner
-    // brackets (1169 of 2048 units) and no `halt` or `palt` data, so the
-    // em-box rule takes 0.50 em only next to a full-width bracket.
+    // Malgun Gothic, the Windows default for `ko`, has narrow proportional
+    // corner brackets and no `halt` or `palt` data, so the em-box rule takes
+    // 0.50 em only next to a full-width bracket.
     const PROPORTIONAL_BRACKET_FONTS: &[&str] = &["MalgunGothic"];
 
     let check_steps = |label: &str, pdf: &[u8], em: f64| {

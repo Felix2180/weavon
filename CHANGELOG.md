@@ -25,6 +25,8 @@ This file records each notable change to Weavon. The version numbers follow
   declaration such as `\scshape` or `\bf`. Before, nested `\scshape` inside
   the default nesting limit overflowed, in a Windows debug build, the thread
   size that the documentation of `Limits` names as safe.
+- On Windows, `--sandbox` refuses a write to a new file with a device name,
+  such as `out\NUL` or `out\CON.txt`, inside a permitted folder.
 
 ### AsciiDoc
 
