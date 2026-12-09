@@ -26,6 +26,9 @@ This file records each notable change to Weavon. The version numbers follow
 
 ### <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> compatibility
 
+- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the DOCX writer for an image size with spaces between
+  the number and the unit, such as `width="2 in"`. The image gets that size, not
+  its natural size.
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for two blank lines in a list item. They end
   the item only when it holds only its marker line. An item with more content
   stays open (#91).
