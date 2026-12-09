@@ -66,6 +66,19 @@ class WeakenedChecksTest(unittest.TestCase):
                    '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\n#[ignore =\n    "see I-MDW-13"]\nfn new() {}\n')
         self.assertEqual(self.findings(), [])
 
+    def test_a_new_ignore_that_needs_the_oracle_passes_with_no_id(self) -> None:
+        self.write("crates/demo/src/lib.rs",
+                   '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\n#[ignore = "needs WEAVON_ORACLE_PANDOC"]\nfn new() {}\n')
+        self.assertEqual(self.findings(), [])
+
+    def test_a_new_ignore_that_fails_against_the_oracle_needs_an_id(self) -> None:
+        self.write("crates/demo/src/lib.rs",
+                   '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\n#[ignore = "fails, 2 inputs differ from the oracle"]\nfn new() {}\n')
+        self.assertEqual(
+            self.findings(),
+            ['crates/demo/src/lib.rs:5: new ignore mark with no register or issue id: #[ignore = "fails, 2 inputs differ from the oracle"]'],
+        )
+
     def test_a_new_reason_that_keeps_its_id_passes(self) -> None:
         self.write("crates/demo/src/lib.rs", '#[test]\n#[ignore = "slower now, LIM-1"]\nfn old() {}\n')
         self.assertEqual(self.findings(), [])
@@ -125,6 +138,15 @@ class WeakenedChecksTest(unittest.TestCase):
         self.write("tools/measure/size_ledger.py", LEDGER.format(size="105", tail=""))
         self.commit("raise")
         self.assertEqual(len(self.findings()), 1)
+
+
+class OracleIgnoreMarksTest(unittest.TestCase):
+    def test_the_count_of_oracle_ignore_marks_is_pinned(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(
+            hygiene_weakened.oracle_ignore_marks(root), hygiene_weakened.ORACLE_IGNORE_MARKS,
+            "set ORACLE_IGNORE_MARKS in tools/hygiene_weakened.py to the new count in the same commit",
+        )
 
 
 if __name__ == "__main__":
