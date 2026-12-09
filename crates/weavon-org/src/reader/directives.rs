@@ -351,6 +351,11 @@ impl Parser<'_> {
         let mut words = words(input).peekable();
         while let Some(option) = words.next() {
             let Some((key, mut value)) = option.split_once(':') else {
+                if global {
+                    self.context.report(LogMessage::UnknownOrgExportOption(
+                        weavon_core::shared::text_from(option),
+                    ));
+                }
                 continue;
             };
             let mut list = String::new();
