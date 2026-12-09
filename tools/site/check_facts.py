@@ -984,7 +984,6 @@ def normalize_for_quantity_scan(line: str) -> str:
 
 
 def allowlist_path(rel: str) -> str:
-    """The `path` of the allowlist entries for the file `rel`. A changelog fragment uses the entries of CHANGELOG.md."""
     return "CHANGELOG.md" if rel.startswith("changelog.d/") else rel
 
 

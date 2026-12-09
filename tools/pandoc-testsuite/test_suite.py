@@ -312,8 +312,7 @@ class ReaderTests(unittest.TestCase):
 
 ORACLE = os.environ.get("WEAVON_ORACLE_PANDOC", "")
 SUITE = os.path.join(os.environ.get("WEAVON_PANDOC_SRC", ""), "test")
-# The tests that the declared oracle fails in the local tree. The oracle cannot be the reference for them.
-EXCLUDED = run.load_exclusions(run.EXCLUSIONS)
+ORACLE_FAILS = run.load_exclusions(run.EXCLUSIONS)
 
 
 @unittest.skipUnless(os.path.isfile(ORACLE) and os.path.isdir(SUITE), "needs the oracle and the Pandoc tree")
@@ -326,7 +325,7 @@ class ConstantProgram(unittest.TestCase):
         from unittest import mock
 
         readers = [case.id for case in suite.discover(SUITE).cases if case.needs_reference]
-        ident = next(i for i in readers if i not in EXCLUDED and sum(i in other for other in readers) == 1)
+        ident = next(i for i in readers if i not in ORACLE_FAILS and sum(i in other for other in readers) == 1)
         with tempfile.TemporaryDirectory() as directory:
             baseline = os.path.join(directory, "baseline.json")
             with open(baseline, "w", encoding="utf-8") as handle:
@@ -354,7 +353,7 @@ class ConstantProgram(unittest.TestCase):
             for group, case in cases.items():
                 with self.subTest(group=group):
                     self.assertIsNotNone(case.evaluate(constant, SUITE, oracle.execute))
-                    if case.id not in EXCLUDED:
+                    if case.id not in ORACLE_FAILS:
                         self.assertIsNone(case.evaluate(oracle.execute, SUITE, oracle.execute))
 
 
