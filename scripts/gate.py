@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 import paths as repo_paths  # noqa: E402
+from changelog import join as changelog_join  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
@@ -860,6 +861,46 @@ def check_release_notes(ctx: GateContext) -> Result:
     if ctx.write_notes is not None and notes_text is not None:
         ctx.write_notes.parent.mkdir(parents=True, exist_ok=True)
         ctx.write_notes.write_text(notes_text, encoding="utf-8")
+    return PASSED
+
+
+def check_changelog_fragments(ctx: GateContext) -> Result:
+    try:
+        changelog_join.unreleased_text(ctx.root)
+        base_ref = os.environ.get("GITHUB_BASE_REF")
+        if not base_ref:
+            return PASSED
+        merge_base = subprocess.run(
+            ["git", "merge-base", "HEAD", f"origin/{base_ref}"], cwd=ctx.root, capture_output=True, text=True
+        )
+        if merge_base.returncode != 0:
+            return failed(f"git merge-base HEAD origin/{base_ref} failed: {merge_base.stderr.strip()}")
+        old = subprocess.run(
+            ["git", "show", f"{merge_base.stdout.strip()}:CHANGELOG.md"], cwd=ctx.root, capture_output=True, text=True
+        )
+        if old.returncode != 0:
+            return failed(f"cannot read CHANGELOG.md at the merge base: {old.stderr.strip()}")
+        new = (ctx.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        if changelog_join.split_unreleased(old.stdout).unreleased.strip() != changelog_join.split_unreleased(new).unreleased.strip():
+            return failed(
+                "the pull request changes the [Unreleased] section of CHANGELOG.md. "
+                "Add a fragment to changelog.d/ instead, as changelog.d/README.md tells"
+            )
+    except (changelog_join.FragmentError, OSError) as error:
+        return failed(str(error))
+    return PASSED
+
+
+def check_changelog_released(ctx: GateContext) -> Result:
+    try:
+        text = changelog_join.unreleased_text(ctx.root)
+    except (changelog_join.FragmentError, OSError) as error:
+        return failed(str(error))
+    if text:
+        return failed(
+            "changelog.d/ or the [Unreleased] section of CHANGELOG.md has entries. "
+            "Run python3 tools/changelog/join.py --release VERSION before you make the tag"
+        )
     return PASSED
 
 
@@ -1941,6 +1982,8 @@ CHECKS: list[Check] = [
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
     Check("site-wasm", check_site_wasm, ("pages",), "The site WebAssembly module is a WebAssembly file"),
     Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),
+    Check("changelog-fragments", check_changelog_fragments, ("local", "quick", "ci"), "Changelog fragments parse, and a pull request does not edit [Unreleased] in CHANGELOG.md"),
+    Check("changelog-released", check_changelog_released, ("release", "publish"), "No changelog fragment and no [Unreleased] line at a release tag"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
     Check("rust-clippy-changed", check_rust_clippy_changed, ("quick",), "Clippy lints of the crates that changed since --base (origin/main)"),
