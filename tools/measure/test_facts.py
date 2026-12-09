@@ -204,6 +204,19 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertTrue(skipped, msg="the byte compare of the generated site files skipped in silence")
         self.assertIn("rustToolchain", skipped[0].found)
 
+    def test_first_quantity_finds_the_match_of_the_whole_pattern(self) -> None:
+        lines = [text for _, text in check_facts.generate_grammar_test_cases(D._REPO)]
+        lines += [
+            "\u00e93 crates", "x24.90 ms", "-3 crates", "_3 crates", ".3 crates", "\u00c9Pandoc 3.14",
+            "\u00e9version 0.3.0", "\u017fpeedup 5.0x", "9 \u212aB", "one of ten", "see 2026-12-05 release",
+        ]
+        for name in ("README.md", "AGENTS.md", "docs/CONTRIBUTING.md"):
+            lines += [check_facts.normalize_for_quantity_scan(line) for line in (ROOT / name).read_text(encoding="utf-8").splitlines()]
+        for line in lines:
+            expected = check_facts.QTY_RE.search(line)
+            found = check_facts.first_quantity(line)
+            self.assertEqual(found and (found.start(), found.group(0)), expected and (expected.start(), expected.group(0)), msg=line)
+
     def test_clean_repo_passes_build_site_check(self) -> None:
         proc = self._run_cli("--check")
         self.assertEqual(proc.returncode, 0, msg=f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
