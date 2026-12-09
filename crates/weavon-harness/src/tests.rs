@@ -1265,6 +1265,8 @@ fn without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_
     assert!(check.skipped.is_empty(), "{:?}", check.skipped);
     assert_eq!(
         check.without_oracle_data,
-        ["s/f/d#cmd (skipped: the unit needs the data files ref.txt of the oracle. Set WEAVON_ORACLE_PANDOC or --oracle to the declared Pandoc)"]
+        [
+            "s/f/d#cmd (skipped: the unit needs the data files ref.txt of the oracle. Set WEAVON_ORACLE_PANDOC or --oracle to the declared Pandoc)"
+        ]
     );
 }

@@ -85,6 +85,41 @@ fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
     Ok((oracle, found.version))
 }
 
+/// Writes the data files that the units name in `oracle_data` to a folder of
+/// the session, as the declared oracle prints them. Without an oracle the
+/// folder stays absent, and the units that need it are skipped.
+pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
+    let names: BTreeSet<String> = session
+        .units
+        .iter()
+        .flat_map(|unit| unit.oracle_data.iter().cloned())
+        .collect();
+    if names.is_empty() || session.config.oracle.is_none() {
+        return Ok(());
+    }
+    let (oracle, _) = checked_oracle(session)?;
+    let dir = session.scratch.join("oracle-data");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for name in names {
+        let outcome = oracle.run(
+            &["--print-default-data-file".to_owned(), name.clone()],
+            b"",
+            &BTreeMap::new(),
+            &session.work_dir(0),
+        )?;
+        if outcome.exit != 0 {
+            return Err(format!(
+                "the oracle does not print its data file {name} (exit code {})",
+                outcome.exit
+            ));
+        }
+        let path = dir.join(&name);
+        fs::write(&path, outcome.stdout_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    session.oracle_data = Some(dir);
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum RecordPhase {
     Independent,

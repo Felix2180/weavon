@@ -23,6 +23,19 @@ fn each_unit_of_the_baseline_passes() {
         check.skipped.len(),
         check.skipped.join("\n")
     );
+    // The units that need data files of the oracle compare only with Pandoc.
+    let without_pandoc =
+        if std::env::var_os("WEAVON_ORACLE_PANDOC").is_some_and(|path| !path.is_empty()) {
+            0
+        } else {
+            21
+        };
+    assert_eq!(
+        check.without_oracle_data.len(),
+        without_pandoc,
+        "units that need data files of the oracle:\n{}",
+        check.without_oracle_data.join("\n")
+    );
     assert_eq!(
         check.unix_only, 128,
         "units that Windows does not run (LIM-270, issue #127)"

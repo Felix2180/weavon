@@ -45,6 +45,8 @@ Options:
                       spec/inventory/oracle.json (its version and SHA-256), then record.
   --weavon PATH       The Weavon program. Default: target/debug/weavon (weavon.exe on Windows).
   --oracle PATH       The oracle program. Default: the WEAVON_ORACLE_PANDOC environment variable.
+                      run and show read the data files that a case names in
+                      oracle_data from it. Without it, those units are skipped.
   --baseline FILE     run: fail when a unit in FILE does not pass.
   --update-baseline   run: write the passing units to the baseline file.
   --matrix FILE       run: write the capability matrix to FILE.
@@ -150,6 +152,11 @@ fn parse_config(args: &[String]) -> Result<Config, String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if config.oracle.is_none() {
+        config.oracle = std::env::var_os("WEAVON_ORACLE_PANDOC")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+    }
     if config.register_oracle && config.command != "record" {
         return Err("--register-oracle works only with record".to_owned());
     }
@@ -166,6 +173,9 @@ struct Session {
     expected: BTreeMap<String, ExpectedFile>,
     expected_dir: PathBuf,
     scratch: PathBuf,
+    /// The folder with the data files that the units name in `oracle_data`,
+    /// as the declared oracle prints them. `None` when there is no oracle.
+    oracle_data: Option<PathBuf>,
 }
 
 impl Session {
@@ -204,6 +214,7 @@ impl Session {
             expected,
             expected_dir,
             scratch,
+            oracle_data: None,
         })
     }
 
@@ -216,13 +227,11 @@ impl Session {
     }
 
     fn oracle(&self) -> Result<Program, String> {
-        let binary =
-            match &self.config.oracle {
-                Some(path) => path.clone(),
-                None => PathBuf::from(std::env::var("WEAVON_ORACLE_PANDOC").map_err(
-                    |_| "set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc 3.14 program",
-                )?),
-            };
+        let binary = self
+            .config
+            .oracle
+            .clone()
+            .ok_or("set WEAVON_ORACLE_PANDOC or --oracle to the Pandoc 3.14 program")?;
         Ok(Program {
             binary,
             timeout: self.config.timeout,
