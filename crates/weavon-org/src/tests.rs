@@ -1818,3 +1818,546 @@ fn text_before_an_included_list_stays_a_paragraph() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_math_environment_in_a_paragraph_keeps_the_indentation_of_its_lines() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "1. a\n   \\begin{equation}\n   y\n   \\end{equation}",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" ] ] ] ]",
+        ),
+        (
+            "1. a\n   \\begin{equation}\n   y\n   \\end{equation}\n   c",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" , SoftBreak , Str \"c\" ] ] ] ]",
+        ),
+        (
+            "1. a\n   \\begin{equation}\n   y\n   \\end{equation}\n- e :: f",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" ] ] ] , DefinitionList [ ( [ Str \"e\" ] , [ [ Plain [ Str \"f\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a\n  \\begin{equation}\n      y\n  \\end{equation}",
+            "[ BulletList [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n     y\\n \\\\end{equation}\" ] ] ] ]",
+        ),
+        (
+            "a\n  \\begin{equation}\n  y\n  \\end{equation}",
+            "[ Para [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n  y\\n  \\\\end{equation}\" ] ]",
+        ),
+        (
+            "#+begin_quote\na\n  \\begin{equation}\n    y\n  \\end{equation}\n#+end_quote",
+            "[ BlockQuote [ Para [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\n    y\\n  \\\\end{equation}\" ] ] ]",
+        ),
+        (
+            "- a\n  \\begin{equation}\n y\n  \\end{equation}",
+            "[ BulletList [ [ Plain [ Str \"a\" , SoftBreak , RawInline (Format \"latex\") \"\\\\begin{equation}\\ny\\n \\\\end{equation}\" ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_block_body_loses_its_smallest_indentation() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+begin_quote\n  \\begin{x}\n  y\n  \\end{x}\n#+end_quote",
+            "[ BlockQuote [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_quote\n  \\begin{x}\n y\n      \\end{x}\n#+end_quote",
+            "[ BlockQuote [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n     \\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_quote\n y\n    \\begin{x}\n    z\n    \\end{x}\n#+end_quote",
+            "[ BlockQuote [ Para [ Str \"y\" ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\n   z\\n   \\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_center\n  \\begin{x}\n  y\n  \\end{x}\n#+end_center",
+            "[ Div ( \"\" , [ \"center\" ] , [] ) [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin_note\n  \\begin{x}\n  y\n  \\end{x}\n#+end_note",
+            "[ Div ( \"\" , [ \"note\" ] , [] ) [ Div ( \"\" , [ \"title\" ] , [] ) [ Para [ Str \"Note\" ] ] , RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "#+begin: x\n  \\begin{x}\n  y\n  \\end{x}\n#+end:",
+            "[ Div ( \"\" , [ \"x\" ] , [] ) [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ]",
+        ),
+        (
+            "- a\n  #+begin_quote\n    \\begin{x}\n    y\n    \\end{x}\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"a\" ] , BlockQuote [ RawBlock (Format \"latex\") \"\\\\begin{x}\\ny\\n\\\\end{x}\\n\" ] ] ] ]",
+        ),
+        (
+            ":d:\n  \\begin{x}\n  y\n  \\end{x}\n:end:",
+            "[ Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ RawBlock (Format \"latex\") \"\\\\begin{x}\\n  y\\n  \\\\end{x}\\n\" ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_latex_environment_line_ends_a_paragraph_also_without_its_end() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "a\n\\begin{x}\ny",
+            "[ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" ] ]",
+        ),
+        (
+            "a\n\\begin{x}",
+            "[ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" ] ]",
+        ),
+        (
+            "a\n\\begin{x}\ny\n\\end{w}",
+            "[ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" , SoftBreak , Str \"\\\\end{w}\" ] ]",
+        ),
+        (
+            "- a\n  \\begin{x}\ny\n\\end{x}",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" ] ] ] , Para [ Str \"y\" , SoftBreak , Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "- a\n  \\begin{x}\n  y\n\\end{x}\nz",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" ] ] ] , Para [ Str \"\\\\end{x}\" , SoftBreak , Str \"z\" ] ]",
+        ),
+        (
+            "- a :: b\n  \\begin{x}\ny\n\\end{x}",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , Plain [ Str \"\\\\begin{x}\" ] ] ] ) ] , Para [ Str \"y\" , SoftBreak , Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "- o\n  - a\n    \\begin{x}\ny\n\\end{x}",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , BulletList [ [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" ] ] ] ] ] , Para [ Str \"y\" , SoftBreak , Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "#+begin_quote\na\n\\begin{x}\ny\n#+end_quote\n\\end{x}",
+            "[ BlockQuote [ Para [ Str \"a\" ] , Para [ Str \"\\\\begin{x}\" , SoftBreak , Str \"y\" ] ] , Para [ Str \"\\\\end{x}\" ] ]",
+        ),
+        (
+            "a\n\\begin{equation}\ny",
+            "[ Para [ Str \"a\" , SoftBreak , Str \"\\\\begin{equation}\" , SoftBreak , Str \"y\" ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn keywords_before_an_image_line_apply_only_when_the_image_is_the_whole_paragraph() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+caption: c\n[[./i.png]]\nc",
+            "[ RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ]",
+        ),
+        (
+            "#+caption: c\n#+name: n\n[[./i.png]]\nc",
+            "[ RawBlock (Format \"org\") \"#+caption: c\" , RawBlock (Format \"org\") \"#+name: n\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n[[./j.png]]",
+            "[ RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Image ( \"\" , [] , [] ) [] ( \"./j.png\" , \"\" ) ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n\nc",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , Para [ Str \"c\" ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n- a",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , BulletList [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n  c",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ] ] ]",
+        ),
+        (
+            "- a :: b\n\n  #+caption: c\n  [[./i.png]]\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Para [ Str \"b\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) , SoftBreak , Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "1. a\n   #+caption: c\n   [[./i.png]]\n- e :: f",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] , DefinitionList [ ( [ Str \"e\" ] , [ [ Plain [ Str \"f\" ] ] ] ) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_captioned_image_needs_a_blank_line_or_the_end_after_it_in_its_block() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n- e",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\nc",
+            "[ BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] , Para [ Str \"c\" ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n\n- e",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "- a\n  #+caption: c\n  [[./i.png]]\n  - n\n- e",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , BulletList [ [ Plain [ Str \"n\" ] ] ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "- o\n  - a\n    #+caption: c\n    [[./i.png]]\n  - e",
+            "[ BulletList [ [ Plain [ Str \"o\" ] , BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , [ Para [ Str \"e\" ] ] ] ] ] ]",
+        ),
+        (
+            "x\n- a\n  #+caption: c\n  [[./i.png]]\n- e",
+            "[ Para [ Str \"x\" ] , BulletList [ [ Para [ Str \"a\" ] , RawBlock (Format \"org\") \"#+caption: c\" , Para [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , [ Para [ Str \"e\" ] ] ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n- a",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , BulletList [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_drawer_line_ends_a_paragraph_also_without_its_end() -> Result<()> {
+    assert_pandoc_blocks(&[
+        ("a\n:d:", "[ Para [ Str \"a\" ] , Para [ Str \":d:\" ] ]"),
+        (
+            "a\n:end:",
+            "[ Para [ Str \"a\" ] , Para [ Str \":end:\" ] ]",
+        ),
+        (
+            "a\n:d:\nb",
+            "[ Para [ Str \"a\" ] , Para [ Str \":d:\" , SoftBreak , Str \"b\" ] ]",
+        ),
+        ("a\n :d:", "[ Para [ Str \"a\" ] , Para [ Str \":d:\" ] ]"),
+        (
+            "a\n:d: x",
+            "[ Para [ Str \"a\" , SoftBreak , Str \":d:\" , Space , Str \"x\" ] ]",
+        ),
+        (
+            "- a\n  :d:\n  b",
+            "[ BulletList [ [ Para [ Str \"a\" ] , Para [ Str \":d:\" , SoftBreak , Str \"b\" ] ] ] ]",
+        ),
+        (
+            "#+caption: c\n[[./i.png]]\n:d:",
+            "[ Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] , Para [ Str \":d:\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] n\n#+caption: c\n[[./i.png]]\n[fn:2] m",
+            "[ Para [ Str \"z\" , Note [ Para [ Str \"n\" ] , Figure ( \"\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ] ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_block_on_the_line_of_a_footnote_label_keeps_the_definition_open() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n\n\nr\n#+end_quote\ns",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] , Para [ Str \"r\" ] ] , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n\n\nr\n#+end_quote",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] , Para [ Str \"r\" ] ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_src c\nq\n\n\nr\n#+end_src\ns",
+            "[ Para [ Str \"z\" , Note [ CodeBlock ( \"\" , [ \"c\" ] , [] ) \"q\\n\\n\\nr\\n\" , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] :d:\nx\n\n\ny\n:end:\ns",
+            "[ Para [ Str \"z\" , Note [ Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] , Para [ Str \"y\" ] ] , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] \\begin{x}\nq\n\n\nr\n\\end{x}\ns",
+            "[ Para [ Str \"z\" , Note [ RawBlock (Format \"latex\") \"\\\\begin{x}\\nq\\n\\n\\nr\\n\\\\end{x}\\n\" , Para [ Str \"s\" ] ] ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n#+end_quote\n\ns",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] ] ] ] , Para [ Str \"s\" ] ]",
+        ),
+        (
+            "z[fn:1]\n\n[fn:1] #+begin_quote\nq\n#+end_quote\n\n\ns",
+            "[ Para [ Str \"z\" , Note [ BlockQuote [ Para [ Str \"q\" ] ] ] ] , Para [ Str \"s\" ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn the_text_after_a_definition_term_starts_a_block() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- a :: : x",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: : x\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: #+begin_quote\n  q\n  #+end_quote",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ BlockQuote [ Para [ Str \"q\" ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: | x |",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ) ] ]",
+        ),
+        (
+            "- a :: - b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ BulletList [ [ Plain [ Str \"b\" ] ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: -----",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ HorizontalRule ] ] ) ] ]",
+        ),
+        (
+            "- a :: #+key: v",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ RawBlock (Format \"org\") \"#+key: v\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: :d:\n  x\n  :end:",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Para [ Str \"x\" ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: \\begin{x}\n  y\n  \\end{x}",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ RawBlock (Format \"latex\") \"\\\\begin{x}\\n y\\n \\\\end{x}\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: 1. b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"b\" ] ] ] ] ] ) ] ]",
+        ),
+        (
+            "- a :: :",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: : x\n- b :: : y",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" ] ] ) , ( [ Str \"b\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"y\\n\" ] ] ) ] ]",
+        ),
+        (
+            "- a :: : x\n\n  c",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ CodeBlock ( \"\" , [] , [] ) \"x\\n\" , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn an_item_with_a_headline_as_its_text_has_no_content() -> Result<()> {
+    assert_pandoc_blocks(&[
+        ("- * b\n  c", "[ BulletList [ [] ] ]"),
+        (
+            "- a\n  - * b\n  - d",
+            "[ BulletList [ [ Plain [ Str \"a\" ] , BulletList [ [] , [ Plain [ Str \"d\" ] ] ] ] ] ]",
+        ),
+        (
+            "- a :: * b",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [] ] ) ] ]",
+        ),
+        (
+            "- a :: * b\n  c\n- d :: e",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [] ] ) , ( [ Str \"d\" ] , [ [ Plain [ Str \"e\" ] ] ] ) ] ]",
+        ),
+        (
+            "1. * b",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [] ] ]",
+        ),
+        (
+            "- [ ] * b",
+            "[ BulletList [ [ Plain [ Str \"\\9744\" , Space , Str \"*\" , Space , Str \"b\" ] ] ] ]",
+        ),
+        ("- ** b", "[ BulletList [ [] ] ]"),
+    ])
+}
+
+#[test]
+fn a_table_that_starts_a_block_body_in_a_bullet_item_is_text() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- o\n  #+begin_quote\n  | x |\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Plain [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  | x |\n  | y |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"y\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  | x |\n  y\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" , SoftBreak , Str \"y\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_center\n  | x |\n  - m\n  #+end_center",
+            "[ BulletList [ [ Para [ Str \"o\" ] , Div ( \"\" , [ \"center\" ] , [] ) [ Plain [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  :d:\n  | x |\n  - m\n  :end:",
+            "[ BulletList [ [ Para [ Str \"o\" ] , Div ( \"\" , [ \"D\" , \"drawer\" ] , [] ) [ Plain [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "1. o\n   #+begin_quote\n   | x |\n   #+end_quote",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"|\" , Space , Str \"x\" , Space , Str \"|\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  +---+\n  | x |\n  +---+\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Strikeout [ Str \"\\8212\" ] ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) , Para [ Strikeout [ Str \"\\8212\" ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+caption: c\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ RawBlock (Format \"org\") \"#+caption: c\" , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  y\n  | x |\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ Para [ Str \"y\" ] , Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ]",
+        ),
+        (
+            "- o :: p\n  #+begin_quote\n  | x |\n  #+end_quote",
+            "[ DefinitionList [ ( [ Str \"o\" ] , [ [ Para [ Str \"p\" ] , BlockQuote [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ] ] ) ] ]",
+        ),
+        (
+            "#+begin_quote\n| x |\n#+end_quote",
+            "[ BlockQuote [ Table ( \"\" , [] , [] ) (Caption Nothing []) [ ( AlignDefault , ColWidthDefault ) ] (TableHead ( \"\" , [] , [] ) []) [ TableBody ( \"\" , [] , [] ) (RowHeadColumns 0) [] [ Row ( \"\" , [] , [] ) [ Cell ( \"\" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) [ Plain [ Str \"x\" ] ] ] ] ] (TableFoot ( \"\" , [] , [] ) []) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn a_results_line_in_a_block_in_a_list_item_keeps_its_result() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  t\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , Plain [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  t\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , Para [ Str \"t\" ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  : r\n  - m\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , CodeBlock ( \"\" , [] , [] ) \"r\\n\" , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_quote\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  #+end_quote",
+            "[ BulletList [ [ Para [ Str \"o\" ] , BlockQuote [ CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" ] ] ] ]",
+        ),
+        (
+            "- o\n  #+begin_src c :exports both\n  s\n  #+end_src\n  #+RESULTS:\n  t\n  - m",
+            "[ BulletList [ [ Para [ Str \"o\" ] , CodeBlock ( \"\" , [ \"c\" ] , [ ( \"exports\" , \"both\" ) ] ) \"s\\n\" , RawBlock (Format \"org\") \"#+RESULTS:\" , Para [ Str \"t\" ] , BulletList [ [ Plain [ Str \"m\" ] ] ] ] ] ]",
+        ),
+    ])
+}
+
+/// Checks each included file against the blocks that the oracle gives for a
+/// document that includes it.
+fn assert_included_blocks(cases: &[(&str, &str)]) -> Result<()> {
+    let Some(Reader::Text(native)) = weavon_native::reader("native") else {
+        return Err(Error::App("Missing native reader.".into()));
+    };
+    let Some(Reader::Text(org)) = reader("org") else {
+        return Err(Error::App("Missing Org reader.".into()));
+    };
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("org");
+    options.columns = 72;
+    for (file, expected) in cases {
+        let expected = native.read(
+            &Sources::from_text(*expected),
+            &ReaderOptions::default(),
+            &mut Context::pure(),
+        )?;
+        let mut host = PureHost::default();
+        host.files.insert("f.org".into(), file.as_bytes().to_vec());
+        let actual = org.read(
+            &Sources::from_text("#+include: \"f.org\"\n"),
+            &options,
+            &mut Context::new(Box::new(host)),
+        )?;
+        assert_eq!(actual.blocks, expected.blocks, "{file:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_last_line_of_an_included_file_without_a_newline_starts_no_item() -> Result<()> {
+    assert_included_blocks(&[
+        (
+            "- k :: v\n\n  c",
+            "[ DefinitionList [ ( [ Str \"k\" ] , [ [ Plain [ Str \"v\" ] ] ] ) ] , Plain [ Str \"c\" ] ]",
+        ),
+        ("- a", "[ Plain [ Str \"-\" , Space , Str \"a\" ] ]"),
+        (
+            "- a\n- b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a\n  b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"b\" ] ]",
+        ),
+        (
+            "- a\n  - n",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"-\" , Space , Str \"n\" ] ]",
+        ),
+        (
+            "- a :: b",
+            "[ Plain [ Str \"-\" , Space , Str \"a\" , Space , Str \"::\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a :: b\n- c :: d",
+            "[ DefinitionList [ ( [ Str \"a\" ] , [ [ Plain [ Str \"b\" ] ] ] ) ] , Plain [ Str \"-\" , Space , Str \"c\" , Space , Str \"::\" , Space , Str \"d\" ] ]",
+        ),
+        (
+            "x\n- b",
+            "[ Para [ Str \"x\" ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "* h\n- b",
+            "[ Header 1 ( \"h\" , [] , [] ) [ Str \"h\" ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a\n\n- b",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"-\" , Space , Str \"b\" ] ]",
+        ),
+        (
+            "- a\n  b\n\n  c",
+            "[ BulletList [ [ Plain [ Str \"a\" , SoftBreak , Str \"b\" ] ] ] , Plain [ Str \"c\" ] ]",
+        ),
+        (
+            "- a\n  # c",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"#\" , Space , Str \"c\" ] ]",
+        ),
+        (
+            "- a\n  :d:",
+            "[ BulletList [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \":d:\" ] ]",
+        ),
+        (
+            "1. a\n   b",
+            "[ OrderedList ( 1 , DefaultStyle , DefaultDelim ) [ [ Plain [ Str \"a\" ] ] ] , Plain [ Str \"b\" ] ]",
+        ),
+        ("x\ny", "[ Plain [ Str \"x\" , SoftBreak , Str \"y\" ] ]"),
+        ("p\n\nq", "[ Para [ Str \"p\" ] , Plain [ Str \"q\" ] ]"),
+        (
+            "- k :: v\n\n  c\n",
+            "[ DefinitionList [ ( [ Str \"k\" ] , [ [ Para [ Str \"v\" ] , Plain [ Str \"c\" ] ] ] ) ] ]",
+        ),
+    ])
+}
+
+#[test]
+fn the_name_of_an_image_paragraph_is_also_its_title() -> Result<()> {
+    assert_pandoc_blocks(&[
+        (
+            "#+name: n\n[[./i.png]]",
+            "[ Para [ Image ( \"n\" , [] , [] ) [] ( \"./i.png\" , \"n\" ) ] ]",
+        ),
+        (
+            "#+name: n\n#+attr_html: :width 5\n[[./i.png]]",
+            "[ Para [ Image ( \"n\" , [] , [ ( \"width\" , \"5\" ) ] ) [] ( \"./i.png\" , \"n\" ) ] ]",
+        ),
+        (
+            "#+name: n\n[[./i.png]]\n- a",
+            "[ Para [ Image ( \"n\" , [] , [] ) [] ( \"./i.png\" , \"n\" ) ] , BulletList [ [ Plain [ Str \"a\" ] ] ] ]",
+        ),
+        (
+            "#+attr_html: :width 5\n[[./i.png]]",
+            "[ Para [ Image ( \"\" , [] , [ ( \"width\" , \"5\" ) ] ) [] ( \"./i.png\" , \"\" ) ] ]",
+        ),
+        (
+            "#+name: n\n#+caption: c\n[[./i.png]]",
+            "[ Figure ( \"n\" , [] , [] ) (Caption Nothing [ Plain [ Str \"c\" ] ]) [ Plain [ Image ( \"\" , [] , [] ) [] ( \"./i.png\" , \"\" ) ] ] ]",
+        ),
+    ])
+}

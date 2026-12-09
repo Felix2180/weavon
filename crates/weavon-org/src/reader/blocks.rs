@@ -202,6 +202,7 @@ impl Boundaries {
                 .position(|&b| b != b' ' && b != b'\t')
                 .unwrap_or(bytes.len());
             let trimmed = weavon_core::shared::str_from(line, start).trim();
+            let trimmed = note_definition(trimmed).map_or(trimmed, |(_, body)| body.trim());
             if trimmed.is_empty() {
                 continue;
             }
@@ -275,6 +276,15 @@ impl Boundaries {
         lookup_pos(&self.ends, index)
     }
 
+    pub(super) fn closes_opaque_block(&self, index: usize) -> bool {
+        self.ends
+            .iter()
+            .chain(&self.latex)
+            .chain(&self.dynamic)
+            .any(|&(_, end)| end == index)
+            || self.drawers.contains(&Some(index))
+    }
+
     pub(super) fn opaque_end(&self, index: usize) -> Option<usize> {
         self.block_end(index)
             .or(self.drawers[index])
@@ -314,14 +324,15 @@ impl Boundaries {
             indent,
             on_marker_line: true,
         };
-        let mut list = lines
+        let body = lines
             .get(start)
             .and_then(|line| note_definition(line))
-            .and_then(|(_, body)| marker(body, fancy))
-            .map(|item| marker_line(item.indent));
-        let mut index = start + 1;
-        while let Some(line) = lines.get(index) {
-            if heading(line).is_some() || note_definition(line).is_some() {
+            .map_or("", |(_, body)| body);
+        let mut list: Option<OpenList> = None;
+        let mut index = start;
+        while let Some(&source) = lines.get(index) {
+            let line = if index == start { body } else { source };
+            if index > start && (heading(line).is_some() || note_definition(line).is_some()) {
                 break;
             }
             let blank = blank_lines(index);
@@ -379,6 +390,7 @@ impl Parser<'_> {
             depth == 0 && self.select_active,
             false,
             self.in_plain_item.then_some((&mut tightness, 0)),
+            self.in_plain_item,
         );
         self.blank_or_end_after = blank_or_end_after;
         let mut blocks = blocks?;
@@ -404,6 +416,7 @@ impl Parser<'_> {
             false,
             false,
             Some((tightness, 0)),
+            false,
         )
     }
 
@@ -414,6 +427,7 @@ impl Parser<'_> {
         filter: bool,
         final_plain: bool,
         tightness: Option<(&mut ItemTightness, usize)>,
+        in_list_item_body: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let boundaries = Boundaries::new(lines);
@@ -424,8 +438,16 @@ impl Parser<'_> {
             self.item_parent.take(),
             std::mem::take(&mut self.moved_columns),
         );
-        let blocks =
-            self.source_blocks_inner(lines, 0, &boundaries, depth, filter, final_plain, tightness);
+        let blocks = self.source_blocks_inner(
+            lines,
+            0,
+            &boundaries,
+            depth,
+            filter,
+            final_plain,
+            tightness,
+            in_list_item_body,
+        );
         (self.item_offset, self.item_parent, self.moved_columns) = item;
         blocks
     }
@@ -443,6 +465,7 @@ impl Parser<'_> {
         filter: bool,
         final_plain: bool,
         mut tightness: Option<(&mut ItemTightness, usize)>,
+        in_list_item_body: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
         let mut output = Vec::new();
@@ -546,16 +569,31 @@ impl Parser<'_> {
                 );
                 break;
             };
-            if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
+            // In Pandoc, the first line of a block body inside a bullet or
+            // ordered item cannot start a table. Keywords before a table in
+            // that position stay raw blocks.
+            let first_element = in_list_item_body && start == 0;
+            let table_start = !(first_element && start == index);
+            let no_keywords = Affiliated::default();
+            if table_start
+                && let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default())
+            {
+                if first_element {
+                    output.extend(lines[start..index].iter().map(|line| raw_org(line)));
+                }
                 output.push(self.grid_table(
                     lines.get(index..index + count).unwrap_or_default(),
-                    &affiliated,
+                    if first_element {
+                        &no_keywords
+                    } else {
+                        &affiliated
+                    },
                     depth,
                 )?);
                 index += count;
                 continue;
             }
-            if line.trim_start().starts_with('|') {
+            if table_start && line.trim_start().starts_with('|') {
                 let first = index;
                 while lines
                     .get(index)
@@ -563,9 +601,16 @@ impl Parser<'_> {
                 {
                     index += 1;
                 }
+                if first_element {
+                    output.extend(lines[start..first].iter().map(|line| raw_org(line)));
+                }
                 output.push(self.table(
                     lines.get(first..index).unwrap_or_default(),
-                    &affiliated,
+                    if first_element {
+                        &no_keywords
+                    } else {
+                        &affiliated
+                    },
                     depth,
                 )?);
                 continue;
@@ -611,6 +656,7 @@ impl Parser<'_> {
                                 false,
                                 false,
                                 Some((tightness, base + res_start)),
+                                false,
                             )?
                         } else {
                             self.blocks(result_lines, depth + 1)?
@@ -626,7 +672,8 @@ impl Parser<'_> {
             if let Some((name, args)) = dynamic_block(line)
                 && let Some(end) = lookup_pos(&boundaries.dynamic, index)
             {
-                let body = self.blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
+                let body =
+                    self.body_blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
                 let mut attr = Attr::new("", vec![weavon_core::shared::text_from(name)], vec![]);
                 attr.attributes.extend(block_parameters(args));
                 output.push(Block::div(attr, body));
@@ -634,7 +681,13 @@ impl Parser<'_> {
                 continue;
             }
             if start < index {
-                if line.trim_start().starts_with("[[") && line.trim_end().ends_with("]]") {
+                if line.trim_start().starts_with("[[")
+                    && line.trim_end().ends_with("]]")
+                    && self.paragraph_end(lines, boundaries, index) == index + 1
+                    && (index + 1 < lines.len()
+                        || self.blank_or_end_after
+                        || self.item_parent.is_none())
+                {
                     let inlines = self.inlines(line.trim(), depth + 1)?;
                     if let [Inline::Image(_)] = inlines.as_slice() {
                         output.push(self.figure(inlines, &affiliated, depth)?);
@@ -868,8 +921,8 @@ impl Parser<'_> {
                 || note_definition(line).is_some()
                 || fixed(line).is_some()
                 || rule(line)
-                || boundaries.drawers[index].is_some()
-                || (!verbatim && lookup_pos(&boundaries.latex, index).is_some())
+                || drawer(line).is_some()
+                || (!verbatim && latex_env(line).is_some_and(|env| !math_environment(env)))
             {
                 break;
             }
@@ -1042,10 +1095,26 @@ impl Parser<'_> {
             ));
         }
         if let Some(Inline::Image(b)) = inlines.first_mut() {
-            let (attr, _, _) = &mut **b;
+            let (attr, _, target) = &mut **b;
             *attr = affiliated.attr();
+            if !affiliated.id.is_empty() {
+                target.title = weavon_core::shared::text_from(affiliated.id);
+            }
         }
         Ok(Block::Para(inlines))
+    }
+
+    /// Pandoc removes the smallest indentation of the body lines.
+    fn body_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
+        let indent = common_indent(lines);
+        let body: Vec<&str> = lines
+            .iter()
+            .map(|line| {
+                let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
+                weavon_core::shared::str_from(line, leading.min(indent))
+            })
+            .collect();
+        self.blocks(&body, depth)
     }
 
     fn greater(
@@ -1059,7 +1128,7 @@ impl Parser<'_> {
         let kind = name.to_ascii_lowercase();
         let block = match kind.as_str() {
             "comment" => return Ok(vec![]),
-            "quote" => Block::BlockQuote(self.blocks(lines, depth + 1)?),
+            "quote" => Block::BlockQuote(self.body_blocks(lines, depth + 1)?),
             "export" | "html" | "latex" | "ascii" => {
                 let format = if kind == "export" {
                     args.split_whitespace()
@@ -1127,12 +1196,12 @@ impl Parser<'_> {
                 Block::LineBlock(verse)
             }
             "abstract" if name == "abstract" => {
-                let body = self.blocks(lines, depth + 1)?;
+                let body = self.body_blocks(lines, depth + 1)?;
                 self.meta.insert("abstract", MetaValue::MetaBlocks(body));
                 return Ok(vec![]);
             }
             _ => {
-                let mut body = self.blocks(lines, depth + 1)?;
+                let mut body = self.body_blocks(lines, depth + 1)?;
                 let mut attr = affiliated.attr();
                 if let Some(class) = attr.get("class") {
                     attr.classes = class.split_whitespace().map(Into::into).collect();

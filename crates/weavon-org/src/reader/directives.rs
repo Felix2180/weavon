@@ -9,6 +9,7 @@ use weavon_core::{Extension, LogMessage, SourcePos};
 use super::blocks::{
     Boundaries, block_mark, comment, fixed, heading, heading_tags, note_definition,
 };
+use super::lists::{is_list_block, marker};
 use super::{Footnote, Parser};
 
 pub(super) fn directive(line: &str) -> Option<(&str, &str)> {
@@ -239,7 +240,9 @@ impl Parser<'_> {
                 index = end + 1;
                 continue;
             }
-            if let Some(end) = boundaries.opaque_end(index) {
+            if note_definition(line).is_none()
+                && let Some(end) = boundaries.opaque_end(index)
+            {
                 index = end + 1;
                 continue;
             }
@@ -692,7 +695,7 @@ impl Parser<'_> {
             let select = self.has_select_tags(&lines);
             // The included lines run on into the lines after the keyword.
             let blank_or_end_after = std::mem::replace(&mut self.blank_or_end_after, false);
-            let result = self.source_blocks(&lines, depth + 1, select, true, None);
+            let result = self.included_blocks(&lines, !slice.ends_with('\n'), depth + 1, select);
             self.blank_or_end_after = blank_or_end_after;
             self.active_includes.pop();
             self.source = old_source;
@@ -708,6 +711,43 @@ impl Parser<'_> {
             ),
         ));
         Ok(literal(String::new()))
+    }
+}
+
+impl Parser<'_> {
+    /// In Pandoc, the last line of a file without a final newline cannot start
+    /// or continue a list item. It becomes a separate plain block.
+    fn included_blocks(
+        &mut self,
+        lines: &[&str],
+        unterminated: bool,
+        depth: usize,
+        select: bool,
+    ) -> Result<Vec<Block>> {
+        let fancy = self.enabled(Extension::FancyLists);
+        if unterminated
+            && let Some((&last, head)) = lines.split_last()
+            && !last.trim().is_empty()
+            && {
+                let boundaries = Boundaries::new(lines);
+                let in_note = lines
+                    .iter()
+                    .rposition(|line| note_definition(line).is_some())
+                    .is_some_and(|start| boundaries.note_end(lines, start, fancy) >= lines.len());
+                !in_note && !boundaries.closes_opaque_block(head.len())
+            }
+        {
+            let item = marker(last, fancy).is_some();
+            if item || last.starts_with([' ', '\t']) {
+                let mut blocks = self.source_blocks(head, depth, select, false, None, false)?;
+                if item || blocks.last().is_some_and(is_list_block) {
+                    let text = self.inlines(last.trim(), depth + 1)?;
+                    blocks.push(Block::Plain(text));
+                    return Ok(blocks);
+                }
+            }
+        }
+        self.source_blocks(lines, depth, select, true, None, false)
     }
 }
 

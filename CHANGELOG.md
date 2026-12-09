@@ -107,7 +107,9 @@ This file records each notable change to Weavon. The version numbers follow
   globals, metatables, `package.loaded`, registry entries, open files,
   `PANDOC_STATE`, option tables, and resource counters between documents (`#66`).
 - Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the Org reader for lists in footnotes,
-  definition items, blocks in list items, and indented LaTeX environments.
+  definition items, blocks in list items, indented LaTeX environments, captioned
+  images, blocks on a footnote label line, and included files without a final
+  newline.
 
 ### Embedded PDF
 
