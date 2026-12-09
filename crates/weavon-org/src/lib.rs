@@ -1,5 +1,6 @@
 //! Reads and writes Emacs Org-mode documents.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod reader;

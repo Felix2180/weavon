@@ -8,7 +8,11 @@
 //!
 //! A test with no variable prints a message and passes.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_core::Context;
 

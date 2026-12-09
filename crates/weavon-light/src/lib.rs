@@ -1,5 +1,6 @@
 //! Lightweight text and outline formats for Weavon.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;

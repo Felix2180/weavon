@@ -184,7 +184,10 @@ fn parse_date_format(fmt: &str) -> DateOrder {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each input of one task is a separate argument"
+)]
 fn parse_task(
     label: &str,
     meta: &str,

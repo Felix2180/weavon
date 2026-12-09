@@ -256,7 +256,6 @@ mod tests {
     use super::{CodePage, Token, tokenize};
 
     #[test]
-    #[allow(clippy::panic)]
     fn validates_opaque_destinations_without_retaining_their_payload() {
         let payload = r"{\ignored\bin3 a}b}";
         let input = format!(r"{{\rtf1{{\*\datafield {}}}X}}", payload.repeat(8192));

@@ -647,7 +647,10 @@ fn flatten_path(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the recursive subdivision passes the control points, the depth, the clip, the budget and the output to each level"
+)]
 fn flatten_quad(
     p0: (f64, f64),
     p1: (f64, f64),
@@ -691,7 +694,10 @@ fn flatten_quad(
     flatten_quad(mid, q1, p2, tol, depth + 1, y_clip, budget, out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the recursive subdivision passes the control points, the depth, the clip, the budget and the output to each level"
+)]
 fn flatten_cubic(
     p0: (f64, f64),
     p1: (f64, f64),
@@ -830,7 +836,6 @@ fn polygons_to_edges(polys: &[Vec<(f64, f64)>], xform: Transform) -> Vec<Edge> {
 }
 
 /// Converts a stroked path into filled offset polygons in local user space.
-#[allow(clippy::too_many_arguments)]
 fn stroke_to_polygons(
     segs: &[PathSeg],
     stroke: &Stroke,
@@ -976,7 +981,10 @@ fn advance_dash_phase(
     *drawing = idx.is_multiple_of(2);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the dash pattern needs the stroke geometry, the transform and the canvas size together"
+)]
 fn apply_dash_pattern(
     subpaths: &[Subpath],
     dash_array: &[f64],
@@ -1386,7 +1394,10 @@ fn stroke_subpath(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a line join needs the point, the two normals, the half width, the join kind and the miter limit"
+)]
 fn add_join(
     contour: &mut Vec<(f64, f64)>,
     p: (f64, f64),
@@ -1868,7 +1879,10 @@ fn blend_source_over(dst: &mut [u8; 4], src: Color, sa: f32) {
     dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the image blit takes the target box, the source size, the pixels, the transform and the opacity"
+)]
 fn blit_image(
     x: f64,
     y: f64,

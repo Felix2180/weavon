@@ -484,7 +484,10 @@ impl Parser<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the recursive walk passes the token range, the state, the output and the link to each group level"
+    )]
     fn walk(
         &mut self,
         tokens: &[Token<'_>],
@@ -759,7 +762,10 @@ impl Parser<'_> {
         Ok(depth)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the recursive walk passes the token range, the state, the output and the link to each group level"
+    )]
     fn group(
         &mut self,
         tokens: &[Token<'_>],

@@ -470,7 +470,10 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a table row needs the table, the cell boundaries, the row spans and the paragraph style together"
+    )]
     fn row(
         &mut self,
         out: &mut String,

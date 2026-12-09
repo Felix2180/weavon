@@ -210,7 +210,10 @@ pub const OPTIONS: &[OptDef] = &[
 
 /// Each option of the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[allow(
+    missing_docs,
+    reason = "each variant names one command-line option, and `--help` lists it"
+)]
 pub enum Opt {
     From,
     To,

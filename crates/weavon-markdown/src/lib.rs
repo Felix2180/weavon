@@ -10,6 +10,8 @@
 //! then parses each placeholder, so that a link can use a reference that the
 //! document defines later.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod block;
 #[cfg(test)]
 mod cache_tests;
