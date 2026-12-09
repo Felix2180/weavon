@@ -34,9 +34,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 import paths as repo_paths  # noqa: E402
+from changelog import join as changelog_join  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
+
+sys.path.append(str(ROOT / "tools/measure"))
+import licence_scan  # noqa: E402
 PYTHON = sys.executable
 
 ORACLE_REFERENCE = re.compile(
@@ -123,6 +127,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
         "--profile musl": True,
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
+    ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
         "--profile publish": True,
@@ -494,15 +499,12 @@ def check_no_oracle_call(ctx: GateContext) -> Result:
 
 
 def check_licence_scan(ctx: GateContext) -> Result:
-    env_dir = Path(os.environ.get("WEAVON_ENV") or str(ctx.root.parent / "env"))
-    index_dir = env_dir / "licence-index"
-    has_index = index_dir.is_dir() and any(
-        p.is_file() and not p.name.startswith("._") for p in index_dir.glob("*.bin")
-    )
-    if not has_index:
+    try:
+        licence_scan.load_index(licence_scan.env_dir(ctx.root) / "licence-index")
+    except licence_scan.ToolError as error:
         if ctx.require_licence_index or ctx.profile in {"maintainer", "measure"}:
-            return failed(f"licence scan index missing in {index_dir}")
-        return skipped(f"no local licence index at {index_dir}")
+            return failed(f"licence scan index missing: {error}")
+        return skipped(f"no local licence index: {error}")
     argv = [PYTHON, "-I", "tools/measure/licence_scan.py", "scan"]
     if ctx.base:
         argv += ["--base", ctx.base]
@@ -860,6 +862,46 @@ def check_release_notes(ctx: GateContext) -> Result:
     if ctx.write_notes is not None and notes_text is not None:
         ctx.write_notes.parent.mkdir(parents=True, exist_ok=True)
         ctx.write_notes.write_text(notes_text, encoding="utf-8")
+    return PASSED
+
+
+def check_changelog_fragments(ctx: GateContext) -> Result:
+    try:
+        changelog_join.unreleased_text(ctx.root)
+        base_ref = os.environ.get("GITHUB_BASE_REF")
+        if not base_ref:
+            return PASSED
+        merge_base = subprocess.run(
+            ["git", "merge-base", "HEAD", f"origin/{base_ref}"], cwd=ctx.root, capture_output=True, text=True
+        )
+        if merge_base.returncode != 0:
+            return failed(f"git merge-base HEAD origin/{base_ref} failed: {merge_base.stderr.strip()}")
+        old = subprocess.run(
+            ["git", "show", f"{merge_base.stdout.strip()}:CHANGELOG.md"], cwd=ctx.root, capture_output=True, text=True
+        )
+        if old.returncode != 0:
+            return failed(f"cannot read CHANGELOG.md at the merge base: {old.stderr.strip()}")
+        new = (ctx.root / "CHANGELOG.md").read_text(encoding="utf-8")
+        if changelog_join.split_unreleased(old.stdout).unreleased.strip() != changelog_join.split_unreleased(new).unreleased.strip():
+            return failed(
+                "the pull request changes the [Unreleased] section of CHANGELOG.md. "
+                "Add a fragment to changelog.d/ instead, as changelog.d/README.md tells"
+            )
+    except (changelog_join.FragmentError, OSError) as error:
+        return failed(str(error))
+    return PASSED
+
+
+def check_changelog_released(ctx: GateContext) -> Result:
+    try:
+        text = changelog_join.unreleased_text(ctx.root)
+    except (changelog_join.FragmentError, OSError) as error:
+        return failed(str(error))
+    if text:
+        return failed(
+            "changelog.d/ or the [Unreleased] section of CHANGELOG.md has entries. "
+            "Run python3 tools/changelog/join.py --release VERSION before you make the tag"
+        )
     return PASSED
 
 
@@ -1941,6 +1983,8 @@ CHECKS: list[Check] = [
     Check("site-assets", check_site_assets, ("ci", "pages"), "Hosted site assets, CNAME, JS syntax, and IndexNow"),
     Check("site-wasm", check_site_wasm, ("pages",), "The site WebAssembly module is a WebAssembly file"),
     Check("site-seo", cmd_check([PYTHON, "-B", "-m", "unittest", "tools/measure/test_site_seo.py"], env={"PYTHONDONTWRITEBYTECODE": "1"}), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "Static site SEO and integrity suite"),
+    Check("changelog-fragments", check_changelog_fragments, ("local", "quick", "ci"), "Changelog fragments parse, and a pull request does not edit [Unreleased] in CHANGELOG.md"),
+    Check("changelog-released", check_changelog_released, ("release", "publish"), "No changelog fragment and no [Unreleased] line at a release tag"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
     Check("rust-clippy-changed", check_rust_clippy_changed, ("quick",), "Clippy lints of the crates that changed since --base (origin/main)"),
@@ -1955,6 +1999,8 @@ CHECKS: list[Check] = [
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
     Check("timing-tests", cmd_check(["cargo", "test", "--workspace", "--locked", "--quiet", "--", "--test-threads=1"], env={"WEAVON_TIMING": "1"}), ("timing",), "Real time limits of the tests, one test at a time (run on a quiet machine)"),
+    Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
+    Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),

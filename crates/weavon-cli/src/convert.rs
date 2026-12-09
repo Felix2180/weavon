@@ -2440,7 +2440,10 @@ fn pdf_assembly_requires_embedded_err(mention_pdf_output: bool) -> Error {
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the function passes each input and each part of the conversion state as a separate argument"
+)]
 fn read_cached_document(
     pc: &weavon::cache::PersistentCache,
     inputs: &[String],

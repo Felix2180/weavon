@@ -5,6 +5,8 @@
 //! `pretty-show`. The reader accepts what the Haskell `Read` class accepts for
 //! a document, a list of blocks, one block, a list of inlines or one inline.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod decode;
 mod parse;
 mod pretty;

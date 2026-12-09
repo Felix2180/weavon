@@ -96,6 +96,40 @@ class WallclockScanTests(unittest.TestCase):
             "    let small = run(1);\n    let large = run(8);\n    assert!(large < small * 10);\n}\n"
         ), ["a"])
 
+    def test_best_of_several_runs_kept_by_reassignment(self) -> None:
+        self.assertEqual(findings(
+            "fn time(n: usize) -> Duration {\n    let s = Instant::now();\n    work(n);\n    s.elapsed()\n}\n"
+            "#[test]\nfn a() {\n    let mut best = Duration::MAX;\n    for _ in 0..3 {\n        best = best.min(time(8));\n    }\n"
+            "    assert!(best < Duration::from_millis(40));\n}\n"
+        ), ["a"])
+
+    def test_thread_cpu_clock_is_a_measured_time(self) -> None:
+        self.assertEqual(findings(
+            "#[test]\nfn a() {\n    let clock = || nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID\n        .now()\n        .map(Duration::from);\n"
+            "    let start = clock().unwrap();\n    work();\n    let took = clock().unwrap() - start;\n"
+            "    assert!(took < Duration::from_millis(40));\n}\n"
+        ), ["a"])
+
+    def test_time_check_that_fills_an_asserted_list(self) -> None:
+        source = (
+            "fn read_time(t: &str) -> Duration {\n    let s = Instant::now();\n    read(t);\n    s.elapsed()\n}\n"
+            "#[test]\nfn a() {\n    let mut slow = Vec::new();\n"
+            "    let (small, large) = (read_time(\"a\"), read_time(\"aaaa\"));\n"
+            "    if large > small * 8 {\n        slow.push(format!(\"{small:?} {large:?}\"));\n    }\n"
+            "ASSERT\n}\n"
+        )
+        self.assertEqual(findings(source.replace("ASSERT", "    assert!(slow.is_empty(), \"{slow:?}\");")), ["a"])
+        self.assertEqual(findings(source.replace("ASSERT", "    assert!(other.is_empty());")), [])
+
+    def test_helper_that_returns_a_list_filled_by_a_time_check(self) -> None:
+        self.assertEqual(findings(
+            "fn torture(t: &str, bound: Duration) -> Vec<String> {\n    let mut failures = Vec::new();\n"
+            "    let s = Instant::now();\n    read(t);\n    let elapsed = s.elapsed();\n"
+            "    if elapsed > bound {\n        failures.push(format!(\"{elapsed:?}\"));\n    }\n    failures\n}\n"
+            "#[test]\nfn a() {\n    let failures = torture(\"x\", Duration::from_secs(5));\n"
+            "    assert!(failures.is_empty());\n}\n"
+        ), ["a"])
+
     def test_tuple_position_of_a_returned_time(self) -> None:
         source = (
             "fn timed(b: &[u8]) -> (Result<Doc>, Duration) {\n    let s = Instant::now();\n    (read(b), s.elapsed())\n}\n"

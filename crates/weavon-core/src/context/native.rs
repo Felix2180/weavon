@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "`NativeHost` makes the real file system, environment and process calls"
+)]
+
 use std::io;
 
 use weavon_ast::Text;

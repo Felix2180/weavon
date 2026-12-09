@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
 use weavon_ast::{Attr, Block, Format, Inline, Pandoc, Target};
 use weavon_core::{Context, Reader, ReaderOptions, Sources, WriterOptions, default_extensions};
 use weavon_templates::{Template, Val};

@@ -651,7 +651,7 @@ fn groups_take_first_definition() {
 /// release build:
 /// `cargo test --release -p weavon-highlight --lib class_steps_per_second -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "a speed measurement, 43 s in a debug build"]
 fn class_steps_per_second() {
     let rate = |f: &dyn Fn(char) -> bool, c: char| {
         let tests = 20_000_000u32;

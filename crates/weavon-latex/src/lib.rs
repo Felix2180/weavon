@@ -6,6 +6,7 @@
 //! records into a [`weavon_layout::Tape`] and renders the template with the
 //! context of `standalone.rs`.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![forbid(unsafe_code)]
 
 mod beamer;

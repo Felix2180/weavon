@@ -244,7 +244,6 @@ pub fn answer_control(out: &mut dyn Write, opcode: u8, payload: &[u8]) -> io::Re
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
 

@@ -1,6 +1,7 @@
 //! Hot streaming layout sink and Unicode display-width helpers for `weavon-layout`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod sink;
 #[doc(hidden)]

@@ -1,6 +1,10 @@
 //! Check RTF behavior and conversion limits.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use weavon_ast::{
     Attr, Block, Cell, ColSpec, ColWidth, Inline, MathType, MetaValue, Pandoc, Row, Table,
