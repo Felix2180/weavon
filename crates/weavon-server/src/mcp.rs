@@ -27,7 +27,8 @@ use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
 use weavon::{
     CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, HtmlMathMethod,
     LOCAL_SERVER_INPUT, Limits, NetworkPolicy, Output, PolicyHost, Reader, Result as WResult,
-    WrapOption, WriterOptions, formats, render_json, sniff_format,
+    SniffConfidence, WrapOption, WriterOptions, formats, is_binary_input, render_json,
+    sniff_format,
 };
 use weavon_archive::media::{base64_decode, base64_encode};
 
@@ -288,7 +289,6 @@ impl McpServer {
 
     fn options(&self, a: Args<'_>, to: &str) -> PipelineOptions {
         let mut options = PipelineOptions::new(CompatMode::Native, to);
-        options.from = a.str("from").map(str::to_owned);
         options.clean = a.flag("clean");
         options.base_dir.clone_from(&self.root);
         options.include_root.clone_from(&self.root);
@@ -303,11 +303,11 @@ impl McpServer {
         cx: &mut Context,
     ) -> Result<(Pandoc, Option<String>, String), String> {
         let (bytes, name) = self.source(a, cx)?;
-        let from = a.str("from").unwrap_or_else(|| sniff_format(&bytes).format);
+        let from = input_format(a, &bytes, name.as_deref());
         let name = name.as_deref().unwrap_or_default();
         let read =
-            read_bytes(&bytes, name, Some(from), false, a.flag("clean"), cx).map_err(text)?;
-        Ok((read.document, read.text, from.to_owned()))
+            read_bytes(&bytes, name, Some(&from), false, a.flag("clean"), cx).map_err(text)?;
+        Ok((read.document, read.text, from))
     }
 
     fn convert(&self, a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
@@ -321,6 +321,7 @@ impl McpServer {
             options.writer_options.html_math_method = math_method(math)?;
         }
         let (bytes, name) = self.source(a, cx)?;
+        options.from = Some(input_format(a, &bytes, name.as_deref()));
         if to == "pdf" {
             return pdf(&bytes, name.as_deref().unwrap_or_default(), &options, cx)
                 .map(|(pdf, _)| Out::Blob(pdf, "application/pdf"))
@@ -346,8 +347,9 @@ impl McpServer {
             other => return Err(weavon_data::concat3("unknown extract format `", other, "`")),
         };
         let (bytes, name) = self.source(a, cx)?;
-        let result =
-            convert_bytes(&bytes, name.as_deref(), &self.options(a, to), cx).map_err(text)?;
+        let mut options = self.options(a, to);
+        options.from = Some(input_format(a, &bytes, name.as_deref()));
+        let result = convert_bytes(&bytes, name.as_deref(), &options, cx).map_err(text)?;
         Ok(output(result.output, to))
     }
 
@@ -484,6 +486,29 @@ impl McpServer {
             list(&mut cited.iter().filter(persistent))
         )))
     }
+}
+
+/// The input format of a call: `from`, else the format that the bytes show.
+/// Binary bytes with no known signature, for example a password-protected
+/// Office file, take the format of the path extension when that format has
+/// a binary reader. Thus such a file gets the refusal of its own reader.
+fn input_format(a: Args<'_>, bytes: &[u8], path: Option<&str>) -> String {
+    if let Some(from) = a.str("from") {
+        return from.to_owned();
+    }
+    let sniffed = sniff_format(bytes);
+    let binary_reader = || {
+        let extension = Path::new(path?).extension()?.to_str()?.to_ascii_lowercase();
+        let reader = formats::reader_with_mode(&extension, CompatMode::Native)?;
+        matches!(reader, Reader::Binary(_)).then_some(extension)
+    };
+    if sniffed.confidence == SniffConfidence::Fallback
+        && is_binary_input(bytes)
+        && let Some(extension) = binary_reader()
+    {
+        return extension;
+    }
+    sniffed.format.to_owned()
 }
 
 fn text(error: weavon::Error) -> String {
