@@ -22,7 +22,8 @@ pub(super) struct Flow<'a> {
     /// Inside a `BlockQuote` container (used in native mode to preserve
     /// code-block-in-quote nesting on DOCX round-trips).
     pub(super) quoted: bool,
-    /// Inside a table cell, Pandoc gives each `Plain` block the `Compact` style.
+    /// Inside a table cell, and in compat mode inside a list item, each
+    /// `Plain` block takes the `Compact` style.
     pub(super) compact: bool,
     /// The bibliography attributes in effect for this paragraph.
     pub(super) bibliography: Option<&'a Attr>,
@@ -489,25 +490,25 @@ impl Renderer<'_> {
                 level: flow.level + 1,
                 list: Some(id),
                 quoted: false,
+                compact: flow.compact || !self.native,
                 ..flow
             };
             for (index, (change, block)) in self.item_blocks(item).into_iter().enumerate() {
                 let previous = self.enter_change(change);
-                if item_flow.list.is_some()
-                    && matches!(
-                        block,
-                        Block::BulletList(_)
-                            | Block::OrderedList(..)
-                            | Block::Table(_)
-                            | Block::Figure(..)
-                            | Block::Div(..)
-                            | Block::BlockQuote(_)
-                    )
-                {
+                let lists = matches!(block, Block::BulletList(_) | Block::OrderedList(..));
+                let containers = matches!(
+                    block,
+                    Block::Table(_) | Block::Figure(..) | Block::Div(..) | Block::BlockQuote(_)
+                );
+                if item_flow.list.is_some() && (lists || (self.native && containers)) {
                     self.open_paragraph(out, &mut item_flow, Some("Compact"));
                     out.raw("</w:p>");
                 }
                 let mut paragraph = item_flow;
+                // Pandoc drops the number of an item that starts with a table or a figure.
+                if !self.native && matches!(block, Block::Table(_) | Block::Figure(..)) {
+                    paragraph.list = None;
+                }
                 if matches!(block, Block::Plain(_)) {
                     paragraph.style = Some("Compact");
                 }
@@ -518,18 +519,33 @@ impl Renderer<'_> {
                 } else {
                     self.block(out, block, &mut paragraph, depth + 1)?;
                 }
-                item_flow.list = paragraph.list;
+                // In compat mode, the first paragraph with properties takes the number.
+                item_flow.list = if self.native || writes_no_paragraph(block) {
+                    paragraph.list
+                } else {
+                    None
+                };
                 item_flow.note = paragraph.note;
                 self.leave_change(previous);
                 self.budget.check()?;
             }
-            if item_flow.list.is_some() {
+            if self.native && item_flow.list.is_some() {
                 self.open_paragraph(out, &mut item_flow, Some("Compact"));
                 out.raw("</w:p>");
             }
         }
         self.first = true;
         Ok(())
+    }
+}
+
+/// Tells if `block` writes no paragraph with properties, so the pending
+/// number of a list item stays for the next block.
+fn writes_no_paragraph(block: &Block) -> bool {
+    match block {
+        Block::HorizontalRule | Block::RawBlock(_) => true,
+        Block::Div(b) => b.1.iter().all(writes_no_paragraph),
+        _ => false,
     }
 }
 

@@ -72,6 +72,19 @@ fn compat_list_items_place_the_number_as_pandoc_does() {
         ),
         ("rule first", vec![item(vec![Block::HorizontalRule])], 0),
         (
+            "rule, then text",
+            vec![item(vec![Block::HorizontalRule, para("after")])],
+            1,
+        ),
+        (
+            "quote, then text",
+            vec![item(vec![
+                Block::BlockQuote(vec![para("q")]),
+                para("after"),
+            ])],
+            1,
+        ),
+        (
             "quote first",
             vec![item(vec![Block::BlockQuote(vec![para("q")])])],
             1,

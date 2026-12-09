@@ -131,15 +131,23 @@ impl Renderer<'_> {
                 .sum();
             let _ = write!(
                 tbl,
-                r#"<w:tblW w:type="pct" w:w="{}" /><w:tblLayout w:type="fixed" />"#,
+                r#"<w:tblW w:type="pct" w:w="{}" />"#,
                 (total * 5000.0).round_ties_even() as i64
             );
-        } else if fixed {
-            tbl.raw(r#"<w:tblW w:type="auto" w:w="0" /><w:tblLayout w:type="fixed" />"#);
-        } else if cols == 0 {
+        } else if cols == 0 && !fixed {
             tbl.raw(r#"<w:tblW w:type="pct" w:w="0" />"#);
         } else {
             tbl.raw(r#"<w:tblW w:type="auto" w:w="0" />"#);
+        }
+        if !self.native && table_flow.level > 0 {
+            let indent = 720 * table_flow.level;
+            let _ = write!(
+                tbl,
+                r#"<w:jc w:val="left" /><w:tblInd w:w="{indent}" w:type="dxa" />"#
+            );
+        }
+        if fixed {
+            tbl.raw(r#"<w:tblLayout w:type="fixed" />"#);
         }
         let first_row = u8::from(!table.head.rows.is_empty());
         let first_col = u8::from(table.bodies.iter().any(|body| body.row_head_columns > 0));
@@ -409,6 +417,7 @@ impl Renderer<'_> {
             let mut cell_flow = Flow {
                 style: matches!(block, Block::Plain(_)).then_some("Compact"),
                 alignment: Some("center"),
+                level: if self.native { 0 } else { flow.level },
                 run: flow.run,
                 bidi: flow.bidi,
                 ..Flow::default()
@@ -464,6 +473,15 @@ impl Renderer<'_> {
             "TableCaption"
         };
         flow.style = Some(style);
+        if !self.native {
+            // Pandoc indents a figure caption in a list item but not a table
+            // caption, and gives a plain block in a figure caption its style.
+            if figure {
+                flow.compact = false;
+            } else {
+                flow.level = 0;
+            }
+        }
         // Live fields number each caption with a `SEQ` field, as
         // `native_numbering` does. So does native mode for a Word caption
         // whose label a `REF` field shows: the DOCX reader drops the label,

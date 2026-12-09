@@ -8,6 +8,10 @@
   whose cell does not end with a paragraph.
 - Write a table with no column, with its caption and its bookmark, as Pandoc
   does. Before, the writer dropped the full table.
+- In compat mode, number a list item as Pandoc does. An item that starts with
+  a table or a figure has no number and no empty numbered paragraph. A table
+  in a list item is indented to the level of the item. A plain block at any
+  depth of a list item takes the `Compact` style.
 - Define the `Bibliography` style in the default `styles.xml` (issue 102).
   Before, `--citeproc` output used the style but did not define it.
 - In compat mode without `--reference-doc`, define each style ID of the
