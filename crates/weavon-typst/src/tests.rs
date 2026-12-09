@@ -704,6 +704,16 @@ fn writer_indents_figure_bodies_like_pandoc() -> Result<()> {
         ),
         (vec![raw("#r\n#s")], "#figure([#r\n  #s]"),
         (vec![Block::Plain(vec![str("x")])], "#figure([x]"),
+        (vec![Block::Para(vec![])], "#figure([\n\n  ]"),
+        (
+            vec![Block::Para(vec![]), para("x")],
+            "#figure([\n\n  x\n\n  ]",
+        ),
+        (
+            vec![Block::Para(vec![]), Block::Plain(vec![str("x")])],
+            "#figure([\n\n  x]",
+        ),
+        (vec![para("x"), Block::Para(vec![])], "#figure([x\n\n  ]"),
     ];
     for (blocks, head) in cases {
         let expected = format!("{head}{tail}");

@@ -227,10 +227,19 @@ impl Renderer<'_> {
         check_depth(depth)?;
         let mut docs = Vec::new();
         let mut previous: Option<&Block> = None;
+        // Like Pandoc, an empty paragraph keeps its blank line before the next block.
+        let mut gap = false;
         for block in blocks {
             let rendered = self.block(block, depth - 1)?;
             if rendered.is_empty() {
+                if matches!(block, Block::Para(_)) {
+                    gap = true;
+                    previous = previous.or(Some(block));
+                }
                 continue;
+            }
+            if std::mem::take(&mut gap) {
+                docs.push(blankline());
             }
             if let Some(prior) = previous {
                 docs.push(
