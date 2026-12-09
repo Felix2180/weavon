@@ -575,6 +575,7 @@ fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subf
 
     let res = work.run(&["build", "src", "--output-dir", "out", "--no-cache"]);
     assert_eq!(res.code, 0, "{}", res.stderr);
+    let stderr = weavon::shared::nfc(&res.stderr);
     for expected in [
         "src/my notes.html",
         "src/café.html",
@@ -582,11 +583,10 @@ fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subf
         "src/sub/deep.html",
     ] {
         assert!(
-            res.stderr.contains(&format!("skipped '{expected}'"))
-                && res.stderr.contains("writes to the same output")
-                && res.stderr.contains("explicit input"),
-            "missing skip notice for {expected} in stderr:\n{}",
-            res.stderr
+            stderr.contains(&format!("skipped '{expected}'"))
+                && stderr.contains("writes to the same output")
+                && stderr.contains("explicit input"),
+            "missing skip notice for {expected} in stderr:\n{stderr}",
         );
     }
     assert!(work.0.join("out/my notes.html").is_file());
@@ -610,6 +610,47 @@ fn build_reports_skipped_rendered_siblings_for_spaces_unicode_uppercase_and_subf
             .unwrap()
             .contains("Hand Spaced")
     );
+}
+
+#[test]
+fn build_matches_file_names_that_differ_only_in_unicode_normal_form() {
+    const NFC: &str = "caf\u{e9}";
+    const NFD: &str = "cafe\u{301}";
+    let work = Work::new("normal-form");
+
+    work.write(&format!("glob/{NFD}.md"), "# Cafe\n");
+    let res = work.run(&[
+        "build",
+        &format!("glob/{NFC}*.md"),
+        "--output-dir",
+        "glob-out",
+        "--no-cache",
+    ]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert!(res.stderr.contains("Converted 1/1"), "{}", res.stderr);
+
+    work.write(&format!("pair/{NFD}.md"), "# Cafe\n");
+    work.write(&format!("pair/{NFC}.html"), "<h1>Hand Cafe</h1>\n");
+    let res = work.run(&["build", "pair", "--output-dir", "pair-out", "--no-cache"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert!(
+        weavon::shared::nfc(&res.stderr).contains(&format!("skipped 'pair/{NFC}.html'")),
+        "{}",
+        res.stderr
+    );
+
+    work.write(
+        "book/weavon.yaml",
+        &format!("title: T\nchapters:\n  - one.md\n  - {NFD}.md\ntargets:\n  html: {{}}\n"),
+    );
+    work.write("book/one.md", &format!("# One\n\nSee [cafe]({NFC}.md).\n"));
+    work.write(&format!("book/{NFD}.md"), "# Cafe Chapter\n");
+    let res = work.run_with(&["build", "--no-cache"], None, |cmd| {
+        cmd.current_dir(work.0.join("book"));
+    });
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    let html = read(&work, "book/dist/index.html");
+    assert!(html.contains("href=\"#cafe-chapter\""), "{html}");
 }
 
 #[test]
@@ -1255,7 +1296,7 @@ fn book_build_refuses_links_and_clean_output_removes_the_output_of_a_dropped_tar
                 .ok()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
         })
-        .find(|name| name.ends_with(".md"))
+        .find(|name| name.ends_with(".md") && !name.starts_with('.'))
         .unwrap();
 
     // A link at a target output: no write through it, also with --force.
@@ -1273,6 +1314,15 @@ fn book_build_refuses_links_and_clean_output_removes_the_output_of_a_dropped_tar
     fs::remove_file(work.0.join("dist").join(&markdown)).unwrap();
     assert_eq!(work.run(&["build", "--no-cache"]).code, 0);
 
+    // A link at the output marker of a folder build: no write through it.
+    work.write("src/a.md", "# A\n");
+    work.write("victim.txt", "victim\n");
+    fs::create_dir_all(work.0.join("out")).unwrap();
+    std::os::unix::fs::symlink("../victim.txt", work.0.join("out/.weavon-output")).unwrap();
+    let res = work.run(&["build", "src", "--output-dir", "out", "--no-cache"]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert_eq!(read(&work, "victim.txt"), "victim\n");
+
     // A dropped target keeps its output in a default build and loses it with --clean-output.
     work.write(
         "weavon.yaml",
@@ -1289,6 +1339,29 @@ fn book_build_refuses_links_and_clean_output_removes_the_output_of_a_dropped_tar
     );
     assert!(work.0.join("dist/index.html").is_file());
     assert_eq!(read(&work, "dist/notes.txt"), "notes\n");
+}
+
+#[test]
+fn forced_build_replaces_a_hard_linked_output_and_keeps_the_other_name() {
+    let work = Work::new("hard-link");
+    work.write("src/a.md", "# A\n");
+    work.write("victim.txt", "victim\n");
+    fs::create_dir_all(work.0.join("out")).unwrap();
+    if let Err(error) = fs::hard_link(work.0.join("victim.txt"), work.0.join("out/a.html")) {
+        eprintln!("skip: the drive makes no hard link: {error}");
+        return;
+    }
+    let res = work.run(&[
+        "build",
+        "src",
+        "--output-dir",
+        "out",
+        "--no-cache",
+        "--force",
+    ]);
+    assert_eq!(res.code, 0, "{}", res.stderr);
+    assert_eq!(read(&work, "victim.txt"), "victim\n");
+    assert!(read(&work, "out/a.html").contains("<h1"));
 }
 
 #[test]

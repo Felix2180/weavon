@@ -99,16 +99,17 @@ fn is_rendered_output_extension(ext: &str) -> bool {
     )
 }
 
-/// Returns the lowercased relative path without its final extension, used to
-/// match sibling files that would write to the same output stem.
+/// An exFAT drive on macOS lists `cafe\u{301}.md` for the `caf\u{e9}.md` of a
+/// document.
+fn name_key(name: &str) -> String {
+    weavon::shared::nfc(name).to_lowercase()
+}
+
 fn relative_stem_key(relative: &str) -> Option<String> {
     let slash = relative.rfind('/').map_or(0, |idx| idx + 1);
     let name = &relative[slash..];
     let (stem, _) = name.rsplit_once('.')?;
-    let mut key = String::with_capacity(slash + stem.len());
-    key.push_str(&relative[..slash]);
-    key.push_str(stem);
-    Some(key.to_lowercase())
+    Some(name_key(&relative[..slash + stem.len()]))
 }
 
 /// One file of the batch.
@@ -3646,10 +3647,11 @@ fn convert_one(
         } else {
             None
         };
+    let mut bytes = None;
     let hooks = crate::convert::RunHooks {
         capture,
         post_process,
-        output: None,
+        output: (target_format != "chunkedhtml").then_some(&mut bytes),
         // Each worker has its own working directory and environment, so a
         // filter of one worker does not change the paths of another worker.
         host: Some(Box::new(CachedHost::new(
@@ -3662,7 +3664,12 @@ fn convert_one(
         persistent_cache: persistent_cache.cloned(),
         build_dep_hash: build_dep_hash.map(str::to_owned),
     };
-    if let Err(error) = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks) {
+    let converted = crate::convert::run_with(file_settings, vec![job.input.clone()], hooks)
+        .and_then(|()| match bytes {
+            Some(bytes) => write_bytes_atomic(Path::new(output), &bytes),
+            None => Ok(()),
+        });
+    if let Err(error) = converted {
         return Done {
             error: Some(error.to_string()),
             llms: None,
@@ -3811,9 +3818,11 @@ fn expand_inputs(
             let (base, pattern) = split_glob(input);
             let mut found = Vec::new();
             walk(Path::new(&base), "", skip.as_deref(), &mut found);
+            let pattern = weavon::shared::nfc(&pattern);
             let pattern: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
             for relative in found {
-                let parts: Vec<&str> = relative.split('/').collect();
+                let name = weavon::shared::nfc(&relative);
+                let parts: Vec<&str> = name.split('/').collect();
                 if glob_match(&pattern, &parts) {
                     jobs.push(Job {
                         input: join(&base, &relative),
@@ -4031,7 +4040,7 @@ fn normalize_rel_key(path: &str, base_dir: &str) -> String {
     } else {
         stripped
     };
-    rel.to_ascii_lowercase()
+    name_key(rel)
 }
 
 /// Computes the globally unique heading ID for one heading block, matching
@@ -4096,10 +4105,7 @@ fn rewrite_book_markdown_links(doc: &mut Pandoc, chapter_anchors: &[ChapterAncho
         }
         let (path_part, suffix) = split_url_suffix(url);
         if let Some(stem_len) = is_markdown_extension(path_part) {
-            let key = path_part
-                .replace('\\', "/")
-                .trim_start_matches("./")
-                .to_ascii_lowercase();
+            let key = name_key(path_part.replace('\\', "/").trim_start_matches("./"));
             let base_name = key.rsplit('/').next().unwrap_or(&key);
             let matched = chapter_anchors.iter().find(|ch| ch.key == key).or_else(|| {
                 chapter_anchors
@@ -4403,7 +4409,7 @@ fn mark_weavon_output_dir(output_root: &Path, project_root: Option<&Path>) {
         return;
     }
     if output_root.is_dir() {
-        let _ = std::fs::write(output_root.join(OUTPUT_MARKER), b"weavon-output\n");
+        let _ = write_bytes_atomic(&output_root.join(OUTPUT_MARKER), b"weavon-output\n");
     }
 }
 
