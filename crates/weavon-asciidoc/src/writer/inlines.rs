@@ -1,7 +1,10 @@
 use weavon_ast::ucd::{GeneralCategory, general_category_15_1};
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::WrapOption;
-use weavon_layout::{Doc, Trailing, chomp, chomp_trailing, cr, empty, hcat, literal, space, text};
+use weavon_layout::{
+    Doc, Trailing, chomp, chomp_trailing, cr, empty, hcat, literal, space, strip_prefix,
+    strip_suffix, text,
+};
 
 use super::marks::{self, Around, Body, Edge, Edges, Form, Kind};
 use super::{Dialect, Renderer};
@@ -49,14 +52,28 @@ impl Renderer<'_> {
             .iter()
             .position(|node| matches!(node, Inline::Math(MathType::DisplayMath, _)))
         {
-            out = out.above(chomp(self.inlines(&inlines[..index], false, in_table)));
+            out = out.above(chomp(self.lead(&inlines[..index], in_table)));
             out = out.above_blank(self.inlines(&inlines[index..=index], false, in_table));
             inlines = inlines.get(index + 1..).unwrap_or_default();
             while matches!(inlines.first(), Some(Inline::Space | Inline::SoftBreak)) {
                 inlines = inlines.get(1..).unwrap_or_default();
             }
         }
-        out.above(self.inlines(inlines, false, in_table))
+        out.above(self.lead(inlines, in_table))
+    }
+
+    /// Asciidoctor reads a paragraph whose first line starts with a space as
+    /// a literal block, so native mode writes a hard break at the start of a
+    /// paragraph as `{empty} +`. Pandoc writes ` +`.
+    fn lead(&self, inlines: &[Inline], in_table: bool) -> Doc {
+        let doc = self.inlines(inlines, false, in_table);
+        if !self.options.native_features {
+            return doc;
+        }
+        match strip_prefix(doc, " +") {
+            (doc, true) => literal("{empty} +") + doc,
+            (doc, false) => doc,
+        }
     }
 
     fn inline(&self, inline: &Inline, in_link: bool, in_table: bool, marks: Marks) -> Doc {
@@ -121,13 +138,21 @@ impl Renderer<'_> {
                 // does see `^a<U+00A0>b^`. Pandoc keeps the plain spaces, so
                 // the substitution is native-only.
                 if let Marks::Native(around) = marks {
+                    let (body, hard_break) = match split_hard_breaks(body) {
+                        Ok((body, hard_break)) if body.is_empty() => return hard_break,
+                        Ok(split) => split,
+                        Err(body) => (body, empty()),
+                    };
                     let body = non_breaking(&body.render(None));
                     let empty = if marks::after_bracket(around) {
                         "{empty}"
                     } else {
                         ""
                     };
-                    literal(weavon_data::concat4(empty, mark, &body, mark))
+                    hcat([
+                        literal(weavon_data::concat4(empty, mark, &body, mark)),
+                        hard_break,
+                    ])
                 } else {
                     delimit(mark, body, mark, false)
                 }
@@ -145,11 +170,12 @@ impl Renderer<'_> {
                     (false, QuoteType::SingleQuote) => ("'`", "`'"),
                 };
                 let inside = inside(marks, marks::QUOTE, '"', Form::Constrained);
-                hcat([
-                    literal(open),
-                    self.inlines_in(body, in_link, in_table, inside),
-                    literal(close),
-                ])
+                let body = self.inlines_in(body, in_link, in_table, inside);
+                if native {
+                    quote_before_breaks(open, body, close)
+                } else {
+                    hcat([literal(open), body, literal(close)])
+                }
             }
             Inline::Code(b) => {
                 let (_, code) = &**b;
@@ -440,6 +466,45 @@ fn delimit(open: &str, body: Doc, close: &str, break_inside: bool) -> Doc {
         Trailing::Break => cr(),
     };
     hcat([literal(open), body, literal(close), after])
+}
+
+/// Asciidoctor cannot close a quote at the start of a line, and a quote has
+/// no unconstrained form, so the closing mark goes before the trailing hard
+/// breaks of `body`.
+fn quote_before_breaks(open: &str, body: Doc, close: &str) -> Doc {
+    match split_hard_breaks(body) {
+        Ok((body, hard_break)) if !body.is_empty() => {
+            hcat([literal(open), body, literal(close), hard_break])
+        }
+        Ok((_, hard_break)) => hcat([literal(open), hard_break, literal(close)]),
+        Err(body) => hcat([literal(open), body, literal(close)]),
+    }
+}
+
+/// Splits the hard breaks off the end of `body`, so that a closing mark can
+/// go before them. Returns the body and the breaks, or the body when it does
+/// not end in a hard break.
+fn split_hard_breaks(body: Doc) -> Result<(Doc, Doc), Doc> {
+    let mut rest = body.clone();
+    let mut breaks = Vec::new();
+    loop {
+        let (chomped, trailing) = chomp_trailing(rest.clone());
+        if trailing != Trailing::Break {
+            break;
+        }
+        match strip_suffix(chomped, " +") {
+            (stripped, true) => {
+                rest = stripped;
+                breaks.push(hcat([literal(" +"), cr()]));
+            }
+            (_, false) => break,
+        }
+    }
+    if breaks.is_empty() {
+        Err(body)
+    } else {
+        Ok((rest, hcat(breaks)))
+    }
 }
 
 /// Replaces spaces with U+00A0, except the space of a ` +` hard break,
