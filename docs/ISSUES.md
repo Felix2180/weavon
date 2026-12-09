@@ -299,7 +299,6 @@ tests. Raw LaTeX support and font coverage have limits. See [ADR 31](ADR.md#adr-
 
 | ID | Area | Finding | Source |
 | --- | --- | --- | --- |
-| I-CLI-42 | Tools | `crates/weavon-cli/tools/cli_diff.py` decodes standard output with replacement characters. Bytes FF and FE compare equal. The tool reads only the first 65,536 bytes of an output file. The finding remains open. | Codex CLI review, round 8 (cli-R8-13) |
 | L-001 | `tools/bench/run.py` | In a very small time window, the timer of the time limit can send a kill signal to the process group after the measured program ended. The run result stays correct. | Codex review of bench, round 4 (R2-3) |
 | L-002 | `tools/bench/run.py` | The fallback that stops a child which left its process group has no test. | Opus review of bench, final check (R4-1) |
 | L-004 | `docs/DATA_FILES_LICENCES.md` | The notice rule for `julia.xml` omits the author that the file header names (Timothy E. Holy). Keep that credit when Weavon ships the file. | Codex review of research, round 2 (R2-001) |
@@ -341,6 +340,7 @@ tests. Raw LaTeX support and font coverage have limits. See [ADR 31](ADR.md#adr-
 | I-CLI-39 | Program | A defaults file starting with a UTF-8 BOM followed by `{` bypassed YAML duplicate-key rejection. | Closed in v0.2.0. BOM-prefixed JSON defaults files parse via YAML and reject duplicate keys with exit 64. |
 | I-CLI-40 | Program | `-C --citation-abbreviations=z` omitted the `.json` extension in the missing-file error. | Closed in v0.2.0. Matches Pandoc 3.13 (`z.json`). |
 | I-CLI-41 | Program | Circular defaults file error printed the resolved path instead of the written reference (`sub/../d`). | Closed in v0.2.0. Matches Pandoc 3.13. |
+| I-CLI-42 | Tools | `crates/weavon-cli/tools/cli_diff.py` decoded standard output with replacement characters, so bytes FF and FE compared equal, and it read only the first 65,536 bytes of an output file. | Closed. The tool compares each output file by the SHA-256 of all its bytes and keeps each byte of standard output and standard error apart. `crates/weavon-cli/tools/test_cli_diff.py` tests both. |
 | I-CLI-43 | Program, Markdown reader | `east_asian_line_breaks` preserves a leading U+3000 in the reported Markdown case. The program applies the extension after the reader. | Closed. |
 | I-CLI-44 | Program | Low (Opus cli-R8-04). The caret line of a YAML error in a defaults file or a metadata file had a space where the source line had a tab before the error column. | Closed by the migration to `weavon-yaml` (`crates/weavon-yaml/src/error.rs` preserves tabs in caret lines; verified by `crates/weavon-yaml/tests/replay.rs` with `crates/weavon-yaml/tests/changed.json`). |
 | I-CLI-47 | Program | JSON defaults files used `serde_json` error messages. The CLI now uses Weavon's JSON parser with Pandoc-style syntax errors. | Closed for the reported JSON defaults error. See `defaults::tests` and I-CLI-14 for the remaining nesting limit. |

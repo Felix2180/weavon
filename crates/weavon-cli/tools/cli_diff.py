@@ -415,7 +415,9 @@ def normalise(root, c, exit_code, out, err, written):
             lines[1] = b"{D-001}"
         out = b"\n".join(lines)
     files = {k: written_file(fix(v)) for k, v in sorted(written.items())}
-    return {"exit": exit_code, "out": out.decode("utf-8", "replace"), "err": err.decode("utf-8", "replace"),
+    # surrogateescape keeps each byte that is not UTF-8 apart, so FF and FE stay different.
+    return {"exit": exit_code, "out": out.decode("utf-8", "surrogateescape"),
+            "err": err.decode("utf-8", "surrogateescape"),
             "files": files}
 
 
@@ -477,7 +479,7 @@ def write_signatures(rows, path):
             lines.append(f"   pandoc files: {json.dumps(smallest['ref']['files'])[:200]}")
             lines.append(f"   weavon files: {json.dumps(smallest['weavon']['files'])[:200]}")
         lines.append("")
-    with open(path, "w") as handle:
+    with open(path, "w", encoding="utf-8", errors="backslashreplace") as handle:
         handle.write("\n".join(lines))
     return equal, len(by_cause)
 

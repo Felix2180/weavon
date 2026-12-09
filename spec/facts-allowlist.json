@@ -4538,7 +4538,7 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-CLI-42 | Tools | `crates/weavon-cli/tools/cli_diff.py` decodes standard output with replacement characters. Bytes FF and FE compare equal. The tool reads only the first 65,536 bytes of an output file. The finding remains open. | Codex CLI review, round 8 (cli-R8-13) |",
+      "text": "| I-CLI-42 | Tools | `crates/weavon-cli/tools/cli_diff.py` decoded standard output with replacement characters, so bytes FF and FE compared equal, and it read only the first 65,536 bytes of an output file. | Closed. The tool compares each output file by the SHA-256 of all its bytes and keeps each byte of standard output and standard error apart. `crates/weavon-cli/tools/test_cli_diff.py` tests both. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
