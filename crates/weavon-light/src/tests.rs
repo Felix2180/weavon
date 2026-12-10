@@ -893,6 +893,26 @@ fn muse_table_rows_match_pandoc() {
     }
 }
 
+/// Each case is from `pandoc -f muse -t json` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Each header row goes
+/// to the table head, wherever it is in the table.
+#[test]
+fn muse_header_rows_go_to_the_head() {
+    let row = |kind, cells: &[&str]| (kind, cells.iter().map(|c| c.to_string()).collect());
+    assert_eq!(
+        muse_rows("a | b\nc || d\ne ||| f\n"),
+        vec![
+            row('H', &["c", "d"]),
+            row('B', &["a", "b"]),
+            row('B', &["e", "f"])
+        ]
+    );
+    assert_eq!(
+        muse_rows("| a | b |\n|| c || d ||\n"),
+        vec![row('H', &["|| c", "d", ""]), row('B', &["| a", "b", ""])]
+    );
+}
+
 /// Each case is from `pandoc -f muse -t native` of
 /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. An anchor starts at
 /// the first column of a source line.
