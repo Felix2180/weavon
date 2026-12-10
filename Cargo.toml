@@ -94,6 +94,7 @@ exclude = [
     "crates/weavon-docx/fuzz",
     "crates/weavon-archive/fuzz",
     "crates/weavon-office/fuzz",
+    "crates/weavon-odt/fuzz",
 ]
 
 [workspace.package]
