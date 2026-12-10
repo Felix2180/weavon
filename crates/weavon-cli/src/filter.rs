@@ -471,6 +471,9 @@ mod wasm {
     ) -> Result<ProcessOutput> {
         let label = found.label.as_str();
         let limits = WasmFilterLimits::default();
+        context
+            .check_program(&found.program)
+            .map_err(|error| failure(label, error.to_string()))?;
         let bytes = context.read_file_limited(&found.file, limits.max_module_bytes)?;
         let wasi_args: Vec<Text> = std::iter::once(Text::from(label))
             .chain(args.iter().cloned())
