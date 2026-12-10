@@ -1185,8 +1185,9 @@ impl<'a, 'b> Converter<'a, 'b> {
     /// the rules of [`Converter::comment_start`].
     pub(super) fn comment_end(&self, el: ElemRef<'_>, ns: &DocxNs) -> Option<Inline> {
         let id = ns.w_attr(el, "id")?;
+        // Pandoc 3.14 keeps the end of a comment that has no definition.
         (self.options.track_changes == TrackChanges::AllChanges
-            && self.comments.comments.contains_key(id))
+            && (!self.context.compat_mode().is_native() || self.comments.comments.contains_key(id)))
         .then(|| {
             Inline::span(
                 Attr::new(
