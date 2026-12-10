@@ -295,8 +295,7 @@ impl<'a, 'd> State<'a, 'd> {
     }
 
     fn header(&mut self, level: i64, attr: &Attr, xs: &'d [Inline]) -> Result<Doc> {
-        let marker_count = usize::try_from(level.clamp(1, 6)).unwrap_or(1);
-        // Pandoc repeats the Muse and Haddock markers for any level.
+        let clamped_level = usize::try_from(level.clamp(1, 6)).unwrap_or(1);
         let markers = usize::try_from(level.max(0)).unwrap_or(usize::MAX);
         if matches!(self.format, Format::Haddock | Format::Muse) {
             self.charge_generated(markers)?;
@@ -336,7 +335,7 @@ impl<'a, 'd> State<'a, 'd> {
                 title
             }
             Format::T2t => {
-                let markers = "=".repeat(marker_count.min(5));
+                let markers = "=".repeat(clamped_level.min(5));
                 weavon_data::concat5(&markers, " ", &(stringify(xs)), " ", &markers)
             }
             Format::Haddock => {
@@ -350,7 +349,7 @@ impl<'a, 'd> State<'a, 'd> {
                 self.charge_generated(self.columns.saturating_mul(2))?;
                 let default = weavon_core::shared::auto_identifier(xs, self.options.extensions);
                 let id = if id.is_empty() { &default } else { id };
-                let level = marker_count;
+                let level = clamped_level;
                 let title = if level == 3 {
                     let mut title = Doc::default();
                     for x in xs {
