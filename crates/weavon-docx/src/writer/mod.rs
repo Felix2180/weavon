@@ -29,6 +29,8 @@ mod default_styles_tests;
 #[cfg(test)]
 mod list_item_tests;
 #[cfg(test)]
+mod media_type_tests;
+#[cfg(test)]
 mod table_structure_tests;
 #[cfg(test)]
 mod tests;
