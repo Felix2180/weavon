@@ -23,6 +23,8 @@ mod rule_tests;
 mod shadow;
 mod styles;
 mod symbol;
+#[cfg(test)]
+mod table_look_tests;
 mod xml;
 
 /// DOCX writer implementation.

@@ -1343,14 +1343,16 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         }
 
-        // Column alignments come from the first body row (if any), else AlignDefault.
+        // Column alignments come from the first body row, else from the
+        // first row.
         let mut col_specs = Vec::with_capacity(num_cols);
-        let body_cells = if header_count < num_rows {
-            let r = rows[header_count];
-            Some(&cells[r.cell_start as usize..r.cell_end as usize])
-        } else {
-            None
-        };
+        let body_cells = rows
+            .get(if header_count < num_rows {
+                header_count
+            } else {
+                0
+            })
+            .map(|r| &cells[r.cell_start as usize..r.cell_end as usize]);
         if !grid_widths.is_empty() && ft.grid_widths_valid {
             let columns = grid_widths.len();
             let base = (self.page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0);

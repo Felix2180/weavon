@@ -4242,18 +4242,28 @@ fn scan_fast_tbl_pr(
         check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
         if is_tbl_look && !seen_tbl_look {
             seen_tbl_look = true;
-            tbl_look_first_row = if let Some(fr) = first_row_attr {
-                fr == "1" || fr.eq_ignore_ascii_case("true")
-            } else if let Some(hex) = val_attr {
-                u32::from_str_radix(hex, 16)
-                    .map(|bits| (bits & 0x0020) != 0)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
+            // Only the general path knows the mode, which decides the other
+            // on values.
+            if first_row_attr.is_some_and(|value| value != "1" && value != "0") {
+                return Ok(None);
+            }
+            tbl_look_first_row = look_first_row(first_row_attr, val_attr, false);
         }
     }
     Ok(None)
+}
+
+/// Whether a `w:tblLook` with these `w:firstRow` and `w:val` attributes makes
+/// the first row a header row. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes only `1` as on; native mode
+/// also takes the other on values of the OOXML schema.
+pub(crate) fn look_first_row(first_row: Option<&str>, val: Option<&str>, native: bool) -> bool {
+    if let Some(value) = first_row {
+        value == "1" || (native && (value == "true" || value == "on"))
+    } else if let Some(hex) = val {
+        u32::from_str_radix(hex, 16).is_ok_and(|bits| bits & 0x0020 != 0)
+    } else {
+        false
+    }
 }
 
 /// Scans a simple direct `<w:tbl>...</w:tbl>` into reusable scratch slices without
