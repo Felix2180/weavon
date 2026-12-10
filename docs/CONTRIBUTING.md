@@ -91,9 +91,10 @@ The harness and measurement tools read these optional environment variables.
 | `WEAVON_ORACLE_PANDOC` | The pinned <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary used as the black-box test oracle |
 | `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` discovers and runs command, golden, and reader cases from `test/`, `crates/weavon-data/tests/check_csl.py` replays citation commands from `test/command/*.md` under `--upstream` and `--upstream-locales`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests run fixtures from `test/` and `data/default.csl` against Weavon and the oracle. None of them copies Pandoc text into tracked files. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
-| `WEAVON_ENV` | Directory for runs, indexes, and temporary files (defaults to `../env`, a folder next to the clone. `licence_scan.py` uses the `env` folder next to the main clone, so it also finds the index from a linked worktree.) |
+| `WEAVON_ENV` | Directory for runs, indexes, the data pack, the cache, and temporary files. The default is the `env` folder next to the main clone, the same folder for each linked worktree. A tool that finds no such folder prints a line that names this variable. |
 | `WEAVON_RUNS` | Directory for the run records of `tools/measure/` (defaults to a folder in `WEAVON_ENV`) |
-| `WEAVON_CACHE` | Directory for cached oracle results of the measurement suites |
+| `WEAVON_CACHE` | Directory for cached oracle results of the measurement suites (defaults to `cache` in `WEAVON_ENV`) |
+| `WEAVON_DATA_DIR` | The data pack that the tools give to Weavon and to the oracle (defaults to `datapack` in `WEAVON_ENV`) |
 | `WEAVON_ENV_FILE` | A shell file that `init.sh` reads first, for example to set `CARGO_HOME`. Without it, `init.sh` reads `.local/env.sh` when that file exists. |
 
 Set `GHCRTS="-M3g"` to cap the oracle heap. When Pandoc exits with `Heap exhausted` (exit code 251), the oracle hit its own limit and the result is not a Weavon failure. On macOS, run heavy or adversarial inputs through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`. On a machine with limited memory, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`.

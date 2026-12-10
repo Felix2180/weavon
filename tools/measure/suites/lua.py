@@ -13,6 +13,8 @@ from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+import paths  # noqa: E402
 METRICS = ("lua.api",)
 REPORT = "lua-report.json"
 NAME = r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*"
@@ -158,8 +160,7 @@ def run(binary, mode, parent, names, snapshot, *, discover=False):
            "TMPDIR": str(work / ".tmp"),
            "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "TZ": "UTC",
            "SOURCE_DATE_EPOCH": "1700000000", "GHCRTS": "-M3g",
-           "WEAVON_DATA_DIR": os.environ.get("WEAVON_DATA_DIR")
-           or str(Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "datapack")}
+           "WEAVON_DATA_DIR": str(paths.datapack_dir())}
     launch = [sys.executable, str(ROOT / "tools/measure/bin/limit-run"),
               "3000", "600", "/bin/sh", "-c", LAUNCH,
               "lua-probe", str(binary), *MODES[mode]]

@@ -2,7 +2,7 @@
 """Runs the `pandoc -f json -t FORMAT ARGS` cases of `src/blocks/tests.rs`
 with the oracle and with Weavon, and compares each output with the test.
 
-Usage (from the root of the worktree, after `. env.sh` and
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set, `GHCRTS` set to `-M3g`, and after
 `cargo build -p weavon-cli`):
 
     python3 -I crates/weavon-markdown-writer/tools/json_cases_probe.py [WEAVON]

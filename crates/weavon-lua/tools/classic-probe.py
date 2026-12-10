@@ -2,7 +2,7 @@
 """Runs the `pandoc.write_classic` cases of `src/tests/classic.rs` with the
 oracle and with Weavon, and compares each result with the test.
 
-Usage (from the root of the worktree, after `. env.sh` and
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set, `GHCRTS` set to `-M3g`, and after
 `cargo build -p weavon-cli`):
 
     python3 -I crates/weavon-lua/tools/classic-probe.py [WEAVON]

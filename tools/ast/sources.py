@@ -4,7 +4,6 @@ import hashlib
 import importlib.util
 import inspect
 import json
-import os
 import sys
 import tempfile
 import tomllib
@@ -16,6 +15,7 @@ sys.path[:0] = [str(ROOT / "tools" / name) for name in ("readers", "pivot", "cor
 
 import casegen
 import oracle
+import paths
 import readers
 from capture import WALL_SECONDS
 from generate import API_VERSION, json_bytes
@@ -114,8 +114,7 @@ def reader_trees(args, writers, trees, writer_version, pool):
     digest.update((ROOT / "tools/readers/results.py").read_bytes())
     digest.update(inspect.getsource(readers.json_equal).encode("utf-8"))
     version = digest.digest()
-    cache = (Path(os.environ["WEAVON_CACHE"]) if os.environ.get("WEAVON_CACHE") else
-             Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "cache") / "fmt"
+    cache = paths.cache_dir() / "fmt"
     formats = reader_formats(ROOT)
     own = harness_inputs(ROOT, formats)
     corpus = corpuslib.load_manifest()
@@ -183,7 +182,7 @@ def suite_trees(args, pool, capture):
 
 def commonmark_trees(args, pool, capture):
     tool = load_tool("ast_commonmark", "tools/commonmark-spec/run.py")
-    path = Path(os.environ["WEAVON_ENV"]) / "commonmark-spec" / tool.SPEC_FILE
+    path = paths.env_dir() / "commonmark-spec" / tool.SPEC_FILE
     data = path.read_bytes()
     tool.check_hash(data)
     examples = tool.extract_examples(data.decode("utf-8"))

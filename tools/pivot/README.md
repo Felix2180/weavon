@@ -5,10 +5,10 @@ to each writer. The first tree is the same input that the written-file
 cases use. The other trees cover document forms, syntax highlighting, TeX
 math and seeded combinations of document elements.
 
-Run the generator from the repository root. Give it a new output path.
+Run the generator from the repository root. Set `WEAVON_ORACLE_PANDOC` to the
+Pandoc oracle binary. Give the generator a new output path.
 
 ```sh
-. "${WEAVON_ENV:-../env}/env.sh"
 python3 -B tools/pivot/generate.py --out "$TMPDIR/pivot.jsonl"
 ```
 

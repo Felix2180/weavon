@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate the Wave 10 specification and record the synthetic Pandoc probes.
 
-Source env/env.sh, then run python3 -B crates/weavon-citeproc/tools/wave10_author_date.py.
+Set WEAVON_ORACLE_PANDOC to the Pandoc oracle binary and GHCRTS to -M3g, then run
+python3 -B crates/weavon-citeproc/tools/wave10_author_date.py.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -391,7 +392,7 @@ def biblatex_probe(folder, key, lang, candidates):
 def main():
     global ORACLE_VERSION
     if os.environ.get("GHCRTS") != "-M3g":
-        raise SystemExit("Source env/env.sh first.")
+        raise SystemExit("Set GHCRTS to -M3g and WEAVON_ORACLE_PANDOC to the Pandoc oracle binary first.")
     ORACLE_VERSION = oracle.checked_oracle(os.environ.get("WEAVON_ORACLE_PANDOC"))
     DOCS.mkdir(parents=True, exist_ok=True)
 
@@ -476,7 +477,7 @@ The tables give observed output from `--citeproc` with no style argument.
 All references and citation text are synthetic. Source IDs identify rows in
 [the probe log](probe-log.tsv). Each log row gives the command, exact inputs,
 observed citation content, bibliography order, layout attributes and standard error
-where applicable. Run the commands with the environment from `env/env.sh`.
+where applicable. Run the commands with `WEAVON_ORACLE_PANDOC` set to the Pandoc executable.
 
 Italics and links show the formatting Pandoc emitted in HTML. Each citation cell
 shows the body of the citation element. A dash means that the result has no

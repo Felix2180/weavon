@@ -5,10 +5,12 @@ import tempfile
 import unittest
 from array import array
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools/measure"))
+sys.path[:0] = [str(ROOT / "tools/measure"), str(ROOT / "tools")]
 import licence_scan
+import paths
 
 REFERENCE = " ".join(f"word{i}" for i in range(40))
 TOOL = ROOT / "tools/measure/licence_scan.py"
@@ -142,6 +144,7 @@ class IndexLocation(unittest.TestCase):
         git(main, "worktree", "add", "-q", "-b", "topic", str(self.worktree))
         (self.worktree / "tools/measure").mkdir(parents=True)
         (self.worktree / "tools/measure/licence_scan.py").write_text(TOOL.read_text(encoding="utf-8"))
+        (self.worktree / "tools/paths.py").write_text((TOOL.parents[1] / "paths.py").read_text(encoding="utf-8"))
         (self.worktree / "copied.txt").write_text(REFERENCE)
         git(self.worktree, "add", "copied.txt")
         git(self.worktree, "commit", "-q", "-m", "c")
@@ -159,6 +162,21 @@ class IndexLocation(unittest.TestCase):
         result = self.scan()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("HIT\t", result.stdout)
+
+    def test_a_lone_copy_of_the_file_runs(self):
+        licence_scan.write_index(self.env_dir / "licence-index", "ref", licence_scan.shingle_hashes(REFERENCE))
+        lone = Path(self.dir.name) / "lone"
+        lone.mkdir()
+        (lone / "licence_scan.py").write_text(TOOL.read_text(encoding="utf-8"))
+        result = subprocess.run([sys.executable, "-I", str(lone / "licence_scan.py"), "scan"], cwd=self.worktree,
+                                capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("HIT\t", result.stdout)
+
+    def test_the_lone_lookup_finds_the_folder_of_tools_paths(self):
+        self.env_dir.mkdir(parents=True)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(licence_scan.env_dir(self.worktree), paths.env_dir(self.worktree))
 
     def test_no_index_names_the_variable(self):
         result = self.scan()

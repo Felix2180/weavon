@@ -2,7 +2,7 @@
 """Writes the oracle matrix of `pandoc.system`, `pandoc.path.exists` and
 `pandoc.pipe`.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-lua/tools/system-matrix.py
     TMPDIR="$TMPDIR/lua-s5" python3 -I crates/weavon-lua/tools/record-replay.py system
