@@ -218,7 +218,7 @@
     },
     {
       "path": "README.md",
-      "text": "**Weavon does not report 100% on the Pandoc conformance suites because it refuses",
+      "text": "**Weavon does not report 100% in the conformance harness because it refuses",
       "class": "not-a-fact",
       "reason": "deliberate conformance difference category breakdown"
     },
@@ -4641,12 +4641,6 @@
     {
       "path": "docs/NATIVE_FEATURES.md",
       "text": "| `source` | `file` | External `.csv`, `.tsv`, `.xlsx`, or `.json` path (up to 4 MiB, 2,048 rows, and 32 series). |",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "The tree has 2,231 tests that the tool supports and an estimated 1,939 tests",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
     },

@@ -238,6 +238,9 @@ def facts_tokens(repo: dict | None = None) -> dict[str, str]:
         "suite_pass": fmt_int(suite["passing"]),
         "suite_total": fmt_int(suite["total"]),
         "suite_fail": str(suite["failing"]),
+        "suite_regressions": str(suite["regressions"]),
+        "suite_units": fmt_int(suite["units"]),
+        "suite_not_applicable": fmt_int(suite["notApplicable"]),
         "highlight_langs": str(repo["highlightLanguages"]),
         "highlight_kde": str(repo["highlightKdeDefs"]),
         "highlight_rust": str(repo["highlightRustDefs"]),
@@ -565,7 +568,12 @@ def latest_json(repo: dict | None = None) -> dict:
                 "failing": suite["failing"],
                 "total": suite["total"],
                 "oracle": suite["oracle"],
-                "note": "The failures include the shell completion tests, because the Pandoc scripts are GPL text.",
+                "regressions": suite["regressions"],
+                "note": (
+                    f"Of the {suite['failing']} failures, {suite['regressions']} are regressions against the test suite baseline. "
+                    f"The Pandoc test tree has {fmt_int(suite['units'])} tests. {fmt_int(suite['notApplicable'])} of them are Haskell unit tests "
+                    "inside Pandoc, which are not applicable to a black-box run, so these numbers do not count them."
+                ),
             },
             "corpus": {
                 "passing": repo["corpus"]["passing"],
@@ -748,7 +756,7 @@ def facts_json(repo: dict | None = None) -> dict:
             {"claim": f"{t['deliberate_units']} conformance units differ on purpose, and {repo['conformance']['regressions']} units regress. Each deliberate unit is an oracle crash or a Haskell stack trace.", "source": "README.md"},
             {"claim": f"{t['in_pass']} of {t['in_total']} input formats and {t['out_pass']} of {t['out_total']} output formats pass. No format fails.", "source": "spec/capabilities.json"},
             {"claim": f"{t['ext_pass']} of {t['ext_total']} extensions and {t['opt_pass']} of {t['opt_total']} options pass.", "source": "spec/capabilities.json"},
-            {"claim": f"{t['suite_pass']} of {t['suite_total']} tests of the {suite['oracle']} test suite pass. docs/PANDOC_TESTSUITE.md gives the cause of each of the {t['suite_fail']} failures.", "source": "spec/pandoc-testsuite.json"},
+            {"claim": f"{t['suite_pass']} of {t['suite_total']} tests of the {suite['oracle']} test suite pass. {t['suite_regressions']} of the {t['suite_fail']} failures are regressions against the test suite baseline, and docs/PANDOC_TESTSUITE.md gives the cause of each failure. {t['suite_not_applicable']} of the {t['suite_units']} tests of the tree are Haskell unit tests inside Pandoc, not applicable to a black-box run, and are not counted.", "source": "spec/pandoc-testsuite.json"},
             {"claim": f"{t['corpus_pass']} of {t['corpus_total']} real-document conversions ({t['corpus_docs']} documents, {t['corpus_formats']} output formats) are equal.", "source": "spec/corpus.json"},
             {"claim": f"{t['server_groups_equal']} of {t['server_groups']} server parity groups are equal over HTTP and CGI. The full server matrix has {t['server_equal']} of {t['server_total']} equal units, and the {t['server_deliberate']} other units are deliberate, as recorded for {srv['recordedFor']} against {srv['oracle']}.", "source": "docs/SERVER.md"},
             {"claim": f"{t['lua_equal']} of {t['lua_total']} Pandoc Lua API names match.", "source": "crates/weavon-lua/MODULES.md"},
@@ -1670,6 +1678,7 @@ def dashboard_lead(latest: dict) -> str:
 <h2 class="sr-only" id="summary-title">Summary</h2>
 <!--rings-->
 <dl class="summary-figures">{figures}</dl>
+<p class="summary-note">{escape(s["pandocTestSuite"]["note"])}</p>
 </div>
 </section>"""
 

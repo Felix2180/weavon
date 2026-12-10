@@ -134,12 +134,23 @@ from the test suite of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 identifier. With `--oracle`, these tests compare with the output of the
 oracle (see [Tests that compare with the oracle](#tests-that-compare-with-the-oracle)).
 
-The tree has 2,231 tests that the tool supports and an estimated 1,939 tests
-that it cannot run. These tests are Haskell unit tests: they call
-functions of the Pandoc library or give their input and their expected result
-as Haskell values. No command line can run them, so they are skipped.
+The Pandoc test tree has <!-- fact:pandoc_testsuite_units -->4,170<!-- /fact --> tests. <!-- fact:pandoc_testsuite_not_applicable -->1,939<!-- /fact --> of them are Haskell unit
+tests inside Pandoc. They are not applicable to a black-box run, and the
+numbers in this section do not count them. The tool counts them from the
+Haskell test modules, so this number is an estimate (see the second table
+below). The other <!-- fact:pandoc_testsuite_total -->2,231<!-- /fact --> tests run as commands.
 
-| Program | Run | Pass | Fail | Skipped |
+Most of these Haskell tests give their input or their expected result as
+Haskell values, or call functions of the Pandoc library. The 139 archive
+writer tests (`hs/Writers/Docx`, `hs/Writers/Powerpoint` and `hs/Writers/ODT`)
+also write a file, but the test tree gives their input files, their writer
+options and the parts of the archive that they compare only as Haskell code,
+with no command line. A black-box runner cannot get a command from them
+without a translation of that Haskell code, and the project rules forbid that
+translation. The conformance harness compares the DOCX, PPTX and ODT writers
+with the oracle instead.
+
+| Program | Run | Pass | Fail | Not applicable to a black-box run |
 | --- | ---: | ---: | ---: | ---: |
 | Oracle | 2,231 | 2,217 | 14 | 1,939 |
 | Weavon | 2,231 | 2,223 | 8 | 1,939 |

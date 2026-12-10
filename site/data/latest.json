@@ -58,7 +58,8 @@
       "failing": 8,
       "total": 2231,
       "oracle": "Pandoc 3.14",
-      "note": "The failures include the shell completion tests, because the Pandoc scripts are GPL text."
+      "regressions": 4,
+      "note": "Of the 8 failures, 4 are regressions against the test suite baseline. The Pandoc test tree has 4,170 tests. 1,939 of them are Haskell unit tests inside Pandoc, which are not applicable to a black-box run, so these numbers do not count them."
     },
     "corpus": {
       "passing": 690,

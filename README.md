@@ -280,11 +280,16 @@ We compare Weavon with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Th
 | Lua 5.4 API names | <!-- fact:lua_of -->468 of 468<!-- /fact --> equal (<!-- fact:lua_pct -->100%<!-- /fact -->) | [`crates/weavon-lua/MODULES.md`](crates/weavon-lua/MODULES.md) |
 
 A unit is equal when its output, its warnings and its exit code are equal to
-those of Pandoc. **None of the remaining gaps in the table are unintended bugs.
-All <!-- fact:conformance_deliberate -->25<!-- /fact --> non-matching units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit baseline (the remaining <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact -->),
-and all <!-- fact:server_deliberate -->15<!-- /fact --> non-matching
-server units are intentional differences explained in
-[Differences from Pandoc](#differences-from-pandoc).**
+those of Pandoc. The <!-- fact:conformance_deliberate -->25<!-- /fact --> conformance units and the
+<!-- fact:server_deliberate -->15<!-- /fact --> server units that do not match are intentional differences,
+explained in [Differences from Pandoc](#differences-from-pandoc). The test
+suite has open bugs. Of its <!-- fact:pandoc_testsuite_failing -->8<!-- /fact --> failures, <!-- fact:pandoc_testsuite_regressions -->4<!-- /fact --> are regressions
+against `spec/pandoc-testsuite-baseline.json`. The other failures are a
+SmartArt text difference in the PPTX reader and the shell completion tests,
+which Weavon writes on purpose. [`docs/PANDOC_TESTSUITE.md`](docs/PANDOC_TESTSUITE.md#results)
+gives the cause of each failure. The Pandoc test tree has <!-- fact:pandoc_testsuite_units -->4,170<!-- /fact --> tests.
+<!-- fact:pandoc_testsuite_not_applicable -->1,939<!-- /fact --> of them are Haskell unit tests inside Pandoc. They are not
+applicable to a black-box run, and the test suite numbers do not count them.
 
 ## PDF without TeX
 
@@ -600,7 +605,7 @@ weavon fmt --check docs/*.md
 
 ## Differences from Pandoc
 
-**Weavon does not report 100% on the Pandoc conformance suites because it refuses
+**Weavon does not report 100% in the conformance harness because it refuses
 to reproduce upstream Haskell crashes or stack traces just to match
 byte-for-byte.** Every one of the <!-- fact:conformance_deliberate -->25<!-- /fact --> remaining
 units in the <!-- fact:conformance_total -->66,872<!-- /fact -->-unit <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> conformance baseline (the <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact --> gap) falls
@@ -622,12 +627,8 @@ output.
   <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> aborts inside Parsec with `combinator 'many' is applied to a
   parser that accepts an empty string`. Weavon parses them cleanly.
 
-The same rule explains the other two suites in the compatibility table. In the
-external Pandoc test suite (<!-- fact:pandoc_testsuite_of -->2,223 of 2,231<!-- /fact --> passing), 3 failures are shell
-completion tests because Pandoc's bash completion script is GPL text and Weavon
-generates its own from its option table. [`docs/PANDOC_TESTSUITE.md`](docs/PANDOC_TESTSUITE.md#results)
-gives the cause of each other failure. In the server matrix (<!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact -->
-passing, <!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), all <!-- fact:server_deliberate -->15<!-- /fact --> remaining units differ on purpose where Weavon returns
+In the server matrix (<!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> passing, <!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), the
+<!-- fact:server_deliberate -->15<!-- /fact --> remaining units differ on purpose for the same reason. Weavon returns
 clean HTTP error responses instead of upstream crash behavior.
 
 The table below lists every user-visible difference from Pandoc, and

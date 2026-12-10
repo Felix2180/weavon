@@ -186,6 +186,9 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("pandoc_testsuite_pct", "pandoc_testsuite", ts_pct, "spec/pandoc-testsuite.json")
     add("pandoc_testsuite_oracle", "pandoc_testsuite", ts["oracle"], "spec/pandoc-testsuite.json")
     add("pandoc_testsuite_excluded", "pandoc_testsuite", str(ts["excluded"]), "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_units", "pandoc_testsuite", f"{ts['units']:,}", "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_not_applicable", "pandoc_testsuite", f"{ts['notApplicable']:,}", "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_regressions", "pandoc_testsuite", str(ts["regressions"]), "spec/pandoc-testsuite-baseline.json")
 
     srv = repo["server"]
     srv_pct = f"{100 * srv['matrixEqual'] / srv['matrixTotal']:.2f}%"
