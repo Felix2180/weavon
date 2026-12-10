@@ -158,13 +158,19 @@ enum Open<'a> {
     Flush,
 }
 
-fn flatten(doc: &Doc, deadline: Option<std::time::Instant>) -> Option<Vec<Flat<'_>>> {
+/// Flattens `doc` after the items of `start`.
+fn flatten<'a>(
+    mut start: Vec<Flat<'a>>,
+    doc: &'a Doc,
+    deadline: Option<std::time::Instant>,
+) -> Option<Vec<Flat<'a>>> {
     enum Work<'a> {
         Doc(&'a Doc),
         Emit(Flat<'a>),
         Close(Open<'a>),
     }
-    let mut levels: Vec<Vec<Flat<'_>>> = vec![Vec::with_capacity(crate::item_count(doc))];
+    start.reserve(crate::item_count(doc));
+    let mut levels: Vec<Vec<Flat<'_>>> = vec![start];
     let mut work = vec![Work::Doc(doc)];
     let mut steps = 0usize;
     while let Some(step) = work.pop() {
@@ -288,11 +294,19 @@ fn join<'a>(first: &Flat<'a>, second: &Flat<'a>) -> Option<Flat<'a>> {
 
 /// Joins adjacent line breaks and spaces. A line break at the end becomes a
 /// carriage return, and a space at the end goes away.
-fn normalize(mut items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
+fn normalize(items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
+    end_list(join_breaks(items, 0))
+}
+
+/// Joins adjacent line breaks and spaces. The first `joined` items are the
+/// end of a list that this function joined before. The join is not
+/// idempotent: `NewLine NewLine BlankLines` joins to `NewLine BlankLines`,
+/// and once more to `BlankLines`.
+fn join_breaks(mut items: Vec<Flat<'_>>, joined: usize) -> Vec<Flat<'_>> {
     // `join` takes and gives only line-break items, which own no memory, so
     // the list is compacted in place.
-    let mut len = 0usize;
-    for next in 0..items.len() {
+    let mut len = joined;
+    for next in joined..items.len() {
         if let Some(joined) = len
             .checked_sub(1)
             .and_then(|last| join(&items[last], &items[next]))
@@ -304,6 +318,12 @@ fn normalize(mut items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
         }
     }
     items.truncate(len);
+    items
+}
+
+/// Makes a line break at the end of a list a carriage return, and removes
+/// a space at the end.
+fn end_list(mut items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
     match items.last() {
         Some(Flat::NewLine | Flat::BlankLines(_)) => {
             items.pop();
@@ -826,6 +846,187 @@ fn merge_blocks(height: usize, first: BlockSpec, second: BlockSpec) -> BlockSpec
     (w1.wrapping_add(w2), merged)
 }
 
+/// A line-break item, which borrows nothing from a document.
+fn owned_break(item: &Flat<'_>) -> Option<Flat<'static>> {
+    Some(match item {
+        Flat::BreakingSpace => Flat::BreakingSpace,
+        Flat::CarriageReturn => Flat::CarriageReturn,
+        Flat::NewLine => Flat::NewLine,
+        Flat::BlankLines(n) => Flat::BlankLines(*n),
+        _ => return None,
+    })
+}
+
+/// The layout of a document that arrives in parts, with the state that
+/// crosses the border between two parts.
+///
+/// A part is laid out when a line break follows it. Up to its last item
+/// that is not a line break, no later item changes its layout: a space
+/// looks ahead only to the next line break, and `before_non_blank` and
+/// adjacent blocks only to the next printable item. The line breaks at the
+/// end wait in `carry`, because they join the line breaks at the start of
+/// the next part. The parts after the last line break between two parts
+/// wait in `pending`, so that `finish` can remove the trailing line breaks.
+pub(crate) struct Stream {
+    output: Vec<Attr>,
+    remaining_bytes: Option<usize>,
+    limit_exceeded: bool,
+    line_length: Option<isize>,
+    deadline: Option<std::time::Instant>,
+    column: isize,
+    newlines: usize,
+    carry: Vec<Flat<'static>>,
+    /// The parts after the last line break between two parts.
+    pending: Doc,
+    chomp: bool,
+}
+
+impl Stream {
+    pub(crate) fn new(
+        line_length: Option<isize>,
+        remaining_bytes: Option<usize>,
+        deadline: Option<std::time::Instant>,
+    ) -> Stream {
+        Stream {
+            output: Vec::new(),
+            remaining_bytes,
+            limit_exceeded: false,
+            line_length,
+            deadline,
+            column: 0,
+            newlines: 2,
+            carry: Vec::new(),
+            pending: Doc::default(),
+            chomp: false,
+        }
+    }
+
+    /// Makes [`Stream::finish`] remove the trailing spaces, line breaks and
+    /// blank lines, as [`crate::chomp`] does.
+    pub(crate) fn chomp_end(&mut self) {
+        self.chomp = true;
+    }
+
+    pub(crate) fn push(&mut self, doc: Doc) {
+        if self.limit_exceeded {
+            return;
+        }
+        if !only_breaks(&doc)
+            && !self.pending.is_empty()
+            && (edge_is_break(&doc, <[Doc]>::first) || edge_is_break(&self.pending, <[Doc]>::last))
+        {
+            let part = std::mem::take(&mut self.pending);
+            self.lay_out(&part, false);
+        }
+        self.pending += doc;
+    }
+
+    fn lay_out(&mut self, doc: &Doc, last: bool) {
+        let carry = std::mem::take(&mut self.carry);
+        let joined = carry.len();
+        let Some(list) = flatten(carry, doc, self.deadline) else {
+            self.limit_exceeded = true;
+            return;
+        };
+        let mut list = join_breaks(list, joined);
+        if last {
+            list = end_list(list);
+        } else {
+            let head = list
+                .iter()
+                .rposition(|item| owned_break(item).is_none())
+                .map_or(0, |index| index + 1);
+            self.carry = list[head..].iter().filter_map(owned_break).collect();
+            list.truncate(head);
+        }
+        let mut state = State {
+            output: std::mem::take(&mut self.output),
+            remaining_bytes: self.remaining_bytes,
+            limit_exceeded: false,
+            prefix: Prefix::new(""),
+            prefix_bytes: 0,
+            use_prefix: true,
+            line_length: self.line_length,
+            column: self.column,
+            newlines: self.newlines,
+            fonts: Vec::new(),
+            link: None,
+        };
+        state.render_list(list, self.deadline);
+        self.output = state.output;
+        self.remaining_bytes = state.remaining_bytes;
+        self.limit_exceeded = state.limit_exceeded;
+        self.column = state.column;
+        self.newlines = state.newlines;
+    }
+
+    /// Lays out the rest. Returns `None` when the output passed the byte
+    /// limit or the deadline.
+    pub(crate) fn finish(mut self) -> Option<Vec<Attr>> {
+        if !self.limit_exceeded {
+            let mut part = std::mem::take(&mut self.pending);
+            if self.chomp {
+                part = crate::chomp(part);
+            }
+            self.lay_out(&part, true);
+        }
+        self.output.retain(|attr| !attr.text.is_empty());
+        (!self.limit_exceeded).then_some(self.output)
+    }
+}
+
+/// Whether `doc` has only line breaks and spaces, so that [`crate::chomp`]
+/// removes all of it.
+fn only_breaks(doc: &Doc) -> bool {
+    let is_break = |node: &Node| {
+        matches!(
+            node,
+            Node::Empty
+                | Node::BreakingSpace
+                | Node::CarriageReturn
+                | Node::NewLine
+                | Node::BlankLines(_)
+        )
+    };
+    let Node::Concat(items, _) = &doc.0 else {
+        return is_break(&doc.0);
+    };
+    // A part with text usually has it right below the concatenation.
+    if items
+        .iter()
+        .any(|item| !is_break(&item.0) && !matches!(item.0, Node::Concat(..)))
+    {
+        return false;
+    }
+    let mut nodes: Vec<&Node> = items.iter().map(|item| &item.0).collect();
+    while let Some(node) = nodes.pop() {
+        match node {
+            Node::Concat(items, _) => nodes.extend(items.iter().map(|item| &item.0)),
+            node if is_break(node) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether the first or the last item of the flat list of `doc` is a line
+/// break. `edge` picks the item of a concatenation.
+fn edge_is_break(doc: &Doc, edge: fn(&[Doc]) -> Option<&Doc>) -> bool {
+    let mut node = &doc.0;
+    loop {
+        match node {
+            Node::Concat(items, _) => match edge(items) {
+                Some(last) => node = &last.0,
+                None => return false,
+            },
+            Node::BreakingSpace | Node::CarriageReturn | Node::NewLine | Node::BlankLines(_) => {
+                return true;
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// Lays out a document into attributed output text.
 pub(crate) fn prerender(doc: &Doc, line_length: Option<isize>) -> Vec<Attr> {
     layout(doc, line_length, None, None).unwrap_or_default()
@@ -844,23 +1045,10 @@ fn layout(
     remaining_bytes: Option<usize>,
     deadline: Option<std::time::Instant>,
 ) -> Option<Vec<Attr>> {
-    let items = flatten(doc, deadline)?;
-    let mut state = State {
-        output: Vec::new(),
-        remaining_bytes,
-        limit_exceeded: false,
-        prefix: Prefix::new(""),
-        prefix_bytes: 0,
-        use_prefix: true,
-        line_length,
-        column: 0,
-        newlines: 2,
-        fonts: Vec::new(),
-        link: None,
-    };
-    state.render_list(normalize(items), deadline);
-    state.output.retain(|attr| !attr.text.is_empty());
-    (!state.limit_exceeded).then_some(state.output)
+    let mut stream = Stream::new(line_length, remaining_bytes, deadline);
+    stream.lay_out(doc, true);
+    stream.output.retain(|attr| !attr.text.is_empty());
+    (!stream.limit_exceeded).then_some(stream.output)
 }
 
 pub(crate) fn prerender_limited(

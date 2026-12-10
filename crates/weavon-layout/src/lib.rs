@@ -86,6 +86,107 @@ pub struct Doc(Node);
 // the depth limit tests run them on a small stack.
 const _: () = assert!(std::mem::size_of::<Doc>() <= 40);
 
+/// Lays out a document that a writer makes one part at a time. The result
+/// has the bytes that [`Doc::render`] gives for the parts joined with `+`.
+/// Only the parts after the last line break between two parts stay in
+/// memory.
+///
+/// ```
+/// use weavon_layout::{Parts, Stream, blankline, literal};
+///
+/// let mut stream = Stream::new(None);
+/// for word in ["one", "two"] {
+///     stream.push(literal(word) + blankline());
+/// }
+/// assert_eq!(stream.finish(), "one\n\ntwo\n");
+/// ```
+pub struct Stream {
+    layout: render::Stream,
+    empty: bool,
+}
+
+/// The target of the parts of a document. A [`Doc`] joins them, and a
+/// [`Stream`] lays them out at once.
+pub trait Parts {
+    /// Adds `doc` after the parts before it, as `+` adds it.
+    fn push(&mut self, doc: Doc);
+    /// Returns `true` when each part so far is the empty document.
+    fn is_empty(&self) -> bool;
+
+    /// Adds `doc` below the parts before it, as [`Doc::above`] adds it.
+    fn push_below(&mut self, doc: Doc) {
+        if doc.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            self.push(doc);
+        } else {
+            self.push(cr() + doc);
+        }
+    }
+
+    /// Adds `doc` below the parts before it with a blank line between
+    /// them, as [`Doc::above_blank`] adds it.
+    fn push_below_blank(&mut self, doc: Doc) {
+        if doc.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            self.push(doc);
+        } else {
+            self.push(blankline() + doc);
+        }
+    }
+}
+
+impl Parts for Doc {
+    fn push(&mut self, doc: Doc) {
+        *self += doc;
+    }
+
+    fn is_empty(&self) -> bool {
+        Doc::is_empty(self)
+    }
+}
+
+impl Parts for Stream {
+    fn push(&mut self, doc: Doc) {
+        self.empty &= doc.is_empty();
+        self.layout.push(doc);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.empty
+    }
+}
+
+/// Parts that also count their estimated memory size, as
+/// [`Doc::estimated_size`] counts it.
+pub struct Measured<P> {
+    /// The target of the parts.
+    pub parts: P,
+    /// The sum of the estimated sizes of the parts so far.
+    pub size: usize,
+}
+
+impl<P> Measured<P> {
+    /// Starts a count of zero for `parts`.
+    pub fn new(parts: P) -> Self {
+        Measured { parts, size: 0 }
+    }
+}
+
+impl<P: Parts> Parts for Measured<P> {
+    fn push(&mut self, doc: Doc) {
+        self.size = self.size.saturating_add(doc.estimated_size());
+        self.parts.push(doc);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
 /// The node of a document. Only `Doc` clones, compares and formats nodes
 /// with children, so the derived impls here run on one level.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -410,8 +511,8 @@ static KEEP_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// Lets dropped documents keep their memory, up to `bytes` bytes in all as
 /// [`Doc::estimated_size`] counts them.
 ///
-/// A program that ends right after its output is written can set a budget:
-/// the system then frees that memory at exit, which is faster than a walk
+/// A program that ends right after its output is written can set a budget.
+/// The system then frees that memory at exit, which is faster than a walk
 /// that frees each node. A dropped document that is larger than the rest of
 /// the budget is freed, so the memory of a writer that lays out one block at
 /// a time stays bounded. The default is 0. A library, a server or a batch
