@@ -834,7 +834,9 @@ fn run_native_with_origin(
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
-            memory::watch_conversion(settings.native.max_memory)?;
+            if let Some(code) = memory::limit_conversion(settings.native.max_memory)? {
+                return Ok(code);
+            }
             convert::run_once(*settings, positional)?;
             Ok(0)
         }

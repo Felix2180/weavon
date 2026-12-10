@@ -8,6 +8,7 @@
 //! the limit, so an allocation that is faster than the watcher aborts the
 //! process. The parent gives the same error for the abort.
 
+pub mod child;
 pub(crate) mod rts;
 
 use std::alloc::System;
@@ -146,13 +147,16 @@ fn watch(state: &State, on_stop: &OnStop) {
 
 static PROCESS_WATCHER: OnceLock<Watcher> = OnceLock::new();
 
-pub(crate) fn watch_conversion(limit: Option<MemoryLimit>) -> weavon::Result<()> {
+/// Bounds a native conversion by `--max-memory`. Returns the exit code of
+/// the child process that ran the conversion, or `None` when this process
+/// runs it.
+pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Option<i32>> {
     let Some(limit) = limit else {
-        return Ok(());
+        return Ok(None);
     };
     let mut report = limit.message(LimitOptions::Memory);
     report.push('\n');
-    watch_with_report(limit, report)
+    child::limit(limit, report)
         .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))
 }
 

@@ -3,7 +3,7 @@
 //! model and the structured diagnostics. Compat mode does not call them.
 
 use std::collections::HashSet;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
@@ -346,7 +346,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             let text = render_human(
                 &shown,
                 context.source_map(),
-                std::io::stderr().is_terminal(),
+                crate::memory::child::stderr_is_terminal(),
             );
             let _ = std::io::stderr().write_all(text.as_bytes());
             return;
@@ -363,7 +363,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         let text = render_human(
             diagnostics,
             context.source_map(),
-            std::io::stderr().is_terminal(),
+            crate::memory::child::stderr_is_terminal(),
         );
         let _ = std::io::stderr().write_all(text.as_bytes());
         return;

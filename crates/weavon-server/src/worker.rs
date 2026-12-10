@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
+use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 
 /// The first argument of a child process.
 pub const WORKER_ARGUMENT: &str = "__weavon-worker";
@@ -99,10 +99,6 @@ impl Outcome {
 }
 
 const STDERR_TAIL: usize = 4096;
-
-/// The start of the message of the standard library when an allocation
-/// fails, that is, above the ceiling of the allocator.
-const ALLOCATION_FAILURE: &str = "memory allocation of";
 
 const STOP_POLL: Duration = Duration::from_millis(50);
 

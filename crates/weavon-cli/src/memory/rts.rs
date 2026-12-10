@@ -36,8 +36,8 @@ pub(crate) fn apply(program: &str, mode: CompatMode, args: &mut Vec<String>) -> 
     *args = options.args;
     let bytes = options.max_heap?;
     let report = heap_message(program, bytes);
-    match super::watch_with_report(MemoryLimit::from_bytes(bytes), report.clone()) {
-        Ok(()) => None,
+    match super::child::limit(MemoryLimit::from_bytes(bytes), report.clone()) {
+        Ok(code) => code,
         Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => {
             let _ = std::io::stderr().write_all(report.as_bytes());
             Some(MEMORY_EXIT_CODE)

@@ -531,7 +531,7 @@ pub(crate) fn run_with(
                     let text = weavon::render_human(
                         &missing,
                         context.source_map(),
-                        std::io::stderr().is_terminal(),
+                        crate::memory::child::stderr_is_terminal(),
                     );
                     let _ = std::io::stderr().write_all(text.as_bytes());
                 }
@@ -652,7 +652,7 @@ fn emit_loss_report(
         None => {
             let text = report.render(
                 format,
-                std::io::stderr().is_terminal(),
+                crate::memory::child::stderr_is_terminal(),
                 weavon::WEAVON_VERSION,
             );
             let _ = std::io::stderr().write_all(text.as_bytes());

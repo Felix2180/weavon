@@ -13,6 +13,12 @@ const MIB: u64 = 1 << 20;
 /// same code when its heap limit (`+RTS -M`) stops it.
 pub const MEMORY_EXIT_CODE: i32 = 251;
 
+/// The start of the message of the Rust standard library when the allocator
+/// refuses an allocation. Above two times the limit the allocator refuses
+/// each allocation, so a child process that writes this line and then ends
+/// stopped at its memory limit.
+pub const ALLOCATION_FAILURE: &str = "memory allocation of";
+
 /// The largest live heap of one conversion process, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryLimit(NonZeroU64);
