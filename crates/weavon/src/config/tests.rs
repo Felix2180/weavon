@@ -386,6 +386,26 @@ fn compat_is_rejected_and_unknown_keys_warn() {
 }
 
 #[test]
+fn a_yaml_error_names_the_file_at_each_position() {
+    for (text, first) in [
+        (
+            "toc: tr\u{1b}ue\n",
+            "/p/weavon.yaml:1:8: invalid character U+001B",
+        ),
+        (
+            "to: [html\n",
+            "/p/weavon.yaml:1:5: unterminated flow sequence",
+        ),
+    ] {
+        let mut host = host(&[("/p/weavon.yaml", text)]);
+        let error = load_project_config("/p/weavon.yaml", None, &mut host)
+            .expect_err(text)
+            .to_string();
+        assert_eq!(error.lines().next(), Some(first), "{error}");
+    }
+}
+
+#[test]
 fn a_control_character_in_a_key_value_or_tag_stops_the_read() {
     for (text, line, code) in [
         ("\"k\\e[31m\": 1\n", 1, "001B"),

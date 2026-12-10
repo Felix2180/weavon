@@ -95,6 +95,13 @@ impl YamlError {
         format!("{header}\n{}", self.display(name, offset))
     }
 
+    /// Returns the error text with the file name in front of each
+    /// position, for example `weavon.yaml:1:8: invalid character U+001B`,
+    /// with the source line and the caret.
+    pub fn in_file(&self, name: &str) -> String {
+        self.display(name, 0)
+    }
+
     fn display(&self, name: &str, offset: usize) -> String {
         let mut out = String::new();
         render(&mut out, &self.error, name, offset);

@@ -452,7 +452,7 @@ fn parse_project_text(
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::Option(format!("{path}: the file is not valid UTF-8").into()))?;
     let root = weavon_yaml::parse_single(text, weavon_yaml::Limits::default())
-        .map_err(|error| Error::Option(format!("{path}: {error}").into()))?;
+        .map_err(|error| Error::Option(error.in_file(path).into()))?;
     if let Some((line, control)) = control_character(&root, false) {
         return Err(Error::Option(
             format!(
