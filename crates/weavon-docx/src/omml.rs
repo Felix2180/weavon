@@ -832,6 +832,7 @@ fn tokenize_math_text(text: &str, out: &mut Vec<Tok>) {
             '{' => out.push(Tok::Open("\\{".to_owned())),
             ')' | ']' => out.push(Tok::Close(ch.to_string())),
             '}' => out.push(Tok::Close("\\}".to_owned())),
+            '%' | '#' | '&' | '$' | '_' => out.push(Tok::Ident(format!("\\{ch}"))),
             other => {
                 if let Some(cmd) = unicode_to_tex_symbol(other) {
                     out.push(Tok::Ident(cmd.to_owned()));
