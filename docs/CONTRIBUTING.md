@@ -48,6 +48,7 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 
 `scripts/gate.py` is the one gate for local runs, CI, releases and publishing. Each workflow step that checks the product calls it.
 
+- `scripts/precheck.sh` runs each check that needs no build, also after a failure, and prints `SKIP` for the licence scan when you have no index.
 - `scripts/gate.sh --profile quick` runs the fast checks before a commit: formatting, the workflow audit, the metadata checks, the single-source facts check, the wall-clock test scan, and Clippy on the crates that changed since `origin/main`. With one changed crate it took 6 minutes 46 seconds on an 8-core laptop at a load average of 25; Clippy took 6 minutes 20 seconds of that time.
 - `scripts/gate.sh` runs the `local` profile, which has each check of CI that can run on your machine.
 - `scripts/gate.sh --list` shows each check, its profiles, and the operating systems where it runs.
