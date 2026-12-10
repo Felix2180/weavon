@@ -1009,6 +1009,7 @@ mod tests {
             "passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n",
             "passwd: files [SUCCESS=return NOTFOUND=continue] systemd\n",
             "hosts: files dns\n# passwd: ldap\npasswd:\tcompat\n",
+            "passwd: files usrfiles\ngroup: usrfiles files\n",
             "",
         ];
         for text in local {
@@ -1018,6 +1019,8 @@ mod tests {
             "passwd: files sss\n",
             "group: files [NOTFOUND=continue] ldap\n",
             "passwd: files [SUCCESS=return ldap\n",
+            "passwd: files \\\n  ldap\n",
+            "hosts: files \\\npasswd: files\n",
         ];
         for text in remote {
             assert!(!local_name_service(text), "{text}");
@@ -1069,14 +1072,34 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_parse_lets_everyone_change_an_entry_with_no_access_list() {
+        let everyone = WindowsGrant {
+            account: WindowsAccount {
+                sid: "S-1-1-0".into(),
+                name: "Everyone".into(),
+            },
+            rights: 0x1000_0000,
+        };
+        for access in ["S D:NO_ACCESS_CONTROL\n", "S \n", "S\n", "S O:BA\n", ""] {
+            let entries = parse_windows(&format!("E F S-1-5-21-1 me\n{access}"));
+            let [EntryAccess::Windows(entry)] = entries.as_slice() else {
+                unreachable!("one entry for {access:?}");
+            };
+            assert_eq!(entry.grants, [everyone.clone()], "{access:?}");
+        }
+    }
+
+    #[test]
     fn the_windows_parse_keeps_each_allow_rule_of_the_entry_itself() {
         let entries = parse_windows(
             "E D S-1-5-32-544 BUILTIN\\Administrators\n\
+             S D:PAI(A;OICI;FA;;;SY)\n\
              A 0 2032127 0 S-1-5-18 NT AUTHORITY\\SYSTEM\n\
              A 1 278 0 S-1-1-0 Everyone\n\
              A 0 268435456 2 S-1-3-0 CREATOR OWNER\n\
              A 0 -1610612736 0 S-1-5-11\n\
-             E F S-1-5-21-1 \n",
+             E F S-1-5-21-1 \n\
+             S D:P\n",
         );
         let account = |sid: &str, name: &str| WindowsAccount {
             sid: sid.into(),
