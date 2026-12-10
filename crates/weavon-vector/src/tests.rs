@@ -265,6 +265,72 @@ fn nested_svg_percentages_use_the_local_viewport() {
     assert_eq!(img.pixel(52, 62), Some([0, 0, 0, 255]));
 }
 
+fn render_symbol_sprite() -> Rgba8 {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="70" height="20">
+  <symbol id="box" viewBox="0 0 2 2"><rect width="1" height="2" fill="red"/></symbol>
+  <symbol id="bar"><rect width="15" height="10" fill="blue"/></symbol>
+  <use href="#box" width="20" height="20"/>
+  <use xlink:href="#bar" x="40" y="5"/>
+  <use href="#box" x="20" width="0" height="20"/>
+</svg>"##;
+    let limits = SvgLimits::default();
+    let (scene, _) = parse_svg(svg, &limits).unwrap();
+    render(&scene, 1.0, &limits, None).unwrap()
+}
+
+#[test]
+fn symbol_view_box_scales_to_the_use_size() {
+    let img = render_symbol_sprite();
+    assert_eq!(img.pixel(5, 10), Some([255, 0, 0, 255]));
+    assert_eq!(img.pixel(15, 10), Some([0, 0, 0, 0]));
+}
+
+#[test]
+fn symbol_without_view_box_keeps_user_units_and_moves_with_the_use() {
+    let img = render_symbol_sprite();
+    assert_eq!(img.pixel(47, 10), Some([0, 0, 255, 255]));
+    assert_eq!(img.pixel(47, 2), Some([0, 0, 0, 0]));
+}
+
+#[test]
+fn symbol_is_not_drawn_where_it_is_defined() {
+    assert_eq!(render_symbol_sprite().pixel(12, 5), Some([0, 0, 0, 0]));
+}
+
+#[test]
+fn use_with_zero_width_draws_no_symbol() {
+    assert_eq!(render_symbol_sprite().pixel(25, 10), Some([0, 0, 0, 0]));
+}
+
+#[test]
+fn symbol_cycles_and_symbol_bombs_stop_with_an_error() {
+    let limits = SvgLimits::default();
+    let own = br##"<svg xmlns="http://www.w3.org/2000/svg"><symbol id="a"><use href="#a"/></symbol><use href="#a"/></svg>"##;
+    assert!(matches!(
+        parse_svg(own, &limits),
+        Err(VectorError::UseCycle(_))
+    ));
+    let three = br##"<svg xmlns="http://www.w3.org/2000/svg"><symbol id="a"><use href="#b"/></symbol><symbol id="b"><use href="#c"/></symbol><symbol id="c"><use href="#a"/></symbol><use href="#a"/></svg>"##;
+    assert!(matches!(
+        parse_svg(three, &limits),
+        Err(VectorError::UseCycle(_))
+    ));
+    let mut bomb = String::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s0"><rect width="1" height="1"/></symbol>"##,
+    );
+    for i in 1..=20 {
+        bomb.push_str(&format!(
+            r##"<symbol id="s{i}"><use href="#s{0}"/><use href="#s{0}"/></symbol>"##,
+            i - 1
+        ));
+    }
+    bomb.push_str(r##"<use href="#s20"/></svg>"##);
+    assert_eq!(
+        parse_svg(bomb.as_bytes(), &limits),
+        Err(VectorError::LimitExceeded("max_use_expansions"))
+    );
+}
+
 #[test]
 fn fill_rules_distinguish_nonzero_and_evenodd() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
