@@ -209,6 +209,10 @@ impl Host for ScopedNativeHost {
         NativeHost.accounts()
     }
 
+    fn user_id(&mut self) -> io::Result<u32> {
+        NativeHost.user_id()
+    }
+
     fn working_directory(&mut self) -> io::Result<Text> {
         match &self.working_dir {
             Some(directory) => Ok(directory.clone()),

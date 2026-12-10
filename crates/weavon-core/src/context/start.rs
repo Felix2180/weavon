@@ -177,6 +177,10 @@ impl Host for GuardedHost {
         self.host.accounts()
     }
 
+    fn user_id(&mut self) -> io::Result<u32> {
+        self.host.user_id()
+    }
+
     fn working_directory(&mut self) -> io::Result<Text> {
         self.host.working_directory()
     }

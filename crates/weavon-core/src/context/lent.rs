@@ -194,6 +194,10 @@ impl Host for LentHost {
         self.inner.accounts()
     }
 
+    fn user_id(&mut self) -> io::Result<u32> {
+        self.inner.user_id()
+    }
+
     fn working_directory(&mut self) -> io::Result<Text> {
         self.inner.working_directory()
     }

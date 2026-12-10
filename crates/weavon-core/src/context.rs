@@ -465,6 +465,12 @@ pub trait Host: Send {
         Err(files::not_available("the accounts of the system"))
     }
 
+    /// Returns the effective user ID on Unix. It costs less than
+    /// [`Host::accounts`].
+    fn user_id(&mut self) -> io::Result<u32> {
+        Err(files::not_available("the user ID"))
+    }
+
     /// Returns the absolute path of the working directory.
     fn working_directory(&mut self) -> io::Result<Text> {
         Err(files::not_available("the working directory"))

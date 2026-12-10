@@ -133,6 +133,17 @@ pub(super) use unix::{accounts, entry_access};
 #[cfg(windows)]
 pub(super) use windows::{accounts, entry_access};
 
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "the user ID exists only on Unix")]
+pub(super) fn user_id() -> std::io::Result<u32> {
+    Ok(nix::unistd::geteuid().as_raw())
+}
+
+#[cfg(not(unix))]
+pub(super) fn user_id() -> std::io::Result<u32> {
+    Err(super::files::not_available("the user ID"))
+}
+
 #[cfg(not(any(unix, windows)))]
 pub(super) fn entry_access(paths: &[&str]) -> std::io::Result<Vec<EntryAccess>> {
     Err(super::files::not_available(

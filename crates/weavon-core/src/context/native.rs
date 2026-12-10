@@ -385,6 +385,10 @@ impl Host for NativeHost {
         super::access::accounts()
     }
 
+    fn user_id(&mut self) -> io::Result<u32> {
+        super::access::user_id()
+    }
+
     fn set_working_directory(&mut self, path: &str) -> io::Result<()> {
         std::env::set_current_dir(path)
     }
@@ -845,6 +849,7 @@ impl Host for ConfiguredNativeHost {
         fn read_link(&mut self, path: &str) -> io::Result<Text>;
         fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>>;
         fn accounts(&mut self) -> io::Result<Accounts>;
+        fn user_id(&mut self) -> io::Result<u32>;
         fn set_working_directory(&mut self, path: &str) -> io::Result<()>;
         fn environment(&mut self) -> io::Result<Vec<(Text, Text)>>;
         fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;

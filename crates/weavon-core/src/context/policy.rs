@@ -672,6 +672,13 @@ impl<H: Host> Host for PolicyHost<H> {
         self.inner.accounts()
     }
 
+    fn user_id(&mut self) -> io::Result<u32> {
+        if self.policy.sandboxed {
+            return Err(denied("the user ID", "query"));
+        }
+        self.inner.user_id()
+    }
+
     fn working_directory(&mut self) -> io::Result<Text> {
         self.inner.working_directory()
     }
