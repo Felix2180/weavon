@@ -5,7 +5,9 @@ use std::borrow::Cow;
 
 use weavon_layout::{Doc, Sink, literal, literal_static, space};
 
-pub use weavon_core::shared::{Dimension, Unit, show_fixed};
+pub use weavon_core::shared::{
+    Dimension, Unit, is_html5_attribute, is_html5_attribute_name, show_fixed,
+};
 
 /// Makes a document from text. Each newline in the text is a forced line break.
 pub fn lit(text: &str) -> Doc {
@@ -79,11 +81,6 @@ pub fn escape_text(text: &str, ascii: bool) -> String {
 /// Escapes `&`, `<`, `>`, `"` and `'` for an HTML attribute value.
 pub fn escape_attribute(text: &str, ascii: bool) -> String {
     escape(text, ascii, true)
-}
-
-/// Returns `true` when HTML5 writes `name` without a `data-` prefix.
-pub fn is_html5_attribute_name(name: &str) -> bool {
-    crate::attributes::is_html5_attribute_name(name)
 }
 
 /// Escapes an attribute value as [`escape_attribute`] does without `ascii`.
@@ -165,16 +162,6 @@ fn push_text(out: &mut String, text: &str, ascii: bool) {
 fn push_char_reference(out: &mut String, c: char) {
     use std::fmt::Write;
     let _ = write!(out, "&#x{:X};", u32::from(c));
-}
-
-/// Returns `true` when HTML5 permits the attribute name without a `data-`
-/// prefix, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: a name of the HTML5 attribute list, or a name
-/// that starts with `data-` or `aria-` or that contains a `:`.
-pub fn is_html5_attribute(key: &str) -> bool {
-    key.starts_with("data-")
-        || key.starts_with("aria-")
-        || key.contains(':')
-        || crate::attributes::is_html5_attribute_name(key)
 }
 
 #[cfg(test)]

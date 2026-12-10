@@ -1286,7 +1286,6 @@ dependencies = [
  "weavon-ast",
  "weavon-core",
  "weavon-data",
- "weavon-html",
  "weavon-layout",
  "weavon-math",
  "weavon-templates",
