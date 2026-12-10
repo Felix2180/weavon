@@ -1,5 +1,5 @@
 //! Compat mode names each media file from the type of its source extension,
-//! as Pandoc 3.14 does.
+//! as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.
 
 #![allow(
     clippy::expect_used,

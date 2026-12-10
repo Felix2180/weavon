@@ -122,7 +122,7 @@ fn native_mode_keeps_svg_with_a_2x_png_copy_and_compat_mode_needs_rsvg_convert()
         native_ctx.diagnostics()
     );
 
-    // The pure host runs no `rsvg-convert`. Pandoc 3.14 then writes no PNG
+    // The pure host runs no `rsvg-convert`. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> then writes no PNG
     // copy and gives a warning.
     let mut compat_ctx = Context::pure();
     compat_ctx.set_compat_mode(CompatMode::Pandoc3_14);

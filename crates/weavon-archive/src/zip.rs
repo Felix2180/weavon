@@ -158,7 +158,7 @@ pub enum ArchiveError {
         /// Error detail.
         detail: Text,
     },
-    /// The archive breaks a rule of the layout that Pandoc 3.14 reads. Only
+    /// The archive breaks a rule of the layout that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads. Only
     /// [`Archive::open_in_mode`] in compat mode returns it.
     Malformed(Malformed),
     /// Error while writing a ZIP archive.
@@ -168,8 +168,8 @@ pub enum ArchiveError {
     },
 }
 
-/// A fault in the layout that Pandoc 3.14 reads. Each display text is the
-/// text of Pandoc 3.14.
+/// A fault in the layout that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads. Each display text is the
+/// text of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Malformed {
     /// A header names a compression method other than stored or deflated.
@@ -656,7 +656,7 @@ enum Layout {
     /// The central directory from the end record names each entry. A read
     /// checks the local header, the size and the CRC-32 of the entry.
     Directory,
-    /// The layout that Pandoc 3.14 reads. The data range of each entry is
+    /// The layout that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads. The data range of each entry is
     /// known at open, and a read checks only the limits.
     Sequential,
 }
@@ -679,7 +679,7 @@ impl<'a> Archive<'a> {
     }
 
     /// Opens a ZIP archive from `bytes` as `mode` reads it. In compat mode
-    /// the reader accepts and refuses the archives that Pandoc 3.14 accepts
+    /// the reader accepts and refuses the archives that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> accepts
     /// and refuses, with the same messages, and a later entry with the name
     /// of an earlier entry stays hidden. The limits apply in each mode.
     pub fn open_in_mode(
@@ -698,7 +698,7 @@ impl<'a> Archive<'a> {
             return Err(ArchiveError::NotEnoughBytes);
         }
         // A compound file is not an archive, also when a ZIP archive follows
-        // it. Pandoc 3.14 does not read such a file either.
+        // it. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does not read such a file either.
         if let Some(file) = cfb::sniff(bytes) {
             return Err(ArchiveError::CompoundFile(file));
         }

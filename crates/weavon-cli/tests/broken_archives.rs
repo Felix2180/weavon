@@ -709,7 +709,7 @@ fn compat_mode_matches_the_oracle_for_each_broken_archive() {
     let actual = results(Path::new(WEAVON), true, "compat");
     let mut report = String::new();
     for (want, got) in expected.iter().zip(&actual) {
-        // Pandoc 3.14 crashes with a backtrace on a corrupt deflate stream.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> crashes with a backtrace on a corrupt deflate stream.
         // Compat mode refuses the file as a DOCX that does not parse.
         let crash = want.contains("HasCallStack backtrace");
         let refused = got.ends_with("\t63\t\tcouldn't parse docx file: DocxError\\n");

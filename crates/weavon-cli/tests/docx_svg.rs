@@ -1,6 +1,6 @@
 //! The DOCX writer keeps each SVG image as an SVG part with a PNG copy for
 //! readers that cannot draw SVG. Compat mode makes the copy with
-//! `rsvg-convert`, as Pandoc 3.14 does.
+//! `rsvg-convert`, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.
 
 #![cfg(unix)]
 #![allow(

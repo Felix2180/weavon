@@ -156,7 +156,7 @@ fn write(
             }
         }
         resources.charge(output.len())?;
-        // Pandoc 3.14 does not mark a chapter with a script. EPUB 3 requires
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does not mark a chapter with a script. EPUB 3 requires
         // the mark, so a native book has it.
         let scripted = html.has_script && context.compat_mode().is_native();
         rendered.push((

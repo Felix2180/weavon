@@ -706,7 +706,7 @@ impl Renderer<'_> {
             key(a).cmp(&key(b)).then_with(|| a.target.cmp(&b.target))
         });
         let budget = &self.budget;
-        // Pandoc 3.14 writes the media parts in the order of their sources.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the media parts in the order of their sources.
         let mut images = self.media;
         images.sort_cold_by(|a, b| a.0.cmp(&b.0));
         let mut media: Vec<(String, Vec<u8>)> = Vec::with_capacity(images.len());

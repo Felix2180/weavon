@@ -98,7 +98,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
     drop(root_rels_doc);
 
-    // Pandoc 3.14 takes the relationships of the main part from `word/_rels/`
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the relationships of the main part from `word/_rels/`
     // and resolves their targets against `word/`, wherever the main part is.
     let native = mode.is_native();
     let rels_part = if native {

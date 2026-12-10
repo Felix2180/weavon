@@ -146,7 +146,7 @@ impl Renderer<'_> {
                     };
                     let size = size.filter(|&(w, h)| w > 0 && h > 0);
                     let native = self.context.compat_mode().is_native();
-                    // Pandoc 3.14 takes the stored type, or the extension of
+                    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the stored type, or the extension of
                     // a local file, and never the bytes.
                     let mime = if native { detected } else { None }
                         .map(str::to_owned)

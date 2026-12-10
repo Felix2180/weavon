@@ -1,6 +1,36 @@
 {
   "entries": [
     {
+      "path": "CHANGELOG.md",
+      "text": "- The DOCX reader drops an empty paragraph while it reads, when the paragraph changes no output. A `document.xml` of 12 million empty paragraphs now converts with a peak of 76 MiB, not 2,318 MiB.",
+      "class": "record",
+      "reason": "measured peak memory of one input in a release note; empty_paragraph_memory checks the bound"
+    },
+    {
+      "path": "tools/check_ooxml_package.py",
+      "text": "The tool reads no entry above 64 MiB and no entry above 1 MiB with a",
+      "class": "not-a-fact",
+      "reason": "limit constant of the package check tool"
+    },
+    {
+      "path": "tools/test_check_ooxml_package.py",
+      "text": "        self.assertTrue(any(f.startswith(\"word/big.xml: 8388608 bytes, above\") for f in faults), faults)",
+      "class": "not-a-fact",
+      "reason": "test input size"
+    },
+    {
+      "path": "crates/weavon-docx/src/writer/media_type_tests.rs",
+      "text": "/// A placeable WMF header: 1440 by 720 units at 1440 units for each inch.",
+      "class": "not-a-fact",
+      "reason": "test fixture dimensions"
+    },
+    {
+      "path": "crates/weavon-docx/src/xml.rs",
+      "text": "/// byte. The shortest element, `<a/>`, is 4 bytes and charges",
+      "class": "not-a-fact",
+      "reason": "length of a literal XML element in a code comment"
+    },
+    {
       "path": ".claude/skills/verify/SKILL.md",
       "text": "`cleanup` sends `SIGTERM` (then `SIGKILL` after 3 seconds) strictly to PIDs recorded under `<work-dir>/services/*.json`. It never kills processes by name. It deletes `--work-dir` and never deletes `--evidence-dir`, so proof artifacts survive teardown. Running `cleanup` more than once is safe.",
       "class": "not-a-fact",
@@ -455,12 +485,6 @@
       "text": "# copy uses ``len``, so binary output with 0 bytes stays whole.",
       "class": "not-a-fact",
       "reason": "binding or editor plugin API example, limit, or dependency version"
-    },
-    {
-      "path": "crates/weavon-archive/src/mime.rs",
-      "text": "//! MIME types observed with Pandoc 3.13 `--embed-resources`.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-archive/src/xml.rs",

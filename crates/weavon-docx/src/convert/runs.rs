@@ -93,7 +93,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     let native = self.context.compat_mode().is_native();
                     let rid = ns.r_attr(el, "id");
                     let anchor = ns.w_attr(el, "anchor");
-                    // Pandoc 3.14 drops a hyperlink with neither attribute.
+                    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> drops a hyperlink with neither attribute.
                     if !native && rid.is_none() && anchor.is_none() {
                         return Ok(());
                     }
@@ -111,7 +111,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                             out
                         }
                         (Some(u), _) => Text::new(u),
-                        // Pandoc 3.14 keeps a link with an empty target when
+                        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps a link with an empty target when
                         // the relationship is missing, and ignores the anchor.
                         (None, _) if !native && rid.is_some() => Text::default(),
                         (None, Some(a)) if !native || !a.is_empty() => {

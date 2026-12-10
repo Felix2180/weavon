@@ -1185,7 +1185,7 @@ impl<'a, 'b> Converter<'a, 'b> {
     /// the rules of [`Converter::comment_start`].
     pub(super) fn comment_end(&self, el: ElemRef<'_>, ns: &DocxNs) -> Option<Inline> {
         let id = ns.w_attr(el, "id")?;
-        // Pandoc 3.14 keeps the end of a comment that has no definition.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps the end of a comment that has no definition.
         (self.options.track_changes == TrackChanges::AllChanges
             && (!self.context.compat_mode().is_native() || self.comments.comments.contains_key(id)))
         .then(|| {
@@ -1415,7 +1415,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 return Err(map_read_error(err));
             }
         };
-        // Pandoc 3.14 names the type from the extension of the part.
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> names the type from the extension of the part.
         let mime = if self.context.compat_mode().is_native() {
             image_size_and_mime(&bytes, Some(&resolved)).1
         } else {
