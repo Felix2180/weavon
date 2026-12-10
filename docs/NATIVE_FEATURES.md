@@ -164,7 +164,7 @@ weavon -f markdown+x_crossref paper.md --docx-live-fields --citeproc -o paper.do
 
 ## Embedded PDF and CSS Paged Media
 
-In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl`. Passing `--offline` disables all remote fetches; passing `--sandbox` blocks remote image and secondary resource fetches while still allowing command-line input URLs, as in Pandoc.
+In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl` from a folder of the `PATH` with an absolute path. Passing `--offline` disables all remote fetches; passing `--sandbox` blocks remote image and secondary resource fetches while still allowing command-line input URLs, as in Pandoc.
 
 ### Styling with `--css` and `-V pdf-css`
 
@@ -466,7 +466,7 @@ Trust a script only when you trust what it does.
 
 A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name. It does not record the hash of the program or check who can change it. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
 
-Inside the folder of `weavon.yaml`, no program starts that `weavon trust` did not record. This rule also applies to a program that the file starts without its name. Examples are the interpreter of a filter that is not executable, the PDF engine of the output format, and the LaTeX engines of `pdf-fallback: fragment`. When the `PATH` finds such a program in the project folder, for example `.venv/bin/python`, `weavon trust` records it and prints it. A folder of the `PATH` with a relative path, for example `.`, never gives a program for a conversion with a trusted `weavon.yaml`.
+Inside the folder of `weavon.yaml`, no program starts that `weavon trust` did not record. This rule also applies to a program that the file starts without its name. Examples are the interpreter of a filter that is not executable, the PDF engine of the output format, and the LaTeX engines of `pdf-fallback: fragment`. When the `PATH` finds such a program in the project folder, for example `.venv/bin/python`, `weavon trust` records it and prints it. A folder of the `PATH` with a relative path, for example `.`, never gives a program for a conversion with a trusted `weavon.yaml`. The `curl` program of a remote fetch follows the same rule.
 
 ## Legacy JSON filter compatibility with `--filter-api`
 

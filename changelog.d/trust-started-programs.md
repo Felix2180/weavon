@@ -6,6 +6,8 @@
   `pdf-fallback: fragment`. `weavon trust` prints each such program.
 - In a project with a trusted `weavon.yaml`, a folder of the `PATH` with a
   relative path never gives a program.
+- A remote fetch starts `curl` only from a folder of the `PATH` with an
+  absolute path.
 - Before each start of a trusted program, Weavon checks who can change the
   program first, and then its hash.
 

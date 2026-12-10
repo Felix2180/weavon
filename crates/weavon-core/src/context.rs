@@ -43,7 +43,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
-pub use start::StartGuard;
+pub use start::{StartGuard, find_on_absolute_path};
 
 /// A point in time with the local time zone offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

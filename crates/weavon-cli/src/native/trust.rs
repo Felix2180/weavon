@@ -344,7 +344,7 @@ fn read_scripts(
 /// folder `project`.
 fn program_in_project(name: &str, project: &str, host: &mut dyn Host) -> Option<String> {
     let path_variable = host.environment_variable("PATH").unwrap_or_default();
-    let file = crate::filter::find_on_absolute_path(name, &path_variable, host)?;
+    let file = weavon::find_on_absolute_path(name, &path_variable, host)?;
     in_project(&file, project, host).then_some(file)
 }
 
@@ -390,7 +390,7 @@ fn start_file(
             .map(|value| value.as_str().to_owned())
             .unwrap_or_default(),
     };
-    crate::filter::find_on_absolute_path(program, &path_variable, host).ok_or_else(|| {
+    weavon::find_on_absolute_path(program, &path_variable, host).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!("{program} is in no folder of the PATH with an absolute path"),

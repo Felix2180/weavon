@@ -42,7 +42,51 @@ impl GuardedHost {
             .map(|guard| guard.program(request))
             .transpose()
     }
+
+    /// Checks the `curl` program of a fetch with the guard.
+    fn check_fetch(&self, url: &str) -> Result<()> {
+        match &self.guard {
+            Some(guard) => guard
+                .program(&CURL)
+                .map(drop)
+                .map_err(|error| super::net::http_error(url, error.to_string())),
+            None => Ok(()),
+        }
+    }
 }
+
+/// Returns the file of the program `name` in a folder of `path_variable`
+/// with an absolute path. A relative folder, for example `.`, never gives a
+/// program.
+pub fn find_on_absolute_path<H: Host + ?Sized>(
+    name: &str,
+    path_variable: &str,
+    host: &mut H,
+) -> Option<String> {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    path_variable
+        .split(separator)
+        .filter(|dir| !dir.is_empty() && std::path::Path::new(dir).is_absolute())
+        .find_map(|dir| {
+            let file = format!("{dir}/{name}");
+            if host.file_exists(&file) {
+                return Some(file);
+            }
+            let exe = format!("{file}.exe");
+            (cfg!(windows) && host.file_exists(&exe)).then_some(exe)
+        })
+}
+
+/// The start of `curl` that each fetch of the native host makes.
+const CURL: ProcessRequest<'static> = ProcessRequest {
+    program: "curl",
+    arguments: &[],
+    input: &[],
+    working_directory: None,
+    environment: &[],
+    max_stdout_bytes: None,
+    max_stderr_bytes: None,
+};
 
 fn with_program<'a>(request: &ProcessRequest<'a>, program: &'a str) -> ProcessRequest<'a> {
     ProcessRequest {
@@ -94,6 +138,7 @@ impl Host for GuardedHost {
         url: &str,
         headers: &[(Text, Text)],
     ) -> Result<(Vec<u8>, Option<Text>)> {
+        self.check_fetch(url)?;
         self.host.fetch_url(url, headers)
     }
 
@@ -102,6 +147,7 @@ impl Host for GuardedHost {
     }
 
     fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+        self.check_fetch(request.url)?;
         self.host.fetch(request)
     }
 
@@ -276,6 +322,11 @@ mod tests {
                 stderr: Vec::new(),
             })
         }
+
+        fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+            self.0.lock().unwrap().push(request.url.to_owned());
+            Err(super::super::net::http_error(request.url, "no network"))
+        }
     }
 
     struct OnlyTools;
@@ -328,5 +379,17 @@ mod tests {
             },
         );
         assert_eq!(*seen.lock().unwrap(), vec!["/bin/tool"; 4]);
+    }
+
+    #[test]
+    fn a_fetch_of_a_context_checks_its_curl_with_the_guard() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut context = Context::new(Box::new(Recorder(Arc::clone(&seen))));
+        context.set_start_guard(Arc::new(OnlyTools));
+        let url = "http://a.example/x";
+        let refused = context.host().fetch(&FetchRequest::new(url, &[]));
+        assert!(refused.is_err_and(|error| error.to_string().contains("curl is refused")),);
+        assert!(context.host().fetch_url(url, &[]).is_err());
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

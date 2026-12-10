@@ -198,19 +198,6 @@ pub(crate) fn find_on_path(name: &str, host: &mut dyn weavon::Host) -> Option<St
     )
 }
 
-/// Returns the file of the program `name` in a folder of `path_variable`
-/// that has an absolute path. A relative folder gives no program for a start
-/// that a project file causes.
-pub(crate) fn find_on_absolute_path(
-    name: &str,
-    path_variable: &str,
-    host: &mut dyn weavon::Host,
-) -> Option<String> {
-    let folders = path_folders(path_variable, Platform::current())
-        .filter(|dir| std::path::Path::new(dir).is_absolute());
-    find_in(name, folders, host)
-}
-
 fn find_in<'a>(
     name: &str,
     mut folders: impl Iterator<Item = &'a str>,
