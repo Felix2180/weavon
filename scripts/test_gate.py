@@ -1157,6 +1157,13 @@ class MockedCommandPlantedFaultTests(GateTestCase):
         with mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
             self.assertIn("missing tool", self.assertSkips(check.run(gate.GateContext(profile="local"))))
 
+    @planted_fault("repo-hygiene", "weakened-checks", "adr-crates")
+    def test_hygiene_and_crate_checks_skip_when_the_script_reports_a_missing_tool(self) -> None:
+        for name in ("repo-hygiene", "weakened-checks", "adr-crates"):
+            with self.subTest(name), mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
+                reason = self.assertSkips(gate.CHECKS_BY_NAME[name].run(gate.GateContext(profile="local")))
+                self.assertIn("missing tool", reason)
+
     @planted_fault("cargo-audit")
     def test_planted_fault_cargo_audit_reports_an_advisory(self) -> None:
         version = (0, f"cargo-audit {gate.PINNED_TOOLS['cargo-audit']}\n")

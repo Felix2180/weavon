@@ -435,6 +435,18 @@ class CheckCratesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("no table with the header '| Crate | Layer | Format links |'", result.stderr)
 
+    def test_a_missing_cargo_is_reported_as_a_missing_tool(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-adr-") as tmp:
+            result = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env={"PATH": tmp},
+            )
+        self.assertEqual((result.returncode, result.stdout), (77, ""))
+        self.assertEqual(result.stderr, "check_crates: cargo is not on PATH\n")
+
 
 if __name__ == "__main__":
     unittest.main()
