@@ -8,7 +8,7 @@ use crate::CrateResult as Result;
 use weavon_ast::{Pandoc, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::{Context, Extension, WrapOption, WriterOptions};
-use weavon_layout::{Doc, chomp, literal, vsep};
+use weavon_layout::{Doc, Parts, Stream, chomp, literal, vsep};
 use weavon_templates::Val;
 
 use crate::shared::STACK_LIMIT;
@@ -52,9 +52,9 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
     if !org_options.0.is_empty() && fields.get("options").is_none() {
         fields.insert("options", Val::Map(org_options));
     }
-    let body = writer.blocks(&doc.blocks, 0)?;
-    let body = chomp(vsep([body, vsep(std::mem::take(&mut writer.notes))]));
     if let Some(template) = &options.template {
+        let body = writer.blocks(&doc.blocks, 0)?;
+        let body = chomp(vsep([body, vsep(std::mem::take(&mut writer.notes))]));
         fields.insert("body", Val::Simple(body));
         (writer
             .context
@@ -62,7 +62,10 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
             .map(Text::from))
         .map_err(Into::into)
     } else {
-        let mut out = body.render(writer.width());
+        let mut stream = Stream::new(writer.width()).chomped();
+        writer.blocks_into(&doc.blocks, 0, &mut stream)?;
+        stream.push_below_blank(vsep(std::mem::take(&mut writer.notes)));
+        let mut out = stream.finish();
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }

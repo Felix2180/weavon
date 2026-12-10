@@ -1,19 +1,29 @@
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim};
 use weavon_core::{Error, Extension, LogMessage};
-use weavon_layout::{Doc, blankline, chomp, cr, hang, literal, nest, real_length};
+use weavon_layout::{Doc, Parts, blankline, chomp, cr, hang, literal, nest, real_length};
 
 use super::Render;
 use crate::shared::{code_line, raw_format};
 
 impl Render<'_> {
     pub(super) fn blocks(&mut self, blocks: &[Block], depth: usize) -> Result<Doc> {
-        self.depth(depth)?;
         let mut output = Doc::default();
-        for block in blocks {
-            output += self.block(block, depth)?;
-        }
+        self.blocks_into(blocks, depth, &mut output)?;
         Ok(output)
+    }
+
+    pub(super) fn blocks_into(
+        &mut self,
+        blocks: &[Block],
+        depth: usize,
+        out: &mut impl Parts,
+    ) -> Result<()> {
+        self.depth(depth)?;
+        for block in blocks {
+            out.push(self.block(block, depth)?);
+        }
+        Ok(())
     }
 
     fn block(&mut self, block: &Block, depth: usize) -> Result<Doc> {
