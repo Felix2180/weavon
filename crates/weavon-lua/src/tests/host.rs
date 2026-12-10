@@ -388,7 +388,10 @@ fn filter_files_give_the_results_and_errors_of_pandoc() {
 /// environment bytes and read the standard error of the filter without a
 /// change of the environment of this process.
 #[cfg(unix)]
-fn run_child_test(name: &str, extra: &[(&str, &std::ffi::OsStr)]) -> std::process::Output {
+pub(super) fn run_child_test(
+    name: &str,
+    extra: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args([
@@ -408,7 +411,7 @@ fn run_child_test(name: &str, extra: &[(&str, &std::ffi::OsStr)]) -> std::proces
 }
 
 #[cfg(unix)]
-fn in_child() -> bool {
+pub(super) fn in_child() -> bool {
     std::env::var_os("WEAVON_LUA_CHILD").is_some()
 }
 

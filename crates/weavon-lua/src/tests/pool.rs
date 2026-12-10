@@ -505,3 +505,99 @@ fn a_document_after_a_failed_change_of_the_locale_sees_the_first_locale() {
         assert_eq!(first_str(&after), first_str(&before), "pooled {pooled}");
     }
 }
+
+/// The functions that each run installs: `warn` with the log, `pandoc.read`,
+/// `pandoc.write`, `pandoc.utils.citeproc`, `pandoc.template.compile`, the
+/// system functions, `pandoc.pipe` and `pandoc.path.exists`. The first
+/// document also changes the metatables of the values that these functions
+/// give. A filter reports what it sees.
+const SCOPED_FUNCTIONS: &[u8] = br"
+local function names(t)
+  local out = {}
+  for k, v in pairs(t) do out[#out + 1] = tostring(k) .. ':' .. type(v) end
+  table.sort(out)
+  return table.concat(out, ',')
+end
+local function result(ok, value)
+  return tostring(ok) .. ':' .. (ok and type(value) or tostring(value))
+end
+function Pandoc(doc)
+  local listing = pandoc.system.list_directory('.')
+  local _, pipe_failure = pcall(pandoc.pipe, 'false', {}, '')
+  warn('seen')
+  local seen = table.concat({
+    type(warn), names(pandoc.system), type(pandoc.utils.citeproc),
+    type(pandoc.template.compile), type(pandoc.readers), type(pandoc.writers),
+    result(pcall(pandoc.read, 'text', 'markdown')),
+    result(pcall(pandoc.write, doc, 'html')),
+    result(pcall(pandoc.template.compile, '$x$')),
+    result(pcall(pandoc.path.exists, '.')),
+    result(pcall(pandoc.system.get_working_directory)),
+    type(pipe_failure), tostring(#PANDOC_STATE.log),
+    tostring(rawget(getmetatable(listing), 'leak')),
+    tostring(type(pipe_failure) == 'table' and rawget(getmetatable(pipe_failure), 'leak')),
+  }, ' ')
+  if pandoc.utils.stringify(doc) == 'write' then
+    getmetatable(listing).leak = 1
+    if type(pipe_failure) == 'table' then getmetatable(pipe_failure).leak = 1 end
+  end
+  return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
+end";
+
+/// A document on a reused state sees each function of the run as a new
+/// state shows it. Pandoc makes a new state for each document.
+#[test]
+fn a_reused_state_has_each_function_of_the_run() {
+    let filter = LuaFilter {
+        path: "scoped.lua",
+        source: SCOPED_FUNCTIONS,
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = TEST_LIMITS;
+    let run = |text: &str| {
+        let mut doc = doc_with_text(text);
+        apply_filter(&mut doc, &filter, &env, &mut Context::pure()).unwrap();
+        first_str(&doc)
+    };
+    let fresh = run("read");
+
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    assert_eq!(run("write"), fresh);
+    assert_eq!(run("read"), fresh);
+    assert_eq!(pool_stats().hits, 1);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
+fn child_turns_the_lua_warnings_on_in_one_document() {
+    if !super::host::in_child() {
+        return;
+    }
+    let _guard = enable_thread_pool();
+    let source = br"
+    function Pandoc(doc)
+      local text = pandoc.utils.stringify(doc)
+      if text == 'write' then warn('@on') end
+      warn('warning of ' .. text)
+      return doc
+    end";
+    run_two_documents(source, TEST_LIMITS);
+    assert_eq!(pool_stats().hits, 1);
+}
+
+/// `warn('@on')` turns on the `Lua warning` lines of one document only. The
+/// next document on a reused state starts with them off, as a new state
+/// does.
+#[cfg(unix)]
+#[test]
+fn a_reused_state_starts_with_the_lua_warnings_off() {
+    let output = super::host::run_child_test(
+        "tests::pool::child_turns_the_lua_warnings_on_in_one_document",
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Lua warning: warning of write"), "{stderr}");
+    assert!(!stderr.contains("Lua warning: warning of read"), "{stderr}");
+}
