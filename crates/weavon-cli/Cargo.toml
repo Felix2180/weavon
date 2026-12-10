@@ -50,6 +50,7 @@ weavon-pdf = { workspace = true }
 weavon-server = { workspace = true, optional = true }
 weavon-tabular = { workspace = true }
 weavon-templates = { workspace = true }
+weavon-vector = { workspace = true }
 weavon-wasm-filter = { workspace = true }
 weavon-yaml = { workspace = true }
 # Lua filters; a WebAssembly build turns the feature off (ADR 11).

@@ -144,7 +144,7 @@
       "weavon-buildutil": 1,
       "weavon-c": 1,
       "weavon-citeproc": 1,
-      "weavon-cli": 4,
+      "weavon-cli": 3,
       "weavon-core": 1,
       "weavon-docx": 7,
       "weavon-highlight": 3,
@@ -162,7 +162,6 @@
       "weavon-office": 3,
       "weavon-org": 1,
       "weavon-server": 2,
-      "weavon-vector": 1,
       "weavon-wasm": 2,
       "weavon-wiki": 1,
       "weavon-xmlformats": 1

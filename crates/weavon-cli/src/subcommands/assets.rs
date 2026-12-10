@@ -30,6 +30,7 @@ use weavon::shared::sha256_hex;
 use weavon::{Context, Error, MediaItem, Result};
 use weavon_archive::image::{ImageType, image_type};
 use weavon_archive::media::image_size_and_mime;
+use weavon_vector::png::paeth_predictor;
 
 /// Default maximum width (in pixels) before raster images are downscaled.
 pub(crate) const DEFAULT_MAX_IMAGE_WIDTH: u32 = 1_600;
@@ -1185,24 +1186,6 @@ pub(crate) fn encode_png_best(image: &RgbaImage) -> Option<Vec<u8>> {
     write_png_chunk(&mut out, *b"IDAT", &compressed)?;
     write_png_chunk(&mut out, *b"IEND", &[])?;
     Some(out)
-}
-
-#[inline]
-fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
-    let a = i32::from(a);
-    let b = i32::from(b);
-    let c = i32::from(c);
-    let p = a + b - c;
-    let pa = (p - a).abs();
-    let pb = (p - b).abs();
-    let pc = (p - c).abs();
-    if pa <= pb && pa <= pc {
-        a as u8
-    } else if pb <= pc {
-        b as u8
-    } else {
-        c as u8
-    }
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, ctype: [u8; 4], data: &[u8]) -> Option<()> {
