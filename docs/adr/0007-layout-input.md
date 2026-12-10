@@ -1,6 +1,6 @@
 # 0007. Layout input
 
-Status. Accepted. Recorded on 2026-12-09. The code is not on `main` yet. This record lands with the crates `weavon-scene` and `weavon-align`, or after them.
+Status. Accepted. Recorded on 2026-12-09. The crates `weavon-scene` and `weavon-align` are not on `origin/main` yet, and their design is in work. This record fixes what each crate owns. The exact rules are in the documents of the two crates.
 
 ## Context
 
@@ -11,32 +11,31 @@ A page writer must draw a Word, PowerPoint or Excel source as it looks in the so
 ### The model
 
 1. The document tree stays as Pandoc gives it. `-t native`, `-t json` and Lua filters see no layout field.
-2. `SceneDoc` in the crate `weavon-scene` holds what the source says about layout. Its types are format-neutral. One `Section` is one Word section, one slide or one sheet. `SceneDoc` is a typed layer of P2 in [0005](0005-four-planes.md). `weavon-scene` holds only the data model.
-3. `SceneDoc::blocks` holds the hash and the kind of each top-level block that the reader made. The kind is the block variant. For a `Div` that holds exactly one block, the kind is the kind of that block.
-4. A body node links to its block by `BlockRef { ordinal }`, the index of the block in `SceneDoc::blocks`. `BlockRef` holds no hash, because `SceneDoc::blocks` owns each hash.
-5. `SceneDoc::new` is the only constructor. It refuses parts that have one of these faults.
-   - two nodes that have one identifier
-   - an ordinal that is lower than the ordinal of an earlier node
-   - an ordinal outside the block list
-   - a frame that is not an earlier text box of the same story
+2. The crate `weavon-scene` owns the data model `SceneDoc`. It holds what the source says about layout, for example page setup, paragraph styles, run formats, tables and floats. Its types are format-neutral. One section is one Word section, one slide or one sheet. `SceneDoc` is a typed layer of P2 in [0005](0005-four-planes.md).
+3. `SceneDoc` records each top-level block that the reader made, with a hash of its content and its kind, for example paragraph or table. A node of the layout refers to its block by the position of the block in that list. One constructor checks each rule of the model, so a `SceneDoc` that exists is valid.
+4. `weavon-scene` holds no alignment code.
 
 ### The link
 
-6. The function `link` in the crate `weavon-align` connects the tree and `SceneDoc` after the filters ran. It is the alignment arrow between P1 and P2 of [0005](0005-four-planes.md).
-7. `link` aligns the source blocks with the tree blocks by hash, with a longest common subsequence, as `diff` aligns lines. When two alignments have the same length, a tie rule picks one. The rule takes the smallest sum of the distances between tree index and ordinal. When that is equal, it takes the largest sum of ordinals, and then the smallest sum of tree indices.
-   - The hash is exact. A block with one changed word has a different hash, so it does not match. It pairs inside its gap by rule 8.
-   - `link` aligns only the top-level blocks of rule 3. A block inside a `Div` or a callout does not align alone.
-8. The unmatched blocks pair inside each gap. A gap is the part before the first match, between two matches, or after the last match. The last unmatched tree block of a gap pairs with the last unmatched source block, the one before with the one before. Extra tree blocks pair with the first source block of the gap.
-9. `link` returns the draw order. Each tree block occurs once, in tree order.
-   - A matched block with a source span gets the format of the span (`Placement::Styled`).
-   - A paired block whose kind is the kind of the span gets the format of that span (`Placement::Replaced`). So a filter that changes the text of a paragraph keeps its format.
-   - Each other tree block gets the default format (`Placement::Default`).
-   - A span that gets no styled and no replaced block is not drawn.
-   - A body node with no `BlockRef` outside a span stays between its neighbours (`Placement::Loose`).
-10. With no filter, the alignment is the identity. Each span styles the block at its ordinal.
-11. A source with no `SceneDoc`, for example Markdown, gives the default format to each block.
-12. A block that a filter moves to a different gap does not keep the format of its source span. It gets the format of the span that it pairs with in its new gap, when the kinds are the same, or the default format.
-13. The DOCX writer of today keeps the format of a moved block, because its replay looks up each block by hash alone. That replay moves to `link` in a later step of the Word work. That step adds a test in which a filter moves a block.
+5. The crate `weavon-align` owns the function `link`. After the filters ran, `link` finds the source block of each block of the tree, and gives each tree block its format. It is the alignment arrow between P1 and P2 of [0005](0005-four-planes.md).
+6. The documents of `weavon-scene` and `weavon-align` give the exact rules. These are the hash, the alignment, the tie rule and the pairing of blocks that do not match. This record does not repeat them.
+7. These results hold for each version of the rules.
+   - A block that a filter did not change gets the format of its source block.
+   - A block whose text a filter changed keeps the format of its source block, when the kind is the same.
+   - A block that a filter added, or a block of a different kind, gets the default format.
+   - A source block with no block in the tree is not drawn.
+   - With no filter, each block gets the format of its own source block.
+   - A source with no `SceneDoc`, for example Markdown, gives the default format to each block.
+8. Example. A DOCX source has 4 blocks. A filter replaces block 2 with a bullet list, and adds text to block 4.
+
+   | Source block | Tree block after the filter | Result | Name in the crate today |
+   | --- | --- | --- | --- |
+   | 1, heading "Scope", style Heading 1 | Heading "Scope" | Style Heading 1 | `Placement::Styled` |
+   | 2, paragraph "Old text", style Body | Bullet list | Default format, because the kind is different. Block 2 is not drawn. | `Placement::Default` |
+   | 3, table, style Grid | The same table | Style Grid | `Placement::Styled` |
+   | 4, paragraph "Note", style Quote | Paragraph "Note: see 3" | Style Quote, because the kind is the same | `Placement::Replaced` |
+
+9. The DOCX writer of today keeps the format of a moved block, because its replay looks up each block by hash alone. That replay moves to `link` in a later step of the Word work. That step adds a test in which a filter moves a block.
 
 ## Reasons
 
@@ -44,10 +43,10 @@ A page writer must draw a Word, PowerPoint or Excel source as it looks in the so
 - Format-neutral types let one page writer draw a Word, PowerPoint or Excel source with one code path.
 - A data model with no alignment code lets each reader fill a `SceneDoc` without the alignment code. The alignment has one owner, `weavon-align`, which can also align the other P2 layers.
 - A hash alignment finds each block after a filter moved, removed or added blocks. An index alone points at the wrong block after a filter removes one block.
-- The tie rule makes the result the same on each run when equal blocks repeat.
 - The pairing in a gap keeps the format of a paragraph whose text a filter changed. The kind test stops a table from getting the format of a paragraph.
 - One alignment rule for each writer gives the same result for the same filter. Two rules give two results for a moved block.
 - One constructor that checks each rule means `link` can trust each `SceneDoc` it gets.
+- The rules of the link change while the design is in work. A record that names the owners and the results stays true, and the crate documents and their tests hold the rules.
 
 ## Rejected options
 
@@ -55,8 +54,8 @@ A page writer must draw a Word, PowerPoint or Excel source as it looks in the so
 - **A different layout model for each source format.** Each page writer would need code for each format.
 - **`link` in `weavon-scene`.** Each reader that fills a `SceneDoc` would also build the alignment code, and the alignment of P1 and P2 would have two owners.
 - **A link by block index only.** A filter that removes one block moves each later style to the wrong block.
-- **A link by hash only, with no order.** Two blocks with the same text have the same hash, so the link could pick the wrong one. The common subsequence keeps the order.
-- **A hash in each `BlockRef`.** Each hash would be stored twice, and the two copies could differ.
+- **A link by hash only, with no order.** Two blocks with the same text have the same hash, so the link could pick the wrong one. The alignment keeps the order.
+- **The full link rule in this record.** The record and the crate documents would give two versions of one rule.
 
 ## Later records
 

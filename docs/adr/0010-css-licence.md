@@ -1,6 +1,6 @@
 # 0010. CSS crates under MPL-2.0
 
-Status. Accepted. Recorded on 2026-12-09. Neither crate is a dependency yet.
+Status. Proposed. Recorded on 2026-12-09. The owner makes it accepted, because it holds licence rules. Neither crate is a dependency yet.
 
 ## Context
 
@@ -16,7 +16,7 @@ Weavon can adopt `cssparser` and `lightningcss` under these rules.
 2. A change that Weavon needs in one of the crates goes to the upstream project of that crate.
 3. The rules of this record apply to each MPL-2.0 crate in the dependency tree of `cssparser` and `lightningcss`. Today these are `cssparser`, `cssparser-color`, `cssparser-macros`, `parcel_selectors`, `lightningcss` and `lightningcss-derive`.
 4. `THIRD_PARTY_NOTICES.md` names each of these crates, its licence, and the place of its source code. The MPL-2.0 text is in `third_party/licences/`. `docs/PRIOR_ART.md` has a row for each crate. These records follow "Reused work" in [`AGENTS.md`](../../AGENTS.md).
-5. The binary gives the same notice. `weavon help licenses` prints it, and each release archive holds it.
+5. The binary gives the same notice. `weavon help licenses` prints it, and each release archive holds it. `weavon help licenses` is a name of the plan in [0001](0001-commands.md). It must exist before the first of these crates is a dependency.
 6. The `deny.toml` entry comes with the change that adds the first of these crates. It permits MPL-2.0 only for the named crates, with one `[[licenses.exceptions]]` entry for each crate. It does not add MPL-2.0 to the general `allow` list. A new MPL-2.0 crate in the tree needs a new entry and a review.
 
 ## Reasons

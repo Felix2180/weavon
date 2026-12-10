@@ -1,10 +1,12 @@
 # 0008. Storage modes
 
-Status. Accepted. Recorded on 2026-12-09.
+Status. Accepted. Recorded on 2026-12-09. The modes are accepted. The command names in the table come from [0001](0001-commands.md), which is proposed. When the owner changes a name there, the row in this record follows the new name.
 
 ## Context
 
 The commands of [0001](0001-commands.md) use a document in different ways. A conversion reads the full document and writes a new one. A search in a large PDF needs only one page at a time. An edit of a signed PDF must not change the bytes that the signature covers. One way to hold a document in memory cannot serve each of these uses. A storage mode is one way to hold a document while a command works on it.
+
+Today, on `origin/main`, the code has no storage mode. No type or option names one, and each command reads its full input. The three modes are the target.
 
 ## Decision
 
@@ -12,7 +14,7 @@ Weavon has three storage modes. The mode depends on the command and on the input
 
 ### WholeDocument
 
-`WholeDocument` holds the full document tree, and its typed layers of [0005](0005-four-planes.md), in memory.
+`WholeDocument` holds the full document in memory. For a conversion, that is the document tree and its typed layers of [0005](0005-four-planes.md). For a PDF operation that writes a new file, it is the full set of PDF objects.
 
 It applies when any part of the output can depend on any part of the input. Each conversion uses this mode. For example, a table of contents, a footnote list, a citation list and a filter each read the full tree. Compat mode always uses this mode, because Pandoc gives each filter the full tree.
 
@@ -40,9 +42,13 @@ It applies when a command changes a document and each byte that the change does 
 | --- | --- |
 | convert, `build`, `diff`, `check`, `inspect --ast` | `WholeDocument` |
 | `grep`, `read`, `extract`, `index`, `inspect` with no `--ast` | `WindowedStream` for PDF, XLSX, PPTX, CSV and JSON Lines. `WholeDocument` for the other formats |
-| `edit`, also with `--sign`, and `fill` on a PDF form | `EditOverlay` |
-| `redact` | A full rewrite that keeps no earlier revision and no unused object. Never `EditOverlay` |
-| `pdf` | `EditOverlay` for a rotation and for page labels. A split and a merge write a new file from copied objects |
+| `edit --fmt` on Markdown | `WholeDocument`. The formatter parses the full text and compares the tree before and after. |
+| `edit`, also with `--sign`, on a PDF | `EditOverlay` |
+| `fill` on a PDF form | `EditOverlay` |
+| `fill` on a document template | `WholeDocument`. Each output is a new document. |
+| `redact` | `WholeDocument`. Weavon writes a new file that keeps no earlier revision and no unused object. Never `EditOverlay` |
+| `pdf` rotation and page labels | `EditOverlay` |
+| `pdf` split and merge | `WholeDocument`. Weavon writes a new file from copied objects. |
 | `serve`, `mcp` | The mode of the route or the tool that each request names |
 | `lsp` | `WholeDocument` for each open document |
 | `setup` | No document |
