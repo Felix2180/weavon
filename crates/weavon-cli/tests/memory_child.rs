@@ -165,3 +165,38 @@ fn the_child_ends_with_its_parent() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// The media of `--extract-media` are written before the writer runs. The
+/// writer of `native` then passes the limit.
+#[test]
+fn a_memory_stop_leaves_no_output_file_and_no_media_folder() {
+    let dir = folder("outputs");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let text = format!("![dot](data:image/png;base64,{png})\n\n")
+        + &"Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
+            .repeat(2000);
+    std::fs::write(dir.join("in.md"), text).unwrap();
+    let output = weavon(
+        &dir,
+        &[
+            "in.md",
+            "--extract-media=media/new",
+            "-t",
+            "native",
+            "-o",
+            "out/new/doc.native",
+            "--max-memory",
+            "8",
+        ],
+        b"",
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(MEMORY_EXIT_CODE),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!dir.join("media").exists(), "a media folder stays");
+    assert!(!dir.join("out").exists(), "an output folder stays");
+    assert!(dir.join("in.md").exists());
+}
