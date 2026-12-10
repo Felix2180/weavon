@@ -918,4 +918,35 @@ mod tests {
             }
         );
     }
+
+    const STREAM_HOST: &str = "WEAVON_TEST_STREAM_HOST";
+
+    #[test]
+    fn each_native_host_writes_the_standard_streams_of_the_program() {
+        let write = |host: &mut dyn Host| {
+            host.write_standard_stream(StandardStream::Output, b"<out\x1b>");
+            host.write_standard_stream(StandardStream::Error, b"<err\x1b\xff>");
+        };
+        match std::env::var(STREAM_HOST).as_deref() {
+            Ok("native") => return write(&mut NativeHost),
+            Ok("scoped") => return write(&mut crate::ScopedNativeHost::new()),
+            Ok("configured") => return write(&mut ConfiguredNativeHost::default()),
+            _ => {}
+        }
+        for kind in ["native", "scoped", "configured"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "context::native::tests::each_native_host_writes_the_standard_streams_of_the_program",
+                    "--nocapture",
+                ])
+                .env(STREAM_HOST, kind)
+                .output()
+                .unwrap();
+            let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+            assert!(has(&output.stdout, b"<out\x1b>"), "{kind}");
+            assert!(has(&output.stderr, b"<err\xe2\x90\x9b\xff>"), "{kind}");
+            assert!(!has(&output.stderr, b"\x1b"), "{kind}");
+        }
+    }
 }
