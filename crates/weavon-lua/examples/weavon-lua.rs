@@ -1,7 +1,8 @@
 //! A small driver for the crate, for tests against the oracle.
 //!
 //! - `weavon-lua lua FILE` runs a Lua file in full mode.
-//! - `weavon-lua restricted FILE` runs a Lua file in restricted mode.
+//! - `weavon-lua restricted FILE` and `weavon-lua sandboxed FILE` run a Lua
+//!   file in restricted mode and in sandboxed mode.
 //! - `weavon-lua filter FILE [FORMAT]` reads a document in the JSON form
 //!   from standard input, applies the Lua filter `FILE`, and writes the
 //!   result as `pandoc -f json -t json --lua-filter FILE` does.
@@ -20,11 +21,11 @@ fn run(args: &[String]) -> Result<(), Error> {
     let read =
         |file: &String| std::fs::read(file).map_err(|e| Error::Io(format!("{file}: {e}").into()));
     match args {
-        [command, file] if command == "lua" || command == "restricted" => {
-            let mode = if command == "lua" {
-                Mode::Full
-            } else {
-                Mode::Restricted
+        [command, file] if ["lua", "restricted", "sandboxed"].contains(&command.as_str()) => {
+            let mode = match command.as_str() {
+                "lua" => Mode::Full,
+                "restricted" => Mode::Restricted,
+                _ => Mode::Sandboxed,
             };
             LuaRuntime::new(mode)?.run(&format!("@{file}"), &read(file)?)
         }
@@ -70,7 +71,7 @@ fn run(args: &[String]) -> Result<(), Error> {
             Ok(())
         }
         _ => Err(Error::Option(
-            "usage: weavon-lua lua|restricted FILE, weavon-lua filter FILE [FORMAT], \
+            "usage: weavon-lua lua|restricted|sandboxed FILE, weavon-lua filter FILE [FORMAT], \
              or weavon-lua pool FILE JSON..."
                 .into(),
         )),

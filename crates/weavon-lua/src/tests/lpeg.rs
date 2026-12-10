@@ -145,3 +145,37 @@ fn a_pattern_with_a_replaced_code_value_gives_an_error_or_compiles_again() {
     );
     assert_eq!(result, "false false false false false false aaa bb bbb");
 }
+
+/// LPeg keeps the size of a pattern tree in a C `int`. A pattern whose size
+/// is larger than that gives a Lua error before LPeg makes the tree, and the
+/// state stays usable.
+#[test]
+fn a_pattern_too_large_for_lpeg_gives_a_lua_error() {
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let runtime = state(mode);
+        for code in [
+            "return lpeg.P'pq' ^ ((1 << 30) + 5)",
+            "return lpeg.P'q' ^ -((1 << 30) + 3)",
+            "return lpeg.P(-(1 << 31))",
+            "local p = lpeg.P(string.rep('x', 3 << 19)) \
+             local g = {'r1'} for i = 1, 700 do g['r' .. i] = p end \
+             return lpeg.P(g)",
+        ] {
+            let text = eval(
+                &runtime,
+                &format!(
+                    "local ok, e = pcall(function() {code} end) \
+                     return tostring(ok) .. ' ' .. tostring(e)"
+                ),
+            );
+            assert!(
+                text.starts_with("false ") && text.contains("pattern too large"),
+                "{mode:?} {code}: {text}"
+            );
+            assert_eq!(
+                eval(&runtime, "return lpeg.match(lpeg.C(lpeg.P'q'^1), 'qq')"),
+                "qq"
+            );
+        }
+    }
+}

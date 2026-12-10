@@ -49,6 +49,12 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
   its metatable.
 - A new pattern shares one empty table as its `ktable`, in place of the
   pattern metatable (`lptree.c`).
+- `newtree` refuses a tree with more nodes than `MAXTREESIZE` with the Lua
+  error "pattern too large". Each caller computes the number of nodes as a
+  `lua_Integer`, so the number cannot wrap before the check (`lptree.c`).
+  The size of a code block is a `lua_Integer` before its check, and
+  `fixedlen` gives `INT_MAX` for a length that does not fit in an `int`
+  (`lpcode.c`).
 
 ## Lua 5.4.8
 

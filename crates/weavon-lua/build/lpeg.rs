@@ -231,6 +231,41 @@ static void realloccode (CompileState *compst, int nsize) {
 }
 "#,
     ),
+    (
+        "    uint nsize = size + (size >> 1) + n;\n",
+        "    lua_Integer nsize = (lua_Integer)size + (size >> 1) + n;\n",
+    ),
+    (
+        "int fixedlen (TTree *tree) {\n",
+        r#"/* the sum of two lengths, or INT_MAX when the sum is larger */
+static int addlen (int len1, int len2) {
+  return (len1 > INT_MAX - len2) ? INT_MAX : len1 + len2;
+}
+
+
+int fixedlen (TTree *tree) {
+"#,
+    ),
+    (
+        "    case TChar: case TSet: case TAny:\n      return len + 1;\n",
+        "    case TChar: case TSet: case TAny:\n      return addlen(len, 1);\n",
+    ),
+    (
+        "      return (tree->cap == sib1(tree)->cap) ? len + tree->cap : -1;\n",
+        "      return (tree->cap == sib1(tree)->cap) ? addlen(len, tree->cap) : -1;\n",
+    ),
+    (
+        "      if (n1 < 0)\n        return -1;\n      else\n        return len + n1;\n",
+        "      if (n1 < 0)\n        return -1;\n      else\n        return addlen(len, n1);\n",
+    ),
+    (
+        "      len += n1; tree = sib2(tree); goto tailcall;\n",
+        "      len = addlen(len, n1); tree = sib2(tree); goto tailcall;\n",
+    ),
+    (
+        "      if (n1 != n2 || n1 < 0)\n        return -1;\n      else\n        return len + n1;\n",
+        "      if (n1 != n2 || n1 < 0)\n        return -1;\n      else\n        return addlen(len, n1);\n",
+    ),
 ];
 
 const LPTREE_C: Patches = &[
@@ -254,15 +289,21 @@ static TTree *newtree (lua_State *L, int len) {
         r#"/* the registry key of the empty 'ktable' of new patterns */
 static const char emptyktable = 0;
 
+/* maximum number of nodes in a tree; the sum of two sizes fits in an int */
+#define MAXTREESIZE	((lua_Integer)(INT_MAX / (int)sizeof(TTree)))
+
 
 /*
 ** create a pattern followed by a tree with 'len' nodes. Its user value
 ** 1 (the 'ktable') is an empty table that new patterns share. Its user
 ** value 2 (the code block) is nil until the pattern is compiled.
 */
-static TTree *newtree (lua_State *L, int len) {
-  size_t size = offsetof(Pattern, tree) + len * sizeof(TTree);
-  Pattern *p = (Pattern *)lua_newuserdatauv(L, size, 2);
+static TTree *newtree (lua_State *L, lua_Integer len) {
+  Pattern *p;
+  if (len < 1 || len > MAXTREESIZE)
+    luaL_error(L, "pattern too large");
+  p = (Pattern *)lua_newuserdatauv(L,
+        offsetof(Pattern, tree) + (size_t)len * sizeof(TTree), 2);
   luaL_setmetatable(L, PATTERN_T);
   if (lua_rawgetp(L, LUA_REGISTRYINDEX, &emptyktable) != LUA_TTABLE) {
     lua_pop(L, 1);
@@ -330,6 +371,49 @@ static Instruction *getcode (lua_State *L, Pattern *p, int idx) {
         "",
     ),
     ("  {\"__gc\", lp_gc},\n", ""),
+    (
+        r#"    if (n > 0)
+      tree = nd = newtree(L, 2 * n - 1);
+    else {  /* negative: code it as !(-n) */
+      n = -n;
+      tree = newtree(L, 2 * n);
+"#,
+        r#"    if (n > 0)
+      tree = nd = newtree(L, 2 * (lua_Integer)n - 1);
+    else {  /* negative: code it as !(-n) */
+      tree = newtree(L, -2 * (lua_Integer)n);
+      n = -n;  /* 'newtree' refused INT_MIN */
+"#,
+    ),
+    (
+        "        tree = newtree(L, 2 * (slen - 1) + 1);\n",
+        r#"        /* a longer string gives a tree larger than MAXTREESIZE */
+        lua_Integer n = (slen < (size_t)MAXTREESIZE) ? (lua_Integer)slen
+                                                      : MAXTREESIZE;
+        tree = newtree(L, 2 * n - 1);
+"#,
+    ),
+    (
+        "    TTree *tree = newtree(L, (n + 1) * (size1 + 1));\n",
+        "    TTree *tree = newtree(L, ((lua_Integer)n + 1) * (size1 + 1));\n",
+    ),
+    (
+        r#"    n = -n;
+    /* size = (choice + seq + tree1 + true) * n, but the last has no seq */
+    tree = newtree(L, n * (size1 + 3) - 1);
+"#,
+        r#"    /* size = (choice + seq + tree1 + true) * n, but the last has no seq */
+    tree = newtree(L, -(lua_Integer)n * (size1 + 3) - 1);
+    n = -n;  /* 'newtree' refused INT_MIN */
+"#,
+    ),
+    (
+        "    size += 2 + getsize(L, -1);  /* add 'TRule + TXInfo + rule' to size */\n",
+        r#"    size += 2 + getsize(L, -1);  /* add 'TRule + TXInfo + rule' to size */
+    if (size > MAXTREESIZE)
+      luaL_error(L, "pattern too large");
+"#,
+    ),
 ];
 
 const LPVM_C: Patches = &[
