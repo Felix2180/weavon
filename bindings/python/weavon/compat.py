@@ -445,7 +445,11 @@ def convert_text(
 
 
 def _read_inputs(paths: List[Path], format: str, encoding: str) -> Union[str, bytes]:
-    if _base_format(_normalize(format)) in _BINARY_INPUTS:
+    base = _base_format(_normalize(format))
+    if base not in get_pandoc_formats()[0]:
+        # The library refuses the format by name before it reads any input.
+        return ""
+    if base in _BINARY_INPUTS:
         if len(paths) != 1:
             raise CompatError(f"weavon.compat reads one {format} file at a time.")
         return paths[0].read_bytes()
