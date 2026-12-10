@@ -69,13 +69,13 @@ end",
     assert_eq!(first_str(&d3), "B:three");
     assert_eq!(pool_stats().misses, 2);
 
-    // Different mode -> miss.
+    // A restricted mode never uses the pool.
     let mut env_restricted = env.clone();
     env_restricted.mode = Mode::Restricted;
     let mut d4 = doc_with_text("four");
     apply_filter(&mut d4, &filter_a, &env_restricted, &mut ctx).unwrap();
     assert_eq!(first_str(&d4), "FOUR:1");
-    assert_eq!(pool_stats().misses, 3);
+    assert_eq!(pool_stats().misses, 2);
 
     // Different compat_mode -> miss.
     let mut ctx_native = Context::pure();
@@ -83,7 +83,7 @@ end",
     let mut d5 = doc_with_text("five");
     apply_filter(&mut d5, &filter_a, &env, &mut ctx_native).unwrap();
     assert_eq!(first_str(&d5), "FIVE:1");
-    assert_eq!(pool_stats().misses, 4);
+    assert_eq!(pool_stats().misses, 3);
 
     // Different limits -> miss.
     let mut env_lim = env.clone();
@@ -94,7 +94,7 @@ end",
     let mut d6 = doc_with_text("six");
     apply_filter(&mut d6, &filter_a, &env_lim, &mut ctx).unwrap();
     assert_eq!(first_str(&d6), "SIX:1");
-    assert_eq!(pool_stats().misses, 5);
+    assert_eq!(pool_stats().misses, 4);
 
     drop(_guard);
     assert_eq!(pool_stats().cached, 0);

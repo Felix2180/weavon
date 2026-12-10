@@ -181,7 +181,7 @@ pub fn apply_filter(
         script_file: Some(script_file),
         options: true,
     };
-    let run = if crate::pool::is_enabled() {
+    let run = if environment.mode == Mode::Full && crate::pool::is_enabled() {
         crate::pool::apply_pooled(doc, filter, environment, globals, context)
     } else {
         with_state(environment, globals, context, |cx| {
