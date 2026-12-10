@@ -32,15 +32,16 @@ fn lpeg_opener(lua: &Lua) -> mlua::Result<Function> {
     // SAFETY: `create_c_function` is `unsafe` because Lua runs the C
     // function without a check. The argument for `luaopen_lpeg` has four
     // parts.
-    // 1. The function is the unchanged `luaopen_lpeg` of LPeg 1.1.0 (the
-    //    hash test of `sources.rs`), compiled by `build.rs` against the
+    // 1. The function is `luaopen_lpeg` of LPeg 1.1.0 (the hash test of
+    //    `sources.rs`) with the changes of `build.rs`, compiled against the
     //    headers of the same Lua 5.4.8 that this state runs, so the
     //    `lua_State` layout and the `lua_CFunction` convention agree.
-    // 2. LPeg uses only the Lua C API. It allocates through the allocator
-    //    of the state (userdata), so the memory limit of `mlua` applies,
-    //    and it reports each error with `lua_error`. Lua calls each C
-    //    function inside a protected call of `mlua`, so a `longjmp` of
-    //    LPeg never crosses a Rust frame.
+    // 2. LPeg uses only the Lua C API. Each pattern, compiled code block
+    //    and stack of LPeg is a userdata that the garbage collector owns, so
+    //    the memory limit of `mlua` applies and no C code frees memory that
+    //    a match still reads. LPeg reports each error with `lua_error`. Lua
+    //    calls each C function inside a protected call of `mlua`, so a
+    //    `longjmp` of LPeg never crosses a Rust frame.
     // 3. A pattern can call a Lua or Rust function (a function capture).
     //    That call goes through `lua_call` as from any C library, for
     //    example `table.sort`, and `mlua` converts each Rust error at its
@@ -51,6 +52,10 @@ fn lpeg_opener(lua: &Lua) -> mlua::Result<Function> {
 }
 
 /// Gives `lua` the modules `lpeg` and `re` as Pandoc has them.
+///
+/// Restricted and sandboxed mode then hide the metatable of patterns from
+/// `getmetatable`, so a script cannot change it. `re` reads that metatable
+/// when it loads, so the step comes after `re`.
 pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
     let open_lpeg = lpeg_opener(lua)?;
     let lpeg: Table = open_lpeg.call("lpeg")?;
@@ -81,6 +86,11 @@ pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
             re
         }
     };
+    if mode != Mode::Full {
+        lua.load("getmetatable(lpeg.P(0)).__metatable = false")
+            .set_name("=weavon lpeg")
+            .exec()?;
+    }
     crate::push::set_value(&globals, "re", Value::Table(re))
 }
 

@@ -5,7 +5,8 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
 - `lua-5.4.8/`: the 59 source files of Lua 5.4.8, unchanged (MIT).
 - `lpeg-1.1.0/`: the 13 C files and `re.lua` of LPeg 1.1.0, unchanged (MIT,
-  ADR 19).
+  ADR 19). `build.rs` compiles a changed copy of the C files. The changes
+  are in the section "Changes to LPeg 1.1.0".
 - The document types in Lua (`src/peek.rs`, `src/push.rs`,
   `src/properties.rs`, `src/construct.rs`, `src/object.rs`, `src/show.rs`,
   `src/prelude.lua`): a port of `pandoc-lua-marshal` 0.3.2.1,
@@ -28,6 +29,26 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
   rules, the names of the functions in argument errors, the name rule of
   `xdg`, and the steps of `with_environment` follow `HsLua.Module.System`
   of `hslua-module-system` 1.3.0 (MIT).
+
+## Changes to LPeg 1.1.0
+
+`build.rs` writes a copy of each LPeg file to the build folder and changes
+the copy. The files in `lpeg-1.1.0/` stay unchanged.
+
+- `lpvm.c` and `lpcap.c` check the limits of the state in their loops.
+  The capture list of a match is a userdata that the garbage collector
+  owns (`src/bridge.c`).
+- The garbage collector owns the compiled code of a pattern. The code is a
+  userdata in user value 2 of the pattern, with a metatable that only
+  `lpcode.c` sets (`lpcode.c`, `lptree.c`). `Pattern` has no field `code`
+  (`lptree.h`). `freecode` and `lp_gc` are removed, so a pattern has no
+  `__gc` metamethod.
+- `lp_match` keeps the code of the pattern on its stack, above its
+  arguments, so the stack indexes of `lptypes.h` and `lpcap.c` move by
+  one. `lp_match` and `lp_printcode` read the code on each call and check
+  its metatable.
+- A new pattern shares one empty table as its `ktable`, in place of the
+  pattern metatable (`lptree.c`).
 
 ## Lua 5.4.8
 

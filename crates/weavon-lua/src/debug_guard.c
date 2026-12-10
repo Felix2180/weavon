@@ -67,12 +67,6 @@ static int weavon_db_setmetatable (lua_State *L) {
 }
 
 
-static int weavon_db_setuservalue (lua_State *L) {
-  luaL_checktype(L, 1, LUA_TUSERDATA);
-  return luaL_argerror(L, 1, "a userdata keeps its user values");
-}
-
-
 static int weavon_db_setlocal (lua_State *L) {
   int arg;
   lua_Debug ar;

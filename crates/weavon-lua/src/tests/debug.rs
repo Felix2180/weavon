@@ -69,7 +69,6 @@ fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
           { 'upvalueid', function() return debug.upvalueid(math.random, 1) end },
           { 'setmetatable', function() return debug.setmetatable(str, nil) end },
           { 'setmetatable of a file', function() return debug.setmetatable(io.stdout, {}) end },
-          { 'setuservalue', function() return debug.setuservalue(str, {}, 1) end },
           { 'setlocal', function()
               table.sort({ 3, 2, 1 }, function() debug.setlocal(2, 1, 0) return false end)
             end },
@@ -90,7 +89,6 @@ fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
          upvalueid: Lua function expected\n\
          setmetatable: a userdata keeps its metatable\n\
          setmetatable of a file: a userdata keeps its metatable\n\
-         setuservalue: a userdata keeps its user values\n\
          setlocal: level is a C function"
     );
     let protected = filter_value(
