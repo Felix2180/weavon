@@ -60,6 +60,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p CRATE --no-deps
 
 For changes to `weavon-c`, run `cargo build -p weavon-c` before `cargo test -p weavon-c` so `libweavon_c.a` exists for the C99 link test.
 
+Run `scripts/precheck.sh` before each commit to run each check that needs no build, and to see a missing licence index as `SKIP` and not as a failure.
+
 Run the workspace gate before you open or update a pull request. CI runs this script along with binding, feature-isolation, WebAssembly, and packaging checks.
 
 ```sh

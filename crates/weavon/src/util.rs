@@ -4,6 +4,7 @@ use std::io;
 
 use weavon_ast::{Block, Inline, MetaValue};
 use weavon_core::{Host, PathKind};
+pub(crate) use weavon_data::push_u64;
 
 /// Returns the plain text of inlines. A space, a soft break and a line
 /// break give one space. Notes give no text.
@@ -182,24 +183,6 @@ pub(crate) fn child_block_lists_mut(block: &mut Block) -> Vec<&mut Vec<Block>> {
         | Block::RawBlock(_)
         | Block::Header(_)
         | Block::HorizontalRule => Vec::new(),
-    }
-}
-
-/// Appends a decimal `u64` without `core::fmt`.
-#[inline(never)]
-pub(crate) fn push_u64(out: &mut String, mut v: u64) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
-    }
-    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
-        out.push_str(s);
     }
 }
 

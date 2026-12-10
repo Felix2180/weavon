@@ -8,6 +8,7 @@ use weavon_ast::Text;
 
 use crate::ns::DocxNs;
 use crate::xml::{CompactDoc, ElemRef};
+use weavon_archive::mathml::{is_known_func, tex_delim};
 
 /// Converts the serialized XML of one `m:oMath` element into a TeX string.
 ///
@@ -663,25 +664,6 @@ fn wrap_script_base(tokens: &[Tok]) -> String {
     }
 }
 
-fn tex_delim(d: &str) -> &str {
-    match d {
-        "" => ".",
-        "[" => "\\lbrack",
-        "]" => "\\rbrack",
-        "{" => "\\{",
-        "}" => "\\}",
-        "|" => "|",
-        "‖" | "∥" => "\\|",
-        "⟨" | "〈" => "\\langle",
-        "⟩" | "〉" => "\\rangle",
-        "⌊" => "\\lfloor",
-        "⌋" => "\\rfloor",
-        "⌈" => "\\lceil",
-        "⌉" => "\\rceil",
-        other => other,
-    }
-}
-
 fn math_style_command(scr: Option<&str>, sty: Option<&str>) -> Option<&'static str> {
     match (scr, sty) {
         (Some("double-struck"), _) => Some("\\mathbb"),
@@ -694,44 +676,6 @@ fn math_style_command(scr: Option<&str>, sty: Option<&str>) -> Option<&'static s
         (_, Some("p")) => Some("\\mathrm"),
         _ => None,
     }
-}
-
-fn is_known_func(s: &str) -> bool {
-    matches!(
-        s,
-        "arccos"
-            | "arcsin"
-            | "arctan"
-            | "arg"
-            | "cos"
-            | "cosh"
-            | "cot"
-            | "coth"
-            | "csc"
-            | "deg"
-            | "det"
-            | "dim"
-            | "exp"
-            | "gcd"
-            | "hom"
-            | "inf"
-            | "ker"
-            | "lg"
-            | "lim"
-            | "liminf"
-            | "limsup"
-            | "ln"
-            | "log"
-            | "max"
-            | "min"
-            | "Pr"
-            | "sec"
-            | "sin"
-            | "sinh"
-            | "sup"
-            | "tan"
-            | "tanh"
-    )
 }
 
 fn escape_tex_text(s: &str) -> String {

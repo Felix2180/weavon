@@ -6,11 +6,10 @@ use weavon_archive::media::{decode_percent_bytes, is_safe_media_path, mime_from_
 use weavon_archive::xml::{self, XmlDoc, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
 use weavon_ast::{Pandoc, SortCold as _};
+use weavon_core::shared::archive_timestamp;
 use weavon_core::{Context, Error, WriterOptions};
 
-use super::document_parts::{
-    XML, document_language, flat_document, meta_xml, styles_xml, timestamp,
-};
+use super::document_parts::{XML, document_language, flat_document, meta_xml, styles_xml};
 use super::resources::valid_uri_component;
 use super::{Format, escaped, render};
 use crate::ns::{self, OFFICE, is_el};
@@ -102,7 +101,7 @@ pub(super) fn write_odt(
 ) -> Result<Vec<u8>> {
     let (reference, resources) = reference(options, context, true)?;
     let (content, mut resources) = render(doc, options, context, Format::Odt, resources)?;
-    let stamp = timestamp(context);
+    let stamp = archive_timestamp(context);
     let meta = meta_xml(&doc.meta, stamp);
     let lang = document_language(&doc.meta, context);
     let styles = styles_xml(reference, options, lang.as_ref(), context)?;
@@ -172,7 +171,7 @@ pub(super) fn write_fodt(
             ),
         )));
     }
-    let meta = meta_xml(&doc.meta, timestamp(context));
+    let meta = meta_xml(&doc.meta, archive_timestamp(context));
     let meta = parse_xml(&meta, "meta.xml", context)?.root;
     let styles = parse_xml(&styles, "styles.xml", context)?.root;
     Ok(weavon_core::shared::text_owned(flat_document(

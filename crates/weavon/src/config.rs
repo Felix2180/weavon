@@ -30,6 +30,7 @@ use crate::{BoxError, WeavonResult as Result};
 use weavon_yaml::{Kind, Node, Value};
 
 use crate::util::{is_absolute_path, join_path, parent_dir};
+use weavon_core::shared::is_scheme_url as is_url;
 
 /// The file names of a project file, in search order.
 pub const CONFIG_FILE_NAMES: &[&str] = &["weavon.yaml", ".weavon.yaml"];
@@ -601,16 +602,6 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str) {
         .iter_mut()
         .filter(|filter| filter.contains(['/', '\\']))
         .for_each(resolve);
-}
-
-/// Returns `true` for a URL with a scheme, for example `https://x.test/a.csl`.
-fn is_url(value: &str) -> bool {
-    value.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.len() > 1
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
 }
 
 #[cold]

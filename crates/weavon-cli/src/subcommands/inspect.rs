@@ -11,6 +11,7 @@ use weavon::{CompatMode, NativeHost, Result, SniffConfidence, shared::stringify}
 
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, Loaded, load, native_context, write_output};
+use weavon::shared::block_kind_name as block_kind;
 
 const KNOWN: &str = "from extensions meta ast json help";
 
@@ -279,26 +280,6 @@ fn headings(doc: &Pandoc) -> Vec<(i64, String)> {
     let mut found = Headings(Vec::new());
     query(doc, &mut found);
     found.0
-}
-
-/// Returns the name of the kind of a block.
-fn block_kind(block: &Block) -> &'static str {
-    match block {
-        Block::Plain(_) => "Plain",
-        Block::Para(_) => "Para",
-        Block::LineBlock(_) => "LineBlock",
-        Block::CodeBlock(_) => "CodeBlock",
-        Block::RawBlock(_) => "RawBlock",
-        Block::BlockQuote(_) => "BlockQuote",
-        Block::OrderedList(_) => "OrderedList",
-        Block::BulletList(_) => "BulletList",
-        Block::DefinitionList(_) => "DefinitionList",
-        Block::Header(_) => "Header",
-        Block::HorizontalRule => "HorizontalRule",
-        Block::Table(_) => "Table",
-        Block::Figure(_) => "Figure",
-        Block::Div(_) => "Div",
-    }
 }
 
 /// Returns the blocks inside a block.
