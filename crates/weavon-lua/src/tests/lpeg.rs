@@ -180,12 +180,12 @@ fn a_pattern_too_large_for_lpeg_gives_a_lua_error() {
     }
 }
 
-/// Each recursive walk of a pattern tree has a depth limit, and a deeper
-/// tree gives the Lua error "pattern nesting too deep". The test runs on a
-/// thread with the C stack of a library caller, below many nested Lua calls,
-/// so the deepest tree that LPeg accepts fits on the smallest stack that runs
-/// Lua. Each shape grows a pattern, and walks it at sizes that double, until
-/// the walk gives an error. The result gives the largest size that walked.
+/// Each recursive walk of a pattern tree stops before the C stack of its
+/// thread ends, and a deeper tree gives the Lua error "pattern nesting too
+/// deep". The test runs on a thread with the C stack of a library caller,
+/// below many nested Lua calls. Each shape grows a pattern, and walks it at
+/// sizes that double, until the walk gives an error. The result gives the
+/// largest size that walked.
 #[test]
 fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
     const SCRIPT: &str = r#"
@@ -230,11 +230,12 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
         end)
         "#;
     // A run with the C address sanitizer has larger C frames, and it sets
-    // RUST_MIN_STACK to a larger stack.
+    // RUST_MIN_STACK to a larger stack. The walks stop on a stack of 8 MiB
+    // before the sizes of the script end.
     let stack = std::env::var("RUST_MIN_STACK")
         .ok()
         .and_then(|value| value.parse().ok())
-        .map_or(2 << 20, |size: usize| size.max(2 << 20));
+        .map_or(2 << 20, |size: usize| size.clamp(2 << 20, 8 << 20));
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -255,6 +256,41 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
                 "{mode:?} {line}"
             );
         }
+    }
+}
+
+/// A pattern of nested captures that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
+/// compiles on its main thread also compiles on a thread with the same stack.
+/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua FILE` gives `true nil` for each
+/// depth here, on a main thread of 8 MiB.
+#[test]
+fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
+    const SCRIPT: &str = r#"
+        local results = {}
+        for _, depth in ipairs({3000, 3999, 20000}) do
+          local p = lpeg.P'a'
+          for _ = 1, depth do p = lpeg.C(p) end
+          local ok, value = pcall(lpeg.match, p, 'b')
+          results[#results + 1] = depth .. ' ' .. tostring(ok) .. ' ' .. tostring(value)
+        end
+        return table.concat(results, '\n')
+        "#;
+    let stack = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(8 << 20, |size: usize| size.max(8 << 20));
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let result = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || eval(&state(mode), SCRIPT))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            result,
+            "3000 true nil\n3999 true nil\n20000 true nil",
+            "{mode:?}"
+        );
     }
 }
 
