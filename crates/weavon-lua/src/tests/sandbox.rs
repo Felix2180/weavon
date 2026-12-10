@@ -246,10 +246,7 @@ impl Host for ClockHost {
 #[test]
 fn pandoc_system_cputime_reads_the_clock_of_os_clock() {
     let mut context = Context::new(Box::new(ClockHost));
-    assert_eq!(
-        sandboxed("return os.clock()", &mut context).unwrap(),
-        "1.5"
-    );
+    assert_eq!(sandboxed("return os.clock()", &mut context).unwrap(), "1.5");
     assert_eq!(
         sandboxed(
             "local t = pandoc.system.cputime() return math.type(t) .. ' ' .. t",

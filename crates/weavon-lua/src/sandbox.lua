@@ -6,7 +6,7 @@ local sub, find, format, gsub, match, rep = string.sub, string.find, string.form
   string.gsub, string.match, string.rep
 local byte = string.byte
 local concat, unpack, pack = table.concat, table.unpack, table.pack
-local mathtype = math.type
+local mathtype, floor, tointeger = math.type, math.floor, math.tointeger
 
 local active = nil
 local function op(name, ...)
@@ -555,6 +555,8 @@ package.loaded._G = globals
 
 local control = {}
 function control.install(fn) active = fn end
+-- `pandoc.system.cputime`: the time of `os.clock` in picoseconds.
+function control.cputime() return tointeger(floor(op('clock') * 1e12)) end
 function control.close_all()
   local files = {}
   for file in next, open_files do files[#files + 1] = file end
