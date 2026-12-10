@@ -159,7 +159,6 @@ fn acl(entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {
         })
 }
 
-/// One row of the Windows rule.
 type WindowsRow = fn(&WindowsEntry, &WindowsAccounts) -> Option<Cause>;
 
 /// The Windows rule. The rows run in this order on each entry from the root

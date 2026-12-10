@@ -130,8 +130,6 @@ fn alice() -> UnixAccounts {
     }
 }
 
-/// A host with `/opt` and `/opt/tools` of root and the program
-/// `/opt/tools/run` of alice.
 fn tools() -> FakeHost {
     let mut host = FakeHost::unix(alice());
     host.put("/opt", folder(0, 0, 0o755));

@@ -2014,8 +2014,7 @@ def check_container_image(ctx: GateContext) -> Result:
 
 SECOND_USER_TEST = "programs::a_second_user_cannot_change_a_trusted_program"
 
-# Runs as root in the container. mallory replaces /srv/swap/bin/prog in a loop
-# while the test runs as alice. A write fails while the folder is closed.
+# Runs as root in the container. A write fails while the folder is closed.
 SECOND_USER_SCRIPT = r"""
 set -eu
 groupadd shared

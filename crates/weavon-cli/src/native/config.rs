@@ -64,7 +64,8 @@ pub struct Loaded {
 pub struct Applied {
     /// The name of the file for a message, for example `weavon.yaml`.
     pub name: String,
-    /// The settings.
+    /// All settings of a trusted file, or only the pure data of a file
+    /// without trust.
     pub config: ResolvedConfig,
     /// The keys that need trust and were skipped.
     pub skipped: Vec<&'static str>,

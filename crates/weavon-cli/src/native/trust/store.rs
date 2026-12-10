@@ -135,7 +135,8 @@ pub enum Lookup {
     /// The record file is damaged, or other users can change it. The text
     /// tells why Weavon ignores it.
     Ignored(String),
-    /// The record of the file.
+    /// A record that parses, that names the file, and that other users
+    /// cannot change.
     Found(Record),
 }
 
@@ -172,11 +173,6 @@ impl Store {
             };
             format!("Weavon cannot find the folder for trust records. Set {name}.")
         })
-    }
-
-    /// Returns the trust folder.
-    pub fn dir(&self) -> &str {
-        &self.dir
     }
 
     fn file(&self, config: &str) -> String {

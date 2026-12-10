@@ -10,8 +10,6 @@ use weavon_core::{Context, Error};
 use super::{environment, eval, state, unlimited};
 use crate::{INSTRUCTION_LIMIT_MESSAGE, LuaFilter, Mode, apply_filter};
 
-/// Runs `source` as a filter on a document with the one word `a`, and
-/// gives the first word of the result.
 fn filter_output(source: &str) -> String {
     let mut doc = Pandoc {
         blocks: vec![Block::Para(vec![Inline::Str("a".into())])],
@@ -31,8 +29,6 @@ fn filter_output(source: &str) -> String {
     }
 }
 
-/// Runs `source` as the `Pandoc` function of a filter with no instruction
-/// limit and a deadline 100 ms from now.
 fn run_until_the_deadline(source: &str) -> Error {
     let filter_source = format!("function Pandoc(doc)\n{source}\nend");
     let filter = LuaFilter {

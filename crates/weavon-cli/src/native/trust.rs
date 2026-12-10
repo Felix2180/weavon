@@ -660,7 +660,8 @@ pub fn check(
 /// What `weavon trust` recorded for one project file.
 #[derive(Debug, Clone)]
 pub struct Recorded {
-    /// The record.
+    /// The hashes of the project file, its scripts and the Lua files of
+    /// the guarded folders.
     pub record: Record,
     /// The file of each script, as the converter finds it.
     pub scripts: Vec<String>,

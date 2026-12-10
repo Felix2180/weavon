@@ -55,7 +55,8 @@ const MAX_CONFIG_BYTES: usize = 4 << 20;
 /// other copy of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFile {
-    /// The path of the file.
+    /// The path as the caller gave it. Relative paths in the file start
+    /// at its folder.
     pub path: String,
     /// The bytes of the file.
     pub bytes: Vec<u8>,

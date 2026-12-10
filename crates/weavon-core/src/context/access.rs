@@ -54,7 +54,7 @@ pub enum Principal {
 pub struct WindowsEntry {
     /// The kind of the entry.
     pub kind: PathKind,
-    /// The owner.
+    /// The owner, which Windows lets change the permissions of the entry.
     pub owner: WindowsAccount,
     /// Each allow entry of the access control list that applies to the
     /// entry itself.
@@ -116,7 +116,8 @@ pub struct UnixAccounts {
 pub struct UnixGroup {
     /// The group ID.
     pub gid: u32,
-    /// The name.
+    /// The name, which an entry of an access control list can give in
+    /// place of the ID.
     pub name: Text,
 }
 
