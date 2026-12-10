@@ -287,6 +287,27 @@ fn a_program_in_the_project_that_trust_did_not_record_does_not_start() {
 
 #[cfg(unix)]
 #[test]
+fn a_fetch_in_a_trusted_project_starts_no_curl_of_the_project_folder() {
+    let work = Work::new("caused-curl");
+    work.write("p/weavon.yaml", "metadata:\n  header-includes: x\n");
+    work.write("p/doc.md", "![](http://93.184.215.14/a.png)\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    marking_program(&work, "curl");
+    let absolute = path_with(&work, "p/bin");
+    for path in [absolute.as_str(), "bin:."] {
+        let run = work.run_with_path("p", &["doc.md", "-o", "out.docx"], path);
+        assert!(!work.path("RAN").exists(), "{path}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("Could not fetch resource"),
+            "{path}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn trust_records_a_program_in_the_project_that_the_project_starts() {
     for (name, config, args, program) in CAUSED {
         let work = Work::new(&format!("caused-recorded-{name}"));
