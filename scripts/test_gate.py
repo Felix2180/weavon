@@ -1527,17 +1527,21 @@ class RepositoryPlantedFaultTests(GateTestCase):
             self.assertEqual(gate.stale_copies(root), [])
             source = root / "crates/weavon-wasm/js/weavon.d.ts"
             source.write_text(source.read_text(encoding="utf-8") + "export type Planted = 1;\n", encoding="utf-8")
-            (root / "crates/weavon-wiki/src/mediawiki-highlight-languages.txt").unlink()
+            (root / "bindings/node/core.mjs").unlink()
             self.assertEqual(
                 gate.stale_copies(root),
                 [
+                    "cp crates/weavon-wasm/js/weavon.mjs bindings/node/core.mjs",
                     "cp crates/weavon-wasm/js/weavon.d.ts bindings/node/core.d.ts",
-                    "cp crates/weavon-data/data/cold/wiki_highlight_languages.txt crates/weavon-wiki/src/mediawiki-highlight-languages.txt",
                 ],
             )
             with mock.patch.object(gate, "run_cmd", return_value=(0, "")):
                 reason = self.assertFails(gate.check_generated_files(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
-        self.assertIn("a stored copy differs from its source; run cp crates/weavon-wasm/js/weavon.d.ts bindings/node/core.d.ts", reason)
+        self.assertEqual(
+            reason,
+            "a stored copy differs from its source; run cp crates/weavon-wasm/js/weavon.mjs bindings/node/core.mjs; "
+            "cp crates/weavon-wasm/js/weavon.d.ts bindings/node/core.d.ts",
+        )
 
     def test_update_spec_writes_the_facts_after_the_baseline(self) -> None:
         calls: list[list[str]] = []
