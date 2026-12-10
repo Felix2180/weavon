@@ -141,10 +141,9 @@
     "helper-copy": {
       "weavon": 2,
       "weavon-archive": 5,
-      "weavon-buildutil": 1,
       "weavon-c": 1,
       "weavon-citeproc": 1,
-      "weavon-cli": 3,
+      "weavon-cli": 2,
       "weavon-core": 1,
       "weavon-docx": 7,
       "weavon-highlight": 3,

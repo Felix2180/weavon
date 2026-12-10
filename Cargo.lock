@@ -671,6 +671,7 @@ dependencies = [
  "weavon",
  "weavon-archive",
  "weavon-bibtex",
+ "weavon-buildutil",
  "weavon-citeproc",
  "weavon-data",
  "weavon-embed",
