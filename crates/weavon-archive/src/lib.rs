@@ -14,6 +14,7 @@ pub mod image;
 pub mod mathml;
 pub mod media;
 pub mod mime;
+pub mod omml;
 pub mod omml_tex;
 pub mod opc;
 pub mod xml;

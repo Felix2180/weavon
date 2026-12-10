@@ -12,10 +12,7 @@ pub const R_NS_TRANSITIONAL: &str =
 /// Strict OOXML relationship namespace URI.
 pub const R_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
-/// Standard Transitional OOXML math namespace URI.
-pub const M_NS_TRANSITIONAL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-/// Strict OOXML math namespace URI.
-pub const M_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/math";
+pub use weavon_archive::omml::{M_NS_STRICT, M_NS_TRANSITIONAL};
 
 /// DrawingML wordprocessingDrawing namespaces.
 pub const WP_NS_TRANSITIONAL: &str =
