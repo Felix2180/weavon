@@ -237,16 +237,26 @@ fn muse_caption(line: &str) -> Option<&str> {
 
 /// Returns the start of each run of `bars` that separates two Muse cells.
 /// A separator has white space before it and white space or the line end
-/// after it.
-fn muse_separators<'a>(line: &'a str, bars: &'a str) -> impl Iterator<Item = usize> + 'a {
-    line.match_indices(bars)
+/// after it, and closed inline markup does not cover it.
+fn muse_separators(line: &str, bars: &str) -> Vec<usize> {
+    let candidates: Vec<usize> = line
+        .match_indices(bars)
         .map(|(pos, _)| pos)
-        .filter(move |&pos| {
+        .filter(|&pos| {
             let before = line[..pos].chars().next_back();
             let after = line[pos + bars.len()..].chars().next();
             before.is_some_and(|c| c == ' ' || c == '\t')
                 && after.is_none_or(|c| c == ' ' || c == '\t')
         })
+        .collect();
+    if candidates.is_empty() {
+        return candidates;
+    }
+    let closed = crate::inline::muse_closed_ranges(line);
+    candidates
+        .into_iter()
+        .filter(|&pos| !closed.iter().any(|&(start, end)| start < pos && pos < end))
+        .collect()
 }
 
 fn muse_fields<'a>(line: &'a str, bars: &str) -> Vec<&'a str> {
@@ -298,7 +308,7 @@ fn table_row(format: Format, line: &str) -> Option<(&str, bool, &'static str)> {
         )),
         Format::Muse => ["|||", "||", "|"]
             .into_iter()
-            .find(|bars| muse_separators(line, bars).next().is_some())
+            .find(|bars| !muse_separators(line, bars).is_empty())
             .map(|bars| (line, bars == "||", bars)),
         Format::T2t => {
             let line = line.trim_start_matches(' ');

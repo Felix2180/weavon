@@ -37,6 +37,7 @@ pub(crate) fn read(
             decode_entities: true,
             t2t_macros,
             anchor_depth: None,
+            closed: None,
         },
         ids: IdentifierSet::new(),
         open_lists: 0,

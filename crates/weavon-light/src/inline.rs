@@ -76,6 +76,7 @@ struct Matches {
     math_closers: [(Vec<usize>, usize); 2],
     raw_closers: [(Vec<usize>, usize); 3],
     muse_literal_closers: (Vec<usize>, usize),
+    muse_math_closers: (Vec<usize>, usize),
 }
 
 fn pos_slot(ch: char) -> Option<usize> {
@@ -115,6 +116,9 @@ impl Matches {
             }
             if format == Format::Muse && ch == '<' && tail.starts_with("/literal>") {
                 matches.muse_literal_closers.0.push(offset);
+            }
+            if format == Format::Muse && ch == '<' && tail.starts_with("/math>") {
+                matches.muse_math_closers.0.push(offset);
             }
             if format == Format::Haddock && ch == '\\' {
                 match input.as_bytes().get(offset + 1) {
@@ -201,6 +205,30 @@ pub(crate) struct Parser<'a> {
     /// The depth of the Muse text whose line starts are the first column of
     /// a source line. Only there can a line start with an anchor.
     pub(crate) anchor_depth: Option<usize>,
+    /// The byte ranges of closed inline markup at the top level of the text
+    /// that [`Parser::closed_ranges`] reads.
+    pub(crate) closed: Option<Vec<(usize, usize)>>,
+}
+
+/// Returns the byte ranges of `line` that closed Muse inline markup covers,
+/// such as `<verbatim>a | b</verbatim>` or `[[a | b]]`.
+pub(crate) fn muse_closed_ranges(line: &str) -> Vec<(usize, usize)> {
+    let options = ReaderOptions::default();
+    let limits = weavon_core::Limits::default();
+    Parser {
+        format: Format::Muse,
+        options: &options,
+        limit: limits.max_nesting_depth,
+        notes: Default::default(),
+        links: Default::default(),
+        active: Default::default(),
+        budget: crate::expansion_budget(line.len(), limits.max_input_size),
+        decode_entities: true,
+        t2t_macros: None,
+        anchor_depth: None,
+        closed: None,
+    }
+    .closed_ranges(line, 0)
 }
 
 /// Values for the txt2tags macros.
@@ -375,6 +403,7 @@ impl Parser<'_> {
         autolinks: bool,
     ) -> Result<Vec<Inline>> {
         check_depth(depth, self.limit)?;
+        let mut closed = self.closed.take();
         let textile = self.format == Format::Textile;
         let t2t = self.format == Format::T2t;
         // These characters cannot start inline markup in these formats.
@@ -450,11 +479,20 @@ impl Parser<'_> {
                 autolinks && stack.is_empty(),
             )? {
                 Some((end, x)) => {
+                    if let Some(closed) = closed.as_mut() {
+                        closed.push((pos, end));
+                    }
                     if self.format == Format::T2t
                         && ch == '"'
                         && let Inline::Str(raw) = x
                     {
                         tokens.extend(words(&raw).into_iter().map(Token::Node));
+                    } else if self.format == Format::Muse
+                        && rest.starts_with("<verbatim>")
+                        && let Inline::Str(raw) = x
+                    {
+                        let next = text.get(end..).and_then(|tail| tail.chars().next());
+                        self.verbatim_words(&raw, next, &mut tokens);
                     } else {
                         tokens.push(Token::Node(x));
                     }
@@ -501,6 +539,9 @@ impl Parser<'_> {
                         };
                         if let Some(index) = opener {
                             let opening = stack[index].index;
+                            if let Some(closed) = closed.as_mut() {
+                                closed.push((stack[index].start, pos));
+                            }
                             let mut attr = Attr::default();
                             while stack.len() > index {
                                 if let Some(item) = stack.pop() {
@@ -532,6 +573,10 @@ impl Parser<'_> {
                                 } else {
                                     (attr, body)
                                 }
+                            } else if let Some((attr, _)) =
+                                muse_class_open(inner).filter(|_| self.format == Format::Muse)
+                            {
+                                (attr, after)
                             } else {
                                 (Attr::default(), after)
                             };
@@ -677,7 +722,17 @@ impl Parser<'_> {
             }
         }
         trim(&mut out, self.format);
+        self.closed = closed;
         Ok(out)
+    }
+
+    /// Returns the byte ranges of `text` that closed inline markup covers at
+    /// the top level, as [`Parser::parse`] reads the text.
+    pub(crate) fn closed_ranges(&mut self, text: &str, depth: usize) -> Vec<(usize, usize)> {
+        self.closed = Some(Vec::new());
+        let parsed = self.parse_unresolved(text, depth, true);
+        let closed = self.closed.take().unwrap_or_default();
+        if parsed.is_ok() { closed } else { Vec::new() }
     }
 
     fn resolve_notes(&mut self, xs: &mut [Inline], depth: usize) -> Result<()> {
@@ -794,6 +849,11 @@ impl Parser<'_> {
 
     fn marker(&self, rest: &str) -> Option<(Mark, usize, usize)> {
         use Mark::*;
+        if self.format == Format::Muse
+            && let Some((_, size)) = muse_class_open(rest)
+        {
+            return Some((Span, MUSE_CLASS, size));
+        }
         let markers: &[(&str, Mark)] = match self.format {
             Format::Textile => &[
                 ("**", Strong),
@@ -820,6 +880,7 @@ impl Parser<'_> {
                 ("<sub>", Sub),
                 ("<sc>", SmallCaps),
                 ("<verbatim>", Verbatim),
+                ("<class>", Span),
             ],
             Format::T2t => &[
                 ("**", Strong),
@@ -854,6 +915,44 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
+    /// Adds the text of a Muse `<verbatim>` tag as words. A run of white
+    /// space is one space, or a soft break when it has a line break, and it
+    /// joins the white space next to the tag.
+    fn verbatim_words(&self, raw: &str, next: Option<char>, tokens: &mut Vec<Token<'_>>) {
+        let spaced = |token: Option<&Token>| {
+            matches!(token, Some(Token::Node(Inline::Space | Inline::SoftBreak)))
+        };
+        let next_space = next.is_some_and(|ch| self.space(ch));
+        let mut words = Vec::new();
+        let mut rest = raw;
+        while let Some(ch) = rest.chars().next() {
+            let end = if self.space(ch) {
+                rest.find(|c: char| !self.space(c)).unwrap_or(rest.len())
+            } else {
+                rest.find(|c: char| self.space(c)).unwrap_or(rest.len())
+            };
+            let (run, tail) = rest.split_at(end);
+            words.push(Token::Node(if !self.space(ch) {
+                Inline::Str(weavon_core::shared::text_from(run))
+            } else if run.contains('\n') {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            }));
+            rest = tail;
+        }
+        if words.is_empty() && next_space && spaced(tokens.last()) {
+            tokens.pop();
+        }
+        if spaced(words.first()) && (spaced(tokens.last()) || tokens.is_empty()) {
+            words.remove(0);
+        }
+        if spaced(words.last()) && next_space {
+            words.pop();
+        }
+        tokens.extend(words);
+    }
+
     /// Muse white space is a space, a tab or a line break.
     fn space(&self, ch: char) -> bool {
         if self.format == Format::Muse {
@@ -1339,7 +1438,10 @@ impl Parser<'_> {
                     let label = self.parse_unresolved(label.unwrap_or(""), depth + 1, true)?;
                     Inline::image(Attr::default(), label, target)
                 } else {
-                    let label = self.parse_unresolved(label.unwrap_or(url), depth + 1, true)?;
+                    let label = match label {
+                        Some(label) => self.parse_unresolved(label, depth + 1, true)?,
+                        None => vec![Inline::Str(weavon_core::shared::text_from(url))],
+                    };
                     Inline::link(Attr::default(), label, target)
                 };
                 return Ok(Some((finish + 1, x)));
@@ -1503,6 +1605,16 @@ impl Parser<'_> {
                 )));
             }
         }
+        if muse && rest.starts_with("<math>") {
+            let (positions, cursor) = &mut look.muse_math_closers;
+            if let Some(close) = advance(positions, cursor, pos + "<math>".len()) {
+                let tex = weavon_core::shared::str_range(text, pos + "<math>".len(), close);
+                return Ok(Some((
+                    close + "</math>".len(),
+                    Inline::Math(MathType::InlineMath, weavon_core::shared::text_from(tex)),
+                )));
+            }
+        }
         if ch == '<'
             && let Some(end) = look.next('>', pos + 1)
         {
@@ -1613,6 +1725,37 @@ fn inline_attributes<'a>(text: &'a str, start: usize, look: &mut Matches) -> (At
         attr,
         weavon_core::shared::str_from(text, end - remaining.len()),
     )
+}
+
+/// The marker index of the Muse `<class>` tag.
+const MUSE_CLASS: usize = 10;
+
+/// Reads a Muse `<class>` opening tag. Each attribute is one space, a name,
+/// and a value in double quotes. The words of the `name` attribute are the
+/// classes. Returns the attributes and the length of the tag.
+fn muse_class_open(text: &str) -> Option<(Attr, usize)> {
+    let mut rest = text.strip_prefix("<class")?;
+    let mut classes = Vec::new();
+    while let Some(attribute) = rest.strip_prefix(' ') {
+        let (key, value) = attribute.split_once("=\"")?;
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            return None;
+        }
+        let (value, tail) = value.split_once('"')?;
+        if key == "name" {
+            classes = value
+                .split_whitespace()
+                .map(weavon_core::shared::text_from)
+                .collect();
+        }
+        rest = tail;
+    }
+    rest.strip_prefix('>')?;
+    Some((Attr::new("", classes, vec![]), text.len() - rest.len() + 1))
 }
 
 /// Reads a Muse literal tag and returns its format and remaining text.

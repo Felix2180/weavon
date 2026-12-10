@@ -136,7 +136,7 @@ fn check_depth(depth: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
-fn expansion_budget(size: usize, limit: u64) -> usize {
+pub(crate) fn expansion_budget(size: usize, limit: u64) -> usize {
     size.max(1024)
         .saturating_mul(64)
         .min(usize::try_from(limit).unwrap_or(usize::MAX))

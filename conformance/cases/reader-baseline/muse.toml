@@ -130,3 +130,42 @@ input = '''
 
 The lower path is clear.
 '''
+
+[[case]]
+id = "class-tags"
+input = '''
+Mark the <class name="gate post">north gate</class> and
+the <class id="g" name="hinge">hinge</class>, then <class>oil</class> it.
+Keep <class name="b">*dry* <class>always</class></class>.
+'''
+
+[[case]]
+id = "math-tags"
+input = '''
+The span is <math>x^2 < y</math> metres, and <math>a
+b</math> is the angle.
+'''
+
+[[case]]
+id = "verbatim-words"
+input = '''
+Type <verbatim>*not  bold*</verbatim> and <verbatim> spaced </verbatim> text,
+or <verbatim>two
+lines</verbatim> here.
+'''
+
+[[case]]
+id = "bare-link-text"
+input = '''
+See [[gate notes]] and [[east | west]] or [[http://example.org][the map]].
+'''
+
+[[case]]
+id = "table-cell-markup"
+input = '''
+Gate | <verbatim>open | shut</verbatim>
+Post | =a | b=
+Hinge | <class name="c">left | right</class>
+Latch | [[up | down]]
+Bolt | <math>a | b</math> | *x | y*
+'''
