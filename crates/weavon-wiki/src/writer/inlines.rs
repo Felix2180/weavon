@@ -375,7 +375,11 @@ impl Writer<'_> {
                 }
             }
             Wiki::Jira if attr.has_class("attachment") => weavon_data::concat3("[^", url, "]"),
-            Wiki::Jira if matching || url.strip_prefix("mailto:") == Some(body.as_str()) => {
+            Wiki::Jira
+                if matching
+                    || body.is_empty()
+                    || url.strip_prefix("mailto:") == Some(body.as_str()) =>
+            {
                 weavon_data::concat3("[", url, "]")
             }
             Wiki::Jira => weavon_data::concat5("[", &body, "|", url, "]"),
