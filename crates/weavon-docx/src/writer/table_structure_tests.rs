@@ -256,3 +256,29 @@ fn compat_nested_table_cells_take_the_alignment_of_the_outer_cell() {
         "two alignments: {xml}"
     );
 }
+
+/// Word joins two tables that touch. Pandoc writes an empty paragraph
+/// between two tables that follow each other in one list of blocks, before
+/// the caption of the second table.
+#[test]
+fn two_adjacent_tables_get_an_empty_paragraph_between_them() {
+    let t = || table(1, vec![vec![text("x")]], "");
+    let cases = [
+        (vec![t(), t()], 1),
+        (vec![t(), t(), t()], 2),
+        (vec![Block::div(Attr::default(), vec![t(), t()])], 1),
+        (vec![Block::BulletList(vec![vec![t(), t()]])], 1),
+        (vec![t(), text("y"), t()], 0),
+        (vec![t(), Block::div(Attr::default(), vec![t()])], 0),
+    ];
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        for (index, (blocks, want)) in cases.iter().enumerate() {
+            let xml: String = document(blocks.clone(), mode)
+                .lines()
+                .map(str::trim)
+                .collect();
+            let got = xml.matches("</w:tbl><w:p />").count();
+            assert_eq!(got, *want, "{mode:?} case {index}: {xml}");
+        }
+    }
+}
