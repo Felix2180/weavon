@@ -45,7 +45,7 @@ ROOT_CLIPPY = "allow-unwrap-in-tests = true\ntoo-many-lines-threshold = 200\n"
 TYPESET_CLIPPY = ROOT_CLIPPY + 'disallowed-methods = [\n    "weavon_core::Host::fetch",\n    { path = "weavon_core::Host::fetch_url", reason = "no network" },\n]\n'
 TYPESET_LIB = "#![cfg_attr(not(test), deny(clippy::disallowed_methods))]\n"
 TYPESET_SOURCES = {"weavon-typeset/clippy.toml": TYPESET_CLIPPY, "weavon-typeset/src/lib.rs": TYPESET_LIB}
-MODELS = {"P1": "weavon-ast", "P2": "weavon-scene", "P3": "weavon-pages", "P6": "weavon-cos"}
+MODELS = {"P0": "weavon-core", "P1": "weavon-ast", "P2": "weavon-scene", "P3": "weavon-pages", "P6": "weavon-cos"}
 ARROWS = [("Typesetting", "P1, P2", "P3", "weavon-typeset")]
 
 
@@ -277,7 +277,7 @@ class CheckCratesTest(unittest.TestCase):
             layers={**LAYERS, "weavon-html": ("1", "")},
             links={**LINKS, "weavon-html": ["weavon-ast", "weavon-pages"], "weavon-pages": []},
         )
-        self.assertFailsWith(result, "weavon-html: depends on the model crates of P1 and P3, but owns no arrow between them")
+        self.assertFailsWith(result, "weavon-html: reaches the model crates of P1 and P3, but owns no arrow between them")
 
     def test_a_crate_with_the_tree_and_a_typed_layer_needs_no_arrow(self) -> None:
         result = self.run_check(
@@ -288,8 +288,14 @@ class CheckCratesTest(unittest.TestCase):
 
     def run_pdf(self, model: str, allowlist: list):
         return self.run_check(
-            layers={**LAYERS, "weavon-cos": ("1", ""), "weavon-pdf": ("2b", "")},
-            links={**LINKS, "weavon-cos": ["weavon-core"], "weavon-pages": [], "weavon-pdf": ["weavon-ast", "weavon-core", model]},
+            layers={**LAYERS, "weavon-cos": ("1", ""), "weavon-font": ("1", ""), "weavon-pdf": ("2b", "")},
+            links={
+                **LINKS,
+                "weavon-cos": ["weavon-core"],
+                "weavon-font": ["weavon-ast"],
+                "weavon-pages": [],
+                "weavon-pdf": ["weavon-ast", "weavon-core", "weavon-font", model],
+            },
             planned={**PLANNED, "weavon-cos": "`weavon-core`"},
             allowlist=allowlist,
             arrows=[*ARROWS, ("PDF reading", "P6", "P3", "weavon-pdf"), ("PDF writing", "P3", "P6", "weavon-pdf")],
@@ -306,11 +312,41 @@ class CheckCratesTest(unittest.TestCase):
         for model, pair in cases.items():
             with self.subTest(model=model):
                 result = self.run_pdf(model, ALLOWLIST)
-                self.assertFailsWith(result, f"weavon-pdf: depends on the model crates of {pair}, but owns no arrow between them")
+                self.assertFailsWith(result, f"weavon-pdf: reaches the model crates of {pair}, but owns no arrow between them")
+
+    def test_a_model_crate_reached_through_a_different_crate_counts(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-cos": ("1", ""), "weavon-trust": ("1", ""), "weavon-sign": ("1", "")},
+            links={**LINKS, "weavon-cos": ["weavon-core"], "weavon-trust": ["weavon-core", "weavon-cos"], "weavon-sign": ["weavon-ast", "weavon-trust"]},
+        )
+        self.assertFailsWith(result, "weavon-sign: reaches the model crates of P1 and P6, but owns no arrow between them")
+
+    def test_a_planned_crate_reaches_model_crates_through_allowed_dependencies(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-cos": ("1", ""), "weavon-trust": ("1", ""), "weavon-sign": ("1", "")},
+            planned={
+                **PLANNED,
+                "weavon-cos": "`weavon-core`",
+                "weavon-trust": "`weavon-core`, `weavon-cos`",
+                "weavon-sign": "`weavon-ast`, `weavon-trust`",
+            },
+        )
+        self.assertFailsWith(result, "weavon-sign: reaches the model crates of P1 and P6, but owns no arrow between them")
+
+    def test_the_reach_stops_at_an_arrow_owner(self) -> None:
+        result = self.run_check(
+            layers={**LAYERS, "weavon-render": ("1", "")},
+            planned={**PLANNED, "weavon-render": "`weavon-ast`, `weavon-typeset`"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_reach_stops_at_a_runtime_crate(self) -> None:
+        result = self.run_check(links={**LINKS, "weavon-html": ["weavon-core", "weavon-pages"], "weavon-pages": []})
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_planned_crate_across_two_planes_with_no_arrow_fails(self) -> None:
-        result = self.run_check(arrows=[("Typesetting", "P1, P2", "P3", "weavon-pages")])
-        self.assertFailsWith(result, "weavon-typeset: depends on the model crates of P1 and P3, but owns no arrow between them")
+        result = self.run_check(arrows=[("Typesetting", "P1, P2", "P3", "weavon-html")])
+        self.assertFailsWith(result, "weavon-typeset: reaches the model crates of P1 and P3, but owns no arrow between them")
 
     def test_a_program_across_two_planes_needs_no_arrow(self) -> None:
         result = self.run_check(links={**LINKS, "weavon-cli": ["weavon-markdown", "weavon-pages"], "weavon-pages": []})

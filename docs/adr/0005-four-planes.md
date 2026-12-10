@@ -40,17 +40,19 @@ Weavon reads and writes text formats, office formats and PDF. Each kind of forma
 ### The admission rule for a new arrow
 
 7. A new arrow needs three things in one change. These are a row in the arrow table of this record, a row in [0006](0006-crates.md) for the owner crate, and a pass of `tools/adr/check_crates.py`.
-8. The check finds each crate in layers 0, 1 and 2 of [0006](0006-crates.md) that depends on the model crates of two planes. Such a crate must own an arrow between those two planes in the arrow table, or the check fails. For a planned crate with no folder, the check reads its allowed dependencies. A script host, the library `weavon` and a program join all planes by their role, so this rule does not apply to layers 3, 4 and 5. The check reads these model crates.
+8. The check finds each crate in layers 0, 1 and 2 of [0006](0006-crates.md) that reaches the model crates of two planes. Such a crate must own an arrow between those two planes in the arrow table, or the check fails. For a planned crate with no folder, the check reads its allowed dependencies. A script host, the library `weavon` and a program join all planes by their role, so this rule does not apply to layers 3, 4 and 5. The check reads these model crates.
 
    | Plane | Model crate |
    | --- | --- |
+   | P0 | `weavon-core` |
    | P1 | `weavon-ast` |
    | P2 | `weavon-scene` |
    | P3 | `weavon-pages` |
    | P6 | `weavon-cos` |
 
-9. The rule skips a link that an entry of the allowlist of [0006](0006-crates.md) covers, for example the link of `weavon-pdf` to the tree.
-10. For this rule, P1 and P2 count as one plane, because P2 lives beside the tree. A reader that fills the tree and a `SceneDoc` owns no arrow. `weavon-core` is P0 and is not a model crate.
+9. A crate reaches each model crate on a path of dependencies from the crate. The path stops at an arrow owner, because the output of that crate crosses by its arrow. The path also stops at a P0 crate, and P0 counts as no plane. Each plane uses P0, and item 4 states the link of `weavon-core` to the tree as a known gap.
+10. An entry of the allowlist of [0006](0006-crates.md) from a crate to a model crate removes that model crate from the reach of the crate. An example is the entry of `weavon-pdf` for the tree.
+11. For this rule, P1 and P2 count as one plane, because P2 lives beside the tree. A reader that fills the tree and a `SceneDoc` owns no arrow.
 
 ## Reasons
 

@@ -32,6 +32,7 @@ ALL_KINDS = frozenset({"normal", "build", "dev"})
 BUILD_ONLY = frozenset({"build"})
 PLANE = re.compile(r"\bP\d\b")
 PLANE_GROUP = {"P2": "P1"}
+RUNTIME_PLANE = "P0"
 DENY_LINES = {"#![cfg_attr(not(test), deny(clippy::disallowed_methods))]", "#![deny(clippy::disallowed_methods)]"}
 
 
@@ -261,10 +262,25 @@ def check_planes(record: Record, planes: Planes, links: dict[str, dict[str, froz
         return PLANE_GROUP.get(plane, plane)
 
     deps = {**{crate: allowed for crate, allowed in record.planned.items() if crate not in links}, **links}
-    for crate, found in sorted(deps.items()):
+    stops = {arrow.owner for arrow in planes.arrows} | {crate for crate, plane in planes.models.items() if plane == RUNTIME_PLANE}
+
+    def reach(start: str) -> set[str]:
+        found, todo = {start}, [start]
+        while todo:
+            for dep in deps.get(todo.pop(), ()):
+                if dep not in found and dep not in stops:
+                    found.add(dep)
+                    todo.append(dep)
+        return found
+
+    for crate in sorted(deps):
         if crate not in record.layers or record.layers[crate].layer not in PLANE_RULE_LAYERS:
             continue
-        reached = {group(planes.models[dep]) for dep in {*found, crate} if dep in planes.models and (crate, dep) not in record.allowlist}
+        reached = {
+            group(planes.models[model])
+            for model in reach(crate) & planes.models.keys()
+            if planes.models[model] != RUNTIME_PLANE and (crate, model) not in record.allowlist
+        }
         owned = {
             frozenset((group(source), group(target)))
             for arrow in planes.arrows
@@ -273,7 +289,7 @@ def check_planes(record: Record, planes: Planes, links: dict[str, dict[str, froz
             for target in arrow.targets
         }
         errors += [
-            f"{crate}: depends on the model crates of {first} and {second}, but owns no arrow between them"
+            f"{crate}: reaches the model crates of {first} and {second}, but owns no arrow between them"
             for first, second in itertools.combinations(sorted(reached), 2)
             if frozenset((first, second)) not in owned
         ]
