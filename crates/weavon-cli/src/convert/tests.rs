@@ -697,8 +697,8 @@ fn errors_before_the_reader_follow_pandoc() {
 
 #[test]
 fn a_csl_value_gets_the_csl_extension_only_when_it_has_no_dot() {
-    // Pandoc 3.14 looks up one name in the resource path: the value with
-    // `.csl` when the value has no dot, else the value as it is.
+    // Pandoc looks up one name in the resource path. It adds `.csl` to the
+    // value only when the value has no dot.
     let style = weavon_data::csl::default_style();
     let files = [
         ("in.json", EMPTY),
