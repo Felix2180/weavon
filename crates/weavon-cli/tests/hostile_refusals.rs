@@ -162,6 +162,21 @@ fn compound_file(streams: &[&str]) -> Vec<u8> {
         file[entry..entry + utf16.len()].copy_from_slice(&utf16);
         file[entry + 64..entry + 66].copy_from_slice(&(utf16.len() as u16).to_le_bytes());
         file[entry + 66] = kind;
+        // The root holds the first stream as its child, and each stream holds
+        // the next one as its right sibling.
+        let next = if index < streams.len() {
+            index as u32 + 1
+        } else {
+            FREE
+        };
+        let (left, right, child) = if index == 0 {
+            (FREE, FREE, next)
+        } else {
+            (FREE, next, FREE)
+        };
+        for (at, id) in [(0x44, left), (0x48, right), (0x4C, child)] {
+            file[entry + at..entry + at + 4].copy_from_slice(&id.to_le_bytes());
+        }
     }
     file
 }
