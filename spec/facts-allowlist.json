@@ -2252,7 +2252,7 @@
     },
     {
       "path": "crates/weavon-latex-reader/tools/latex_diff.py",
-      "text": "a limit of 60 seconds. `env.sh` limits the heap of each oracle process.",
+      "text": "a limit of 60 seconds. The tool sets `GHCRTS` to `-M3g` for each oracle process.",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
     },

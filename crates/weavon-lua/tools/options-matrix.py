@@ -2,7 +2,7 @@
 """Writes the oracle matrix of `PANDOC_READER_OPTIONS` and
 `PANDOC_WRITER_OPTIONS`.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-lua/tools/options-matrix.py
 
@@ -62,7 +62,7 @@ CASES = [
 def main():
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
-        sys.exit("source env.sh first: WEAVON_ORACLE_PANDOC and GHCRTS must be set")
+        sys.exit("set WEAVON_ORACLE_PANDOC and GHCRTS first")
     parent = os.path.join(os.environ.get("TMPDIR", "/tmp"), "lua-s5")
     os.makedirs(parent, exist_ok=True)
     folder = tempfile.mkdtemp(prefix="options-", dir=parent)

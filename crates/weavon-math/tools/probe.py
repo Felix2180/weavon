@@ -15,7 +15,7 @@ that a command stands for. The tables are: the symbol commands, the characters
 of each mathvariant value, the class of each character, the negations of
 `\\not`, and the commands that are delimiters.
 
-The oracle is $WEAVON_ORACLE_PANDOC. Source env.sh first: it sets the heap limit.
+The oracle is $WEAVON_ORACLE_PANDOC. Set `GHCRTS` to `-M3g` to limit its heap.
 The tool runs one oracle process at a time, with a time limit of 60 seconds.
 
 Each output line has six fields, separated by tabs:
@@ -540,7 +540,7 @@ def esc(s):
 def run_oracle(doc, args):
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
-        sys.exit("probe.py: source env.sh first")
+        sys.exit("probe.py: set WEAVON_ORACLE_PANDOC and GHCRTS first")
     p = subprocess.run([pandoc, "-f", "json", "-t", "html"] + args, input=doc.encode(),
                        capture_output=True, timeout=60)
     if p.returncode != 0:

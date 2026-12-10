@@ -724,6 +724,7 @@ CHECKS = {
     "crate-readme-links": check_crate_readme_links,
     "out-dir-env": check_out_dir_env,
     "target-paths": lambda root: hygiene_paths.check_target_paths(root, list_tracked_files(root)),
+    "data-folder": lambda root: hygiene_paths.check_data_folder(root, list_tracked_files(root)),
 }
 
 

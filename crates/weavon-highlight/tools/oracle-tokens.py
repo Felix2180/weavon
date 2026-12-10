@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares the token dumps of a clean-language test file with the oracle.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-highlight/tools/oracle-tokens.py \
         crates/weavon-highlight/tests/clean_languages.rs
