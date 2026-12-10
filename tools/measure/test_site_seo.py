@@ -14,6 +14,7 @@ installers, and that the site loads nothing from another origin.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import importlib.util
 import json
@@ -484,6 +485,18 @@ def png_corner_alpha(data: bytes) -> int:
     return row[4]
 
 
+def png_text(data: bytes, keyword: bytes) -> str | None:
+    position = 8
+    while position < len(data):
+        length, kind = struct.unpack(">I4s", data[position:position + 8])
+        if kind == b"tEXt":
+            key, _, value = data[position + 8:position + 8 + length].partition(b"\0")
+            if key == keyword:
+                return value.decode("latin-1")
+        position += 12 + length
+    return None
+
+
 def escape_html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -659,6 +672,11 @@ class SiteSeoTests(unittest.TestCase):
                 order = page.head_order
                 self.assertLess(order.index("link:stylesheet"), order.index("script:classic"))
                 self.assertLess(order.index("script:classic"), order.index("script:module"))
+
+    def test_og_card_png_is_rendered_from_the_current_svg(self) -> None:
+        svg = (SITE / "assets/og-card.svg").read_bytes()
+        png = (SITE / "assets/og-card.png").read_bytes()
+        self.assertEqual(png_text(png, b"weavon-svg-sha256"), hashlib.sha256(svg).hexdigest())
 
     def test_og_card_png_is_1200_by_630(self) -> None:
         data = (SITE / "assets/og-card.png").read_bytes()
