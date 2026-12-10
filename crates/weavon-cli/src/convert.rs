@@ -12,9 +12,8 @@ mod resources;
 mod tests;
 
 pub use crate::template::{TemplateCandidate, clean_template, template_candidates};
-pub(crate) use clipper::is_http_url;
 pub(crate) use input::{check_utf8, native_format_spec, read_stdin_limited};
-pub use input::{decode, expand_tabs, format_from_extension};
+pub use input::{decode, expand_tabs};
 pub(crate) use metadata::yaml_references;
 #[cfg(feature = "lua")]
 pub(crate) use metadata::{run_lua_citeproc, with_lua_citation_hooks};
@@ -24,6 +23,8 @@ pub use resources::{
     resource_candidates,
 };
 use weavon::ast::SortCold as _;
+pub use weavon::formats::format_from_extension;
+pub(crate) use weavon::formats::is_http_url;
 
 use std::io::{BufWriter, IsTerminal, Write as _};
 use std::path::Path;
@@ -1501,7 +1502,7 @@ fn convert_with_cache(
         None if mode.is_native()
             && !settings.sandbox
             && inputs.len() == 1
-            && clipper::is_http_url(&inputs[0]) =>
+            && is_http_url(&inputs[0]) =>
         {
             let page = clipper::fetch_page(&inputs[0], context)?;
             let format = page.format.clone();
@@ -1510,28 +1511,35 @@ fn convert_with_cache(
         }
         None if mode.is_native() && (inputs.is_empty() || inputs == ["-"]) => {
             let bytes = input::read_stdin_limited(context.limits.max_input_size)?;
-            let format = weavon::sniff_format(&bytes).format.to_owned();
+            let format = weavon::formats::native_input_format("", &bytes)?.to_owned();
             stdin_bytes = Some(bytes);
             format
         }
         None if mode.is_native()
             && inputs
                 .iter()
-                .all(|path| format_from_extension(path).is_none()) =>
+                .all(|path| weavon::formats::native_extension_format(path).is_none()) =>
         {
             let limit = usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX);
-            let sniffed = inputs
+            let first = inputs
                 .iter()
-                .find(|path| *path != "-" && !clipper::is_http_url(path))
+                .find(|path| *path != "-" && !is_http_url(path))
                 .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file()))
-                .and_then(|path| context.host().read_regular_file(path, Some(limit)).ok())
-                .map(|bytes| weavon::sniff_format(&bytes).format.to_owned());
-            sniffed.unwrap_or_else(|| guess_format(inputs, "markdown", context))
+                .and_then(|path| {
+                    let bytes = context.host().read_regular_file(path, Some(limit)).ok()?;
+                    Some((path, bytes))
+                });
+            match first {
+                Some((path, bytes)) => {
+                    weavon::formats::native_input_format(path, &bytes)?.to_owned()
+                }
+                None => guess_format(inputs, "markdown", context),
+            }
         }
         None => guess_format(inputs, "markdown", context),
     };
     if context.state.source_url.is_none()
-        && let Some(first_url) = inputs.first().filter(|p| clipper::is_http_url(p))
+        && let Some(first_url) = inputs.first().filter(|p| is_http_url(p))
     {
         context.state.source_url = Some(first_url.as_str().into());
     }
@@ -1787,9 +1795,7 @@ fn convert_with_cache(
         }
         parsed
     } else if let Some(pc) = active_cache.filter(|_| {
-        stdin_bytes.is_none()
-            && reader.is_builtin()
-            && !inputs.iter().any(|p| clipper::is_http_url(p))
+        stdin_bytes.is_none() && reader.is_builtin() && !inputs.iter().any(|p| is_http_url(p))
     }) {
         read_cached_document(
             pc,

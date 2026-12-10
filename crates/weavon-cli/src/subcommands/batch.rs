@@ -2159,7 +2159,7 @@ fn assemble_book(
         let fmt = if config.from.is_some() {
             from_spec.name.to_string()
         } else {
-            crate::convert::format_from_extension(chapter_path)
+            formats::native_extension_format(chapter_path)
                 .unwrap_or("markdown")
                 .to_owned()
         };

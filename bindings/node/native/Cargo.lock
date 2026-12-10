@@ -742,6 +742,7 @@ dependencies = [
  "weavon-html",
  "weavon-html-reader",
  "weavon-layout",
+ "weavon-tagsoup",
  "weavon-templates",
 ]
 
@@ -774,6 +775,7 @@ dependencies = [
 name = "weavon-html"
 version = "0.3.0"
 dependencies = [
+ "weavon-archive",
  "weavon-ast",
  "weavon-core",
  "weavon-data",

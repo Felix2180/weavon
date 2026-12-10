@@ -1,6 +1,4 @@
 #!/bin/sh
-# Runs each check that needs no build.
-#
 # The Python steps run with the oldest Python 3.11 or later on the PATH.
 # WEAVON_PYTHON names a different interpreter.
 set -eu

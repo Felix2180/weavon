@@ -203,9 +203,9 @@
     },
     "ignore-reason": {},
     "helper-copy": {
-      "weavon-archive": 3,
+      "weavon-archive": 2,
       "weavon-cli": 1,
-      "weavon-docx": 3,
+      "weavon-docx": 2,
       "weavon-highlight": 3,
       "weavon-highlight-core": 3,
       "weavon-html": 4,

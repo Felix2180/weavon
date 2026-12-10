@@ -162,6 +162,20 @@ fn push_char_reference(out: &mut String, c: char) {
     let _ = write!(out, "&#x{:X};", u32::from(c));
 }
 
+/// Percent-encodes each byte of `text` other than ASCII letters, digits and
+/// `-_.~`, as Pandoc does in a webtex URL.
+pub fn url_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
