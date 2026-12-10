@@ -50,7 +50,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
         }
         let label = float.label.unwrap_or_default();
-        self.number_float(0, &label);
+        self.number_float(FloatKind::Figure, &label);
         let mut attr = Attr {
             id: label,
             ..Attr::default()
@@ -84,7 +84,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let float = self.floats.pop().unwrap_or_default();
         let mut content = content?;
         if let Some(label) = &float.label {
-            self.number_float(1, label);
+            self.number_float(FloatKind::Table, label);
         }
         walk_blocks_mut(&mut content, |block| {
             if let Block::Table(table) = block {
@@ -103,13 +103,17 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(content)
     }
 
-    fn number_float(&mut self, kind: usize, label: &str) {
+    fn number_float(&mut self, kind: FloatKind, label: &str) {
         if !label.is_empty() {
-            self.float_counts[kind] += 1;
-            let count = self.float_counts[kind];
-            let sec0 = self.sections[0];
+            let chapter = self.sections.chapter();
+            let count = self
+                .float_counts
+                .entry(FloatKey { chapter, kind })
+                .or_default();
+            *count += 1;
+            let count = *count;
             self.section_numbers
-                .push((label.into(), theorem::numbered(sec0, count)));
+                .push((label.into(), theorem::numbered(chapter, count)));
         }
     }
 
@@ -136,7 +140,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 };
             }
             if let Some(label) = float.label {
-                self.number_float(1, &label);
+                self.number_float(FloatKind::Table, &label);
                 remove_label_spans(&mut **table, &label);
                 table.attr.id = label;
             }
