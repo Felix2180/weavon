@@ -89,6 +89,17 @@ impl McpConfig {
             .saturating_add(FRAME_ROOM);
         usize::try_from(bytes).unwrap_or(usize::MAX)
     }
+
+    /// Returns the largest response, in bytes. It holds one output of the
+    /// output limit of [`Limits::local_server`] in which each byte has the longest
+    /// JSON escape, and 1 MiB for the other members.
+    pub fn max_response(&self) -> usize {
+        let bytes = Limits::local_server(self.max_input)
+            .max_output_size
+            .saturating_mul(FRAME_BYTES_PER_INPUT_BYTE)
+            .saturating_add(FRAME_ROOM);
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
 }
 
 /// Returns the refusal of a `what` that is larger than `limit` bytes, for a
@@ -217,7 +228,7 @@ impl McpServer {
     fn respond(&self, bytes: &[u8]) -> (Option<String>, bool) {
         let deadline = Instant::now().checked_add(self.config.timeout);
         let mut initialized = false;
-        let reply = rpc::dispatch(bytes, deadline, &mut |call| {
+        let reply = rpc::dispatch(bytes, deadline, self.config.max_response(), &mut |call| {
             let result = match call.method {
                 "initialize" => Ok(initialize(call)),
                 "ping" => Ok("{}".to_owned()),
