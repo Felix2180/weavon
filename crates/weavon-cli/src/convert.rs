@@ -212,6 +212,7 @@ fn writer_options(settings: &Settings, extensions: weavon::Extensions) -> Writer
 
 /// Writes the log file in the JSON form of Pandoc.
 fn write_log(path: &str, messages: &[LogMessage]) -> Result<()> {
+    crate::memory::child::record_output(Path::new(path));
     std::fs::write(path, log_text(messages))
         .map_err(|error| write_error(path, "withBinaryFile", &error))
 }
@@ -646,6 +647,7 @@ fn emit_loss_report(
     match &native.loss_report_file {
         Some(path) => {
             let text = report.render(format, false, weavon::WEAVON_VERSION);
+            crate::memory::child::record_output(Path::new(path));
             create_parent_dirs(path)?;
             std::fs::write(path, text).map_err(|error| write_error(path, "withFile", &error))
         }
@@ -757,6 +759,7 @@ fn write_output(output: Option<&str>, bytes: &[u8]) -> Result<()> {
         // The output file is written also in sandbox mode, so it bypasses the host.
         Some(path) => {
             crate::memory::end_watch_before_output();
+            crate::memory::child::record_output(Path::new(path));
             create_parent_dirs(path)?;
             std::fs::write(path, bytes).map_err(|error| write_error(path, "withFile", &error))
         }
@@ -778,6 +781,7 @@ fn is_zip_path(path: &str) -> bool {
 #[inline(never)]
 fn write_chunked_html_dir(dir: &str, zip: &[u8]) -> Result<()> {
     use weavon_archive::zip::{Archive, ArchiveLimits};
+    crate::memory::child::record_output(Path::new(dir));
     create_parent_dirs(dir)?;
     std::fs::create_dir(dir).map_err(|error| io_error(dir, "createDirectory", &error))?;
     let archive_error = |error: weavon_archive::zip::ArchiveError| {
@@ -805,6 +809,7 @@ fn write_chunked_html_dir(dir: &str, zip: &[u8]) -> Result<()> {
         }
         let path = Path::new(dir).join(&name);
         let shown = path.to_string_lossy().into_owned();
+        crate::memory::child::record_output(&path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| io_error(&parent.to_string_lossy(), "createDirectory", &error))?;
@@ -841,6 +846,7 @@ fn stream_json_output(
     };
     match output {
         Some(path) => {
+            crate::memory::child::record_output(Path::new(path));
             create_parent_dirs(path)?;
             let file = std::fs::File::create(path)
                 .map_err(|error| write_error(path, "withFile", &error))?;

@@ -6,8 +6,15 @@
 //! child process of itself. The child has the standard input and output of
 //! the parent. The parent passes the standard error of the child on, line by
 //! line.
+//!
+//! Before the child makes an output file or folder, it records the path in
+//! a file that the parent names. After a memory stop the parent removes each
+//! recorded path, so a stop leaves no partial output.
 
+use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 
@@ -15,6 +22,9 @@ use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 
 /// The first argument of a child: `weavon __weavon-limited PROGRAM tty|pipe ARGS...`.
 const CHILD_ARGUMENT: &str = "__weavon-limited";
+
+/// The environment variable that names the record of the output paths.
+const RECORD_VARIABLE: &str = "WEAVON_OUTPUT_RECORD";
 
 /// The standard error that the parent keeps from an allocation failure on.
 const HELD_BYTES: usize = 4096;
@@ -24,11 +34,10 @@ const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 enum Role {
     /// The `weavon` program, which starts a child for a limit.
-    Parent {
-        args: Vec<String>,
-    },
+    Parent { args: Vec<String> },
     Child {
         stderr_terminal: bool,
+        record: Option<PathBuf>,
     },
 }
 
@@ -41,7 +50,14 @@ pub fn enter(args: Vec<String>) -> Vec<String> {
     let (role, args) = match child_args(&args) {
         Some((stderr_terminal, child_args)) => {
             end_with_parent();
-            (Role::Child { stderr_terminal }, child_args)
+            let record = std::env::var_os(RECORD_VARIABLE).map(PathBuf::from);
+            (
+                Role::Child {
+                    stderr_terminal,
+                    record,
+                },
+                child_args,
+            )
         }
         None => (Role::Parent { args: args.clone() }, args),
     };
@@ -80,8 +96,58 @@ pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32
 /// in a child, the standard error of the parent.
 pub(crate) fn stderr_is_terminal() -> bool {
     match ROLE.get() {
-        Some(Role::Child { stderr_terminal }) => *stderr_terminal,
+        Some(Role::Child {
+            stderr_terminal, ..
+        }) => *stderr_terminal,
         _ => io::stderr().is_terminal(),
+    }
+}
+
+/// Records `path` and each of its folders that does not exist yet. A child
+/// calls it before it makes an output file or folder.
+pub(crate) fn record_output(path: &Path) {
+    let Some(Role::Child {
+        record: Some(record),
+        ..
+    }) = ROLE.get()
+    else {
+        return;
+    };
+    let Ok(path) = std::path::absolute(path) else {
+        return;
+    };
+    let mut made: Vec<&Path> = path
+        .ancestors()
+        .filter(|path| fs::symlink_metadata(path).is_err())
+        .collect();
+    if made.is_empty() {
+        // The child replaces an existing file.
+        made.push(&path);
+    }
+    let mut text = String::new();
+    for path in made.into_iter().rev() {
+        text.push_str(&path.to_string_lossy());
+        text.push('\0');
+    }
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(record)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+}
+
+/// Removes each recorded path, the last one first. A folder that still
+/// holds a file that the child did not make stays.
+fn remove_recorded(record: &Path) {
+    let Ok(text) = fs::read_to_string(record) else {
+        return;
+    };
+    for path in text.split('\0').rev().filter(|path| !path.is_empty()) {
+        let _ = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir(path),
+            Ok(_) => fs::remove_file(path),
+            Err(_) => Ok(()),
+        };
     }
 }
 
@@ -92,16 +158,27 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
     } else {
         "pipe"
     };
+    let record = std::env::temp_dir().join(format!(
+        "weavon-outputs-{}-{:016x}",
+        std::process::id(),
+        RandomState::new().hash_one(0_u8)
+    ));
     let mut child = Command::new(std::env::current_exe()?)
         .args([CHILD_ARGUMENT, program, stderr])
         .args(args.get(1..).unwrap_or_default())
+        .env(RECORD_VARIABLE, &record)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped())
         .spawn()?;
     let held = child.stderr.take().map(forward).unwrap_or_default();
-    let status = child.wait()?;
-    Ok(exit_code(status, &held, report))
+    let status = child.wait();
+    let code = status.map(|status| exit_code(status, &held, report));
+    if matches!(code, Ok(MEMORY_EXIT_CODE)) {
+        remove_recorded(&record);
+    }
+    let _ = fs::remove_file(&record);
+    code
 }
 
 /// Passes each line of `stderr` on to the standard error of this process,
@@ -170,6 +247,35 @@ fn end_with_parent() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_memory_stop_removes_the_recorded_paths_and_keeps_other_files() {
+        let dir = std::env::temp_dir().join(format!("weavon-record-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("kept")).unwrap();
+        fs::write(dir.join("kept/old.txt"), "old").unwrap();
+        fs::create_dir_all(dir.join("made/sub")).unwrap();
+        fs::write(dir.join("made/sub/new.txt"), "new").unwrap();
+        fs::write(dir.join("kept/new.txt"), "new").unwrap();
+        let record = dir.join("record");
+        let paths = [
+            "made",
+            "made/sub",
+            "made/sub/new.txt",
+            "kept/new.txt",
+            "gone.txt",
+        ];
+        let text: String = paths
+            .iter()
+            .map(|path| format!("{}\0", dir.join(path).display()))
+            .collect();
+        fs::write(&record, text).unwrap();
+        remove_recorded(&record);
+        assert!(!dir.join("made").exists());
+        assert!(!dir.join("kept/new.txt").exists());
+        assert!(dir.join("kept/old.txt").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_child_gets_the_program_and_the_arguments_without_the_marker() {
