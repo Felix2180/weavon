@@ -5,6 +5,9 @@
 //! - `weavon-lua filter FILE [FORMAT]` reads a document in the JSON form
 //!   from standard input, applies the Lua filter `FILE`, and writes the
 //!   result as `pandoc -f json -t json --lua-filter FILE` does.
+//! - `weavon-lua pool FILE JSON...` applies the Lua filter `FILE` to each
+//!   document in the JSON form, one after the other, with the pool of Lua
+//!   states on, as `weavon build` does. It writes the pool counts last.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -49,8 +52,27 @@ fn run(args: &[String]) -> Result<(), Error> {
                 .write_all(text.as_bytes())
                 .map_err(|e| Error::Io(e.to_string().into()))
         }
+        [command, file, inputs @ ..] if command == "pool" => {
+            let source = read(file)?;
+            let filter = LuaFilter {
+                path: file,
+                source: &source,
+            };
+            let environment = FilterEnvironment::new("json");
+            let _pool = weavon_lua::enable_thread_pool();
+            for input in inputs {
+                let text = String::from_utf8_lossy(&read(input)?).into_owned();
+                let mut doc =
+                    json::from_json(&text).map_err(|e| Error::Parse(e.to_string().into()))?;
+                apply_filter(&mut doc, &filter, &environment, &mut Context::native())?;
+            }
+            println!("{:?}", weavon_lua::pool_stats());
+            Ok(())
+        }
         _ => Err(Error::Option(
-            "usage: weavon-lua lua|restricted FILE, or weavon-lua filter FILE [FORMAT]".into(),
+            "usage: weavon-lua lua|restricted FILE, weavon-lua filter FILE [FORMAT], \
+             or weavon-lua pool FILE JSON..."
+                .into(),
         )),
     }
 }

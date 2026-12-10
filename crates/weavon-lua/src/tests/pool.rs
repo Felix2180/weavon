@@ -119,12 +119,10 @@ function Pandoc(doc)
     -- 1. Global mutation and deletion
     LEAKED_GLOBAL = 'from-doc1'
     _G.extra_table = {{ secret = 1 }}
-    -- 2. Metatable mutation on shared types (string, pandoc.List, Str)
+    -- 2. Metatable mutation on shared types (string, pandoc.List)
     getmetatable('').leaked_str_mt = 'from-doc1'
     pandoc.List.leaked_list_method = 'from-doc1'
-    debug.getmetatable(pandoc.Str('x')).leaked_ast_mt = 'from-doc1'
-    -- 3. Registry value
-    debug.getregistry().leaked_reg = 'from-doc1'
+    -- 3. A change through `debug` marks the state, so doc1 makes none.
     -- 4. Loaded module
     package.loaded['leaked.mod'] = {{ origin = 'doc1' }}
     -- 5. Open file left unclosed + redirected default io.output
@@ -287,4 +285,187 @@ fn vm_pool_runs_independently_across_parallel_worker_threads() {
             h.join().unwrap();
         }
     });
+}
+
+fn run_two_documents(source: &[u8], limits: RuntimeLimits) -> (String, String) {
+    let filter = LuaFilter {
+        path: "two-documents.lua",
+        source,
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = limits;
+    let mut ctx = Context::pure();
+    let mut first = doc_with_text("write");
+    apply_filter(&mut first, &filter, &env, &mut ctx).unwrap();
+    let mut second = doc_with_text("read");
+    apply_filter(&mut second, &filter, &env, &mut ctx).unwrap();
+    (first_str(&first), first_str(&second))
+}
+
+/// The first document changes the LPeg metatable, the stack limit of LPeg,
+/// the string metatable, `pandoc.List`, the random seed and the pause of the
+/// garbage collector. The second document reuses the state and sees none of
+/// these changes, nor the locals and closures of the first run of the
+/// script. Each document gives `nil true nil nil 0 1 true 200`, as
+/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC FILE -t plain --lua-filter` gives in
+/// one run for each of 2 files.
+#[test]
+fn a_reused_state_shows_no_change_of_an_earlier_document() {
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let (first, second) = run_two_documents(
+        br"
+        local n = 0
+        local count = (function()
+          local hidden = { n = 0 }
+          return function() hidden.n = hidden.n + 1 return hidden.n end
+        end)()
+        local function probes()
+          local deep = lpeg.P{ 'S'; S = 'a' * lpeg.V'S' + 'b' }
+          local matched = pcall(lpeg.match, deep, string.rep('a', 50) .. 'b')
+          local fresh = math.random(1 << 30)
+          math.randomseed(7)
+          local seeded = math.random(1 << 30)
+          return table.concat({
+            tostring(rawget(getmetatable(lpeg.P(0)), 'leak')),
+            tostring(matched),
+            tostring(rawget(getmetatable(''), 'leak')),
+            tostring(rawget(pandoc.List, 'leak')),
+            tostring(n),
+            tostring(count()),
+            tostring(fresh ~= seeded),
+            tostring(collectgarbage('setpause', 200)),
+          }, ' ')
+        end
+        function Pandoc(doc)
+          local seen = probes()
+          n = n + 1
+          if pandoc.utils.stringify(doc) == 'write' then
+            getmetatable(lpeg.P(0)).leak = 1
+            lpeg.setmaxstack(10)
+            getmetatable('').leak = 1
+            pandoc.List.leak = 1
+            math.randomseed(7)
+            collectgarbage('setpause', 1000)
+          end
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
+        end",
+        TEST_LIMITS,
+    );
+    assert_eq!(first, "nil true nil nil 0 1 true 200");
+    assert_eq!(second, "nil true nil nil 0 1 true 200");
+    assert_eq!(pool_stats().hits, 1);
+    assert_eq!(pool_stats().evictions, 0);
+}
+
+/// Finds a table that a Lua function of the `pandoc` module keeps in an
+/// upvalue, where no table, key or metatable reaches it.
+const HIDDEN_TABLE: &str = r"
+local function hidden_table()
+  local reachable = {}
+  local function mark(t)
+    if type(t) ~= 'table' or reachable[t] then return end
+    reachable[t] = true
+    for k, v in next, t do mark(k) mark(v) end
+    mark(debug.getmetatable(t))
+  end
+  mark(_G)
+  mark(debug.getmetatable(''))
+  local seen = {}
+  local function scan(t, depth)
+    local keys = {}
+    for k in next, t do if type(k) == 'string' then keys[#keys + 1] = k end end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+      local v = rawget(t, k)
+      if type(v) == 'function' and not seen[v] then
+        seen[v] = true
+        if debug.getinfo(v, 'S').what == 'Lua' then
+          for i = 1, 255 do
+            local name, up = debug.getupvalue(v, i)
+            if name == nil then break end
+            if type(up) == 'table' and not reachable[up] then return up end
+          end
+        end
+      elseif type(v) == 'table' and depth < 4 and not seen[v] then
+        seen[v] = true
+        local found = scan(v, depth + 1)
+        if found then return found end
+      end
+    end
+  end
+  return scan(pandoc, 0)
+end
+";
+
+/// The first document changes a table that only an upvalue of a function of
+/// the `pandoc` module reaches. The reset of the pool cannot see that table,
+/// so the use of `debug` marks the state and the pool drops it. The second
+/// document sees the table as new. Each document gives `fresh`, as the
+/// oracle gives in one run for each of 2 files.
+#[test]
+fn a_change_that_only_an_upvalue_reaches_never_reaches_the_next_document() {
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let source = format!(
+        "{HIDDEN_TABLE}
+        function Pandoc(doc)
+          local t = hidden_table()
+          assert(t, 'no hidden table')
+          local seen = rawget(t, 'leak') == nil and 'fresh' or 'changed'
+          rawset(t, 'leak', 1)
+          return pandoc.Pandoc({{ pandoc.Para({{ pandoc.Str(seen) }}) }})
+        end"
+    );
+    let (first, second) = run_two_documents(source.as_bytes(), TEST_LIMITS);
+    assert_eq!((first.as_str(), second.as_str()), ("fresh", "fresh"));
+    assert_eq!(pool_stats().evictions, 2);
+}
+
+/// The first document sets a hook of its own, with a function that an
+/// upvalue of `debug.sethook` holds when there is one, and a metatable for
+/// light userdata. The second document still stops at its instruction
+/// limit, and it sees no metatable for light userdata.
+#[test]
+fn a_document_that_sets_a_hook_leaves_the_limits_for_the_next_document() {
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let filter = LuaFilter {
+        path: "hook-then-loop.lua",
+        source: br"
+        local up = 0
+        local function f() return up end
+        function Pandoc(doc)
+          local light = debug.upvalueid(f, 1)
+          if pandoc.utils.stringify(doc) == 'write' then
+            local sethook = debug.sethook
+            for i = 1, 10 do
+              local name, value = debug.getupvalue(debug.sethook, i)
+              if name == nil then break end
+              if type(value) == 'function' then sethook = value end
+            end
+            sethook(function() end, 'c')
+            debug.setmetatable(light, { leaked = true })
+            return doc
+          end
+          assert(debug.getmetatable(light) == nil, 'the metatable of light userdata leaked')
+          local s = 0
+          for i = 1, 200000 do s = s + i end
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(tostring(s)) }) })
+        end",
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = RuntimeLimits {
+        max_instructions: Some(50_000),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    let mut ctx = Context::pure();
+    let mut first = doc_with_text("write");
+    apply_filter(&mut first, &filter, &env, &mut ctx).unwrap();
+    let mut second = doc_with_text("read");
+    let error = apply_filter(&mut second, &filter, &env, &mut ctx).unwrap_err();
+    assert!(
+        error.to_string().contains(crate::INSTRUCTION_LIMIT_MESSAGE),
+        "{error}"
+    );
 }
