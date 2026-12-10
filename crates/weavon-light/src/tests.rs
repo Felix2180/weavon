@@ -947,6 +947,26 @@ fn muse_anchors_start_at_the_first_column() {
             "x\n\n<quote>\n#a b\n</quote>\n",
             vec![x(), Block::BlockQuote(vec![para(anchor())])],
         ),
+        (
+            "* #a b\n",
+            vec![Block::header(1, Attr::new("a-b", vec![], vec![]), words())],
+        ),
+        (
+            "* H\n#a b\n",
+            vec![Block::header(
+                1,
+                Attr::new("h-b", vec![], vec![]),
+                [vec![s("H"), Inline::SoftBreak], anchor()].concat(),
+            )],
+        ),
+        (
+            "** H\n  #a b\n",
+            vec![Block::header(
+                2,
+                Attr::new("h-a-b", vec![], vec![]),
+                [vec![s("H"), Inline::SoftBreak], words()].concat(),
+            )],
+        ),
     ];
     for (input, blocks) in cases {
         assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
