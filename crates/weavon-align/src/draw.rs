@@ -163,9 +163,19 @@ pub(crate) fn finish(
             })
             .collect();
         let near = Nearest::new(&drawn);
-        let empty_slot = match kind {
-            StoryKind::Cell { table, cell } => cells.get(&(table, cell)).copied(),
-            StoryKind::Note { note } => notes.get(&note).copied(),
+        let in_slot = |&(t, slot): &(u32, Slot)| Gap {
+            parent: Some(TreeIx(t)),
+            slot,
+            index: 0,
+        };
+        let empty = match kind {
+            StoryKind::Cell { table, cell } => cells.get(&(table, cell)).map(in_slot),
+            StoryKind::Note { note } => notes.get(&note).map(in_slot),
+            StoryKind::Body => Some(Gap {
+                parent: None,
+                slot: Slot::Top,
+                index: 0,
+            }),
             _ => None,
         };
         for (i, item) in items.iter().enumerate() {
@@ -177,13 +187,7 @@ pub(crate) fn finish(
             if used {
                 continue;
             }
-            let at = near.gap(i as u32, linked).or_else(|| {
-                empty_slot.map(|(t, slot)| Gap {
-                    parent: Some(TreeIx(t)),
-                    slot,
-                    index: 0,
-                })
-            });
+            let at = near.gap(i as u32, linked).or(empty);
             if let Some(at) = at {
                 if let Content::Para { para } = *item {
                     ghost_paras.insert(para);

@@ -67,7 +67,7 @@
 //! 11. **Ghosts and drawings.** A source paragraph or table that no leaf
 //!     of the source tree holds is drawn after the nearest earlier drawn
 //!     item of its story, else before the nearest later one, else at the
-//!     start of its cell or note. A floating text box is drawn when its
+//!     start of its cell, its note or the document. A floating text box is drawn when its
 //!     story still has drawn content, anchored at its anchor paragraph or
 //!     at the nearest drawn block, or when it had no tree content and its
 //!     anchor paragraph is drawn. Another floating drawing is drawn when

@@ -244,6 +244,30 @@ fn a_paragraph_that_no_leaf_holds_is_drawn_after_the_drawn_paragraph_before_it()
 }
 
 #[test]
+fn a_paragraph_that_no_leaf_holds_goes_to_the_top_when_no_body_block_is_drawn() {
+    let mut b = builder();
+    let body = b.body();
+    let run = text_run(&b, "Old text");
+    let held = para_of(&mut b, body, vec![run]);
+    b.attach(TreePath::top(0), pieces(held, 0..1)).unwrap();
+    let run = text_run(&b, "Kept by the reader only");
+    para_of(&mut b, body, vec![run]);
+    b.end_section(word_section()).unwrap();
+    let built = b.finish(&tree(&[p("Old text")]));
+    let filtered = tree(&[p("").rule()]);
+    let linked = link(&built.scene, &filtered, 1 << 30);
+    let ghosts: Vec<Gap> = linked.ghosts().iter().map(|g| g.at).collect();
+    assert_eq!(
+        ghosts,
+        [Gap {
+            parent: None,
+            slot: Slot::Top,
+            index: 0,
+        }]
+    );
+}
+
+#[test]
 fn an_edited_title_keeps_its_format_and_a_removed_author_is_not_drawn() {
     let mut b = builder();
     let body = b.body();
