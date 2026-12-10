@@ -395,8 +395,7 @@ pub trait Host: Send {
     fn show_process_stderr(&mut self, _bytes: &[u8]) {}
 
     /// Writes the bytes that a script gives to a standard stream of the
-    /// program, through `print`, `io.write`, `io.stdout:write`,
-    /// `io.stderr:write` or `warn`. The default drops the bytes.
+    /// program. The default drops the bytes.
     fn write_standard_stream(&mut self, _stream: StandardStream, _bytes: &[u8]) {}
 
     /// Returns the names of the entries of a directory, without `.` and `..`,

@@ -279,9 +279,6 @@ mod unix {
             .collect())
     }
 
-    /// Reads the access ACL of `path` from its extended attribute
-    /// `system.posix_acl_access`, and the NFSv4 ACL from
-    /// `system.nfs4_acl`.
     #[cfg(target_os = "linux")]
     fn acl_writers(path: &str, group_name: &str) -> io::Result<Vec<Principal>> {
         use nix::unistd::{Gid, Group, Uid, User};
@@ -320,8 +317,6 @@ mod unix {
         Ok(writers)
     }
 
-    /// Reads the extended attribute `name` of `path` itself, or `None` when
-    /// the entry or its file system has no such attribute.
     #[cfg(target_os = "linux")]
     fn xattr(path: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
         let none = |error: rustix::io::Errno| {
@@ -547,8 +542,9 @@ mod windows {
     use super::{Accounts, EntryAccess, WindowsAccounts};
 
     /// C# code that reads the owner and the access control list of a link
-    /// itself, as SDDL text: it opens the link with
-    /// `FILE_FLAG_OPEN_REPARSE_POINT` and reads its security by the handle.
+    /// itself, as SDDL text. It opens the link with
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`, so Windows does not follow the link,
+    /// and reads the security through the handle.
     macro_rules! link {
         () => {
             "using System;using System.ComponentModel;using System.Runtime.InteropServices;\
@@ -577,7 +573,8 @@ mod windows {
     /// Each query line holds the paths in UTF-8 and base64, with a comma
     /// between two paths, so no path character can end a string of the
     /// script. The script has no double quote, so the command line keeps it
-    /// as one argument; the C# code of `link!` writes `~` for a double quote.
+    /// as one argument. The C# code of `link!` writes `~` for each double
+    /// quote.
     ///
     /// `Get-Acl` reads the target of a link, so the script reads the owner
     /// and the access control list of a symbolic link or a junction itself
@@ -860,9 +857,10 @@ fn local_name_service(nsswitch: &str) -> bool {
     })
 }
 
-/// Reads the value of the Linux extended attribute `system.nfs4_acl`, in
-/// XDR form: the number of entries, then for each entry its type, its
-/// flags, its access mask and its principal as text, big-endian. Returns
+/// Reads the value of the Linux extended attribute `system.nfs4_acl`. The
+/// value is big-endian XDR. It holds the number of entries, then for each
+/// entry its type, its flags, its access mask and its principal as text,
+/// with each text padded to 4 bytes. Returns
 /// the principal of each allow entry with a right to change the entry.
 /// `OWNER@` is the owner, which the owner row checks, and `GROUP@` is the
 /// group `group_name` of the entry. Returns `None` for a value of another
@@ -875,9 +873,13 @@ fn nfs4_acl_writers(bytes: &[u8], group_name: &str) -> Option<Vec<Principal>> {
     const ALLOW: u32 = 0;
     const INHERIT_ONLY: u32 = 0x8;
     const IDENTIFIER_GROUP: u32 = 0x40;
-    /// Write data or add a file, append data or add a folder, delete a
-    /// child, delete, write the ACL, and write the owner.
-    const CHANGE: u32 = 0x2 | 0x4 | 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000;
+    const WRITE_DATA: u32 = 0x2;
+    const APPEND_DATA: u32 = 0x4;
+    const DELETE_CHILD: u32 = 0x40;
+    const DELETE: u32 = 0x1_0000;
+    const WRITE_ACL: u32 = 0x4_0000;
+    const WRITE_OWNER: u32 = 0x8_0000;
+    const CHANGE: u32 = WRITE_DATA | APPEND_DATA | DELETE_CHILD | DELETE | WRITE_ACL | WRITE_OWNER;
     fn word(rest: &mut &[u8]) -> Option<u32> {
         let (value, tail) = rest.split_first_chunk::<4>()?;
         *rest = tail;

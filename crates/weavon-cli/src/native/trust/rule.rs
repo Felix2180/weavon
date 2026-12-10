@@ -364,10 +364,6 @@ fn unix_entry(
     }
 }
 
-/// Checks each entry that Windows visits to open `file`: each folder from
-/// the root of the drive, each link and each entry of its target, and the
-/// program. The folder that holds the program, by each path that leads to
-/// it, also must not let another account add a file.
 fn check_windows(
     file: &str,
     cwd: &str,
@@ -390,7 +386,8 @@ fn check_windows(
             let EntryAccess::Windows(entry) = fact else {
                 return Err(unknown(entry_path, &no_facts()));
             };
-            let change = change_rights(entry.kind, index + 2 == entries.len());
+            let holds_program = index + 2 == entries.len();
+            let change = change_rights(entry.kind, holds_program);
             if let Some(cause) =
                 windows_owner(&entry, accounts).or_else(|| windows_grants(&entry, accounts, change))
             {
