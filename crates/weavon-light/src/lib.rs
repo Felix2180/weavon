@@ -342,39 +342,9 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
     Ok(expansion_budget(size, context.limits.max_input_size))
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
-    weavon_core::Error::App(weavon_core::shared::text_from(msg))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BoxError(pub(crate) Box<weavon_core::Error>);
+pub(crate) use weavon_core::error::{BoxError, app_err};
 
 pub(crate) type CrateResult<T> = std::result::Result<T, BoxError>;
-
-impl std::ops::Deref for BoxError {
-    type Target = weavon_core::Error;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<weavon_core::Error> for BoxError {
-    #[cold]
-    #[inline(never)]
-    fn from(err: weavon_core::Error) -> Self {
-        Self(Box::new(err))
-    }
-}
-
-impl From<BoxError> for weavon_core::Error {
-    #[cold]
-    #[inline(never)]
-    fn from(err: BoxError) -> Self {
-        *err.0
-    }
-}
 
 #[cfg(test)]
 mod tests;
