@@ -410,7 +410,7 @@ pub(crate) fn call(
         }
         "cputime" => {
             let picoseconds =
-                crate::clock::picoseconds(host).map_err(|e| PeekError::throw(e.to_string()))?;
+                crate::c_os::picoseconds(host).map_err(|e| PeekError::throw(e.to_string()))?;
             Ok(vec![Value::Integer(picoseconds)])
         }
         "xdg" => xdg(cx, os, &call),

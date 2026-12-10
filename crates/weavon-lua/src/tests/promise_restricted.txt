@@ -179,7 +179,7 @@ _G.pandoc.TableHead
 _G.pandoc.Underline
 _G.pandoc.WriterOptions
 _G.pandoc.cli.parse_options
-_G.pandoc.cli.repl  # refused, no io library
+_G.pandoc.cli.repl  # refused, only full mode has the repl
 _G.pandoc.format.all_extensions
 _G.pandoc.format.default_extensions
 _G.pandoc.format.extensions

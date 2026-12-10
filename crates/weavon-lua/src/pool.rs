@@ -40,10 +40,10 @@ const POOL_RESET: &str = "weavon.pool.reset";
 /// Lua helper that snapshots the tables that plain Lua code reaches (`_G`,
 /// the string metatable, `package.loaded`, the metatables of the `pandoc`
 /// module and the tables of the registry), and returns a `reset(tainted)`
-/// function. The function closes each file that a script opened, restores
-/// the character locale, and with no mark it restores each snapshotted
-/// table, the random seed and the parameters of the garbage collector. It
-/// returns `true` when the state can serve the next document.
+/// function. The function closes each file that a script opened, and with
+/// no mark it restores each snapshotted table, the random seed and the
+/// parameters of the garbage collector. It returns `true` when the state can
+/// serve the next document.
 ///
 /// A script reaches a value that this snapshot cannot see only through the
 /// `debug` library, and each such call marks the state (`debug_guard.c`).
@@ -65,12 +65,10 @@ local raw_io_type = io.type
 local raw_io_close = io.close
 local raw_io_input = io.input
 local raw_io_output = io.output
-local raw_os_setlocale = os.setlocale
 local raw_randomseed = math.randomseed
 
 local orig_stdin = raw_io_input()
 local orig_stdout = raw_io_output()
-local orig_ctype = raw_os_setlocale(nil, "ctype")
 
 local healthy = true
 
@@ -170,8 +168,8 @@ local function restore_table(t, snap)
 end
 
 local function reset(tainted)
-  -- 1. Restore default stdin/stdout, close each file that the filter opened,
-  --    and restore the character locale of the process.
+  -- 1. Restore default stdin/stdout and close each file that the filter
+  --    opened.
   raw_pcall(raw_io_input, orig_stdin)
   raw_pcall(raw_io_output, orig_stdout)
   local to_close = {}
@@ -184,9 +182,6 @@ local function reset(tainted)
     if raw_io_type(f) == "file" then
       raw_pcall(raw_io_close, f)
     end
-  end
-  if raw_os_setlocale(nil, "ctype") ~= orig_ctype then
-    raw_os_setlocale(orig_ctype, "ctype")
   end
 
   if tainted then
@@ -493,6 +488,7 @@ fn create_pooled_state(
 /// is completely clean and safe to return to the pool, or `false` if it must
 /// be evicted.
 fn reset_pooled_state(state: &PooledState) -> bool {
+    state.runtime.restore_ctype();
     if state.runtime.is_stopped() {
         return false;
     }

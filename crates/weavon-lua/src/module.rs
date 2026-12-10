@@ -73,6 +73,10 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     push::set_value(&native, "json_null", json::null())?;
     push::set_value(&native, "os", push::text(lua, system_os())?)?;
     push::set_value(&native, "arch", push::text(lua, system_arch())?)?;
+    let full_mode = lua
+        .app_data_ref::<crate::Mode>()
+        .is_some_and(|mode| *mode == crate::Mode::Full);
+    push::set_value(&native, "full_mode", Value::Boolean(full_mode))?;
     let platform = weavon_core::search_path::Platform::current();
     push::set_value(
         &native,

@@ -140,11 +140,7 @@ pub(crate) fn call(
         }
         "time" => success([Value::Integer(host.current_time().unix_seconds)]),
         "clock" => {
-            let time = host
-                .processor_time()
-                .ok()
-                .or_else(crate::clock::processor_time)
-                .unwrap_or_default();
+            let time = host.processor_time().unwrap_or_default();
             success([Value::Number(time.as_secs_f64())])
         }
         "mktime" => {
@@ -275,7 +271,8 @@ fn remove(host: &mut dyn Host, path: &str) -> io::Result<()> {
 }
 
 /// Makes a new empty file for `os.tmpname` in the temporary directory of
-/// the host environment (`TMPDIR`, else `/tmp`), and returns its path.
+/// the host environment (`TMPDIR`, `TEMP` or `TMP`, else `/tmp`), and
+/// returns its path.
 fn temporary_name(host: &mut dyn Host) -> io::Result<String> {
     let directory = host
         .environment_variable("TMPDIR")
@@ -283,17 +280,7 @@ fn temporary_name(host: &mut dyn Host) -> io::Result<String> {
         .or_else(|| host.environment_variable("TMP"))
         .map(|value| value.trim_end_matches(['/', '\\']).to_owned())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                std::env::temp_dir()
-                    .to_str()
-                    .map(|s| s.trim_end_matches(['/', '\\']).to_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "/tmp".to_owned())
-            } else {
-                "/tmp".to_owned()
-            }
-        });
+        .unwrap_or_else(|| "/tmp".to_owned());
     let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
     for attempt in 0u32..100 {
         let random = host.random_bytes(4);

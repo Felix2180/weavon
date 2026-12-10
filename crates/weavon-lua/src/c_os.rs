@@ -1,4 +1,6 @@
-//! The processor time of the process from the C function `clock`.
+//! The functions of the C library that the Lua `os` library calls: the
+//! processor time from `clock` and the character locale from `setlocale`.
+//! The safe standard library of Rust has neither.
 
 use std::cell::OnceCell;
 use std::time::Duration;
@@ -6,24 +8,42 @@ use std::time::Duration;
 use mlua::{Function, Lua, LuaOptions, StdLib};
 
 thread_local! {
-    /// A small Lua state with the `os` library: its `os.clock` calls the C
-    /// function `clock`. Scripts never see this state.
-    static CLOCK: OnceCell<Option<(Lua, Function)>> = const { OnceCell::new() };
+    /// A small Lua state with the `os` library. Scripts never see this
+    /// state, so its `os.clock` and `os.setlocale` are those of Lua.
+    static OS: OnceCell<Option<(Lua, Function, Function)>> = const { OnceCell::new() };
 }
 
-/// Returns the processor time that the process used, from the C function
-/// `clock` of the Lua `os` library. The safe standard library of Rust has no
-/// processor clock. `None` when `clock` fails.
-pub(crate) fn processor_time() -> Option<Duration> {
-    CLOCK.with(|cell| {
-        let (_, clock) = cell
+fn with_os<T>(call: impl FnOnce(&Function, &Function) -> Option<T>) -> Option<T> {
+    OS.with(|cell| {
+        let (_, clock, setlocale) = cell
             .get_or_init(|| {
                 let lua = Lua::new_with(StdLib::OS, LuaOptions::default()).ok()?;
                 let os = crate::push::get_table(&lua.globals(), "os").ok()?;
                 let clock = crate::push::get_function(&os, "clock").ok()?;
-                Some((lua, clock))
+                let setlocale = crate::push::get_function(&os, "setlocale").ok()?;
+                Some((lua, clock, setlocale))
             })
             .as_ref()?;
+        call(clock, setlocale)
+    })
+}
+
+/// Returns the character locale of the process (`LC_CTYPE`).
+pub(crate) fn ctype_locale() -> Option<String> {
+    with_os(|_, setlocale| setlocale.call((mlua::Value::Nil, "ctype")).ok())
+}
+
+/// Sets the character locale of the process (`LC_CTYPE`) to `name`. The
+/// empty name takes the locale of the environment. Returns the new locale,
+/// or `None` when the C library has no locale `name`.
+pub(crate) fn set_ctype_locale(name: &str) -> Option<String> {
+    with_os(|_, setlocale| setlocale.call((name, "ctype")).ok())
+}
+
+/// Returns the processor time that the process used, from the C function
+/// `clock`. `None` when `clock` fails.
+pub(crate) fn processor_time() -> Option<Duration> {
+    with_os(|clock, _| {
         let seconds = match clock.call::<mlua::Value>(mlua::Value::Nil).ok()? {
             mlua::Value::Number(n) => n,
             mlua::Value::Integer(n) => n as f64,
