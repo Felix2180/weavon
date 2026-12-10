@@ -77,6 +77,17 @@ class WeakenedChecksTest(unittest.TestCase):
                    '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\n#[ignore = "needs WEAVON_ORACLE_PANDOC"]\nfn new() {}\n')
         self.assertEqual(self.findings(), [])
 
+    def test_a_new_ignore_that_a_gate_check_runs_passes_only_when_the_check_exists(self) -> None:
+        mark = '#[test]\n#[ignore = "needs a second user, which the second-user check of scripts/gate.py makes"]\nfn new() {}\n'
+        self.write("crates/demo/src/lib.rs", '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n' + mark)
+        self.assertEqual(
+            self.findings(),
+            ['crates/demo/src/lib.rs:5: new ignore mark with no register or issue id: '
+             '#[ignore = "needs a second user, which the second-user check of scripts/gate.py makes"]'],
+        )
+        self.write("scripts/gate.py", 'CHECKS = [Check("second-user", run, ("ci",), "demo")]\n')
+        self.assertEqual(self.findings(), [])
+
     def test_a_new_ignore_that_fails_against_the_oracle_needs_an_id(self) -> None:
         self.write("crates/demo/src/lib.rs",
                    '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n#[test]\n#[ignore = "fails, 2 inputs differ from the oracle"]\nfn new() {}\n')
