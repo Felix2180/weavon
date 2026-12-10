@@ -292,20 +292,25 @@ impl Child {
         channel.flush()
     }
 
+    /// Runs the job with the payload `job`, in parts, so that a caller
+    /// does not copy a large part into one buffer.
     pub(crate) fn run(
         &mut self,
-        job: &[u8],
+        job: &[&[u8]],
         deadline: Option<Instant>,
         stop: &dyn Fn() -> bool,
     ) -> Outcome {
         // The child cannot hold a job that is larger than its limit.
-        if job.len() as u64 > self.limit {
+        if job.iter().map(|part| part.len() as u64).sum::<u64>() > self.limit {
             return Outcome::MemoryStop;
         }
         self.job += 1;
+        let number = self.job.to_le_bytes();
+        let mut parts = vec![number.as_slice()];
+        parts.extend_from_slice(job);
         // A child that stopped early closed its channel, so a write error
         // tells nothing that its exit does not tell.
-        let _ = self.write(&[&self.job.to_le_bytes(), job]);
+        let _ = self.write(&parts);
         let Some(replies) = &self.replies else {
             return Outcome::Failed("the conversion process has no channel".to_owned());
         };
@@ -374,7 +379,7 @@ pub(crate) fn run_once(
     limit: MemoryLimit,
     kind: &str,
     settings: &[u8],
-    job: &[u8],
+    job: &[&[u8]],
     deadline: Option<Instant>,
 ) -> Outcome {
     match Child::start(program, limit, kind, settings) {
@@ -578,7 +583,7 @@ mod tests {
         let limit = MemoryLimit::from_bytes(1 << 30);
         let mut child = Child::start(&program, limit, NOISY_CHILD, b"").unwrap();
         for job in [b"first job".as_slice(), b"second job", b"third job"] {
-            match child.run(job, None, &|| false) {
+            match child.run(&[job], None, &|| false) {
                 Outcome::Reply { payload, .. } => assert_eq!(payload, job),
                 other => panic!("{other:?}"),
             }

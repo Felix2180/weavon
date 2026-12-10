@@ -72,6 +72,8 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 
 The server keeps 4 child processes ready for requests. It replaces a child after a memory stop, a timeout, a failure, or a conversion that used much memory. Thus the memory of a large conversion goes back to the system. `weavon mcp` starts a new child for each call of a document tool.
 
+The parent process of `weavon mcp` does not convert, and its memory for one message has a bound. It refuses a message above the message limit before it decodes the message. For a message that it accepts, it keeps at most 3 copies: the message, the decoded strings of the message, and the arguments of the tool call for the child. With the default input limit of 64 MiB, the message limit is 385 MiB, so one message uses at most 3 times 385 MiB in the parent. The reply of the child uses at most 2 times the response limit: the reply and the JSON-RPC response.
+
 On the command line, the limit is off by default. In native mode, `--max-memory MIB` sets it. Above the limit, Weavon writes the error, exits with code 251 and writes no output file. `--max-memory` does not work with `--output-dir`. In compat mode, Weavon reads the heap limit of Pandoc from `+RTS -M<size> -RTS` and from the `GHCRTS` variable, and it gives the heap message of Pandoc with exit code 251. Native mode does not read these options. [`ISSUES.md`](ISSUES.md) row I-CLI-57 lists the run time system options that have no effect.
 
 ## Production deployment and panic profiles

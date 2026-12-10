@@ -155,7 +155,8 @@ fn serve_http(state: &HttpState, stream: &TcpStream) {
                 Err(_) => return reply(413, &[], b""),
             };
             // An `initialize` request is one message, never a batch.
-            let init = rpc::parse(&body).is_ok_and(|tape| {
+            let parsed = rpc::parse(&body);
+            let init = parsed.as_ref().is_ok_and(|tape| {
                 let root = tape.root();
                 root.is_object()
                     && root.lookup("method").and_then(|m| m.as_str()) == Some("initialize")
@@ -169,7 +170,7 @@ fn serve_http(state: &HttpState, stream: &TcpStream) {
             if init && state.sessions().len() >= MAX_SESSIONS {
                 return reply(503, &[("Retry-After", "60")], b"too many sessions");
             }
-            let (Some(json), initialized) = state.server.respond(&body) else {
+            let (Some(json), initialized) = state.server.respond(parsed, body.len()) else {
                 return reply(202, &[], b"");
             };
             let id = if init && initialized {

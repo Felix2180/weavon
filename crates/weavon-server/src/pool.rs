@@ -240,7 +240,7 @@ impl Pool {
         let kill_at = deadline
             .instant()
             .and_then(|instant| instant.checked_add(KILL_GRACE));
-        let outcome = child.run(&job, kill_at, &|| cancel.is_cancelled());
+        let outcome = child.run(&[&job], kill_at, &|| cancel.is_cancelled());
         let keeps_child = outcome.keeps_child(REPLACE_AFTER_PEAK);
         respond(self.response(outcome, structured));
         let next = if keeps_child {
@@ -303,7 +303,7 @@ pub(crate) fn run_cgi_request(
     let kill_at = deadline
         .instant()
         .and_then(|instant| instant.checked_add(KILL_GRACE));
-    match crate::worker::run_once(program, limit, KIND, &settings, &job, kill_at) {
+    match crate::worker::run_once(program, limit, KIND, &settings, &[&job], kill_at) {
         Outcome::Reply { payload, .. } => {
             decode_response(&payload).unwrap_or_else(|_| Response::empty(500))
         }

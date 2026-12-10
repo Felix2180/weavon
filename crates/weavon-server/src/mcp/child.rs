@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use weavon::DEADLINE_MESSAGE;
-use weavon::ast::json::JsonValue;
+use weavon::ast::json::{JsonValue, JsonWriter};
 use weavon::memory::LimitOptions;
 
 use super::{Fail, McpConfig, McpServer, tool_result};
@@ -38,6 +38,7 @@ impl McpServer {
         program: &Path,
         params: Option<JsonValue<'_>>,
         deadline: Option<Instant>,
+        message_len: usize,
     ) -> Result<String, Fail> {
         let limit = self.config.memory_limit();
         let Some(_place) = ChildPlace::take(&self.children) else {
@@ -45,15 +46,25 @@ impl McpServer {
                 "The server runs {MAX_CHILDREN} tool calls at one time. Send the call again when one ends."
             ))));
         };
-        let params = params.map_or_else(|| "null".to_owned(), |params| params.to_compact_json());
+        // The arguments are seldom longer than their message, so the copy
+        // does not grow its buffer while the message is in memory.
+        let params = params.map_or_else(
+            || "null".to_owned(),
+            |params| {
+                let mut writer = JsonWriter::with_capacity(message_len);
+                writer.value(params);
+                writer.into_string()
+            },
+        );
         let time_left = deadline.map_or(self.config.timeout, |deadline| {
             deadline.saturating_duration_since(Instant::now())
         });
         let settings = ChildJob::settings(&self.config, self.root.as_deref());
-        let job = ChildJob::job(time_left, &params);
+        let head = ChildJob::job_head(time_left, &params);
         let kill_at = deadline.and_then(|deadline| deadline.checked_add(KILL_GRACE));
+        let job = [head.as_slice(), params.as_bytes()];
         match worker::run_once(program, limit, "mcp", &settings, &job, kill_at) {
-            Outcome::Reply { payload, .. } => ChildJob::reply(&payload)
+            Outcome::Reply { payload, .. } => ChildJob::reply(payload)
                 .unwrap_or_else(|error| Err((INTERNAL_ERROR, error.to_string()))),
             Outcome::MemoryStop => Ok(tool_result(
                 Err(limit.message(LimitOptions::MemoryAndInput)),
@@ -95,21 +106,29 @@ impl ChildJob {
         settings.0
     }
 
-    fn job(time_left: Duration, params: &str) -> Vec<u8> {
-        let mut job = Encoder::default();
-        job.u64(u64::try_from(time_left.as_millis()).unwrap_or(u64::MAX));
-        job.str(params);
-        job.0
+    /// Returns the start of a job: the time left and the length of the
+    /// parameters, which follow it.
+    fn job_head(time_left: Duration, params: &str) -> Vec<u8> {
+        let mut head = Encoder::default();
+        head.u64(u64::try_from(time_left.as_millis()).unwrap_or(u64::MAX));
+        head.u64(params.len() as u64);
+        head.0
     }
 
-    fn reply(payload: &[u8]) -> io::Result<Result<String, Fail>> {
-        let mut reply = Decoder(payload);
-        Ok(if reply.flag()? {
-            Ok(reply.str()?.to_owned())
-        } else {
+    /// Decodes a reply. The text of a result keeps the buffer of the reply.
+    fn reply(mut payload: Vec<u8>) -> io::Result<Result<String, Fail>> {
+        let mut reply = Decoder(&payload);
+        if !reply.flag()? {
             let code = reply.u64()?.cast_signed();
-            Err((code, reply.str()?.to_owned()))
-        })
+            return Ok(Err((code, reply.str()?.to_owned())));
+        }
+        if usize::try_from(reply.u64()?).ok() != Some(reply.0.len()) {
+            return Err(io::Error::other("a bad reply length"));
+        }
+        payload.drain(..16);
+        String::from_utf8(payload)
+            .map(Ok)
+            .map_err(|_| io::Error::other("a reply that is not UTF-8"))
     }
 }
 

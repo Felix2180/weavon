@@ -26,14 +26,35 @@ pub fn write_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
+/// Appends the escaped text straight to `out`, so that a long string has no
+/// second copy.
 #[cold]
 #[inline(never)]
 fn write_escaped_str_slow(out: &mut String, text: &str) {
-    let mut buf = Vec::with_capacity(text.len() + 8);
-    write_escaped_bytes_slow(&mut buf, text);
-    if let Ok(s) = std::str::from_utf8(&buf) {
-        out.push_str(s);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut next = super::swar::find_special(bytes, 0);
+    while let Some(index) = next {
+        // A special byte is ASCII, so each cut is at a character boundary.
+        out.push_str(text.get(start..index).unwrap_or_default());
+        let byte = bytes[index];
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            _ => {
+                out.push_str("\\u00");
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 0xf)]));
+            }
+        }
+        start = index + 1;
+        next = super::swar::find_special(bytes, start);
     }
+    out.push_str(text.get(start..).unwrap_or_default());
 }
 
 /// Appends a JSON string literal to a byte buffer.
@@ -2362,12 +2383,12 @@ mod tests {
 
     #[test]
     fn strings_escape_only_quotes_backslashes_and_controls() {
-        assert_eq!(
-            json(&Text::from(
-                "a\u{1}\u{1f}\u{7f}\u{8}\u{c}\n\t<>&\u{e9}/\\\"\r"
-            )),
-            "\"a\\u0001\\u001f\u{7f}\\u0008\\u000c\\n\\t<>&\u{e9}/\\\\\\\"\\r\""
-        );
+        let text = "a\u{1}\u{1f}\u{7f}\u{8}\u{c}\n\t<>&\u{e9}/\\\"\r";
+        let escaped = "\"a\\u0001\\u001f\u{7f}\\u0008\\u000c\\n\\t<>&\u{e9}/\\\\\\\"\\r\"";
+        assert_eq!(json(&Text::from(text)), escaped);
+        let mut out = String::from("[");
+        write_string(&mut out, text);
+        assert_eq!(out, format!("[{escaped}"));
     }
 
     #[test]

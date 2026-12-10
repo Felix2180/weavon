@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
-use weavon::ast::json::JsonValue;
+use weavon::ast::json::{JsonTape, JsonValue};
 use weavon::ast::walk::query_inlines;
 use weavon::ast::{Block, Inline, Pandoc};
 use weavon::citations_lock::{
@@ -279,20 +279,26 @@ impl McpServer {
     /// `None` when no message needs one. All messages of a batch share one
     /// time limit, [`McpConfig::timeout`].
     pub fn handle(&self, bytes: &[u8]) -> Option<String> {
-        self.respond(bytes).0
+        self.respond(rpc::parse(bytes), bytes.len()).0
     }
 
-    /// Handles a message like [`McpServer::handle`]. The flag is `true`
-    /// when an `initialize` request succeeded.
-    fn respond(&self, bytes: &[u8]) -> (Option<String>, bool) {
+    /// Handles a parsed message of `message_len` bytes like
+    /// [`McpServer::handle`]. The flag is `true` when an `initialize`
+    /// request succeeded.
+    fn respond(
+        &self,
+        parsed: Result<JsonTape<'_>, String>,
+        message_len: usize,
+    ) -> (Option<String>, bool) {
         let deadline = Instant::now().checked_add(self.config.timeout);
         let mut initialized = false;
-        let reply = rpc::dispatch(bytes, deadline, self.config.max_response(), &mut |call| {
+        let max_response = self.config.max_response();
+        let reply = rpc::dispatch_parsed(parsed, deadline, max_response, &mut |call| {
             let result = match call.method {
                 "initialize" => Ok(initialize(call)),
                 "ping" => Ok("{}".to_owned()),
                 "tools/list" => Ok(tools_list()),
-                "tools/call" => self.tools_call(call, deadline),
+                "tools/call" => self.tools_call(call, deadline, message_len),
                 method => Err((
                     METHOD_NOT_FOUND,
                     weavon_data::concat2("unknown method ", method),
@@ -334,10 +340,18 @@ impl McpServer {
         context
     }
 
-    fn tools_call(&self, call: Call<'_>, deadline: Option<Instant>) -> Result<String, Fail> {
+    /// Runs a tool call of a message of `message_len` bytes.
+    fn tools_call(
+        &self,
+        call: Call<'_>,
+        deadline: Option<Instant>,
+        message_len: usize,
+    ) -> Result<String, Fail> {
         match &self.config.isolation {
             Isolation::InProcess => self.call_tool(call.params, deadline),
-            Isolation::Children(program) => self.call_in_child(program, call.params, deadline),
+            Isolation::Children(program) => {
+                self.call_in_child(program, call.params, deadline, message_len)
+            }
         }
     }
 
