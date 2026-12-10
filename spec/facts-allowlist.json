@@ -2773,18 +2773,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/lib.rs",
-      "text": "/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-pdf/src/lib.rs",
-      "text": "/// Compact boxed error for internal PDF functions so `PdfResult<()>` is 8 bytes",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-pdf/src/reader.rs",
       "text": "/// Returns `true` when `run` sits inside the top or bottom 12 percent margin band.",
       "class": "not-a-fact",
@@ -3423,18 +3411,6 @@
     {
       "path": "crates/weavon/src/diagrams/mermaid.rs",
       "text": "// A code is at most 10 bytes, so the scan for `;` stops there and",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon/src/lib.rs",
-      "text": "/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon/src/lib.rs",
-      "text": "/// Compact boxed error for internal functions so `WeavonResult<()>` is 8 bytes",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
