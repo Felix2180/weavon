@@ -1,7 +1,9 @@
 //! Tests of `pandoc.write_classic`, `pandoc.utils.documentation` and
-//! `pandoc.cli.repl`. Each expected text comes from Pandoc 3.13: the output
-//! of `pandoc lua` for the same script, or for the REPL the output of
-//! `pandoc lua` with the same lines on standard input.
+//! `pandoc.cli.repl`. Each expected text comes from
+//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->: the output of `pandoc lua` for the same
+//! script, or for the REPL the output of `pandoc lua` with the same lines on
+//! standard input. The one exception is the text of a documentation entry,
+//! which is Weavon's own wording.
 
 use mlua::Lua;
 use weavon_ast::{MetaValue, Pandoc};
@@ -258,6 +260,8 @@ fn documentation_describes_documented_functions_and_modules() {
         out[#out + 1] = blocks[1].identifier .. ' ' .. pandoc.utils.stringify(blocks[1])
         out[#out + 1] = tostring(D(pandoc.Str) == D(pandoc.Str, 'ansi'))
         return table.concat(out, '\n')"#;
+    // Pandoc gives its own documentation text for `pandoc.Str`. That text is
+    // not in Weavon, so the entry here is Weavon's own wording.
     let expected = "stringtrue\n".repeat(11)
         + "pandoc.Str\n\npandoc.Str(text)\n\nMakes a Str inline: one word of text.\n\n\
            Blocks\nmodule-pandoc.utils Module pandoc.utils\ntrue";
@@ -346,8 +350,10 @@ fn repl(input: &str, env: &str) -> String {
 }
 
 #[test]
-fn repl_returns_nothing_at_the_end_of_empty_input() {
-    assert_eq!(repl("", "nil"), "\n=> true");
+fn repl_returns_one_nil_when_it_runs_no_line() {
+    assert_eq!(repl("", "nil"), "\n=> true,nil");
+    assert_eq!(repl("\n6\n", "nil"), "\n=> true,nil");
+    assert_eq!(repl("local x = 1\n", "nil"), "\n=> true");
 }
 
 #[test]
