@@ -704,6 +704,18 @@ class FactsAndOracleStampsTests(GateTestCase):
             reason = self.assertFails(reason)
             self.assertIn("failed", reason)
 
+    @planted_fault("record-labels")
+    def test_record_labels_fails_when_a_record_check_fails_or_does_not_run(self) -> None:
+        ctx = gate.GateContext(root=gate.ROOT, profile="quick")
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "spec/x.json has an old label\nFAILED\n")):
+            self.assertIn("failed", self.assertFails(gate.check_record_labels(ctx)))
+        fewer = f"test result: ok. {gate.RECORD_TEST_COUNT - 1} passed; 0 failed\n"
+        with mock.patch.object(gate, "run_cmd", return_value=(0, fewer)):
+            self.assertIn("did not all run", self.assertFails(gate.check_record_labels(ctx)))
+        every = f"test result: ok. {gate.RECORD_TEST_COUNT} passed; 0 failed\n"
+        with mock.patch.object(gate, "run_cmd", return_value=(0, every)):
+            self.assertEqual(gate.check_record_labels(ctx), gate.PASSED)
+
     @planted_fault("oracle-stamps")
     def test_oracle_stamps_fails_when_test_missing_or_failing(self) -> None:
         ctx = gate.GateContext(root=gate.ROOT, profile="release")

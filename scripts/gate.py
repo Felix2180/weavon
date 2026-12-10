@@ -915,6 +915,27 @@ def check_facts(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"tools/site/check_facts.py failed (exit {code})")
 
 
+RECORD_TESTS = (
+    "records::",
+    "tests::a_skipped_unit_fails_the_gate_and_names_its_cause",
+    "tests::without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_run",
+    "tests::a_stored_unit_with_another_fingerprint_is_a_stale_record",
+)
+RECORD_TEST_COUNT = 8
+
+
+def check_record_labels(ctx: GateContext) -> Result:
+    argv = ["cargo", "test", "--locked", "-p", "weavon-harness", "--lib", "--", *RECORD_TESTS]
+    code, out = run_cmd(argv, ctx, capture=True)
+    if ctx.log_path is None and out:
+        sys.stdout.write(out)
+    if code != 0:
+        return failed(f"a record check of weavon-harness failed (exit {code})")
+    if f"test result: ok. {RECORD_TEST_COUNT} passed" not in out:
+        return failed(f"the {RECORD_TEST_COUNT} record checks of weavon-harness did not all run")
+    return PASSED
+
+
 def check_oracle_stamps(ctx: GateContext) -> Result:
     # Calls the entry points built on branch fix/pandoc-3.14-proof:
     # 1. `tests::the_declared_oracle_is_the_pandoc_version_that_weavon_emulates` in weavon-harness
@@ -1255,6 +1276,7 @@ def check_tool_tests(ctx: GateContext) -> Result:
     tool_dirs = sorted(
         {p.parent for p in ctx.root.glob("tools/*/test_*.py") if p.parent.name != "measure"}
         | {p.parent for p in ctx.root.glob("tools/*/tests/test_*.py")}
+        | {p.parent for p in ctx.root.glob("crates/*/tools/test_*.py")}
     )
     folders.extend(tool_dirs)
     failures: list[str] = []
@@ -2015,6 +2037,7 @@ CHECKS: list[Check] = [
     Check("changelog-fragments", check_changelog_fragments, ("local", "quick", "ci"), "Changelog fragments parse, and a pull request does not edit [Unreleased] in CHANGELOG.md"),
     Check("changelog-released", check_changelog_released, ("release", "publish"), "No changelog fragment and no [Unreleased] line at a release tag"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
+    Check("record-labels", check_record_labels, ("local", "quick", "ci"), "Each stored oracle record names the declared oracle, and a skipped unit fails the run", hosts=("linux", "macos")),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
     Check("rust-clippy-changed", check_rust_clippy_changed, ("quick",), "Clippy lints of the crates that changed since --base (origin/main)"),
     Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "measure"), "Clippy lints across workspace"),
