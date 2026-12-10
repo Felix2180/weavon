@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the seed files of the XLSX and PPTX fuzz targets.
-
-The packages are the small workbooks and presentations that the tests in
-src/tests.rs build. Each package is written with stored entries, so that
-the mutator sees the XML text, and with deflated entries.
-
-Usage: python3 -I crates/weavon-office/fuzz/make_seeds.py
-"""
-
 import pathlib
 import zipfile
 

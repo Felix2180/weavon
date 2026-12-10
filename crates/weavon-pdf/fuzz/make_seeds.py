@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the seed files of the PDF fuzz target.
-
-The files are one-page documents with a classic cross-reference table, as
-the builders in tests/pdf_reader.rs make them. One content stream is plain,
-so that the mutator sees the text operators, and one is compressed.
-
-Usage: python3 -I crates/weavon-pdf/fuzz/make_seeds.py
-"""
-
 import pathlib
 import zlib
 

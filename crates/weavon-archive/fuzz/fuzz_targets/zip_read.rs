@@ -1,6 +1,4 @@
 #![no_main]
-//! Opens arbitrary bytes as a ZIP archive and reads each entry. The archive
-//! returns data or an error, does not panic, and stays in its size limit.
 
 use libfuzzer_sys::fuzz_target;
 use weavon_archive::zip::{Archive, ArchiveLimits};

@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the seed files of the DOCX fuzz target.
-
-The documents are the small inputs that the reader tests in src/ build.
-Each document is written twice: with stored entries, so that the mutator
-sees the XML text, and with deflated entries, as a word processor writes it.
-
-Usage: python3 -I crates/weavon-docx/fuzz/make_seeds.py
-"""
-
 import pathlib
 import zipfile
 

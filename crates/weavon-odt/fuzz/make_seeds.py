@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the seed files of the ODT and FODT fuzz targets.
-
-The documents are the small inputs that the reader tests in
-src/reader/mod.rs build. Each ODT package is written with stored entries, so
-that the mutator sees the XML text, and with deflated entries.
-
-Usage: python3 -I crates/weavon-odt/fuzz/make_seeds.py
-"""
-
 import pathlib
 import zipfile
 

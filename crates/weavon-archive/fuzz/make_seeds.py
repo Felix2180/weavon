@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the seed files of the ZIP and XML fuzz targets.
-
-The inputs have the shape of the packages and parts that the tests of this
-crate and of the Office readers build. Each archive is written with stored
-entries, so that the mutator sees the entry text, and with deflated entries.
-The first byte of an XML seed is the option byte of the xml_parse target.
-
-Usage: python3 -I crates/weavon-archive/fuzz/make_seeds.py
-"""
-
 import pathlib
 import zipfile
 
@@ -30,12 +20,15 @@ ARCHIVES = {
     "one-entry": {"mimetype": "application/epub+zip"},
 }
 
+NO_HTML_ENTITIES = b"\x00"
+HTML_ENTITIES = b"\x01"
+
 XML = {
-    "relationships": b"\x00" + ROOT_RELS.encode(),
-    "entities": b"\x00"
+    "relationships": NO_HTML_ENTITIES + ROOT_RELS.encode(),
+    "entities": NO_HTML_ENTITIES
     + b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY e "one &amp; two">]>'
     + b'<d xmlns:a="urn:a" a:k="v">&e;<![CDATA[<x>]]><?pi data?><!-- c --></d>',
-    "html-entities": b"\x01<p>caf&eacute; &#x263A; &#65;</p>",
+    "html-entities": HTML_ENTITIES + b"<p>caf&eacute; &#x263A; &#65;</p>",
 }
 
 

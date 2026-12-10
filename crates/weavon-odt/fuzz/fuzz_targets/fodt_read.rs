@@ -1,6 +1,4 @@
 #![no_main]
-//! Reads arbitrary text as a flat ODT (FODT) file. The reader returns a
-//! document or an error and does not panic.
 
 use libfuzzer_sys::fuzz_target;
 use weavon_core::{Context, Limits, Reader, ReaderOptions, Sources, default_extensions};

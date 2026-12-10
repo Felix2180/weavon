@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the seed files of the EPUB fuzz target.
-
-The book is the small package that the reader tests in src/tests.rs build.
-It is written with stored entries, so that the mutator sees the XML text,
-and with deflated entries.
-
-Usage: python3 -I crates/weavon-epub/fuzz/make_seeds.py
-"""
-
 import pathlib
 import zipfile
 
