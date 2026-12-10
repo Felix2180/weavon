@@ -38,36 +38,9 @@ use std::io::{self, Write};
 use weavon_ast::Pandoc;
 use weavon_core::{Context, Error, Output, Reader, Result, Text, Writer, WriterOptions};
 
-/// Compact boxed error for internal PDF functions so `PdfResult<()>` is 8 bytes
-/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BoxError(pub(crate) Box<Error>);
-
-impl std::fmt::Display for BoxError {
-    #[cold]
-    #[inline(never)]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
+pub(crate) use weavon_core::error::BoxError;
 
 pub(crate) type PdfResult<T> = std::result::Result<T, BoxError>;
-
-impl From<Error> for BoxError {
-    #[cold]
-    #[inline(never)]
-    fn from(err: Error) -> Self {
-        Self(Box::new(err))
-    }
-}
-
-impl From<BoxError> for Error {
-    #[cold]
-    #[inline(never)]
-    fn from(err: BoxError) -> Self {
-        *err.0
-    }
-}
 
 #[cold]
 #[inline(never)]

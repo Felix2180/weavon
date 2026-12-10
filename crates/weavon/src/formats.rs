@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use weavon_ast::{Pandoc, Text};
-use weavon_core::{
-    CompatMode, Context, FormatSpec, Reader, ReaderOptions, Result, SniffedFormat, Sources,
-    TextReader, Writer,
-};
 #[cfg(feature = "format-markdown")]
-use weavon_core::{TemplateWriter, WriterOptions};
+use weavon_core::TemplateWriter;
+use weavon_core::{
+    CompatMode, Context, Error, Extension, FormatSpec, Output, Reader, ReaderOptions, Result,
+    SniffedFormat, Sources, TextReader, Writer, WriterOptions, default_extensions,
+};
 #[cfg(feature = "format-markdown")]
 use weavon_markdown_writer::SsgDialect;
 
@@ -250,6 +250,29 @@ pub fn writer_with_mode(name: &str, mode: CompatMode) -> Option<Writer> {
         return Some(writer);
     }
     writer(name)
+}
+
+/// Writes a document with the native-mode writer of `name`, its default
+/// extensions, `extra` and the native features.
+///
+/// # Errors
+///
+/// Gives [`Error::UnknownWriter`] for a name with no writer, or the error of the writer.
+pub fn write_native(
+    doc: &Pandoc,
+    name: &str,
+    extra: Option<Extension>,
+    context: &mut Context,
+) -> Result<Output> {
+    let writer = writer_with_mode(name, CompatMode::Native)
+        .ok_or_else(|| Error::UnknownWriter(name.into()))?;
+    let mut options = WriterOptions::default();
+    options.extensions = default_extensions(name);
+    options.native_features = true;
+    if let Some(extension) = extra {
+        options.extensions.enable(extension);
+    }
+    writer.write(doc, &options, context)
 }
 
 /// Reads HTML and keeps only the main article (`--main-content`).

@@ -45,7 +45,7 @@ first.
 | --- | --- |
 | [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) | Attribution for reused code, dependencies, and data |
 | [`PRIOR_ART.md`](PRIOR_ART.md) | Reuse policy, active open-source ports and dependencies, and audited candidates |
-| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every Pandoc 3.13 data file (decisions D1 to D4) |
+| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every Pandoc data file (decisions D1 to D4) |
 
 ## Repository navigation
 

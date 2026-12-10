@@ -10,7 +10,7 @@ use weavon_archive::xml::{XmlLimits, escape_xml_attr};
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::sections::{prepare_slides, slide_level};
-use weavon_core::shared::stringify_meta;
+use weavon_core::shared::{archive_timestamp, stringify_meta};
 use weavon_core::{
     BinaryWriter, Context, Error, OfficeFamily, OfficeShadow, SlideShadow, SourcePackage,
     WriterOptions,
@@ -137,7 +137,7 @@ fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> 
             return Ok(bytes.to_vec());
         }
         let package = std::sync::Arc::clone(&shadow.package);
-        let stamp = timestamp(context);
+        let stamp = archive_timestamp(context);
         let entries: Vec<(&str, &[u8])> = package
             .entries
             .iter()
@@ -176,7 +176,7 @@ fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> 
         })
         .collect();
     slide_paths.extend(paths.next());
-    let stamp = timestamp(context);
+    let stamp = archive_timestamp(context);
     let mut state = DocumentState {
         context,
         options,
@@ -922,27 +922,6 @@ fn write_entries(entries: &[(&str, &[u8])], stamp: i64, context: &Context) -> Re
             .map_err(error)?;
     }
     (archive.finish().map_err(error)).map_err(Into::into)
-}
-
-/// Returns the time of the ZIP entries and of `docProps/core.xml`.
-///
-/// [`Context::source_date_epoch`] comes first, so that two runs with the same
-/// fixed time give the same bytes on each host clock. Compat mode then reads
-/// the variable `SOURCE_DATE_EPOCH` as Pandoc does. Else the time is the
-/// current time.
-fn timestamp(context: &mut Context) -> i64 {
-    if let Some(seconds) = context.source_date_epoch() {
-        return seconds;
-    }
-    let variable = if context.compat_mode().is_compat() {
-        context
-            .host()
-            .environment_variable("SOURCE_DATE_EPOCH")
-            .and_then(|value| value.parse().ok())
-    } else {
-        None
-    };
-    variable.unwrap_or_else(|| context.host().current_time().unix_seconds)
 }
 
 fn attr(text: &str) -> String {

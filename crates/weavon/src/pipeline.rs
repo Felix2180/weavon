@@ -31,6 +31,7 @@ use crate::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use crate::formats;
 use crate::include::{IncludeOptions, expand_includes};
 use crate::rag::{clean_ast_for_llm, resolve_relative_urls};
+use weavon_core::shared::normalize_line_endings;
 
 /// The settings of [`convert_bytes`].
 #[derive(Debug, Clone)]
@@ -380,25 +381,6 @@ fn decode(bytes: &[u8], name: &str) -> Result<String> {
             })
         }
     }
-}
-
-fn normalize_line_endings(text: &str) -> String {
-    if !text.contains('\r') {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[cfg(all(test, feature = "format-office", feature = "format-markdown"))]

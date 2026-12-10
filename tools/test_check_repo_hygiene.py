@@ -111,6 +111,28 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
         self.assertTrue(any("crates/weavon-demo/src/lib.rs:1:" in f for f in findings), findings)
 
+    def test_planted_pandoc_3_13_in_a_rust_test_comment_fails_and_a_string_passes(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            "#[test]\nfn t() {\n    // The expected value is from Pandoc 3.13.\n"
+            "    assert_eq!(version(\"pandoc 3.13\"), 1);\n}\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        self.assertEqual([f.split(" ", 1)[0] for f in findings], ["crates/weavon-demo/src/lib.rs:3:"], findings)
+
+    def test_committed_baseline_fails_on_a_new_unmarked_line(self) -> None:
+        baseline = json.loads((hygiene.ROOT / hygiene.DEFAULT_BASELINE_REL).read_text(encoding="utf-8"))
+        results = {"pandoc-version": ["docs/GUIDE.md:3: stale Pandoc 3.13 reference: Targets Pandoc 3.13."]}
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertIn("[pandoc-version] docs/GUIDE.md:3: stale Pandoc 3.13 reference: Targets Pandoc 3.13.", errors)
+
+    def test_baseline_entry_without_a_reason_fails(self) -> None:
+        baseline = {"checks": {"pandoc-version": {"site/page.html": {"count": 1}}}}
+        results = {"pandoc-version": ["site/page.html:1: stale Pandoc 3.13 reference: <p>Pandoc 3.13</p>"]}
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertTrue(any("baseline entry for 'site/page.html' needs a reason" in e for e in errors), errors)
+
     def test_other_tool_versions_3_13_pass(self) -> None:
         root = make_clean_repo(self.tmp)
         (root / ".github").mkdir()
@@ -280,7 +302,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2},
+                    "site/": {"count": 2, "reason": "test"},
                 }
             }
         }
@@ -298,7 +320,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2},
+                    "site/": {"count": 2, "reason": "test"},
                 }
             }
         }
@@ -314,7 +336,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2},
+                    "site/": {"count": 2, "reason": "test"},
                 }
             }
         }
@@ -484,6 +506,51 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-other/src/b.rs", shape.format(name="second"))
         write(self.root, "crates/weavon-other/src/c.rs", "fn tiny(a: u32) -> u32 {\n    a\n}\n" * 1)
         self.assertEqual(self.counts("helper-copy"), {"weavon-demo": 2, "weavon-other": 2})
+
+    SHAPE = "fn {name}({a}: u32, {b}: u32) -> u32 {{\n" + "".join(f"    let v{i} = {{a}} * {i} + {{b}} - {i};\n" for i in range(12)) + "    {tail}\n}}\n"
+
+    def write_shapes(self, demo: dict[str, str], other: dict[str, str]) -> None:
+        for crate, fields in (("weavon-demo", demo), ("weavon-other", other)):
+            values = {"name": "f", "a": "a", "b": "b", "tail": "v0 + v1"} | fields
+            write(self.root, f"crates/{crate}/src/shape.rs", self.SHAPE.format(**values))
+
+    def test_helper_copy_shape_ignores_the_names_of_locals(self) -> None:
+        self.write_shapes({"name": "first"}, {"name": "second", "a": "x", "b": "y"})
+        self.assertEqual(self.counts("helper-copy"), {"weavon-demo": 1, "weavon-other": 1})
+
+    def test_helper_copy_shape_needs_the_same_string_literals(self) -> None:
+        self.write_shapes({"tail": 'u32::from(v0 == "djot")'}, {"tail": 'u32::from(v0 == "typst")'})
+        self.assertEqual(self.counts("helper-copy"), {})
+
+    def test_helper_copy_shape_needs_the_same_char_literals(self) -> None:
+        self.write_shapes({"tail": "u32::from('&')"}, {"tail": "u32::from('%')"})
+        self.assertEqual(self.counts("helper-copy"), {})
+
+    def test_helper_copy_shape_needs_the_same_constants_and_calls(self) -> None:
+        self.write_shapes({"tail": "TABLE_A + v0"}, {"tail": "TABLE_B + v0"})
+        self.assertEqual(self.counts("helper-copy"), {})
+        self.write_shapes({"tail": "alpha::read(v0)"}, {"tail": "beta::read(v0)"})
+        self.assertEqual(self.counts("helper-copy"), {})
+
+    def write_allow(self, entries: list[dict[str, str]]) -> None:
+        write(self.root, "tools/repo-hygiene-baseline.json", json.dumps({"allow": {"helper-copy": entries}}))
+
+    def test_helper_copy_allow_entry_with_a_reason_removes_the_copy(self) -> None:
+        self.write_shapes({}, {})
+        self.write_allow([{"path": "crates/weavon-other/src/shape.rs", "name": "f", "reason": "other output"}])
+        self.assertEqual(self.counts("helper-copy"), {})
+
+    def test_helper_copy_allow_entry_with_no_reason_counts(self) -> None:
+        self.write_shapes({}, {})
+        self.write_allow([{"path": "crates/weavon-other/src/shape.rs", "name": "f", "reason": " "}])
+        hits = hygiene.collect_findings(self.root, ["helper-copy"])["helper-copy"]
+        self.assertIn((hygiene_rust.REPO_CRATE, "tools/repo-hygiene-baseline.json: helper-copy allow entry crates/weavon-other/src/shape.rs f has no reason"), hits)
+
+    def test_helper_copy_allow_entry_for_a_missing_copy_counts(self) -> None:
+        self.write_shapes({}, {"tail": "v0 * v1"})
+        self.write_allow([{"path": "crates/weavon-other/src/shape.rs", "name": "f", "reason": "other output"}])
+        hits = hygiene.collect_findings(self.root, ["helper-copy"])["helper-copy"]
+        self.assertEqual(hits, [(hygiene_rust.REPO_CRATE, "tools/repo-hygiene-baseline.json: helper-copy allow entry crates/weavon-other/src/shape.rs f matches no copy")])
 
     def test_test_without_assertion_counts(self) -> None:
         write(

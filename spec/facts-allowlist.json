@@ -308,20 +308,8 @@
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "text": "| Default templates and partials (62 files from `data/templates`; `COPYRIGHT` gives the BSD-3-Clause option; copyright notice in `crates/weavon-data/data/templates/LICENSE`) | Pandoc 3.13 `data/templates` | BSD-3-Clause | `crates/weavon-data/data/templates` | [`third_party/licences/pandoc-templates.txt`](third_party/licences/pandoc-templates.txt) |",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "THIRD_PARTY_NOTICES.md",
       "text": "| Liang/Knuth hyphenation patterns and exceptions for 11 languages (`en-us`, `en-gb`, `de-1996`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `da`, `la`), front-coded and zlib-compressed by `crates/weavon-pdf/tools/build_hyphen_patterns.py` | `hyphenation/tex-hyphen` (`https://github.com/hyphenation/tex-hyphen`, commit `5684c0f51c0b81133db2efbe60a408b4155a3ff5`) | All-permissive Kuiken/Knuth notice (`en-us`), MIT (`en-gb`, `de`, `fr`, `es`, `it`, `nl`, `pl`, `da`, `la`), BSD-3-Clause (`pt`); dual-licensed files used under MIT | `crates/weavon-pdf/src/embedded/hyphen_data/patterns.bin` | [`third_party/licences/tex-hyphen.txt`](third_party/licences/tex-hyphen.txt), [`weavon-pdf` notice](crates/weavon-pdf/NOTICE.md) |",
       "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "THIRD_PARTY_NOTICES.md",
-      "text": "| MediaWiki syntax-highlight language names (`mediawiki-highlight-languages.txt`: 542 accepted language names observed from black-box Pandoc 3.13 output; candidate names come from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer alias names only; no Pygments code is copied) | Weavon contributors (oracle output); optional candidate names from Pygments (BSD-2-Clause) | MIT OR Apache-2.0 | `crates/weavon-wiki/src/mediawiki-highlight-languages.txt`, `crates/weavon-wiki/tools/probe_mediawiki_languages.py` | Not applicable: names observed from oracle output |",
-      "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
@@ -340,12 +328,6 @@
       "path": "THIRD_PARTY_NOTICES.md",
       "text": "| Typst symbol and emoji mappings (2,457 entries) | `typst/codex` v0.1.1 | Apache-2.0 | `crates/weavon-typst/src/reader/symbols.rs` | [Upstream licence](https://github.com/typst/codex/blob/v0.1.1/LICENSE), [local licence](third_party/licences/typst-codex.txt), [`weavon-typst` notice](crates/weavon-typst/NOTICE.md) |",
       "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "THIRD_PARTY_NOTICES.md",
-      "text": "| dzslides template (JavaScript and CSS of Paul Rouget) | Pandoc 3.13 `data/dzslides/template.html`; https://github.com/paulrouget/dzslides | WTFPL | `crates/weavon-data/data/dzslides` | [`third_party/licences/dzslides.txt`](third_party/licences/dzslides.txt) |",
-      "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
@@ -643,12 +625,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/haskell.rs",
-      "text": "// Each expected string is from `pandoc -f json -t json` (Pandoc 3.13).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-ast-core/src/json/mod.rs",
       "text": "/// The encoder writes pieces of about 64 KiB, so the JSON text of a large",
       "class": "not-a-fact",
@@ -763,24 +739,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// Each expected value is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// Issue I-001. Each expected text is from Pandoc 3.13, after \"JSON parse error: \".",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// The expected string is from `pandoc -f json -t json` (Pandoc 3.13).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-ast/src/json/api.rs",
       "text": "//! that uses an older library can write version 1.22. That version has no",
       "class": "not-a-fact",
@@ -809,18 +767,6 @@
       "text": "/// Version 1.22, which [`from_json_compat`] reads. The list is the",
       "class": "not-a-fact",
       "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/decode.rs",
-      "text": "// Each expected form is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/parse.rs",
-      "text": "// Each expected text is from Pandoc 3.13, after \"JSON parse error: \".",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-ast/src/json/parse.rs",
@@ -959,12 +905,6 @@
       "text": "// that a 1 ms timeout and a cross-thread cancel trigger reliably.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-citeproc/src/filter.rs",
-      "text": "//! manual and from black-box probes of Pandoc 3.13 only.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-citeproc/src/loader.rs",
@@ -1465,12 +1405,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/shared/schemes.rs",
-      "text": "//! The 268 schemes come from black-box autolink probes of Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-core/src/sniff.rs",
       "text": "// A central directory header has 46 bytes before its name.",
       "class": "not-a-fact",
@@ -1526,32 +1460,8 @@
     },
     {
       "path": "crates/weavon-data/NOTICE.md",
-      "text": "COPYRIGHT of Pandoc 3.13 says: \"Released under the Do What the Fuck You Want",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "crates/weavon-data/NOTICE.md",
-      "text": "These files come from the data/templates directory of Pandoc 3.13. COPYRIGHT of Pandoc",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "crates/weavon-data/NOTICE.md",
       "text": "otherwise, or (ii) ownership of fifty percent (50%) or more of the",
       "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "crates/weavon-data/NOTICE.md",
-      "text": "| The default templates and partials in `data/templates` | Pandoc 3.13, `data/templates` (dual-licensed GPL or BSD-3-Clause; Weavon uses the BSD-3-Clause option) | BSD-3-Clause |",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "crates/weavon-data/NOTICE.md",
-      "text": "| The dzslides template in `data/dzslides` | Pandoc 3.13, `data/dzslides/template.html`, from https://github.com/paulrouget/dzslides | WTFPL |",
-      "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
@@ -2101,18 +2011,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/parity_tests.rs",
-      "text": "//! Wave 9 parity cases with expected texts from Pandoc 3.13: raw TeX math",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
-      "text": "// Each expected value comes from Pandoc 3.13 (`width=...` on an image).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-html/src/shared.rs",
       "text": "/// A length from an image attribute such as `width=\"50%\"`.",
       "class": "not-a-fact",
@@ -2285,12 +2183,6 @@
       "text": "/// Parses a dimension such as `50%`, `3cm` or `300`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex/src/standalone.rs",
-      "text": "//! Pandoc 3.13 gave the rules:",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-latex/tests/depth.rs",
@@ -2702,24 +2594,6 @@
     },
     {
       "path": "crates/weavon-native/src/lib.rs",
-      "text": "// Each expected string is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
-      "text": "// Each expected string is from `pandoc -f native -t native` (Pandoc 3.13).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
-      "text": "// From Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
       "text": "/// 0.027 s for 64 KB and 0.33 s for 256 KB of named escapes (12.4 times),",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2771,18 +2645,6 @@
       "text": "/// Whether `fo:margin-left` was a percentage value (treated as blockquote when > 0%).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/package_tests.rs",
-      "text": "// Each expected value is the output of Pandoc 3.13 for the same input.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-org/src/oracle_cases.rs",
-      "text": "// Generated from Pandoc 3.13 output for the inputs below. Do not edit by hand.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-pdf/NOTICE.md",
@@ -2931,18 +2793,6 @@
     {
       "path": "crates/weavon-pdf/src/embedded/page_import.rs",
       "text": "// Each entry has at least 18 bytes.",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-pdf/src/lib.rs",
-      "text": "/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-pdf/src/lib.rs",
-      "text": "/// Compact boxed error for internal PDF functions so `PdfResult<()>` is 8 bytes",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -3173,12 +3023,6 @@
       "text": "/// or whose length exceeds `MAX_COMPACT_LEN`. Empty for all inputs `< 2 GiB`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-tagsoup/src/tokens.rs",
-      "text": "// The expected values come from Pandoc 3.13 with `-f html+raw_html`.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-tagsoup/src/tokens.rs",
@@ -3591,24 +3435,6 @@
     {
       "path": "crates/weavon/src/diagrams/mermaid.rs",
       "text": "// A code is at most 10 bytes, so the scan for `;` stops there and",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon/src/json_format.rs",
-      "text": "// Review finding opus F-08. The expected result is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon/src/lib.rs",
-      "text": "/// (niche-optimized) instead of 56 bytes (`weavon_core::Error`).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon/src/lib.rs",
-      "text": "/// Compact boxed error for internal functions so `WeavonResult<()>` is 8 bytes",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -4040,12 +3866,6 @@
     },
     {
       "path": "docs/CORPUS.md",
-      "text": "In the recorded Pandoc 3.13 run, Pandoc rejected 15 documents. They stay in the corpus, because Weavon",
-      "class": "record",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/CORPUS.md",
       "text": "These two documents test error handling for missing resources. They do not",
       "class": "not-a-fact",
       "reason": "descriptive prose or specification count (two documents test), not a tracked single-source fact"
@@ -4274,18 +4094,6 @@
     },
     {
       "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "- The oracle `pandoc 3.13` gave the observable facts (194 highlight languages,",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "The audit in this document used Pandoc 3.13. Nobody has repeated it for",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
       "text": "`9a414fca3ac94dee81fb76e0ef4f88c9e6037618` (version 0.15, the version range of",
       "class": "not-a-fact",
       "reason": "third-party upstream version or prose (version 0.15)"
@@ -4330,12 +4138,6 @@
       "path": "docs/DATA_FILES_LICENCES.md",
       "text": "| Bash completion script (`pandoc --completion=bash`, 12 569 bytes) | Pandoc source module `Text.Pandoc.App.Completion` (`pandoc.cabal` line 739) | GPL-2.0-or-later | `COPYRIGHT` default rule | **No** | Not applicable |",
       "class": "not-a-fact",
-      "reason": "third-party licence attribution or upstream provenance record"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "| Default templates | Pandoc 3.13 `data/templates` | BSD-3-Clause (option of the dual licence in `COPYRIGHT`) | \"Copyright (c) 2014--2024, John MacFarlane\" and the BSD-3-Clause text |",
-      "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
@@ -4421,12 +4223,6 @@
       "text": "| `translations/*.yaml` | 106 | 46 832 | GPL-2.0-or-later | No exception in `COPYRIGHT`; no comment lines in the files (`grep -l '^#'` finds none) | **No** | Not applicable |",
       "class": "not-a-fact",
       "reason": "descriptive prose or protocol detail (46 832), not a tracked single-source fact"
-    },
-    {
-      "path": "docs/DATA_FILES_LICENCES.md",
-      "text": "| dzslides template | Pandoc 3.13 `data/dzslides/template.html`, from Paul Rouget's dzslides | WTFPL | Credit to Paul Rouget |",
-      "class": "record",
-      "reason": "third-party licence attribution or upstream provenance record"
     },
     {
       "path": "docs/INTEGRATIONS.md",
@@ -5155,12 +4951,6 @@
       "reason": "third-party licence attribution or upstream provenance record"
     },
     {
-      "path": "docs/README.md",
-      "text": "| [`DATA_FILES_LICENCES.md`](DATA_FILES_LICENCES.md) | Licence audit of every Pandoc 3.13 data file (decisions D1 to D4) |",
-      "class": "record",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
       "path": "docs/SERVER.md",
       "text": "Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory. The XML trees of one document can use 16 MiB of memory, summed over all parts of a package.",
       "class": "not-a-fact",
@@ -5481,12 +5271,6 @@
     {
       "path": "tools/corpus/test_corpus.py",
       "text": "self.assertEqual(status, \"size mismatch: got 5 bytes\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/corpus/test_corpus.py",
-      "text": "self.assertIn(\"In the recorded Pandoc 3.13 run, Pandoc rejected 15 documents\", text)",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -5927,12 +5711,6 @@
       "text": "# Result-file-backed v0.3.0 measurements (loaded from `benchmarks/results/` and `spec/`).",
       "class": "record",
       "reason": "recorded v0.3.0 benchmark result-file comment"
-    },
-    {
-      "path": "tools/site/site_data.py",
-      "text": "suite_oracle = str(suite_data.get(\"oracle\", \"pandoc 3.13\")).strip()",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_home.py",
@@ -6977,6 +6755,96 @@
       "text": "echo \"WEAVON_ORACLE_PANDOC=$RUNNER_TEMP/pandoc-3.14/bin/pandoc\" >> \"$GITHUB_ENV\"",
       "class": "record",
       "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "text": "| Default templates and partials (62 files from `data/templates`; `COPYRIGHT` gives the BSD-3-Clause option; copyright notice in `crates/weavon-data/data/templates/LICENSE`) | Pandoc 3.14 `data/templates` (each file is equal to `pandoc --print-default-data-file templates/NAME`) | BSD-3-Clause | `crates/weavon-data/data/templates` | [`third_party/licences/pandoc-templates.txt`](third_party/licences/pandoc-templates.txt) |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "text": "| dzslides template (JavaScript and CSS of Paul Rouget) | Pandoc 3.14 `data/dzslides/template.html` (equal to `pandoc --print-default-data-file dzslides/template.html`); https://github.com/paulrouget/dzslides | WTFPL | `crates/weavon-data/data/dzslides` | [`third_party/licences/dzslides.txt`](third_party/licences/dzslides.txt) |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "text": "| MediaWiki syntax-highlight language names (`mediawiki-highlight-languages.txt`: 542 accepted language names observed from black-box Pandoc 3.14 output; candidate names come from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer alias names only; no Pygments code is copied) | Weavon contributors (oracle output); optional candidate names from Pygments (BSD-2-Clause) | MIT OR Apache-2.0 | `crates/weavon-wiki/src/mediawiki-highlight-languages.txt`, `crates/weavon-wiki/tools/probe_mediawiki_languages.py` | Not applicable: names observed from oracle output |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "| The default templates and partials in `data/templates` | Pandoc 3.14, `data/templates`, each file equal to `pandoc --print-default-data-file templates/NAME` (dual-licensed GPL or BSD-3-Clause; Weavon uses the BSD-3-Clause option) | BSD-3-Clause |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "| The dzslides template in `data/dzslides` | Pandoc 3.14, `data/dzslides/template.html`, equal to `pandoc --print-default-data-file dzslides/template.html`, from https://github.com/paulrouget/dzslides | WTFPL |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "These files are equal to the files of the data/templates directory of Pandoc 3.14.",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "Weavon copied them from Pandoc 3.13, and COPYRIGHT of Pandoc 3.13 says that",
+      "class": "history",
+      "reason": "licence quotation of COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "equal to the file data/dzslides/template.html of Pandoc 3.14.",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "crates/weavon-data/NOTICE.md",
+      "text": "Weavon copied it from Pandoc 3.13, and COPYRIGHT of Pandoc 3.13 says:",
+      "class": "history",
+      "reason": "licence quotation of COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
+    },
+    {
+      "path": "docs/DATA_FILES_LICENCES.md",
+      "text": "The audit in this document used Pandoc 3.13. <!-- history --> Nobody has repeated it for",
+      "class": "history",
+      "reason": "the licence audit of this document ran with Pandoc 3.13"
+    },
+    {
+      "path": "docs/DATA_FILES_LICENCES.md",
+      "text": "- The oracle `pandoc 3.13` gave the observable facts (194 highlight languages, <!-- history -->",
+      "class": "history",
+      "reason": "the licence audit of this document ran with Pandoc 3.13"
+    },
+    {
+      "path": "docs/DATA_FILES_LICENCES.md",
+      "text": "| Default templates | Pandoc 3.14 `data/templates` | BSD-3-Clause (option of the dual licence in `COPYRIGHT`) | \"Copyright (c) 2014--2024, John MacFarlane\" and the BSD-3-Clause text |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "docs/DATA_FILES_LICENCES.md",
+      "text": "| dzslides template | Pandoc 3.14 `data/dzslides/template.html`, from Paul Rouget's dzslides | WTFPL | Credit to Paul Rouget |",
+      "class": "record",
+      "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "docs/CORPUS.md",
+      "text": "Pandoc 3.14 rejects 15 documents. They stay in the corpus, because Weavon",
+      "class": "record",
+      "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
+    },
+    {
+      "path": "tools/corpus/test_corpus.py",
+      "text": "self.assertIn(\"Pandoc 3.14 rejects 15 documents\", text)",
+      "class": "record",
+      "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
     }
   ],
   "classes": [

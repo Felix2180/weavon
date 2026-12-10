@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn parses_dimensions_as_pandoc() {
-        // Each expected value comes from Pandoc 3.13 (`width=...` on an image).
+        // Each expected value comes from Pandoc (`width=...` on an image).
         let px = |d: &str| Some(Dimension::Pixel(d.to_owned()));
         assert_eq!(Dimension::parse("300"), px("300"));
         assert_eq!(Dimension::parse("10.7"), px("10"));

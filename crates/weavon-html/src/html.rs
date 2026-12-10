@@ -72,7 +72,7 @@ pub(crate) fn write_with_slides(
             .unwrap_or_else(|| weavon_core::shared::sections::slide_level(&doc.blocks)),
     });
     writer.slides = slides;
-    writer.registry = crate::highlight::load_registry(options)?;
+    writer.registry = weavon_highlight::load_registry(options)?;
     let mut template_context = match options.template {
         Some(_) => Some(writer.meta_context(&doc.meta)?),
         None => None,
@@ -223,7 +223,7 @@ fn render_fragment(
             1
         },
     );
-    writer.registry = crate::highlight::load_registry(options)?;
+    writer.registry = weavon_highlight::load_registry(options)?;
     let width = match options.wrap_text {
         WrapOption::WrapAuto if !writer.epub() => usize::try_from(options.columns).ok(),
         _ => None,

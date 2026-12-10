@@ -48,6 +48,8 @@ use super::assets::{self, AssetOptimizer, AssetReadPolicy};
 use super::document::{native_context, note};
 use super::output_record::{Existing, OutputRecord, Prune, recover_interrupted_build};
 use crate::settings::Settings;
+use weavon::shared::is_scheme_url as is_url_like;
+use weavon::shared::{Quotes, escape_html};
 
 /// The largest default number of threads.
 const MAX_DEFAULT_JOBS: usize = 8;
@@ -1437,15 +1439,6 @@ pub(super) fn ensure_within_root(
     Ok(resolved)
 }
 
-fn is_url_like(value: &str) -> bool {
-    value.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.len() > 1
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
-}
-
 /// Validates canonical project-root containment on all book inputs and resource
 /// paths before any file read or write. Returns the canonical paths of all
 /// inputs so `--clean` never removes source files.
@@ -2787,8 +2780,8 @@ fn render_html_book(
             let _ = writeln!(
                 html,
                 "  <li class=\"lvl-{level}\"><a href=\"#{}\">{}</a></li>",
-                escape_html(id),
-                escape_html(text)
+                escape_html(id, Quotes::Double),
+                escape_html(text, Quotes::Double)
             );
         }
         html.push_str("</ul>");
@@ -2850,14 +2843,15 @@ fn render_html_book(
         (*arc).clone()
     };
 
+    let escaped = |value: &str| weavon_templates::Val::text(escape_html(value, Quotes::Double));
     let mut vars = weavon_templates::Context::new();
-    vars.insert("title", weavon_templates::Val::text(escape_html(&title)));
+    vars.insert("title", escaped(&title));
     if !author.is_empty() {
-        vars.insert("author", weavon_templates::Val::text(escape_html(&author)));
+        vars.insert("author", escaped(&author));
     }
-    vars.insert("lang", weavon_templates::Val::text(escape_html(&lang)));
+    vars.insert("lang", escaped(&lang));
     if let Some(dir) = dir {
-        vars.insert("dir", weavon_templates::Val::text(escape_html(&dir)));
+        vars.insert("dir", escaped(&dir));
     }
     if let Some(toc) = toc_html {
         vars.insert("toc", weavon_templates::Val::text(toc));
@@ -3235,20 +3229,6 @@ fn slugify(text: &str) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 /// Writes `bytes` atomically via a unique sibling temp file and rename so a

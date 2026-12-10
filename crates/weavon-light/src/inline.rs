@@ -3,6 +3,7 @@ use weavon_ast::{Attr, Block, Format as RawFormat, Inline, MathType, QuoteType, 
 use weavon_core::{Extension, ReaderOptions, shared};
 
 use crate::{Format, check_depth};
+pub(crate) use weavon_core::shared::words_to_inlines as words;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
@@ -267,17 +268,6 @@ pub(crate) fn t2t_macro(text: &str) -> Option<(&str, usize)> {
         }
     }
     None
-}
-
-pub(crate) fn words(text: &str) -> Vec<Inline> {
-    let mut inlines = Vec::new();
-    for word in text.split_whitespace() {
-        if !inlines.is_empty() {
-            inlines.push(Inline::Space);
-        }
-        inlines.push(Inline::Str(weavon_core::shared::text_from(word)));
-    }
-    inlines
 }
 
 fn push(xs: &mut Vec<Inline>, x: Inline) {

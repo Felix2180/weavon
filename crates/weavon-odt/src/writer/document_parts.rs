@@ -355,27 +355,6 @@ fn extra_styles(options: &WriterOptions) -> Vec<String> {
     styles
 }
 
-/// Returns the time of the ZIP entries and of the `meta.xml` dates.
-///
-/// [`Context::source_date_epoch`] comes first, so that two runs with the same
-/// fixed time give the same bytes on each host clock. Compat mode then reads
-/// the variable `SOURCE_DATE_EPOCH` as Pandoc does. Else the time is the
-/// current time.
-pub(super) fn timestamp(context: &mut Context) -> i64 {
-    if let Some(seconds) = context.source_date_epoch() {
-        return seconds;
-    }
-    let variable = if context.compat_mode().is_compat() {
-        context
-            .host()
-            .environment_variable("SOURCE_DATE_EPOCH")
-            .and_then(|value| value.parse().ok())
-    } else {
-        None
-    };
-    variable.unwrap_or_else(|| context.host().current_time().unix_seconds)
-}
-
 fn iso_time(unix_seconds: i64) -> String {
     let (year, month, day) = civil_date(unix_seconds.div_euclid(86_400));
     let seconds = unix_seconds.rem_euclid(86_400) as u64;

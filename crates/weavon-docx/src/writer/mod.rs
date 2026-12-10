@@ -43,7 +43,7 @@ use std::sync::Arc;
 use weavon_archive::media::sha1_hex;
 use weavon_archive::opc::Relationship;
 use weavon_ast::{Block, Inline, Pandoc};
-use weavon_core::shared::stringify_meta;
+use weavon_core::shared::{archive_timestamp, stringify_meta};
 use weavon_core::{
     BinaryWriter, BlockHash, Context, Error, Extension, OfficeFamily, OfficeShadow, Result,
     WriterOptions, hash_block,
@@ -103,14 +103,14 @@ impl BinaryWriter for DocxWriter {
                 .blocks
                 .contains_key(&crate::shadow::document_hash(doc))
         {
-            let stamp = package::timestamp(context);
+            let stamp = archive_timestamp(context);
             return package::write_source(&replay.shadow, context, stamp);
         }
         let reference = match &replay {
             Some(replay) => package::Reference::from_shadow(&replay.shadow.package, context)?,
             None => package::Reference::load(options, context)?,
         };
-        let clock = package::timestamp(context);
+        let clock = archive_timestamp(context);
         let budget = Budget::new(reference.remaining_bytes(context));
         let (relations, next_id) = reference.document_relationships();
         let part_links = reference.source_links();

@@ -17,6 +17,9 @@
 //!
 //! The traversal uses a stack on the heap, so a deep tree cannot overflow the
 //! call stack. Time is linear in the size of the tree.
+//!
+//! The file also holds small text parsers: [`read_as_int`],
+//! [`normalize_line_endings`] and [`parse_a1_range`].
 
 use super::emoji::replace_emoji_with_aliases;
 use weavon_ast::{Attr, Block, Caption, Inline, MetaValue, QuoteType, Row, Text};
@@ -57,6 +60,74 @@ pub fn parse_roman_numeral(s: &str) -> Option<u64> {
         }
     }
     rest.is_empty().then_some(total)
+}
+
+/// Reads an integer as `readAsInt` of citeproc does: an optional `-`, then
+/// ASCII digits only. The value wraps at 64 bits as a Haskell `Int`.
+pub fn read_as_int(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let value = digits.bytes().fold(0i64, |acc, b| {
+        acc.wrapping_mul(10).wrapping_add(i64::from(b - b'0'))
+    });
+    Some(if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    })
+}
+
+/// Returns `text` with each `\r\n` and each lone `\r` changed to `\n`.
+pub fn normalize_line_endings(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Parses a spreadsheet A1 range (`A1:D20` or `B2`) into the 1-based inclusive
+/// `(start_row, start_col, end_row, end_col)`.
+pub fn parse_a1_range(range: &str) -> Option<(usize, usize, usize, usize)> {
+    let trimmed = range.trim();
+    let (start_str, end_str) = match trimmed.split_once(':') {
+        Some((a, b)) => (a.trim(), b.trim()),
+        None => (trimmed, trimmed),
+    };
+    let (r1, c1) = parse_a1_cell(start_str)?;
+    let (r2, c2) = parse_a1_cell(end_str)?;
+    (r1 <= r2 && c1 <= c2).then_some((r1, c1, r2, c2))
+}
+
+fn parse_a1_cell(cell: &str) -> Option<(usize, usize)> {
+    let split = cell.bytes().position(|b| !b.is_ascii_alphabetic())?;
+    let (letters, digits) = cell.split_at(split);
+    if letters.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let col = letters.bytes().try_fold(0usize, |acc, byte| {
+        let upper = byte.to_ascii_uppercase();
+        acc.checked_mul(26)?
+            .checked_add(usize::from(upper - b'A' + 1))
+    })?;
+    let row = digits.parse::<usize>().ok()?;
+    (row > 0 && col > 0).then_some((row, col))
 }
 
 enum Node<'a> {

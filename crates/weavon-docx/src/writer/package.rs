@@ -636,26 +636,6 @@ fn relationships_dyn<'a>(
     out.into_string()
 }
 
-/// Returns the time of the ZIP entries and of `docProps/core.xml`.
-///
-/// [`Context::source_date_epoch`] comes first, so that two runs with the same
-/// fixed time give the same bytes. Compat mode then reads the variable
-/// `SOURCE_DATE_EPOCH` as Pandoc does. Else the time is the current time.
-pub(super) fn timestamp(context: &mut Context) -> i64 {
-    if let Some(seconds) = context.source_date_epoch() {
-        return seconds;
-    }
-    let variable = if context.compat_mode().is_compat() {
-        context
-            .host()
-            .environment_variable("SOURCE_DATE_EPOCH")
-            .and_then(|value| value.parse().ok())
-    } else {
-        None
-    };
-    variable.unwrap_or_else(|| context.host().current_time().unix_seconds)
-}
-
 fn wrapped(budget: &Budget, tag: &str, prefix: &str, inner: Xml) -> Result<String> {
     let mut out = budget.xml();
     out.raw(DECL);
