@@ -163,7 +163,7 @@
       "weavon-ast-core": 3,
       "weavon-bibtex": 1,
       "weavon-citeproc": 1,
-      "weavon-cli": 12,
+      "weavon-cli": 11,
       "weavon-commonmark": 2,
       "weavon-data": 3,
       "weavon-djot": 1,
@@ -192,7 +192,7 @@
       "weavon-tail-writers": 2,
       "weavon-typst": 3,
       "weavon-vector": 3,
-      "weavon-wasm": 2,
+      "weavon-wasm": 1,
       "weavon-wasm-filter": 1,
       "weavon-wiki": 4,
       "weavon-xmlformats": 1
@@ -204,9 +204,7 @@
     "ignore-reason": {},
     "helper-copy": {
       "weavon-archive": 3,
-      "weavon-cli": 1,
-      "weavon-docx": 3,
-      "weavon-wasm": 1
+      "weavon-docx": 3
     },
     "test-assert": {},
     "format-string": {
