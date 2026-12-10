@@ -695,6 +695,40 @@ fn errors_before_the_reader_follow_pandoc() {
     );
 }
 
+#[test]
+fn a_csl_value_gets_the_csl_extension_only_when_it_has_no_dot() {
+    // Pandoc 3.14 looks up one name in the resource path: the value with
+    // `.csl` when the value has no dot, else the value as it is.
+    let style = weavon_data::csl::default_style();
+    let files = [
+        ("in.json", EMPTY),
+        ("s", style),
+        ("s2.csl", style),
+        ("x.y/t.csl", style),
+        ("sub/s2.csl", style),
+    ];
+    let cases = [
+        ("none", "File 'none.csl' not found in resource path"),
+        ("s", "File 's.csl' not found in resource path"),
+        ("s2", "ok"),
+        ("./s2", "File './s2' not found in resource path"),
+        ("x.y/t", "File 'x.y/t' not found in resource path"),
+        ("x.y/t.csl", "ok"),
+        ("sub/none", "File 'sub/none.csl' not found in resource path"),
+        ("sub/s2", "ok"),
+        ("./sub/s2", "File './sub/s2' not found in resource path"),
+    ];
+    for (value, want) in cases {
+        let result = convert_files(&files, &["in.json"], |s| {
+            s.filters = vec![Filter::Citeproc];
+            s.csl = Some(value.to_owned());
+        })
+        .0;
+        let got = result.map_or_else(|error| error.to_string(), |_| "ok".to_owned());
+        assert_eq!(got, want, "{value}");
+    }
+}
+
 // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, template `$header-includes$|$include-before$|$include-after$`
 // with each include file: `EF BB BF x` gives `x`, `a CR b` gives `ab`,
 // `a CR LF b` gives `a LF b`, `x EF BB BF y` keeps the inner mark.
