@@ -172,8 +172,8 @@ fn deflate_len(data: &[u8], limits: &ArchiveLimits) -> Result<usize, ArchiveErro
         if status == Status::StreamEnd {
             return Ok(inflater.total_in() as usize);
         }
-        // No progress with room left for output: the input ends inside the
-        // stream.
+        // When the inflater makes no progress and has room for output, the
+        // input ends inside the stream.
         if (inflater.total_in(), inflater.total_out()) == before {
             return Err(not_enough());
         }

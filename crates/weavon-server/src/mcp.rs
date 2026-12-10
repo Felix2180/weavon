@@ -74,7 +74,7 @@ const FRAME_BYTES_PER_INPUT_BYTE: u64 = 6;
 const FRAME_ROOM: u64 = MIB;
 
 /// The largest value of `weavon mcp --max-input`, in mebibytes. With a
-/// larger value, the frame limit does not fit in a memory size.
+/// larger value, the frame limit does not fit in a `usize`.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "a usize has 64 bits or less, so it fits in a u64"
@@ -107,7 +107,6 @@ fn too_large(what: &str, limit: u64, max_input: u64) -> String {
     }
 }
 
-/// Returns the refusal of an inline document larger than the input limit.
 fn check_document(document: &[u8], cx: &Context) -> Result<(), String> {
     let max_input = cx.limits.max_input_size;
     if u64::try_from(document.len()).unwrap_or(u64::MAX) > max_input {

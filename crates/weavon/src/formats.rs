@@ -353,10 +353,10 @@ fn native_writer(name: &str) -> Option<Writer> {
     ))))
 }
 
-/// Returns `true` when `input` starts with an `http://` or `https://` scheme
-/// followed by a non-empty authority and contains no white space or ASCII
-/// control character, as Pandoc's `isURI` check. A file name such as
-/// `http://host/a b.md` is a local file.
+/// Returns `true` when `input` starts with `http://` or `https://` in any
+/// case, has more text after the scheme, and has no white space or ASCII
+/// control character. A file name such as `http://host/a b.md` is a local
+/// file.
 pub fn is_http_url(input: &str) -> bool {
     if input.contains(|c: char| c.is_ascii_control() || c.is_whitespace()) {
         return false;

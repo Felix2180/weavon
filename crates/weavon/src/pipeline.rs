@@ -299,10 +299,11 @@ pub struct ReadDocument {
 /// Reads input bytes in native mode, as the subcommands `diff`, `chunk`
 /// and `lint` do.
 ///
-/// The steps are: select the format (`from`, else the file extension, else the content), read
-/// (HTML with `main_content` keeps the main article), number
-/// cross-references when the format has `x_crossref`, and clean the tree
-/// for a language model when `clean` is set. The function does not run
+/// The function selects the format from `from`, else from the file
+/// extension, else from the content. It reads the input, and HTML with
+/// `main_content` keeps the main article. It numbers cross-references when
+/// the format has `x_crossref`, and it cleans the tree for a language model
+/// when `clean` is set. The function does not run
 /// `x_include` or `x_diagrams`. `source_name` names the input in messages
 /// and in the source map of `context`.
 ///

@@ -107,8 +107,8 @@ def local_header_matches(package: zipfile.ZipFile, info: zipfile.ZipInfo) -> boo
 
 
 def key(part_name: str) -> str:
-    """Returns the form in which two names of one part are equal: no leading
-    slash, percent-decoded, and without case, as OPC compares part names."""
+    """Returns the form in which the check compares two names of one part. It
+    removes the leading slash, decodes percent escapes and ignores case."""
     return unquote(part_name.lstrip("/")).lower()
 
 
@@ -172,8 +172,7 @@ def ends_with_paragraph(element: ElementTree.Element) -> bool:
 
 
 def open_cells(data: bytes) -> int:
-    """Returns the count of table cells that do not end with a paragraph. The
-    text of each paragraph and each table is freed when it ends."""
+    """Returns the count of table cells that do not end with a paragraph."""
     count = 0
     for _, element in ElementTree.iterparse(io.BytesIO(data)):
         if element.tag == f"{W}tc" and not ends_with_paragraph(element):

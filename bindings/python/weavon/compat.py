@@ -75,9 +75,8 @@ _IMAGE_MIME_TYPES = {
 }
 
 # The input format of each file extension, for convert_file with no format.
-# It is the table of `format_from_extension` in crates/weavon/src/formats.rs,
-# and a test checks that the two tables are equal. Pandoc reads a file with
-# another extension as Markdown, and `.1` to `.9` as man.
+# It is `EXTENSION_FORMATS` in crates/weavon/src/formats.rs, and a test checks
+# that the two tables are equal.
 _EXTENSION_FORMATS = {
     ".adoc": "asciidoc",
     ".asciidoc": "asciidoc",
@@ -447,7 +446,7 @@ def convert_text(
 def _read_inputs(paths: List[Path], format: str, encoding: str) -> Union[str, bytes]:
     base = _base_format(_normalize(format))
     if base not in get_pandoc_formats()[0]:
-        # The library refuses the format by name before it reads any input.
+        # The library gives its own refusal for a format that has no reader.
         return ""
     if base in _BINARY_INPUTS:
         if len(paths) != 1:

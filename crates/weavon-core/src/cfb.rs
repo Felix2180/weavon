@@ -82,8 +82,7 @@ impl<'a> Sectors<'a> {
         self.bytes.get(start..start + (1 << self.shift))
     }
 
-    /// The number of sector numbers in one sector.
-    fn per_sector(&self) -> usize {
+    fn numbers_per_sector(&self) -> usize {
         (1 << self.shift) / 4
     }
 
@@ -94,7 +93,7 @@ impl<'a> Sectors<'a> {
 
     /// Returns the sector after `index` in its chain, from the FAT.
     fn next(&self, fat: &[u32], index: u32) -> Option<u32> {
-        let per_sector = self.per_sector();
+        let per_sector = self.numbers_per_sector();
         self.number(
             *fat.get(index as usize / per_sector)?,
             index as usize % per_sector,
@@ -160,7 +159,7 @@ fn fat_sectors(
     let mut fat = (0..count.min(HEADER_DIFAT_SLOTS))
         .map(header_slot)
         .collect::<Option<Vec<u32>>>()?;
-    let numbers_per_difat_sector = sectors.per_sector() - 1;
+    let numbers_per_difat_sector = sectors.numbers_per_sector() - 1;
     let mut difat = first_difat;
     for _ in 0..sectors.count {
         if fat.len() == count || difat > MAX_REGULAR_SECTOR {

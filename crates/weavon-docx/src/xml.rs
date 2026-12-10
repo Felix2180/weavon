@@ -39,8 +39,9 @@ const ELEMENT_OVERHEAD_BYTES: usize = 64;
 /// least this much besides its charged bytes.
 const NODE_RECORD_BYTES: usize = std::mem::size_of::<TextData>();
 /// An upper bound of the memory that a full parse charges for each input
-/// byte. The shortest element, `<a/>`, charges at most 18 times its length,
-/// plus one node record.
+/// byte. The shortest element, `<a/>`, is 4 bytes and charges
+/// `ELEMENT_OVERHEAD_BYTES` plus 1, which is less than 18 times its length.
+/// Each node also costs one node record.
 pub(crate) const FULL_PARSE_COST_PER_BYTE: usize = 18 + NODE_RECORD_BYTES / 4;
 const OWN_DUPLICATE_CHECK_MAX: usize = 32;
 const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";

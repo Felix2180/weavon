@@ -87,7 +87,8 @@ fn embed_inline(
     Ok(())
 }
 
-/// Tests a raw format name with exact case, as Pandoc does here.
+/// Tests a raw format name with exact case, as Pandoc 3.14 does for raw HTML
+/// in an EPUB.
 fn is_html(format: &Format, version: EpubVersion) -> bool {
     let own = match version {
         EpubVersion::Epub2 => "epub2",

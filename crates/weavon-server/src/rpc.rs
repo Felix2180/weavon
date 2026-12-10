@@ -180,7 +180,6 @@ impl<'a> FrameReader<'a> {
         }
     }
 
-    /// Reads to the end of the current line.
     fn skip_line(&mut self) -> io::Result<()> {
         loop {
             let bytes = self.reader.fill_buf()?;

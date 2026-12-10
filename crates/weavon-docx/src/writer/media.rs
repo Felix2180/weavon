@@ -60,9 +60,13 @@ pub(super) enum SvgCopy {
 
 const SVG: &str = "image/svg+xml";
 
-/// The bytes and the declared type of a fetched image. `None` is a failed
-/// fetch.
-pub(super) type Fetched = Option<(Vec<u8>, Option<Text>)>;
+/// The result of one image fetch in compat mode.
+pub(super) enum Fetched {
+    Failed,
+    /// The bytes and the declared type, until the first use takes them.
+    Image(Vec<u8>, Option<Text>),
+    Used,
+}
 
 impl Renderer<'_> {
     pub(super) fn image(
@@ -151,8 +155,8 @@ impl Renderer<'_> {
         run: Run<'_>,
         depth: usize,
     ) -> Result<()> {
-        // Compat mode reported a failed fetch before it rendered.
-        if self.native || !matches!(self.fetched.get(target.url.as_str()), Some(None)) {
+        // Compat mode reports a failed fetch in `prepare_media`, before the render.
+        if self.native || !matches!(self.fetched.get(target.url.as_str()), Some(Fetched::Failed)) {
             self.context.report(LogMessage::CouldNotFetchResource(
                 target.url.clone(),
                 "replacing image with description".into(),
@@ -179,15 +183,18 @@ impl Renderer<'_> {
         let mut svgs = BTreeMap::new();
         for source in sources {
             if !self.fetched.contains_key(source.as_str()) {
-                let fetched = fetch(self.context, &source, limit);
-                if let Some((bytes, declared)) = &fetched
-                    && compat_type(&source, declared.as_deref()) == SVG
-                {
-                    svgs.insert(source.to_string(), bytes.clone());
-                }
+                let fetched = match fetch(self.context, &source, limit) {
+                    Some((bytes, declared)) => {
+                        if compat_type(&source, declared.as_deref()) == SVG {
+                            svgs.insert(source.to_string(), bytes.clone());
+                        }
+                        Fetched::Image(bytes, declared)
+                    }
+                    None => Fetched::Failed,
+                };
                 self.fetched.insert(source.to_string(), fetched);
             }
-            if matches!(self.fetched.get(source.as_str()), Some(None)) {
+            if matches!(self.fetched.get(source.as_str()), Some(Fetched::Failed)) {
                 self.context.report(LogMessage::CouldNotFetchResource(
                     source,
                     "replacing image with description".into(),
@@ -296,7 +303,11 @@ impl Renderer<'_> {
             .max_resource_size
             .min(self.budget.remaining() as u64);
         let fetched = match self.fetched.get_mut(source) {
-            Some(cached) => cached.take(),
+            Some(Fetched::Failed | Fetched::Used) => None,
+            Some(cached) => match std::mem::replace(cached, Fetched::Used) {
+                Fetched::Image(bytes, declared) => Some((bytes, declared)),
+                Fetched::Failed | Fetched::Used => None,
+            },
             None => fetch(self.context, source, limit),
         };
         let Some((bytes, declared)) = fetched else {

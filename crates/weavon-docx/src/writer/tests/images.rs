@@ -74,8 +74,6 @@ fn native_mode_keeps_svg_with_a_2x_png_copy_and_compat_mode_needs_rsvg_convert()
         ..Pandoc::default()
     };
 
-    // Native mode keeps the SVG, adds a 2x PNG copy (240x120) and warns on
-    // the unsupported <filter>.
     let mut native_ctx = Context::pure();
     native_ctx.set_compat_mode(CompatMode::Native);
     native_ctx.media.insert(
@@ -124,9 +122,8 @@ fn native_mode_keeps_svg_with_a_2x_png_copy_and_compat_mode_needs_rsvg_convert()
         native_ctx.diagnostics()
     );
 
-    // Compat mode keeps the SVG. The pure host runs no `rsvg-convert`, so
-    // the document has no PNG copy and a warning, as Pandoc 3.14 gives
-    // when `rsvg-convert` is not on the path.
+    // The pure host runs no `rsvg-convert`. Pandoc 3.14 then writes no PNG
+    // copy and gives a warning.
     let mut compat_ctx = Context::pure();
     compat_ctx.set_compat_mode(CompatMode::Pandoc3_14);
     compat_ctx.media.insert(

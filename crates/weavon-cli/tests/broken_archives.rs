@@ -488,7 +488,7 @@ fn cases() -> Vec<(String, Vec<u8>)> {
             bytes[..shape.eocd].to_vec(),
         );
     }
-    // Handmade archives for the fields that the writer above always sets.
+    // Handmade archives for the fields that `ArchiveWriter` always sets.
     let document_part = |change: Change| {
         let mut entries = vec![
             Part::new("[Content_Types].xml", &parts()[0].1),
