@@ -44,7 +44,7 @@ Two scripts check that the records and the workspace agree. Each script needs no
   - An allowlist entry names a dependency that no longer exists.
   - A split crate has a different layer from its parent, or an allowed dependency of a planned crate has no row or is a split crate of a different crate.
   - A crate uses a build-only dependency as a normal or dev dependency.
-  - A crate in layers 0, 1 or 2 reaches the model crates of two planes, and it owns no arrow between them. Two crates own an arrow between the same pair of planes.
+  - A crate in layers 0, 1 or 2 reaches the model crates of two planes, and it owns no arrow between them. A pair of planes has more than one arrow owner.
   - A crate of the table "Disallowed methods" of 0006 has no `clippy.toml` entry for a method, does not repeat a key of the root `clippy.toml`, or does not deny `clippy::disallowed_methods`.
   - A table that the check reads has two rows for one key. This is an input error.
 
