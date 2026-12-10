@@ -5,9 +5,9 @@ binary or Cargo example should call `cargo_binary()` / `cargo_target_dir()`
 instead of hardcoding `target/<profile>/weavon` without `.exe` or ignoring
 `CARGO_TARGET_DIR`.
 
-Every tool that reads the data pack or the cache calls `datapack_dir()` or
-`cache_dir()`. Only this file reads `WEAVON_ENV`, `WEAVON_DATA_DIR` and
-`WEAVON_CACHE`.
+Every Python tool that reads the `env` folder, the data pack or the cache calls
+`env_dir()`, `datapack_dir()` or `cache_dir()`. No other Python tool reads
+`WEAVON_ENV`, `WEAVON_DATA_DIR` or `WEAVON_CACHE`.
 """
 
 from __future__ import annotations

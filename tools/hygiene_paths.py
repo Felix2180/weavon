@@ -12,7 +12,7 @@ gets the data pack, the cache and the `env` folder from `datapack_dir()`,
 `cache_dir()` and `env_dir()` in `tools/paths.py`. A copy of the lookup fails
 in a linked worktree, where the `env` folder is not beside the checkout.
 
-Only `tools/paths.py` may spell these paths. The tests of the helper and of
+In Python, only `tools/paths.py` may spell these paths. The tests of the helper and of
 these rules spell them as expected values and planted hits.
 
 Comments and Python docstrings do not count, because they only tell a
@@ -37,7 +37,6 @@ PYTHON_PATH_RE = re.compile(
     """
 )
 
-# A read of a data folder variable, or a literal `env` folder beside the checkout.
 DATA_FOLDER_RE = re.compile(
     r"""(?x)
     os\.(?:environ(?:\.get)?|getenv)\s*[(\[]\s*(?:"|')WEAVON_(?:ENV|CACHE|DATA_DIR)(?:"|')
@@ -115,7 +114,7 @@ def check_target_paths(root: Path, tracked: list[str]) -> list[str]:
 
 
 def check_data_folder(root: Path, tracked: list[str]) -> list[str]:
-    """Returns one finding for each read of a data folder variable in a tracked Python tool."""
+    """Returns one finding for each line of a tracked Python tool that reads a data folder variable or spells an `env` folder."""
     findings: list[str] = []
     for rel in tracked:
         if rel in ALLOWED or not rel.endswith(".py") or Path(rel).name.startswith("._"):
