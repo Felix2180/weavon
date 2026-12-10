@@ -1,9 +1,3 @@
-"""Tests for `scripts/fuzz.sh` and its callers. No Rust build runs here.
-
-Run:
-    python3 -B -m unittest scripts/test_fuzz.py -v
-"""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +21,7 @@ FAKE_TARGET = '#!/bin/sh\necho "target $*" >> "$FUZZ_TEST_LOG"\nexit "${FUZZ_TES
 
 
 def read_table() -> dict[str, int]:
-    rows = [line.split("\t") for line in TABLE.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
+    rows = [line.split("\t") for line in TABLE.read_text(encoding="utf-8").splitlines() if line]
     return {target: int(length) for target, length in rows}
 
 
@@ -37,7 +31,6 @@ def largest_seed(crate: str, target: str) -> int:
 
 
 def expected_max_len(seed_size: int) -> int:
-    """Four times the largest seed, rounded up to a power of two, and at least 4096."""
     length = 4096
     while length < 4 * seed_size:
         length *= 2
@@ -51,7 +44,6 @@ def workflow_matrix() -> list[dict[str, str]]:
 
 class FuzzScriptTests(unittest.TestCase):
     def run_script(self, target: str, toolchain: str | None = None, exit_code: int = 0) -> tuple[subprocess.CompletedProcess, list[str]]:
-        """Runs fuzz.sh with a fake cargo, rustc and fuzz binary, and returns the logged calls."""
         with tempfile.TemporaryDirectory(prefix="weavon-fuzz-test-") as tmp:
             base = Path(tmp)
             bin_dir = base / "bin"

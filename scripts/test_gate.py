@@ -1055,8 +1055,6 @@ def _cargo_crate(root: Path, name: str, lib_rs: str) -> None:
 
 @unittest.skipIf(shutil.which("cargo") is None, "cargo is not on PATH")
 class BindingLocksTests(GateTestCase):
-    """The binding lock check runs the real `cargo metadata --locked --offline` on small crates."""
-
     LOCK_WITH_REGISTRY_CRATE = (
         'version = 4\n\n[[package]]\nname = "b"\nversion = "0.1.0"\ndependencies = ["bitflags"]\n\n'
         '[[package]]\nname = "bitflags"\nversion = "2.13.2"\n'

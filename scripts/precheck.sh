@@ -1,13 +1,10 @@
 #!/bin/sh
 # Runs each check that needs no build.
 #
-# The Python steps run with the oldest Python 3.11 or later on the PATH. CI runs
-# an older Python than a new laptop has, and a newer Python hides a fault that
-# only an older Python shows. WEAVON_PYTHON names a different interpreter.
+# The Python steps run with the oldest Python 3.11 or later on the PATH.
+# WEAVON_PYTHON names a different interpreter.
 set -eu
 
-# Prints "VERSION PATH" for each Python 3.11 or later on the PATH, one line for
-# each version, as VERSION = 100 * major + minor (for example 312).
 python_candidates() {
   seen=""
   for name in python3.11 python3.12 python3.13 python3.14 python3.15 python3.16 python3.17 python3.18 python3; do

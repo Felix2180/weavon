@@ -73,8 +73,6 @@ echo "{name} $*" >> "$PRECHECK_TEST_LOG"
 
 
 class PrecheckPythonTests(unittest.TestCase):
-    """precheck.sh picks the Python. The interpreters here are fakes that log their arguments."""
-
     def run_precheck(self, versions: dict[str, int], **env_changes: str) -> tuple[subprocess.CompletedProcess, list[str]]:
         with tempfile.TemporaryDirectory(prefix="weavon-precheck-python-") as tmp:
             bin_dir = Path(tmp)

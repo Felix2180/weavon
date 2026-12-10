@@ -1578,7 +1578,6 @@ def check_bindings_native(ctx: GateContext) -> Result:
 
 
 def binding_manifests(root: Path) -> list[Path]:
-    """Each Cargo.toml under bindings/ that has a Cargo.lock beside it."""
     found: list[Path] = []
     for folder, subfolders, files in os.walk(root / "bindings"):
         subfolders[:] = [name for name in subfolders if name not in {"node_modules", "target"}]
@@ -1587,12 +1586,12 @@ def binding_manifests(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def check_binding_locks(ctx: GateContext) -> Result:
-    """Each binding lock file is current. The command builds nothing and needs no network.
+def is_offline_cache_miss(cargo_error: str) -> bool:
+    stale = "cannot update the lock file" in cargo_error or "needs to be updated" in cargo_error
+    return not stale and "offline" in cargo_error.lower()
 
-    A stale lock file is a failure. A crate that is missing from the local Cargo cache
-    is a skip with the command that fills the cache, because the lock file is then unproved.
-    """
+
+def check_binding_locks(ctx: GateContext) -> Result:
     if shutil.which("cargo") is None:
         return skipped("cargo is not on the PATH")
     manifests = binding_manifests(ctx.root)
@@ -1607,7 +1606,7 @@ def check_binding_locks(ctx: GateContext) -> Result:
         if code == 0:
             continue
         text = output.strip()[:600]
-        if "cannot update the lock file" not in text and "needs to be updated" not in text and "offline" in text.lower():
+        if is_offline_cache_miss(text):
             uncached.append(
                 f"{path} needs crates that are not in the Cargo cache, so cargo cannot read it offline. "
                 f"Run cargo fetch --locked --manifest-path {path} and run the check again. Cargo said {text}"

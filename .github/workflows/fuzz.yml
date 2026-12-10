@@ -14,7 +14,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # cargo-fuzz needs a nightly compiler. scripts/fuzz.sh reads this variable.
+  # cargo-fuzz needs a nightly compiler.
   FUZZ_TOOLCHAIN: nightly-2026-11-08
   CARGO_FUZZ: cargo-fuzz@0.13.2
 

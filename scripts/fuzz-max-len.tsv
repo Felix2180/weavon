@@ -1,5 +1,3 @@
-# The input length limit of each fuzz target in bytes. scripts/fuzz.sh reads it, and fuzz.yml runs that script.
-# A limit is four times the largest seed of the target, rounded up to a power of two, and at least 4096.
 pdf_read	4096
 docx_read	16384
 zip_read	4096
