@@ -5713,12 +5713,6 @@
       "reason": "recorded v0.3.0 benchmark result-file comment"
     },
     {
-      "path": "tools/site/site_data.py",
-      "text": "suite_oracle = str(suite_data.get(\"oracle\", \"pandoc 3.13\")).strip()",
-      "class": "record",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
       "path": "tools/site/site_home.py",
       "text": "\"\"\"The v0.3.0 release spread: one sentence, a ledger of deltas, the speed jump, and the change index.\"\"\"",
       "class": "history",

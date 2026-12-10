@@ -617,7 +617,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     }
 
     suite_data = json.loads((root / "spec/pandoc-testsuite.json").read_text(encoding="utf-8"))
-    suite_oracle = str(suite_data.get("oracle", "pandoc 3.13")).strip()
+    suite_oracle = str(suite_data["oracle"]).strip()
     suite_baseline = json.loads((root / "spec/pandoc-testsuite-baseline.json").read_text(encoding="utf-8"))
     suite = {
         "passing": int(suite_data["totals"]["pass"]),
