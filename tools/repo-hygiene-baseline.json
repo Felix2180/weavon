@@ -22,14 +22,6 @@
         "count": 1,
         "reason": "harness test: a record of an older oracle keeps its pandoc 3.13 label"
       },
-      "crates/weavon-html/tools/classes.py": {
-        "count": 1,
-        "reason": "open: the screen result differs in 3 of 7 places under Pandoc 3.14; the label changes with SPECIAL"
-      },
-      "crates/weavon-lua/src/tests/classic.rs": {
-        "count": 1,
-        "reason": "open: 2 of 17 values differ under Pandoc 3.14; the label changes with the corrected values"
-      },
       "site/benchmarks.html": {
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
