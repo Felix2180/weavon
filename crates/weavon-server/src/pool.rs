@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::io;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -260,12 +260,12 @@ impl Pool {
                 decode_response(&payload).unwrap_or_else(|_| error_response(500, structured))
             }
             Outcome::MemoryStop => {
-                let options = if self.native {
-                    LimitOptions::Memory
-                } else {
-                    LimitOptions::None
-                };
-                memory_response(self.limit.message(options), structured)
+                // A client cannot change the limit, so only the log names the option.
+                if self.native {
+                    let hint = self.limit.message(LimitOptions::Memory);
+                    let _ = writeln!(io::stderr(), "weavon server: {hint}");
+                }
+                memory_response(self.limit.message(LimitOptions::None), structured)
             }
             Outcome::Stopped => error_response(504, structured),
             Outcome::Failed(_) => error_response(500, structured),

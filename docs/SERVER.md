@@ -66,7 +66,7 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 
 | Entry point | Default limit | Option | Error |
 | --- | --- | --- | --- |
-| `weavon server` | 32 times the body limit | `--max-memory MIB` | HTTP 413. The `/v1/` routes give the error in JSON. |
+| `weavon server` | 32 times the body limit | `--max-memory MIB` | HTTP 413. The `/v1/` routes give the error in JSON. The server log names `--max-memory`. |
 | CGI program | 32 times the body limit | None | HTTP 413 |
 | `weavon mcp` | 32 times `--max-input` | `--max-memory MIB` | A tool error. The session continues. |
 

@@ -349,7 +349,7 @@ fn max_memory_must_be_a_positive_number_of_mebibytes() {
     assert_eq!(zero.code, 6);
     assert!(
         zero.stderr
-            .contains("weavon mcp: --max-memory must be 1 or more"),
+            .contains("weavon mcp: --max-memory must be a whole number of MiB from 1, not '0'"),
         "{}",
         zero.stderr
     );
@@ -359,6 +359,12 @@ fn max_memory_must_be_a_positive_number_of_mebibytes() {
         std::slice::from_ref(&ping),
     );
     assert_eq!(lots.code, 6);
+    assert!(
+        lots.stderr
+            .contains("weavon mcp: --max-memory must be a whole number of MiB from 1, not 'lots'"),
+        "{}",
+        lots.stderr
+    );
     let one = mcp(&work, &["--max-memory", "1"], &[ping]);
     assert_eq!(one.code, 0, "{}", one.stderr);
     assert_eq!(one.replies[0]["result"], json!({}));

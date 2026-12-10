@@ -13,15 +13,15 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 
 use weavon_server::worker::Isolation;
 use weavon_server::{CompatMode, ServerConfig, bind_server};
 
-const MEMORY_ERROR: &str =
-    "The conversion needs more than 32 MiB of memory. Raise the limit with --max-memory.";
+const MEMORY_ERROR: &str = "The conversion needs more than 32 MiB of memory.";
 
-struct Server(Child);
+/// The server process and its log.
+struct Server(Child, BufReader<ChildStderr>);
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -41,8 +41,8 @@ fn start(options: &[&str]) -> (Server, String) {
         .spawn()
         .expect("weavon starts");
     let mut line = String::new();
-    BufReader::new(child.stderr.take().expect("stderr is piped"))
-        .read_line(&mut line)
+    let mut log = BufReader::new(child.stderr.take().expect("stderr is piped"));
+    log.read_line(&mut line)
         .expect("the server writes its address");
     let address = line
         .trim()
@@ -50,7 +50,7 @@ fn start(options: &[&str]) -> (Server, String) {
         .and_then(|rest| rest.strip_suffix("..."))
         .unwrap_or_else(|| panic!("no address in {line:?}"))
         .to_owned();
-    (Server(child), address)
+    (Server(child, log), address)
 }
 
 fn post(address: &str, target: &str, content_type: &str, body: &[u8]) -> (u16, String) {
@@ -138,17 +138,21 @@ fn a_conversion_over_the_memory_limit_gets_413_and_the_server_goes_on() {
 
 #[test]
 fn max_memory_must_be_a_positive_number_of_mebibytes() {
-    let output = Command::new(env!("CARGO_BIN_EXE_weavon"))
-        .args(["server", "--max-memory", "0"])
-        .env_remove("WEAVON_COMPAT")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(6));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("option `--max-memory' must be 1 or more"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    for value in ["0", "lots"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_weavon"))
+            .args(["server", "--max-memory", value])
+            .env_remove("WEAVON_COMPAT")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(6));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "--max-memory must be a whole number of MiB from 1, not '{value}'"
+            )),
+            "{stderr}"
+        );
+    }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -277,7 +281,7 @@ fn a_worker_is_replaced_after_a_timeout() {
 
 #[test]
 fn a_request_larger_than_the_memory_limit_gets_413() {
-    let (_server, address) = start(&["--max-memory", "4"]);
+    let (mut server, address) = start(&["--max-memory", "4"]);
     let (status, body) = post(
         &address,
         "/",
@@ -285,9 +289,12 @@ fn a_request_larger_than_the_memory_limit_gets_413() {
         &pandoc_json(&"a".repeat(9 << 20), "html"),
     );
     assert_eq!(status, 413, "{body}");
+    assert_eq!(body, "The conversion needs more than 4 MiB of memory.");
+    let mut log = String::new();
+    server.1.read_line(&mut log).unwrap();
     assert_eq!(
-        body,
-        "The conversion needs more than 4 MiB of memory. Raise the limit with --max-memory."
+        log,
+        "weavon server: The conversion needs more than 4 MiB of memory. Raise the limit with --max-memory.\n"
     );
     let (status, body) = post(
         &address,

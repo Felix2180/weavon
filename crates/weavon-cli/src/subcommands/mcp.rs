@@ -10,7 +10,6 @@ pub(super) fn run(_arguments: &[String]) -> Result<i32> {
 
 #[cfg(feature = "server")]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
-    use std::num::NonZeroU64;
     use std::time::Duration;
     use weavon::memory::MemoryLimit;
     use weavon_server::mcp::{MAX_INPUT_MIB, McpConfig, McpServer, bind_mcp_http, run_mcp_stdio};
@@ -56,11 +55,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     config.max_input = mebibytes << 20;
                 }
                 "--max-memory" => {
-                    let mebibytes =
-                        NonZeroU64::new(args.number(&name, value)? as u64).ok_or_else(|| {
-                            crate::opt_err("weavon mcp: --max-memory must be 1 or more")
-                        })?;
-                    config.max_memory = Some(MemoryLimit::from_mib(mebibytes));
+                    let value = args.value(&name, value)?;
+                    let limit = MemoryLimit::parse_mib(&value).map_err(|message| {
+                        crate::opt_err_fmt(format_args!("weavon mcp: {message}"))
+                    })?;
+                    config.max_memory = Some(limit);
                 }
                 "--sandbox" | "--allow-write" | "--allow-network" => {
                     args.flag(&name, value)?;

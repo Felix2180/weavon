@@ -236,10 +236,9 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
             OptionValue::Port(value) => config.port = number(value)?,
             OptionValue::Timeout(value) => config.timeout_secs = number(value)?,
             OptionValue::MaxMemory(value) => {
-                let mebibytes = std::num::NonZeroU64::new(number(value)?).ok_or_else(|| {
-                    ServerArgError("option `--max-memory' must be 1 or more\n".into())
-                })?;
-                config.max_memory = Some(weavon::memory::MemoryLimit::from_mib(mebibytes));
+                let limit = weavon::memory::MemoryLimit::parse_mib(value)
+                    .map_err(|message| ServerArgError(format!("{message}\n")))?;
+                config.max_memory = Some(limit);
             }
             OptionValue::Host(value) => {
                 let value = value.trim();

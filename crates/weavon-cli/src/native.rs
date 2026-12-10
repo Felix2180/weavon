@@ -362,16 +362,9 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "output-dir" => native.output_dir = Some(value),
         "jobs" => native.jobs = Some(parse_jobs(&value)?),
         "max-memory" => {
-            let mebibytes = value
-                .parse()
-                .ok()
-                .and_then(std::num::NonZeroU64::new)
-                .ok_or_else(|| {
-                    crate::opt_err_fmt(format_args!(
-                        "--max-memory must be a whole number of MiB from 1, not '{value}'"
-                    ))
-                })?;
-            native.max_memory = Some(weavon::memory::MemoryLimit::from_mib(mebibytes));
+            let limit = weavon::memory::MemoryLimit::parse_mib(&value)
+                .map_err(|message| crate::opt_err(&message))?;
+            native.max_memory = Some(limit);
         }
         "keep-going" => native.keep_going = true,
         "emit-llms-txt" => native.emit_llms_txt = true,

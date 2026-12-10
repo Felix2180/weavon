@@ -29,9 +29,9 @@ pub struct MemoryLimit(NonZeroU64);
 pub enum LimitOptions {
     /// `--max-memory` and `--max-input` (`weavon mcp`).
     MemoryAndInput,
-    /// Only `--max-memory` (`weavon server`, the command line).
+    /// Only `--max-memory` (the command line and the log of `weavon server`).
     Memory,
-    /// No option (the Pandoc server routes and CGI).
+    /// No option (a reply of a server, and CGI).
     None,
 }
 
@@ -48,6 +48,22 @@ impl MemoryLimit {
     /// Returns the limit of `--max-memory MIB`.
     pub fn from_mib(mib: NonZeroU64) -> Self {
         Self::from_bytes(mib.get().saturating_mul(MIB))
+    }
+
+    /// Parses the value of `--max-memory`, a whole number of MiB from 1.
+    ///
+    /// # Errors
+    ///
+    /// The error is the message for a value that is not such a number.
+    pub fn parse_mib(value: &str) -> Result<Self, String> {
+        value
+            .parse()
+            .ok()
+            .and_then(NonZeroU64::new)
+            .map(Self::from_mib)
+            .ok_or_else(|| {
+                format!("--max-memory must be a whole number of MiB from 1, not '{value}'")
+            })
     }
 
     /// Returns a limit of `bytes`. Zero gives one byte.
