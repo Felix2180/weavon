@@ -88,13 +88,16 @@ type UnixRow = fn(&UnixEntry, &UnixAccounts) -> Option<Cause>;
 
 /// The Unix rule. The rows run in this order on each entry that the system
 /// visits to open the program, and the first cause stops the check.
-const UNIX_RULE: [UnixRow; 5] = [ignored_owners, owner, other_users, group, acl];
+const UNIX_RULE: [UnixRow; 4] = [owner, other_users, group, acl];
 
-/// A volume that ignores owners shows each entry as an entry of the user
-/// who looks at it, so the owner and the mode tell nothing. Such a volume
-/// is safe only when no other account can log in.
-fn ignored_owners(entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {
-    (entry.ignores_owners && !accounts.sole_account).then_some(Cause::IgnoredOwners)
+/// The rule for an entry on a volume that ignores owners. Such a volume
+/// shows each entry as an entry of the user who looks at it, so the owner
+/// and the mode tell nothing, and the volume is safe only when no other
+/// account can log in.
+const IGNORED_OWNERS_RULE: [UnixRow; 1] = [sole_account];
+
+fn sole_account(_entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {
+    (!accounts.sole_account).then_some(Cause::IgnoredOwners)
 }
 
 /// The owner can change the entry and its mode.
@@ -312,7 +315,12 @@ fn unix_entry(
     let Some(EntryAccess::Unix(entry)) = facts.into_iter().next() else {
         return Err(unknown(path, &no_facts()));
     };
-    match UNIX_RULE.iter().find_map(|row| row(&entry, accounts)) {
+    let rule: &[UnixRow] = if entry.ignores_owners {
+        &IGNORED_OWNERS_RULE
+    } else {
+        &UNIX_RULE
+    };
+    match rule.iter().find_map(|row| row(&entry, accounts)) {
         Some(cause) => Err(Refusal {
             entry: path.to_owned(),
             cause,

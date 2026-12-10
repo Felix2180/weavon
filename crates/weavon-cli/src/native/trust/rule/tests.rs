@@ -364,9 +364,11 @@ fn open_to_others(entry: &UnixEntry, mallory_in_alice: bool, sole_account: bool)
         Principal::User(name) => name == "mallory" || name == "1002",
         Principal::Group(name) => !(name == "admin" || (name == "alice" && !mallory_in_alice)),
     };
+    if entry.ignores_owners {
+        return !sole_account;
+    }
     let sticky = entry.kind == PathKind::Directory && entry.mode & 0o1000 != 0;
-    (entry.ignores_owners && !sole_account)
-        || entry.uid == MALLORY
+    entry.uid == MALLORY
         || (!sticky && entry.mode & 0o002 != 0)
         || (!sticky && entry.mode & 0o020 != 0 && open_group(entry.gid))
         || entry.acl_writers.iter().any(in_named)
