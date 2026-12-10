@@ -710,7 +710,7 @@ fn busy_response(structured: bool) -> Response {
             "text/plain; charset=utf-8",
             "Server busy. Retry later.",
         );
-        response.headers.push(("Retry-After", "1".into()));
+        response.headers.push(("Retry-After".into(), "1".into()));
         response
     }
 }

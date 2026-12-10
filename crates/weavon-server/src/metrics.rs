@@ -198,7 +198,7 @@ pub(crate) fn route(request: &Request, metrics: &ServerMetrics) -> Option<Respon
         "/metrics" if get => Response::with_body(200, METRICS_TYPE, metrics.exposition()),
         "/healthz" | "/metrics" => {
             let mut response = Response::empty(405);
-            response.headers.push(("Allow", "GET, HEAD".into()));
+            response.headers.push(("Allow".into(), "GET, HEAD".into()));
             response
         }
         _ => return None,

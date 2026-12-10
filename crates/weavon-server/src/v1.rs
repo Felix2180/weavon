@@ -100,7 +100,7 @@ pub(crate) fn route(request: &Request, path: &str, query: &str, scope: &Scope) -
     };
     if request.method != "POST" {
         let mut response = Failure::new(405, "The route accepts only POST.").response();
-        response.headers.push(("Allow", "POST".into()));
+        response.headers.push(("Allow".into(), "POST".into()));
         return Some(response);
     }
     let started = Instant::now();
@@ -109,7 +109,7 @@ pub(crate) fn route(request: &Request, path: &str, query: &str, scope: &Scope) -
             let elapsed = started.elapsed().as_millis().to_string();
             response
                 .headers
-                .push(("X-Weavon-Duration-Ms", elapsed.into()));
+                .push(("X-Weavon-Duration-Ms".into(), elapsed.into()));
             response
         }
         Err(failure) => failure.response(),
@@ -136,7 +136,7 @@ pub(crate) fn read_error(status: u16) -> Response {
 /// The JSON error response when a server queue or concurrency limit is full.
 pub(crate) fn busy() -> Response {
     let mut response = Failure::new(503, "The server is busy. Retry later.").response();
-    response.headers.push(("Retry-After", "1".into()));
+    response.headers.push(("Retry-After".into(), "1".into()));
     response
 }
 
@@ -466,7 +466,7 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let mut response = reply(output_type(&writer, binary), body, scope)?;
     response
         .headers
-        .push(("X-Weavon-Detected-Format", detected.into()));
+        .push(("X-Weavon-Detected-Format".into(), detected.into()));
     Ok(response)
 }
 
@@ -556,7 +556,7 @@ fn convert_pdf(
     let mut response = reply(PDF, body, scope)?;
     response
         .headers
-        .push(("X-Weavon-Detected-Format", detected.into()));
+        .push(("X-Weavon-Detected-Format".into(), detected.into()));
     Ok(response)
 }
 
