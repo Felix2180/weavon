@@ -14,8 +14,8 @@ use weavon_ast::{
 };
 use weavon_core::{Extension, LogMessage, Result};
 use weavon_layout::{
-    Doc, blankline, blanklines, chomp, cr, empty, hang, literal, nest, nowrap, prefixed, space,
-    vcat,
+    Doc, Parts, blankline, blanklines, chomp, cr, empty, hang, literal, nest, nowrap, prefixed,
+    space, vcat,
 };
 
 use crate::inlines::{alt_inlines, attr_text, is_haskell_space, longest_run};
@@ -137,15 +137,20 @@ pub(crate) fn mark_blank_lines(text: &str) -> Text {
 impl W<'_> {
     /// Renders a list of blocks.
     pub(crate) fn block_list(&mut self, blocks: &[Block]) -> Result<Doc> {
-        self.enter()?;
         let mut out = empty();
+        self.block_list_into(blocks, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn block_list_into(&mut self, blocks: &[Block], out: &mut impl Parts) -> Result<()> {
+        self.enter()?;
         for (index, block) in blocks.iter().enumerate() {
             let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
             let next = blocks.get(index + 1);
-            out += self.block_with_spacing(previous, block, next)?;
+            out.push(self.block_with_spacing(previous, block, next)?);
         }
         self.leave();
-        Ok(out)
+        Ok(())
     }
 
     pub(crate) fn block_with_spacing(

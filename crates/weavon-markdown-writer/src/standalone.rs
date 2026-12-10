@@ -57,7 +57,7 @@ impl W<'_> {
         } else {
             None
         };
-        let body = self.document(blocks)?;
+        let body = self.document_doc(blocks)?;
         // A variable replaces a metadata field, and `meta-json` replaces both.
         for (key, value) in &self.opts.variables.0 {
             context.insert(key.clone(), value.clone());
