@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use weavon_ast::Pandoc;
-use weavon_core::{Context, Error, Output, Reader, Result, Text, Writer, WriterOptions};
+use weavon_core::{Context, Error, Host, Output, Reader, Result, Text, Writer, WriterOptions};
 
 pub(crate) use weavon_core::error::BoxError;
 
@@ -82,7 +82,13 @@ pub struct PdfOptions<'a> {
     pub variables: BTreeMap<Text, Text>,
     /// The destination for child standard error, including on success.
     pub stderr: Option<&'a mut dyn Write>,
+    /// Runs directly before each start of the engine program, with the
+    /// program. An error stops the conversion before the start.
+    pub check_start: Option<StartCheck<'a>>,
 }
+
+/// A check of the engine program, with the program as the second argument.
+pub type StartCheck<'a> = &'a dyn Fn(&mut dyn Host, &str) -> std::result::Result<(), Text>;
 
 /// Stages media, renders the intermediate document once, and produces PDF bytes.
 ///

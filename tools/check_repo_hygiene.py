@@ -64,7 +64,6 @@ PANDOC_313_ALIAS_FILES = {
     "crates/weavon-cli/src/subcommands/completions.rs",
     "crates/weavon-cli/cold_texts.txt",
     "crates/weavon-c/include/weavon.h",
-    "crates/weavon-data/data/cold/cli_info_native_options_help.txt",
     "crates/weavon-wasm/js/weavon.d.ts",
     "bindings/node/core.d.ts",
     "bindings/node/index.d.ts",

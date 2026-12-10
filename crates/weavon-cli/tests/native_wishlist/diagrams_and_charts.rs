@@ -573,7 +573,8 @@ targets:
     let trusted = work.run(
         &[
             "build",
-            "--trust-config",
+            "--config",
+            "weavon.yaml",
             "--target",
             "html,pdf",
             "--output-dir",
@@ -609,7 +610,7 @@ targets:
     );
     assert_ne!(untrusted.code, 0, "{}", untrusted.stderr);
     assert!(
-        untrusted.stderr.contains("--trust-config"),
+        untrusted.stderr.contains("run 'weavon trust'"),
         "{}",
         untrusted.stderr
     );

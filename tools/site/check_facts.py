@@ -1357,9 +1357,6 @@ def scan_unbound_quantities(
 # so present help bytes stay unchanged while version bumps update them in place.
 _USER_HELP_PANDOC_FILES: tuple[str, ...] = (
     "crates/weavon-cli/cold_texts.txt",
-    "crates/weavon-data/data/cold/cli_info_native_help_start.txt",
-    "crates/weavon-data/data/cold/cli_info_native_options_help.txt",
-    "crates/weavon-data/data/cold/cli_lib_convert_help.txt",
     "crates/weavon-data/data/cold/cli_lib_native_server_help.txt",
     "crates/weavon-data/data/cold/cli_usage_setup.txt",
 )

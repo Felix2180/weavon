@@ -1258,7 +1258,15 @@ pub(crate) fn finalize_recorded_deps(
     let mut dep_paths: Vec<String> =
         Vec::with_capacity(recorded.paths.len() + included_files.len());
     dep_paths.extend(recorded.paths.iter().cloned());
-    dep_paths.extend(included_files.iter().cloned());
+    dep_paths.extend(included_files.iter().map(|file| {
+        if recorded.read_digests.contains_key(file) {
+            return file.clone();
+        }
+        weavon::canonicalize_real_path(std::path::Path::new(file))
+            .ok()
+            .and_then(|canonical| canonical.to_str().map(str::to_owned))
+            .unwrap_or_else(|| file.clone())
+    }));
     dep_paths.sort_cold();
     dep_paths.dedup();
     let mut deps = Vec::with_capacity(dep_paths.len());
@@ -1275,212 +1283,6 @@ pub(crate) fn finalize_recorded_deps(
     Some(deps)
 }
 
-struct SlotHost {
-    inner: Box<dyn weavon::Host>,
-    return_slot: std::sync::Arc<std::sync::Mutex<Option<Box<dyn weavon::Host>>>>,
-    untrackable: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl Drop for SlotHost {
-    fn drop(&mut self) {
-        let original = std::mem::replace(&mut self.inner, Box::new(weavon::PureHost::default()));
-        *self
-            .return_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(original);
-    }
-}
-
-impl weavon::Host for SlotHost {
-    fn is_sandboxed(&self) -> bool {
-        self.inner.is_sandboxed()
-    }
-
-    fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        self.inner.read_file(path)
-    }
-
-    fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
-        self.inner.read_file_limited(path, max_bytes)
-    }
-
-    fn read_font(&mut self, path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
-        self.inner.read_font(path, max_bytes)
-    }
-
-    fn read_regular_file(
-        &mut self,
-        path: &str,
-        max_bytes: Option<usize>,
-    ) -> std::io::Result<Vec<u8>> {
-        self.inner.read_regular_file(path, max_bytes)
-    }
-
-    fn file_exists(&mut self, path: &str) -> bool {
-        self.inner.file_exists(path)
-    }
-
-    fn write_file(&mut self, path: &str, contents: &[u8]) -> std::io::Result<()> {
-        self.inner.write_file(path, contents)
-    }
-
-    fn write_media_file(
-        &mut self,
-        root_dir: &str,
-        rel_path: &str,
-        contents: &[u8],
-    ) -> std::io::Result<()> {
-        self.inner.write_media_file(root_dir, rel_path, contents)
-    }
-
-    fn fetch_url(
-        &mut self,
-        url: &str,
-        headers: &[(weavon::ast::Text, weavon::ast::Text)],
-    ) -> Result<(Vec<u8>, Option<weavon::ast::Text>)> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.fetch_url(url, headers)
-    }
-
-    fn supports_single_hop_fetch(&self) -> bool {
-        self.inner.supports_single_hop_fetch()
-    }
-
-    fn fetch(&mut self, request: &weavon::FetchRequest<'_>) -> Result<weavon::FetchResponse> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.fetch(request)
-    }
-
-    fn current_time(&mut self) -> weavon::Timestamp {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.current_time()
-    }
-
-    fn random_bytes(&mut self, count: usize) -> Vec<u8> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.random_bytes(count)
-    }
-
-    fn environment_variable(&mut self, name: &str) -> Option<weavon::ast::Text> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.environment_variable(name)
-    }
-
-    fn show_log_message(&mut self, message: &LogMessage) {
-        self.inner.show_log_message(message);
-    }
-
-    fn show_process_stderr(&mut self, bytes: &[u8]) {
-        self.inner.show_process_stderr(bytes);
-    }
-
-    fn list_directory(&mut self, path: &str) -> std::io::Result<Vec<weavon::ast::Text>> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.list_directory(path)
-    }
-
-    fn create_directory(&mut self, path: &str, parents: bool) -> std::io::Result<()> {
-        self.inner.create_directory(path, parents)
-    }
-
-    fn remove_file(&mut self, path: &str) -> std::io::Result<()> {
-        self.inner.remove_file(path)
-    }
-
-    fn remove_directory(&mut self, path: &str, recursive: bool) -> std::io::Result<()> {
-        self.inner.remove_directory(path, recursive)
-    }
-
-    fn rename(&mut self, from: &str, to: &str) -> std::io::Result<()> {
-        self.inner.rename(from, to)
-    }
-
-    fn copy_file(&mut self, from: &str, to: &str) -> std::io::Result<()> {
-        self.inner.copy_file(from, to)
-    }
-
-    fn path_kind(&mut self, path: &str, follow_links: bool) -> std::io::Result<weavon::PathKind> {
-        self.inner.path_kind(path, follow_links)
-    }
-
-    fn is_regular_file(&mut self, path: &str) -> std::io::Result<bool> {
-        self.inner.is_regular_file(path)
-    }
-
-    fn path_times(&mut self, path: &str) -> std::io::Result<weavon::PathTimes> {
-        self.inner.path_times(path)
-    }
-
-    fn canonical_path(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
-        self.inner.canonical_path(path)
-    }
-
-    fn working_directory(&mut self) -> std::io::Result<weavon::ast::Text> {
-        self.inner.working_directory()
-    }
-
-    fn set_working_directory(&mut self, path: &str) -> std::io::Result<()> {
-        self.inner.set_working_directory(path)
-    }
-
-    fn environment(&mut self) -> std::io::Result<Vec<(weavon::ast::Text, weavon::ast::Text)>> {
-        self.inner.environment()
-    }
-
-    fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> std::io::Result<()> {
-        self.inner.set_environment_variable(name, value)
-    }
-
-    fn run_process(
-        &mut self,
-        program: &str,
-        arguments: &[weavon::ast::Text],
-        input: &[u8],
-    ) -> std::io::Result<weavon::ProcessOutput> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.run_process(program, arguments, input)
-    }
-
-    fn run_process_with(
-        &mut self,
-        request: &weavon::ProcessRequest<'_>,
-    ) -> std::io::Result<weavon::ProcessOutput> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.run_process_with(request)
-    }
-
-    fn run_process_until(
-        &mut self,
-        request: &weavon::ProcessRequest<'_>,
-        deadline: Option<std::time::Instant>,
-        cancel: Option<&weavon::CancelToken>,
-    ) -> std::io::Result<weavon::ProcessOutput> {
-        self.untrackable
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.inner.run_process_until(request, deadline, cancel)
-    }
-
-    fn create_temporary_directory(
-        &mut self,
-        parent: &str,
-        template: &str,
-    ) -> std::io::Result<weavon::ast::Text> {
-        self.inner.create_temporary_directory(parent, template)
-    }
-
-    fn processor_time(&mut self) -> std::io::Result<std::time::Duration> {
-        self.inner.processor_time()
-    }
-}
-
 /// Temporarily wraps `context`'s host in a [`weavon::RecordingHost`] to record
 /// all reader-level filesystem dependencies (such as AsciiDoc `include::`,
 /// LaTeX `\input`, RST `.. include::`, and Org `#+INCLUDE:`), restoring the
@@ -1489,50 +1291,22 @@ pub(crate) fn record_host_reads<T>(
     context: &mut Context,
     f: impl FnOnce(&mut Context) -> T,
 ) -> (T, RecordedReads) {
-    let return_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let untrackable = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let original = context.replace_host(Box::new(weavon::PureHost::default()));
-    let slot_host = SlotHost {
-        inner: original,
-        return_slot: std::sync::Arc::clone(&return_slot),
-        untrackable: std::sync::Arc::clone(&untrackable),
-    };
-    let (recording, dep_log) = weavon::RecordingHost::new(slot_host);
-    let _ = context.replace_host(Box::new(recording));
-
-    struct RestoreGuard<'a> {
-        context: &'a mut Context,
-        return_slot: std::sync::Arc<std::sync::Mutex<Option<Box<dyn weavon::Host>>>>,
-    }
-    impl Drop for RestoreGuard<'_> {
-        fn drop(&mut self) {
-            let wrapper = self
-                .context
-                .replace_host(Box::new(weavon::PureHost::default()));
-            drop(wrapper);
-            if let Some(original) = self
-                .return_slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                let _ = self.context.replace_host(original);
-            }
-        }
-    }
-
-    let guard = RestoreGuard {
-        context,
-        return_slot,
-    };
-    let out = f(guard.context);
-    drop(guard);
+    let mut dep_log = None;
+    let out = context.with_host_layer(
+        |lent| {
+            let (recording, log) = weavon::RecordingHost::new(lent);
+            dep_log = Some(log);
+            Box::new(recording)
+        },
+        f,
+    );
+    let dep_log = dep_log.unwrap_or_default();
     (
         out,
         RecordedReads {
             paths: dep_log.paths(),
             read_digests: dep_log.read_digests(),
-            untrackable: untrackable.load(std::sync::atomic::Ordering::Relaxed),
+            untrackable: dep_log.untrackable(),
         },
     )
 }
@@ -1823,7 +1597,7 @@ fn convert_with_cache(
     // only when it uses it.
     let mut script_template = None;
     let citeproc_enabled = settings.filters.contains(&Filter::Citeproc);
-    let (writer, writer_extensions) = if crate::lua::is_script(&to_spec.name) {
+    let (writer, writer_extensions) = if formats::is_lua_script(&to_spec.name) {
         let defaults = (ReaderOptions::default(), WriterOptions::default());
         let script_options = crate::lua::Options {
             reader: &defaults.0,
@@ -2243,6 +2017,7 @@ fn convert_with_cache(
                 data_dir,
                 &reader_options,
                 settings.native.effective_filter_api(),
+                settings.native.trusted.as_deref(),
                 context,
             )?,
             Filter::Lua(path) => {
@@ -2714,6 +2489,19 @@ fn write_external_pdf_output(
         .iter()
         .map(|s| s.as_str().into())
         .collect();
+    let check_start = |host: &mut dyn weavon::Host, program: &str| match &settings.native.trusted {
+        Some(trusted) => {
+            let file = if program.contains(['/', '\\']) {
+                None
+            } else {
+                crate::filter::find_on_path(program, host)
+            };
+            trusted
+                .check_start(program, file.as_deref().unwrap_or(program), host)
+                .map_err(Into::into)
+        }
+        None => Ok(()),
+    };
     let result = weavon_pdf::make_pdf(
         plan,
         doc,
@@ -2724,6 +2512,7 @@ fn write_external_pdf_output(
             engine_arguments: &engine_arguments,
             variables,
             stderr: Some(&mut std::io::stderr()),
+            check_start: Some(&check_start),
         },
         |doc, options, context| {
             let output = writer.write(doc, options, context);

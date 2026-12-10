@@ -283,18 +283,22 @@ pub(crate) fn join_path(dir: &str, path: &str) -> String {
         return normalize_path(path);
     }
     let sep = if dir.starts_with(r"\\?\") { "\\" } else { "/" };
-    normalize_path(&cat3(dir.trim_end_matches(['/', '\\']), sep, path))
+    normalize_path(&cat3(
+        dir.trim_end_matches(std::path::is_separator),
+        sep,
+        path,
+    ))
 }
 
-/// Returns `true` for a path that starts at a root: `/x`, `\x` or `C:\x`.
 pub(crate) fn is_absolute_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     path.starts_with('/')
-        || path.starts_with('\\')
-        || (bytes.len() > 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\'))
+        || (cfg!(windows)
+            && (path.starts_with('\\')
+                || (bytes.len() > 2
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'/' | b'\\'))))
 }
 
 /// Returns `(prefix, remainder, separator)` when `path` starts with a Windows
@@ -397,7 +401,7 @@ pub(crate) fn normalize_path(path: &str) -> String {
 /// Returns the directory part of a path: `a/b.md` gives `a`, `b.md` gives
 /// the empty string, and `/b.md` gives `/`.
 pub(crate) fn parent_dir(path: &str) -> String {
-    match path.rfind(['/', '\\']) {
+    match path.rfind(std::path::is_separator) {
         Some(0) => "/".to_owned(),
         Some(index) => {
             let bytes = path.as_bytes();
@@ -526,6 +530,16 @@ pub(crate) fn crossref_target(id: &str) -> Option<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_or_a_drive_letter_starts_no_root_on_unix() {
+        assert_eq!(join_path("/r/p\\", "weavon.yaml"), "/r/p\\/weavon.yaml");
+        assert_eq!(join_path("/r", "C:/x.lua"), "/r/C:/x.lua");
+        assert_eq!(join_path("/r", "\\x.lua"), "/r/\\x.lua");
+        assert_eq!(parent_dir("/r/p\\"), "/r");
+        assert_eq!(parent_dir("p\\a.md"), "");
+    }
     use super::*;
 
     #[test]
