@@ -457,6 +457,18 @@ void weavon_charge_work(lua_State *L, unsigned int steps) {
   }
 }
 
+/* Charges like `weavon_charge_work`, but returns 1 in place of the error
+ * when the state reached a limit. C code that cannot raise an error at the
+ * place of the charge uses it, and raises the error later. */
+int weavon_charge_work_quiet(lua_State *L, unsigned int steps) {
+  char buf[512];
+  void *ctrl = weavon_get_ctrl(L);
+  if (ctrl == NULL) {
+    return 0;
+  }
+  return weavon_check_interrupt_rs(ctrl, steps, buf, sizeof(buf)) > 0;
+}
+
 void weavon_poll_interrupt(lua_State *L) {
   weavon_charge_work(L, 1024u);
 }

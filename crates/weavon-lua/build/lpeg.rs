@@ -44,9 +44,10 @@ pub(super) fn generate(lpeg_dir: &Path, out: &Path) -> std::io::Result<()> {
 /// of a C stack overflow.
 const WEAVON_LPEG_H: &str = r#"/*
 ** The bound of each recursive walk of a pattern tree. Each recursive
-** walker adds its cost to the depth of the walk that runs on its thread. A
-** walker with a state raises a Lua error at the limit. A walker with no
-** state stops, and the function that began the walk raises the error.
+** walker adds its cost to the depth of the walk that runs on its thread,
+** and charges its work to the state that began the walk. A walker with a
+** state raises a Lua error at a limit. A walker with no state stops, and
+** the function that began the walk raises the error.
 */
 
 #ifndef weavon_lpeg_h
@@ -64,6 +65,7 @@ const WEAVON_LPEG_H: &str = r#"/*
 /* the reason that a walk with no state stopped */
 #define WEAVON_LPEG_GO		0
 #define WEAVON_LPEG_DEEP	1
+#define WEAVON_LPEG_LIMIT	2
 
 typedef struct WeavonLpegWalk {
   lua_State *L;  /* the state that began the walk */
@@ -72,6 +74,7 @@ typedef struct WeavonLpegWalk {
 } WeavonLpegWalk;
 
 extern int weavon_in_finalizer (lua_State *L);
+extern int weavon_charge_work_quiet (lua_State *L, unsigned int steps);
 
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L);
 void weavon_lpeg_check (lua_State *L);
@@ -610,6 +613,8 @@ WeavonLpegWalk weavon_lpeg_begin (lua_State *L) {
 static void raisestop (lua_State *L, int stop) {
   if (stop == WEAVON_LPEG_DEEP)
     luaL_error(L, "pattern nesting too deep");
+  else if (stop == WEAVON_LPEG_LIMIT)
+    weavon_throw_stopped(L);
 }
 
 
@@ -630,12 +635,16 @@ void weavon_lpeg_end (lua_State *L, WeavonLpegWalk saved) {
 int weavon_lpeg_enter (void) {
   if (weavon_walk.stop != WEAVON_LPEG_GO)
     return 0;
-  if (weavon_walk.depth >= WEAVON_LPEG_MAXDEPTH) {
+  if (weavon_walk.depth >= WEAVON_LPEG_MAXDEPTH)
     weavon_walk.stop = WEAVON_LPEG_DEEP;
-    return 0;
+  else if (((++weavon_poll_counter) & 1023u) == 0u &&
+           weavon_charge_work_quiet(weavon_walk.L, 1024u))
+    weavon_walk.stop = WEAVON_LPEG_LIMIT;
+  else {
+    weavon_walk.depth++;
+    return 1;
   }
-  weavon_walk.depth++;
-  return 1;
+  return 0;
 }
 
 
@@ -643,6 +652,7 @@ void weavon_lpeg_enter_or_raise (lua_State *L, int cost) {
   if (weavon_walk.depth > WEAVON_LPEG_MAXDEPTH - cost)
     weavon_walk.stop = WEAVON_LPEG_DEEP;
   weavon_lpeg_check(L);
+  WEAVON_POLL(L);
   weavon_walk.depth += cost;
 }
 

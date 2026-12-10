@@ -59,9 +59,10 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
   `WEAVON_LPEG_MAXDEPTH` with the Lua error "pattern nesting too deep"
   (`weavon_lpeg.h`). The walks are `finalfix`, `correctkeys`, `verifyrule`
   and `checkloops` (`lptree.c`), and `hascaptures`, `checkaux`, `fixedlen`,
-  `getfirst`, `headfail`, `codegen` and `codegrammar` (`lpcode.c`). A walk
-  with no state stops, and the function of `lptree.c` that began the walk
-  raises the error.
+  `getfirst`, `headfail`, `codegen` and `codegrammar` (`lpcode.c`). Each
+  walker also charges its work to the limits of the state. A walk with no
+  state stops, and the function of `lptree.c` that began the walk raises
+  the error.
 
 ## Lua 5.4.8
 

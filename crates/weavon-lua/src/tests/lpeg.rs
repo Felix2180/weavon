@@ -3,8 +3,8 @@
 //! Lua error, never a read of freed memory. Run these tests with the C address
 //! sanitizer to see a read of freed memory that gives no wrong result.
 
-use super::{eval, state};
-use crate::Mode;
+use super::{error_text, eval, run, state};
+use crate::{INSTRUCTION_LIMIT_MESSAGE, LuaRuntime, Mode, RuntimeLimits};
 
 /// Restricted and sandboxed mode hide the metatable of a pattern, so a script
 /// cannot give a pattern a finalizer.
@@ -253,6 +253,40 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
             assert!(
                 walked >= least && message.ends_with("pattern nesting too deep"),
                 "{mode:?} {line}"
+            );
+        }
+    }
+}
+
+/// A walk of a pattern tree counts against the instruction limit. In a
+/// grammar where each rule calls the next rule two times, a walk visits the
+/// last rule once for each path, so the number of visits doubles with each
+/// rule. The instruction limit stops each of these walks.
+#[test]
+fn a_walk_of_a_pattern_tree_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(20_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let grammar = |last: &str| {
+        format!(
+            "local g = {{'x1'}} \
+             for i = 1, 48 do \
+               g['x' .. i] = lpeg.V('x' .. (i + 1)) * lpeg.V('x' .. (i + 1)) \
+             end \
+             g.x49 = {last}"
+        )
+    };
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        for code in [
+            format!("{} return lpeg.P(g)", grammar("lpeg.P(true)")),
+            format!("{} return lpeg.B(lpeg.P(g))", grammar("lpeg.P'y'")),
+        ] {
+            let runtime = LuaRuntime::with_limits(mode, limits).unwrap();
+            let text = error_text(run(&runtime, &code));
+            assert!(
+                text.contains(INSTRUCTION_LIMIT_MESSAGE),
+                "{mode:?} {code}: {text}"
             );
         }
     }
