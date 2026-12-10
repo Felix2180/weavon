@@ -60,6 +60,20 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 
 `weavon mcp` serves the files of one user on the same computer, so it uses a different limit profile. The largest input document is 64 MiB, for a file path and for inline input, and `--max-input MIB` changes it. A message can be 6 times the input limit and 1 MiB, so it holds an inline document of the largest size. A larger message gets an error reply, and the session goes on. A response can be 12 times the input limit and 1 MiB, so it holds an output of the largest size. The output can be 2 times as large as the input limit, and a package such as a DOCX file can unpack to 4 times as large. Its XML trees can also use 4 times the input limit in memory. A package that unpacks past its limit is refused before Weavon inflates it.
 
+## Memory limit of one conversion
+
+`weavon server`, the CGI program and `weavon mcp` run each conversion in a child process of the `weavon` program. The child has a memory limit. When the conversion needs more memory than the limit, the child stops. The server then gives the error `The conversion needs more than N MiB of memory.` and continues with the next request.
+
+| Entry point | Default limit | Option | Error |
+| --- | --- | --- | --- |
+| `weavon server` | 32 times the body limit | `--max-memory MIB` | HTTP 413. The `/v1/` routes give the error in JSON. |
+| CGI program | 32 times the body limit | None | HTTP 413 |
+| `weavon mcp` | 32 times `--max-input` | `--max-memory MIB` | A tool error. The session continues. |
+
+The server keeps 4 child processes ready for requests. It replaces a child after a memory stop, a timeout, a failure, or a conversion that used much memory. Thus the memory of a large conversion goes back to the system. `weavon mcp` starts a new child for each call of a document tool.
+
+On the command line, the limit is off by default. In native mode, `--max-memory MIB` sets it. Above the limit, Weavon writes the error, exits with code 251 and writes no output file. `--max-memory` does not work with `--output-dir`. In compat mode, Weavon reads the heap limit of Pandoc from `+RTS -M<size> -RTS` and from the `GHCRTS` variable, and it gives the heap message of Pandoc with exit code 251. Native mode does not read these options. [`ISSUES.md`](ISSUES.md) row I-CLI-57 lists the run time system options that have no effect.
+
 ## Production deployment and panic profiles
 
 Choose the build profile that fits how you operate `weavon server` in production.
