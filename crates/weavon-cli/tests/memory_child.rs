@@ -1,0 +1,167 @@
+//! A command-line conversion with a memory limit runs in a child process of
+//! the `weavon` program, so that the parent gives the named error also when
+//! the allocator refuses an allocation above two times the limit.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use weavon::memory::MEMORY_EXIT_CODE;
+
+const HEAP_MESSAGE: &str = "weavon: Heap exhausted;\nweavon: Current maximum heap size is 33554432 bytes (32 MB).\nweavon: Use `+RTS -M<size>' to increase it.\n";
+
+fn folder(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("weavon-memory-child-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn weavon(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("WEAVON_COMPAT")
+        .env_remove("GHCRTS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// One allocation of this conversion is larger than two times the limit, so
+/// the allocator refuses it before the watcher can see the heap pass the
+/// limit.
+#[test]
+fn an_allocation_above_the_ceiling_gives_the_heap_message_and_251() {
+    let dir = folder("ceiling");
+    std::fs::write(dir.join("big.md"), "*a* ".repeat(1_000_000)).unwrap();
+    let output = weavon(
+        &dir,
+        &[
+            "--compat=pandoc",
+            "+RTS",
+            "-M32m",
+            "-RTS",
+            "big.md",
+            "-o",
+            "out.html",
+        ],
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), HEAP_MESSAGE);
+    assert!(output.stdout.is_empty());
+    assert!(!dir.join("out.html").exists(), "a partial output file");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_child_reads_the_standard_input_and_writes_the_standard_output() {
+    let dir = folder("streams");
+    for args in [
+        &["--max-memory=256", "-f", "markdown", "-t", "html"][..],
+        &[
+            "--compat=pandoc",
+            "+RTS",
+            "-M256m",
+            "-RTS",
+            "-f",
+            "markdown",
+            "-t",
+            "html",
+        ],
+    ] {
+        let output = weavon(&dir, args, b"# Hi\n\nText.\n");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+            "{args:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_exit_code_and_the_errors_of_the_child_pass_through() {
+    let dir = folder("codes");
+    for (limited, plain) in [
+        (&["--max-memory=256", "missing.md"][..], &["missing.md"][..]),
+        (
+            &[
+                "--compat=pandoc",
+                "+RTS",
+                "-M256m",
+                "-RTS",
+                "-t",
+                "nosuchformat",
+            ],
+            &["--compat=pandoc", "-t", "nosuchformat"],
+        ),
+    ] {
+        let limited = weavon(&dir, limited, b"");
+        let plain = weavon(&dir, plain, b"");
+        assert_ne!(plain.status.code(), Some(0));
+        assert_eq!(limited.status.code(), plain.status.code());
+        assert_eq!(limited.stderr, plain.stderr);
+        assert_eq!(limited.stdout, plain.stdout);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A signal that ends the parent also ends the child, which then has a new
+/// parent.
+#[cfg(unix)]
+#[test]
+fn the_child_ends_with_its_parent() {
+    use std::time::{Duration, Instant};
+
+    let running = |pid: &str| {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let mut parent = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .args(["--max-memory=256", "-f", "markdown", "-t", "html"])
+        .env_remove("WEAVON_COMPAT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let child = loop {
+        let found = Command::new("pgrep")
+            .args(["-P", &parent.id().to_string()])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+        if !text.is_empty() {
+            break text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no child");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    let start = Instant::now();
+    while running(&child) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the child runs on"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
