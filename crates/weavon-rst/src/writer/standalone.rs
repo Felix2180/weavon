@@ -50,10 +50,13 @@ impl Writer<'_> {
             fields.insert("number-sections", Val::Bool(true));
         }
         fields.insert("toc-depth", Val::text(options.toc_depth.to_string()));
-        Ok(options
-            .template
-            .as_ref()
-            .map_or_else(String::new, |t| t.render(&fields).render(self.width())))
+        let Some(template) = &options.template else {
+            return Ok(String::new());
+        };
+        (self
+            .context
+            .render_template(template, &fields, self.width()))
+        .map_err(Into::into)
     }
 }
 
