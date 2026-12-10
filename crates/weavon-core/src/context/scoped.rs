@@ -12,7 +12,10 @@ use weavon_ast::Text;
 use crate::logging::LogMessage;
 
 use super::native::{check_environment_change, exit_code, os_text, path_text};
-use super::{Host, NativeHost, PathKind, PathTimes, ProcessOutput, ProcessRequest, Timestamp};
+use super::{
+    Accounts, EntryAccess, Host, NativeHost, PathKind, PathTimes, ProcessOutput, ProcessRequest,
+    Timestamp,
+};
 
 /// A host with the real file system, clock and environment, for parallel
 /// conversions in one process.
@@ -186,6 +189,20 @@ impl Host for ScopedNativeHost {
 
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         NativeHost.canonical_path(&self.resolve(path))
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        NativeHost.read_link(&self.resolve(path))
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        let resolved: Vec<Text> = paths.iter().map(|path| self.resolve(path)).collect();
+        let resolved: Vec<&str> = resolved.iter().map(Text::as_str).collect();
+        NativeHost.entry_access(&resolved)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        NativeHost.accounts()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

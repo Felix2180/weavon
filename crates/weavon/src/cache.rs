@@ -37,8 +37,8 @@ use weavon_ast::Text;
 use weavon_core::shared::sha256_hex;
 use weavon_core::templates::{CompileError, Template};
 use weavon_core::{
-    Context, Diagnostic, Error, FetchRequest, FetchResponse, Host, LogMessage, PathKind, PathTimes,
-    ProcessOutput, ProcessRequest, Result, Timestamp,
+    Accounts, Context, Diagnostic, EntryAccess, Error, FetchRequest, FetchResponse, Host,
+    LogMessage, PathKind, PathTimes, ProcessOutput, ProcessRequest, Result, Timestamp,
 };
 
 /// The largest file that the cache keeps. A larger file is read each time.
@@ -1006,6 +1006,18 @@ impl<H: Host> Host for CachedHost<H> {
 
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         self.inner.canonical_path(path)
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        self.inner.read_link(path)
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        self.inner.entry_access(paths)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        self.inner.accounts()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

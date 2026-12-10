@@ -7,8 +7,8 @@ use crate::error::Result;
 use crate::logging::LogMessage;
 
 use super::{
-    Context, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
-    PureHost, Timestamp,
+    Accounts, Context, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes,
+    ProcessOutput, ProcessRequest, PureHost, Timestamp,
 };
 
 type Slot = Arc<Mutex<Option<Box<dyn Host>>>>;
@@ -176,6 +176,18 @@ impl Host for LentHost {
 
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         self.inner.canonical_path(path)
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        self.inner.read_link(path)
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        self.inner.entry_access(paths)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        self.inner.accounts()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

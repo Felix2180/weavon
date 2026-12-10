@@ -20,8 +20,8 @@ use super::net::{
     follow_redirects, http_error, http_scheme,
 };
 use super::{
-    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
-    Timestamp,
+    Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
+    ProcessRequest, Timestamp,
 };
 
 fn timestamp(time: std::time::SystemTime) -> Timestamp {
@@ -366,6 +366,18 @@ impl Host for NativeHost {
 
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         path_text(&std::fs::canonicalize(path)?)
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        path_text(&std::fs::read_link(path)?)
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        super::access::entry_access(paths)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        super::access::accounts()
     }
 
     fn set_working_directory(&mut self, path: &str) -> io::Result<()> {
@@ -821,6 +833,9 @@ impl Host for ConfiguredNativeHost {
         fn path_times(&mut self, path: &str) -> io::Result<PathTimes>;
         fn working_directory(&mut self) -> io::Result<Text>;
         fn canonical_path(&mut self, path: &str) -> io::Result<Text>;
+        fn read_link(&mut self, path: &str) -> io::Result<Text>;
+        fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>>;
+        fn accounts(&mut self) -> io::Result<Accounts>;
         fn set_working_directory(&mut self, path: &str) -> io::Result<()>;
         fn environment(&mut self) -> io::Result<Vec<(Text, Text)>>;
         fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;

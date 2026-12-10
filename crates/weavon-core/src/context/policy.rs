@@ -12,8 +12,8 @@ use crate::logging::LogMessage;
 
 use super::files::{is_plain_file_name, is_windows_device_name};
 use super::{
-    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
-    Timestamp,
+    Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
+    ProcessRequest, Timestamp,
 };
 
 /// The system access that a [`PolicyHost`] permits.
@@ -647,6 +647,25 @@ impl<H: Host> Host for PolicyHost<H> {
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         self.check(path, Access::Read)?;
         self.inner.canonical_path(path)
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        self.check(path, Access::Read)?;
+        self.inner.read_link(path)
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        for path in paths {
+            self.check(path, Access::Read)?;
+        }
+        self.inner.entry_access(paths)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        if self.policy.sandboxed {
+            return Err(denied("the accounts of the system", "query"));
+        }
+        self.inner.accounts()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

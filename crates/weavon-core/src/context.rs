@@ -1,3 +1,4 @@
+mod access;
 mod files;
 mod lent;
 mod native;
@@ -23,6 +24,10 @@ use crate::error::{Error, Result};
 use crate::logging::{LogMessage, Verbosity};
 use crate::spans::{SourceMap, SpanTable};
 
+pub use access::{
+    Accounts, EntryAccess, Principal, UnixAccounts, UnixEntry, UnixGroup, WindowsAccount,
+    WindowsAccounts, WindowsEntry, WindowsGrant,
+};
 pub use files::{
     PureHost, canonicalize_real_path, is_safe_media_segment, open_regular_nofollow,
     read_real_file_limited, read_regular_nofollow_file, write_real_media_file,
@@ -429,6 +434,28 @@ pub trait Host: Send {
     /// and gives an error of the kind [`io::ErrorKind::Unsupported`].
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         Err(files::unsupported(path))
+    }
+
+    /// Returns the target of the symbolic link at a path, as the link holds
+    /// it.
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        Err(files::unsupported(path))
+    }
+
+    /// Returns the owner of each path and the other principals that can
+    /// change it, in the order of `paths`. A query does not follow a final
+    /// symbolic link. The rule for a trusted program of `weavon trust` reads
+    /// these facts.
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        Err(files::unsupported(
+            paths.first().copied().unwrap_or_default(),
+        ))
+    }
+
+    /// Returns the accounts of the system that the rule for a trusted
+    /// program needs.
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        Err(files::not_available("the accounts of the system"))
     }
 
     /// Returns the absolute path of the working directory.

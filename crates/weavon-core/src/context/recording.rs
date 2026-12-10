@@ -12,8 +12,8 @@ use crate::logging::LogMessage;
 use crate::shared::sha256_hex;
 
 use super::{
-    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
-    Timestamp,
+    Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
+    ProcessRequest, Timestamp,
 };
 
 /// Observed content digest of a file read through a [`RecordingHost`].
@@ -295,6 +295,18 @@ impl<H: Host> Host for RecordingHost<H> {
 
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         self.inner.canonical_path(path)
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        self.inner.read_link(path)
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        self.inner.entry_access(paths)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        self.inner.accounts()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

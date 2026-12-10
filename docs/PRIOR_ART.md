@@ -110,13 +110,15 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `zip` | 9.5.0 | MIT | Test tool | `weavon-harness` (ADR 9) |
 | `flate2` | 1.1.11 | MIT OR Apache-2.0 | Run time | `weavon-embed` for gzip decoding, and through `zip` (ADR 9) |
 | `zlib-rs` | 0.6.8 | Zlib | Run time | Through `flate2` (ADR 9) |
-| `nix` | 0.31.3 | MIT | Run time and tests on Unix | `weavon-core` (feature `fs`). Tests in `weavon-native`, `weavon-citeproc`, and `weavon-org`. |
+| `nix` | 0.31.3 | MIT | Run time and tests on Unix | `weavon-core` (features `fs`, `mount`, `signal`, `time` and `user`). Tests in `weavon-native`, `weavon-citeproc`, and `weavon-org`. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Run time and test tool | `weavon-cli`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, and `weavon-harness` |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | Run time, test tool, and tests | `weavon-cli`, `weavon-docx`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, `weavon-harness`, and tests in 26 crates |
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
 | `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
+| `exacl`, `uuid` | 0.13.0, see `Cargo.lock` | MIT; Apache-2.0 OR MIT | Run time on macOS | `weavon-core` reads the ACL of each entry of the path of a trusted program (ADR 39) |
+| `rustix`, `linux-raw-sys` | 1.1.6, 0.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Run time on Linux | `weavon-core` reads the extended attribute `system.posix_acl_access` of each entry of the path of a trusted program (ADR 39) |
 
 ## Candidates to study
 
