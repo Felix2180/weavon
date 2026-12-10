@@ -1,8 +1,8 @@
 //! The four parts that the review of the sketch left open, and the
 //! reviewer's inputs for them.
 
-use weavon_ast::MetaValue;
-use weavon_scene::tree::{MetaPath, Slot, TreePath};
+use weavon_ast::{Attr, Block, MetaValue, Pandoc};
+use weavon_scene::tree::{MetaPath, PandocCell, Slot, TreePath};
 use weavon_scene::*;
 
 use super::*;
@@ -54,6 +54,148 @@ fn a_copy_outside_the_chain_takes_the_nearest_source_copy() {
         })
         .collect();
     assert_eq!(sources, [Some(1), Some(2), Some(3), Some(4), Some(4)]);
+}
+
+#[test]
+fn one_moved_block_does_not_hold_back_the_edited_blocks_of_its_new_section() {
+    let src = [
+        p("Exec summary"),
+        p("P0 alpha beta gamma").sec(1),
+        p("P1 delta epsilon zeta").sec(1),
+        p("P2 eta theta iota").sec(1),
+    ];
+    let filtered = [
+        p("P0 alpha beta changed"),
+        p("P1 delta epsilon changed"),
+        p("P2 eta theta changed"),
+        p("Exec summary"),
+    ];
+    let rows = run(&src, &filtered);
+    let got: Vec<(usize, &str, &str)> = rows
+        .iter()
+        .map(|r| (r.sec, r.kind, r.fmt.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, "Edited", "P0 alpha beta gamma"),
+            (1, "Edited", "P1 delta epsilon zeta"),
+            (1, "Edited", "P2 eta theta iota"),
+            (1, "Unchanged", "Exec summary"),
+        ]
+    );
+}
+
+fn sources_of(src: &[S], filtered: &Pandoc) -> Vec<Option<usize>> {
+    let fixture = source(src);
+    let linked = link(&fixture.built.scene, filtered, 1 << 30);
+    (0..linked.nodes().len() as u32)
+        .filter(|&t| linked.nodes()[t as usize].is_leaf())
+        .map(|t| {
+            linked
+                .placed(TreeIx::new(t))
+                .and_then(|p| p.format.source())
+                .map(|s| s.index())
+        })
+        .collect()
+}
+
+#[test]
+fn a_copy_at_equal_distance_from_two_source_copies_takes_the_earlier() {
+    let src = [p("Dup"), p("x"), p("a"), p("b"), p("Dup")];
+    let filtered = tree(&[p("a"), p("Dup"), p("b")]);
+    assert_eq!(sources_of(&src, &filtered), [Some(2), Some(0), Some(3)]);
+}
+
+#[test]
+fn a_paragraph_equally_like_two_sources_takes_the_later() {
+    let src = [
+        p("Intro heading text"),
+        p("river garden copper wone"),
+        p("river garden copper wtwo"),
+        p("Closing remark text"),
+    ];
+    let filtered = tree(&[
+        p("Intro heading text"),
+        p("river garden copper wthree wfour"),
+        p("Closing remark text"),
+    ]);
+    assert_eq!(sources_of(&src, &filtered), [Some(0), Some(2), Some(3)]);
+}
+
+#[test]
+fn the_leaves_of_nested_transparent_divs_keep_their_source() {
+    let src = [
+        p("First kept paragraph"),
+        p("Second kept paragraph"),
+        p("Last one"),
+    ];
+    let inner = Block::Div(Box::new((
+        Attr::default(),
+        vec![block(&src[0]), block(&src[1])],
+    )));
+    let outer = Block::Div(Box::new((Attr::default(), vec![inner])));
+    let filtered = doc(vec![outer, block(&src[2])]);
+    assert_eq!(sources_of(&src, &filtered), [Some(0), Some(1), Some(2)]);
+}
+
+#[test]
+fn a_paragraph_that_no_leaf_holds_goes_to_its_cell_when_the_cell_has_no_drawn_block() {
+    let mut b = builder();
+    let body = b.body();
+    let grid = Table::new(
+        vec![Length::twips(1000); 2],
+        vec![weavon_scene::Row::default()],
+        vec![Cell::new(0, 0), Cell::new(0, 1)],
+        TableFormat::default(),
+    )
+    .unwrap();
+    let (table, stories) = b.table(body, grid).unwrap();
+    b.attach(TreePath::top(0), Attach::Table { table }).unwrap();
+    let run = text_run(&b, "Name");
+    let name = para_of(&mut b, stories[0], vec![run]);
+    b.attach(
+        TreePath::top(0).child(Slot::Cell { row: 0, col: 0 }, 0),
+        pieces(name, 0..1),
+    )
+    .unwrap();
+    let run = text_run(&b, "Only in the source");
+    para_of(&mut b, stories[1], vec![run]);
+    for col in 0..2 {
+        b.attach_cell(TreePath::top(0), PandocCell::new(0, col), col)
+            .unwrap();
+    }
+    b.end_section(word_section()).unwrap();
+    let row = weavon_ast::Row {
+        attr: Attr::default(),
+        cells: vec![
+            weavon_ast::Cell {
+                content: vec![block(&p("Name"))],
+                ..Default::default()
+            },
+            weavon_ast::Cell::default(),
+        ],
+    };
+    let table_block = Block::Table(Box::new(weavon_ast::Table {
+        bodies: vec![weavon_ast::TableBody {
+            body: vec![row],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let doc_ = doc(vec![table_block]);
+    let built = b.finish(&doc_);
+    assert!(built.faults.is_empty(), "{:?}", built.faults);
+    let linked = link(&built.scene, &doc_, 1 << 30);
+    let ghosts: Vec<Gap> = linked.ghosts().iter().map(|g| g.at).collect();
+    assert_eq!(
+        ghosts,
+        [Gap {
+            parent: Some(TreeIx::new(0)),
+            slot: Slot::Cell { row: 0, col: 1 },
+            index: 0,
+        }]
+    );
 }
 
 /// Paragraphs full of function words, as a real document has them.

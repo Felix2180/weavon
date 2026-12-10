@@ -129,3 +129,13 @@ fn the_join_of_many_sources_takes_the_last_one() {
     );
     assert_eq!((rows[1].kind, rows[1].fmt.as_str()), ("Edited", "tok49"));
 }
+
+#[test]
+fn a_token_in_each_source_costs_no_more_steps() {
+    check_scaling("shared_token", [100, 400, 1600, 6400], |n| {
+        (
+            words((0..n).map(|i| format!("shared w{i}"))),
+            words((0..=n).map(|i| format!("shared v{i}"))),
+        )
+    });
+}
