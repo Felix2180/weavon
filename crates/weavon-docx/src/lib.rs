@@ -8,6 +8,8 @@ mod collab_tests;
 mod convert;
 mod csl;
 #[cfg(test)]
+mod definition_tests;
+#[cfg(test)]
 mod live_fields_tests;
 mod ns;
 mod numbering;
