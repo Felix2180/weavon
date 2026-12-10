@@ -114,7 +114,10 @@ def planes_in(cell: str) -> frozenset[str]:
 
 
 def single_plane(cell: str) -> str:
-    (name,) = planes_in(cell)
+    found = planes_in(cell)
+    if len(found) != 1:
+        raise InputError(f"cell {cell!r} must name one plane")
+    (name,) = found
     return name
 
 

@@ -349,7 +349,7 @@ class CheckCratesTest(unittest.TestCase):
         self.assertFailsWith(result, "weavon-typeset: reaches the model crates of P1 and P3, but owns no arrow between them")
 
     def test_a_program_across_two_planes_needs_no_arrow(self) -> None:
-        result = self.run_check(links={**LINKS, "weavon-cli": ["weavon-markdown", "weavon-pages"], "weavon-pages": []})
+        result = self.run_check(links={**LINKS, "weavon-cli": ["weavon-markdown", "weavon-ast", "weavon-pages"], "weavon-pages": []})
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_two_owners_for_one_pair_of_planes_fail(self) -> None:
@@ -395,6 +395,7 @@ class CheckCratesTest(unittest.TestCase):
             "allowlist": ("record", "| `weavon-latex-core` | `weavon-layout-core` | Test |", "| `weavon-latex-core` | `weavon-layout-core` | Again |"),
             "arrow": ("planes", "| Typesetting | P1, P2 | P3 | `weavon-typeset` |", "| Typesetting | P1 | P3 | `weavon-align` |"),
             "model": ("planes", "| P1 | `weavon-ast` |", "| P2 | `weavon-ast` |"),
+            "disallowed": ("record", "| `weavon-typeset` | `weavon_core::Host::fetch` | Test |", "| `weavon-typeset` | `weavon_core::Host::fetch` | Again |"),
         }
         for table, (document, row, second) in cases.items():
             with self.subTest(table=table):
@@ -404,6 +405,30 @@ class CheckCratesTest(unittest.TestCase):
                 result = self.run_check(text=texts["record"], planes=texts["planes"])
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("more than one row for", result.stderr)
+
+    def assertInputError(self, result, message: str) -> None:
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(message, result.stderr)
+
+    def test_a_row_with_a_wrong_cell_count_is_an_input_error(self) -> None:
+        record = record_text(LAYERS, PLANNED, ALLOWLIST, DISALLOWED).replace("| `weavon-html` | 2a |  |", "| `weavon-html` | 2a |")
+        self.assertInputError(self.run_check(text=record), "has 2 cells, not 3")
+
+    def test_a_cell_that_names_two_crates_is_an_input_error(self) -> None:
+        record = record_text(LAYERS, PLANNED, ALLOWLIST, DISALLOWED).replace("| `weavon-html` | 2a |  |", "| `weavon-html` `weavon-latex` | 2a |  |")
+        self.assertInputError(self.run_check(text=record), "must name one crate")
+
+    def test_an_unknown_layer_is_an_input_error(self) -> None:
+        record = record_text(LAYERS, PLANNED, ALLOWLIST, DISALLOWED).replace("| `weavon-html` | 2a |  |", "| `weavon-html` | 9 |  |")
+        self.assertInputError(self.run_check(text=record), "weavon-html: unknown layer '9'")
+
+    def test_a_model_row_with_no_plane_is_an_input_error(self) -> None:
+        planes = planes_text(ARROWS).replace("| P1 | `weavon-ast` |", "| none | `weavon-ast` |")
+        self.assertInputError(self.run_check(planes=planes), "names no plane")
+
+    def test_a_model_row_with_two_planes_is_an_input_error(self) -> None:
+        planes = planes_text(ARROWS).replace("| P1 | `weavon-ast` |", "| P1, P3 | `weavon-ast` |")
+        self.assertInputError(self.run_check(planes=planes), "cell 'P1, P3' must name one plane")
 
     def test_a_record_with_no_layer_table_is_an_input_error(self) -> None:
         result = self.run_check(text="# 0006. Crates and layers\n")

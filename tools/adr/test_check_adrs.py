@@ -142,6 +142,30 @@ class CheckAdrsTest(unittest.TestCase):
         self.replace_text("0002-locators.md", "| `a\\u0009b.pdf#p1` |", "| `a\tb.pdf#p1` |")
         self.assertFailsWith("0002-locators.md: vector 'a\\tb.pdf#p1' holds a raw control character. Write it as \\uXXXX")
 
+    def test_a_missing_index_fails(self) -> None:
+        (self.folder / "README.md").unlink()
+        self.assertFailsWith("README.md: missing")
+
+    def test_an_index_with_no_record_table_fails(self) -> None:
+        self.replace_text("README.md", "| Record | Question that it answers |", "| Record | Question |")
+        self.assertFailsWith("README.md: no table with the header '| Record | Question that it answers |'")
+
+    def test_a_record_whose_first_line_is_not_a_title_fails(self) -> None:
+        self.replace_text("0009-scope-guard.md", "# 0009. Scope guard", "0009. Scope guard")
+        self.assertFailsWith("0009-scope-guard.md: the first line is not a title")
+
+    def test_a_missing_record_of_storage_modes_fails(self) -> None:
+        (self.folder / "0008-storage-modes.md").unlink()
+        self.assertFailsWith("0008-storage-modes.md: missing")
+
+    def test_a_missing_record_of_locators_fails(self) -> None:
+        (self.folder / "0002-locators.md").unlink()
+        self.assertFailsWith("0002-locators.md: missing")
+
+    def test_a_locator_vector_with_three_cells_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `report.pdf#p12` | `report.pdf` | `p12` |  |", "| `report.pdf#p12` | `report.pdf` | `p12` |")
+        self.assertFailsWith("has 3 cells, not 4")
+
     def test_a_record_of_locators_with_no_vector_table_fails(self) -> None:
         self.replace_text("0002-locators.md", "| Input | Path | Part | Error |", "| Input | Path | Part | Mistake |")
         self.assertFailsWith("0002-locators.md: no table with the header '| Input | Path | Part | Error |'")
