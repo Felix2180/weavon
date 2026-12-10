@@ -656,6 +656,65 @@ fn writer_puts_empty_braces_before_a_space_that_starts_a_line_like_pandoc() {
 }
 
 #[test]
+fn writer_drops_a_lone_space_at_the_end_of_a_line_like_pandoc() {
+    let s = |text: &str| Inline::Str(text.into());
+    let cell = |inlines| {
+        let cell = weavon_ast::Cell {
+            content: vec![Block::Plain(inlines)],
+            ..weavon_ast::Cell::default()
+        };
+        let row = weavon_ast::Row {
+            cells: vec![cell],
+            ..weavon_ast::Row::default()
+        };
+        Block::Table(Box::new(weavon_ast::Table {
+            col_specs: vec![weavon_ast::ColSpec::default()],
+            bodies: vec![weavon_ast::TableBody {
+                body: vec![row],
+                ..weavon_ast::TableBody::default()
+            }],
+            ..weavon_ast::Table::default()
+        }))
+    };
+    let para = |inlines| vec![Block::Para(inlines)];
+    let cases = [
+        (para(vec![s("a \nb")]), "a\nb\n"),
+        (para(vec![s("a\t \nb")]), "a\t\nb\n"),
+        (para(vec![s("a ")]), "a\n"),
+        (para(vec![s("a "), Inline::SoftBreak, s("b")]), "a b\n"),
+        (para(vec![s("a "), Inline::LineBreak, s("b")]), "a\\\nb\n"),
+        (para(vec![s("a \t"), Inline::LineBreak, s("b")]), "a\\\nb\n"),
+        (para(vec![s("a \n"), Inline::Space, s("b")]), "a\n{} b\n"),
+        (
+            vec![Block::BlockQuote(para(vec![s("a \nb")]))],
+            "> a\n> b\n",
+        ),
+        (
+            vec![Block::Header(Box::new((
+                1,
+                Attr::default(),
+                vec![s("a \nb")],
+            )))],
+            "# a\nb\n",
+        ),
+        (para(vec![s("a  \nb")]), "a  \nb\n"),
+        (para(vec![s("a"), Inline::Space, s(" \nb")]), "a  \nb\n"),
+        (
+            para(vec![s("a "), s(" "), Inline::LineBreak, s("b")]),
+            "a \\\nb\n",
+        ),
+        (vec![cell(vec![s("a \nb")])], "| a  |\n| b  |\n"),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_matches_pandoc_block_blank_lines_and_chomp() {
     let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
     let figure = |blocks| {
