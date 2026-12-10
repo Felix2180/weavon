@@ -217,3 +217,35 @@ fn a_file_named_like_a_child_marker_converts_as_a_file() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_settings_file_above_the_limit_gives_the_memory_error() {
+    let dir = folder("defaults");
+    let line = format!("    {}\n", "b".repeat(1000));
+    let defaults = String::from("metadata:\n  big: |\n") + &line.repeat(30_000);
+    std::fs::write(dir.join("big.yaml"), defaults).unwrap();
+    std::fs::write(dir.join("in.md"), "# Hi\n").unwrap();
+    let output = weavon(
+        &dir,
+        &[
+            "--max-memory",
+            "8",
+            "-d",
+            "big.yaml",
+            "in.md",
+            "-t",
+            "html",
+            "-o",
+            "out.html",
+        ],
+        b"",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{stderr}");
+    assert!(
+        stderr.contains("needs more than 8 MiB of memory"),
+        "{stderr}"
+    );
+    assert!(!dir.join("out.html").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

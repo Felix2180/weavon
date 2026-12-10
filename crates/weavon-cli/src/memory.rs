@@ -156,8 +156,15 @@ pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Opt
     };
     let mut report = limit.message(LimitOptions::Memory);
     report.push('\n');
-    child::limit(limit, report)
-        .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))
+    match child::limit(limit, report.clone()) {
+        // The settings files took the live heap above the ceiling before
+        // the watch started.
+        Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+            let _ = io::stderr().write_all(report.as_bytes());
+            Ok(Some(MEMORY_EXIT_CODE))
+        }
+        result => result.map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}"))),
+    }
 }
 
 pub(crate) fn watch_with_report(limit: MemoryLimit, report: String) -> io::Result<()> {
