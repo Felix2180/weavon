@@ -11,9 +11,7 @@ enum LogVal<'a> {
     I64(i64),
     U64(u64),
     Strs(&'a [Text]),
-    /// A Pandoc JSON value, written as `aeson-pretty` writes it.
     Json(String),
-    /// An object with `source`, `line` and `column`.
     Pos(&'a SourcePos),
 }
 
@@ -29,8 +27,6 @@ pub fn write_log_array(writer: &mut JsonWriter, messages: &[LogMessage], max_dep
     });
 }
 
-/// The Pandoc JSON of a block or inline in `show` form, else the text
-/// itself when the writer cut it with `...`.
 fn shown_ast<'a, T: ToJson>(
     shown: &'a str,
     read: fn(&str, usize) -> Option<T>,
@@ -69,7 +65,6 @@ fn two<'a>(
     )
 }
 
-/// The type name of `message` and its fields in Pandoc's log JSON.
 fn fields_of(message: &LogMessage, max_depth: usize) -> (&'static str, Fields<'_>) {
     match message {
         LogMessage::NotUtf8Encoded(source) => one("NotUTF8Encoded", "source", source),
