@@ -234,6 +234,17 @@ def case_id(group: str, title: str) -> str:
     return f"{group}/{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
 
 
+STORED_ID_RE = re.compile(r"(?:command|old|readers/[a-z0-9]+)/[0-9a-f]{16}")
+
+
+def stored_id(text: str) -> str:
+    """The stored id of a title such as `old/fmt/writer/basic`. A stored id stays as it is."""
+    if STORED_ID_RE.fullmatch(text):
+        return text
+    parts = text.split("/")
+    return case_id("/".join(parts[:2]) if parts[0] == "readers" else parts[0], text)
+
+
 def hash_ids(found: Discovery) -> Discovery:
     titles = {}
     cases = []
