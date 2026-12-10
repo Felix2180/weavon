@@ -25,6 +25,31 @@ fn words<'a>(words: impl Iterator<Item = &'a str>) -> Vec<Inline> {
     out
 }
 
+/// Removes the leading and trailing `Space` and `SoftBreak` items of `items`, and
+/// moves the other items into a vector with the exact capacity. `items` keeps its
+/// capacity, so that a caller can use it again as a scratch buffer.
+#[inline]
+pub fn drain_trimmed_exact(items: &mut Vec<Inline>) -> Vec<Inline> {
+    while matches!(items.last(), Some(Inline::Space | Inline::SoftBreak)) {
+        items.pop();
+    }
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let lead = items
+        .iter()
+        .take_while(|inline| matches!(inline, Inline::Space | Inline::SoftBreak))
+        .count();
+    let mut exact = Vec::with_capacity(items.len() - lead);
+    if lead == 0 {
+        exact.append(items);
+    } else {
+        exact.extend(items.drain(lead..));
+        items.clear();
+    }
+    exact
+}
+
 /// Returns the name of the constructor of a block, for example `Para`.
 pub fn block_kind_name(block: &Block) -> &'static str {
     match block {

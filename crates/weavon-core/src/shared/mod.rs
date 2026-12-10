@@ -60,7 +60,7 @@ pub use identifiers::{
     is_haskell_alphanum, is_haskell_space,
 };
 
-pub use inlines::{ascii_words_to_inlines, block_kind_name, words_to_inlines};
+pub use inlines::{ascii_words_to_inlines, block_kind_name, drain_trimmed_exact, words_to_inlines};
 pub use lang::Bcp47Lang;
 pub use nfc::{is_nfc_quick, nfc, nfc_with_spans};
 pub use schemes::{is_non_local_url, is_scheme_url, is_uri_scheme};
