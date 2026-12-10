@@ -143,13 +143,14 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_starts_with_a_dot_is_an_extension() {
+        assert_eq!(by_path(".png"), Some("image/png"));
+        assert_eq!(by_path("assets/.png"), Some("image/png"));
+    }
+
+    #[test]
     fn unknown_or_missing_extension_returns_none() {
-        for path in [
-            "diagram.svg.gz",
-            "assets.v1/diagram",
-            ".png",
-            "name.unknown",
-        ] {
+        for path in ["diagram.svg.gz", "assets.v1/diagram", "name.unknown"] {
             assert_eq!(by_path(path), None);
         }
         assert_eq!(by_extension(".png"), None);
