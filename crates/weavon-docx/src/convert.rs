@@ -652,6 +652,10 @@ struct ParsedPara {
     /// with a rule gives only the rule. Headings and metadata paragraphs
     /// do not get the rule.
     rule: bool,
+    /// The paragraph gives only its rule and no paragraph: it has no
+    /// content, or it is a VML rule. At the start of the body Pandoc keeps
+    /// such a rule and drops the rule of an empty paragraph with content.
+    only_rule: bool,
     /// `true` when lifting edge spaces modified the inline list and could have
     /// exposed newly adjacent mergeable inlines (e.g. after dropping an empty wrapper).
     needs_normalize: bool,
@@ -669,6 +673,7 @@ impl ParsedPara {
             is_bibl_start: false,
             is_bibl_end: false,
             rule: true,
+            only_rule: true,
             needs_normalize: false,
         }
     }
@@ -1657,6 +1662,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             is_bibl_start: false,
             is_bibl_end: false,
             rule: false,
+            only_rule: false,
             needs_normalize: false,
         }));
         Ok(true)
@@ -1808,6 +1814,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 caption_blocks,
             }))
         };
+        let vml_rule = p_pr_el.is_none() && is_vml_rule(el, ns);
         Ok(ParsedPara {
             props,
             style_names,
@@ -1817,7 +1824,8 @@ impl<'a, 'b> Converter<'a, 'b> {
             has_seq_any: seq_info.has_any,
             is_bibl_start: seq_info.is_bibl_start,
             is_bibl_end: seq_info.is_bibl_end,
-            rule: p_pr_extras.bottom_border || (p_pr_el.is_none() && is_vml_rule(el, ns)),
+            rule: p_pr_extras.bottom_border || vml_rule,
+            only_rule: vml_rule || el.elements().all(|child| ns.is_w(child, "pPr")),
             needs_normalize,
         })
     }

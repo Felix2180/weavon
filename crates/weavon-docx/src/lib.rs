@@ -18,6 +18,8 @@ mod omml;
 mod oracle_dump;
 #[cfg(test)]
 mod reader_tests;
+#[cfg(test)]
+mod rule_tests;
 mod shadow;
 mod styles;
 mod symbol;

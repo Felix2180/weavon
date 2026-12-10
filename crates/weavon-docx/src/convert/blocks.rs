@@ -229,20 +229,28 @@ impl<'a, 'b> Converter<'a, 'b> {
                             && blocks.iter().all(is_meta_div))))
             {
                 let rule = p.rule;
+                let only_rule = p.only_rule;
                 let definition = definition_class(&p.style_names);
                 blocks.extend(take_extra(merged, idx));
                 // Pandoc drops the empty paragraphs at the start of the body.
                 let starts_body =
                     || self.shadow.is_none() && allow_meta && blocks.iter().all(is_meta_div);
-                if rule {
-                    blocks.push(Block::HorizontalRule);
-                } else if self.empty_paragraphs() && !starts_body() {
-                    let para = Block::Para(Vec::new());
-                    if let Some(class) = definition {
-                        blocks.push(definition_div(class, para));
-                        has_definitions = true;
-                    } else {
-                        blocks.push(para);
+                if starts_body() {
+                    if rule && only_rule {
+                        blocks.push(Block::HorizontalRule);
+                    }
+                } else {
+                    if self.empty_paragraphs() && !(rule && only_rule) {
+                        let para = Block::Para(Vec::new());
+                        if let Some(class) = definition {
+                            blocks.push(definition_div(class, para));
+                            has_definitions = true;
+                        } else {
+                            blocks.push(para);
+                        }
+                    }
+                    if rule {
+                        blocks.push(Block::HorizontalRule);
                     }
                 }
                 idx += 1;

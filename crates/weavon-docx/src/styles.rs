@@ -676,7 +676,9 @@ impl ParaProps {
                     extras.r_pr = Some(child);
                 }
                 KnownTag::PBdr if !extras.bottom_border => {
-                    extras.bottom_border = ns.w_child(child, "bottom").is_some();
+                    let mut sides = child.elements();
+                    extras.bottom_border = sides.next().is_some_and(|side| ns.is_w(side, "bottom"))
+                        && sides.next().is_none();
                 }
                 _ => {}
             }
