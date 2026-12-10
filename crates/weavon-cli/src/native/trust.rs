@@ -937,4 +937,64 @@ mod tests {
         assert_eq!(PathStyle::POSIX.parent("/u.lua"), ("/", "u.lua"));
         assert_eq!(PathStyle::POSIX.parent("u.lua"), (".", "u.lua"));
     }
+
+    /// Names each fact call of the rule and each read of the hash, in order.
+    struct Order(Vec<&'static str>);
+
+    impl Host for Order {
+        fn read_regular_file(&mut self, path: &str, max: Option<usize>) -> std::io::Result<Vec<u8>> {
+            self.0.push("hash");
+            weavon::NativeHost.read_regular_file(path, max)
+        }
+
+        fn entry_access(&mut self, paths: &[&str]) -> std::io::Result<Vec<weavon::EntryAccess>> {
+            self.0.push("rule");
+            weavon::NativeHost.entry_access(paths)
+        }
+
+        fn accounts(&mut self) -> std::io::Result<weavon::Accounts> {
+            self.0.push("rule");
+            weavon::NativeHost.accounts()
+        }
+
+        fn working_directory(&mut self) -> std::io::Result<weavon::ast::Text> {
+            weavon::NativeHost.working_directory()
+        }
+
+        fn canonical_path(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
+            weavon::NativeHost.canonical_path(path)
+        }
+
+        fn read_link(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
+            weavon::NativeHost.read_link(path)
+        }
+
+        fn path_kind(&mut self, path: &str, follow: bool) -> std::io::Result<weavon::PathKind> {
+            weavon::NativeHost.path_kind(path, follow)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rule_check_of_a_program_comes_before_its_hash() {
+        let folder = std::env::temp_dir().join(format!("weavon-order-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+        let file = folder.join("prog");
+        std::fs::write(&file, b"x").expect("the program is written");
+        let file = file.to_str().expect("the path is text").to_owned();
+        let trusted = TrustedScripts {
+            lua: BTreeMap::new(),
+            programs: BTreeMap::from([("prog".to_owned(), Program::Hashed(Sha256::of(b"x")))]),
+            guard: LuaGuard {
+                roots: Vec::new(),
+                files: BTreeMap::new(),
+                identity: [0; 32],
+            },
+        };
+        let mut host = Order(Vec::new());
+        let result = trusted.check_start("prog", &file, &mut host);
+        std::fs::remove_dir_all(&folder).expect("the folder is removed");
+        assert_eq!(result, Ok(()));
+        assert_eq!(host.0.last(), Some(&"hash"), "{:?}", host.0);
+    }
 }
