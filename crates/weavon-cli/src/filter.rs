@@ -58,7 +58,7 @@ pub const ENVIRONMENT_VARIABLES: [&str; 4] = [
 
 /// The interpreter that Pandoc selects by the file extension of a filter
 /// that is not executable.
-fn interpreter(path: &str) -> Option<&'static str> {
+pub(crate) fn interpreter(path: &str) -> Option<&'static str> {
     let extension = path.rsplit_once('.').map(|(_, e)| e)?;
     Some(match extension {
         "py" => "python",
@@ -191,7 +191,32 @@ fn find(path: &str, data_dir: &str, context: &mut Context) -> Option<Found> {
 
 pub(crate) fn find_on_path(name: &str, host: &mut dyn weavon::Host) -> Option<String> {
     let path_variable = host.environment_variable("PATH").unwrap_or_default();
-    path_folders(&path_variable, Platform::current()).find_map(|dir| {
+    find_in(
+        name,
+        path_folders(&path_variable, Platform::current()),
+        host,
+    )
+}
+
+/// Returns the file of the program `name` in a folder of `path_variable`
+/// that has an absolute path. A relative folder gives no program for a start
+/// that a project file causes.
+pub(crate) fn find_on_absolute_path(
+    name: &str,
+    path_variable: &str,
+    host: &mut dyn weavon::Host,
+) -> Option<String> {
+    let folders = path_folders(path_variable, Platform::current())
+        .filter(|dir| std::path::Path::new(dir).is_absolute());
+    find_in(name, folders, host)
+}
+
+fn find_in<'a>(
+    name: &str,
+    mut folders: impl Iterator<Item = &'a str>,
+    host: &mut dyn weavon::Host,
+) -> Option<String> {
+    folders.find_map(|dir| {
         let file = format!("{dir}/{name}");
         if host.file_exists(&file) {
             return Some(file);
@@ -211,10 +236,6 @@ fn on_path(name: &str, context: &mut Context) -> bool {
 const NOT_EXECUTABLE_FORMAT: i32 = 8;
 
 /// Runs the JSON filter `path` on the document with the given arguments.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a filter run takes the document, its arguments, the search folder, reader options, API version, trust record, and context"
-)]
 pub fn run(
     path: &str,
     doc: &Pandoc,
@@ -222,7 +243,6 @@ pub fn run(
     data_dir: &str,
     reader_options: &ReaderOptions,
     filter_api: FilterApiVersion,
-    trusted: Option<&crate::native::trust::TrustedScripts>,
     context: &mut Context,
 ) -> Result<Pandoc> {
     let Some(found) = find(path, data_dir, context) else {
@@ -261,11 +281,6 @@ pub fn run(
             weavon::ast::json::show_version(&weavon::ast::API_VERSION)
         };
         variables.push(("PANDOC_API_VERSION", api_version));
-    }
-    if let Some(trusted) = trusted {
-        trusted
-            .check_start(path, &found.file, context.host())
-            .map_err(|message| failure(label, message))?;
     }
     // Native mode runs a WebAssembly filter in the sandboxed interpreter.
     // Compat mode starts it as a program, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.

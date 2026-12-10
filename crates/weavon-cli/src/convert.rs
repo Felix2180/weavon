@@ -750,6 +750,9 @@ pub(crate) fn run_with(
     } else {
         Context::new(Box::new(crate::native_host(&settings, &inputs)))
     };
+    if let Some(trusted) = &settings.native.trusted {
+        context.set_start_guard(trusted.clone());
+    }
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context.state.verbosity = settings.verbosity;
     context.state.trace = settings.trace;
@@ -2017,7 +2020,6 @@ fn convert_with_cache(
                 data_dir,
                 &reader_options,
                 settings.native.effective_filter_api(),
-                settings.native.trusted.as_deref(),
                 context,
             )?,
             Filter::Lua(path) => {
@@ -2489,19 +2491,6 @@ fn write_external_pdf_output(
         .iter()
         .map(|s| s.as_str().into())
         .collect();
-    let check_start = |host: &mut dyn weavon::Host, program: &str| match &settings.native.trusted {
-        Some(trusted) => {
-            let file = if program.contains(['/', '\\']) {
-                None
-            } else {
-                crate::filter::find_on_path(program, host)
-            };
-            trusted
-                .check_start(program, file.as_deref().unwrap_or(program), host)
-                .map_err(Into::into)
-        }
-        None => Ok(()),
-    };
     let result = weavon_pdf::make_pdf(
         plan,
         doc,
@@ -2512,7 +2501,6 @@ fn write_external_pdf_output(
             engine_arguments: &engine_arguments,
             variables,
             stderr: Some(&mut std::io::stderr()),
-            check_start: Some(&check_start),
         },
         |doc, options, context| {
             let output = writer.write(doc, options, context);

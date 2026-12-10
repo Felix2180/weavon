@@ -238,16 +238,17 @@ impl Media<'_, '_> {
         rsvg_args.push(text_from("-o"));
         rsvg_args.push(pdf.clone());
         rsvg_args.push(source.clone());
+        let cwd = self.staging.cwd.clone();
         let request = ProcessRequest {
             program: "rsvg-convert",
             arguments: &rsvg_args,
             input: &[],
-            working_directory: Some(&self.staging.cwd),
+            working_directory: Some(&cwd),
             environment: &[],
             max_stdout_bytes: Some(self.context.limits.max_resource_size),
             max_stderr_bytes: Some(self.context.limits.max_resource_size),
         };
-        let warning: Text = match self.staging.host.run_process_with(&request) {
+        let warning: Text = match self.staging.run_process(&request) {
             Ok(output) => {
                 check_process_output(&output, options, self.context.limits, false)?;
                 if output.exit_code == 0 {

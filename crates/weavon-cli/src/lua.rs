@@ -97,7 +97,6 @@ fn environment(
             &data_dir,
             &environment.reader_options,
             crate::filter::current_lua_api_version(),
-            None,
             context,
         );
         if let Some(host) = saved {

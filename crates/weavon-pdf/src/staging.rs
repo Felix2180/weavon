@@ -1,7 +1,10 @@
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 
-use weavon_core::{Error, Host, NativeHost, Result, Text};
+use weavon_core::{
+    Error, Host, NativeHost, ProcessOutput, ProcessRequest, Result, StartGuard, Text,
+};
 
 use crate::{file_error, plan::Engine};
 
@@ -34,10 +37,15 @@ pub(crate) struct Staging<'a> {
     pub(crate) cwd: Text,
     pub(crate) root: Text,
     caller_files: Vec<Text>,
+    guard: Option<Arc<dyn StartGuard>>,
 }
 
 impl<'a> Staging<'a> {
-    pub(crate) fn new(host: &'a mut dyn PdfHost, engine: Engine) -> Result<Self> {
+    pub(crate) fn new(
+        host: &'a mut dyn PdfHost,
+        engine: Engine,
+        guard: Option<Arc<dyn StartGuard>>,
+    ) -> Result<Self> {
         let cwd = host
             .working_directory()
             .map_err(|err| file_error("Working directory", err))?;
@@ -69,6 +77,23 @@ impl<'a> Staging<'a> {
             cwd,
             root,
             caller_files: Vec::new(),
+            guard,
+        })
+    }
+
+    /// Starts a program with the host of the staging, after the start guard
+    /// of the conversion.
+    pub(crate) fn run_process(
+        &mut self,
+        request: &ProcessRequest<'_>,
+    ) -> io::Result<ProcessOutput> {
+        let Some(guard) = &self.guard else {
+            return self.host.run_process_with(request);
+        };
+        let program = guard.program(request)?;
+        self.host.run_process_with(&ProcessRequest {
+            program: &program,
+            ..*request
         })
     }
 

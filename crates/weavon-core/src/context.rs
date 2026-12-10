@@ -6,6 +6,7 @@ mod net;
 mod policy;
 mod recording;
 mod scoped;
+mod start;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +43,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
+pub use start::StartGuard;
 
 /// A point in time with the local time zone offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -928,7 +930,7 @@ pub struct Context {
 }
 
 struct ContextPrivate {
-    host: Box<dyn Host>,
+    host: start::GuardedHost,
     deadline: Option<Instant>,
     log: Vec<LogMessage>,
     held: Vec<MessageHold>,
@@ -1152,7 +1154,7 @@ impl Context {
             limits: Limits::default(),
             office_shadow: None,
             inner: Box::new(ContextPrivate {
-                host,
+                host: start::GuardedHost { host, guard: None },
                 deadline: None,
                 log: Vec::new(),
                 held: Vec::new(),
@@ -1367,14 +1369,26 @@ impl Context {
 
     /// Returns the host, for system access.
     pub fn host(&mut self) -> &mut dyn Host {
-        self.inner.host.as_mut()
+        &mut self.inner.host
     }
 
     /// Puts `host` in place of the host and returns the old host. A step
     /// that Pandoc runs outside `--sandbox`, such as the citation filter,
     /// uses the host of the program for its time.
     pub fn replace_host(&mut self, host: Box<dyn Host>) -> Box<dyn Host> {
-        std::mem::replace(&mut self.inner.host, host)
+        std::mem::replace(&mut self.inner.host.host, host)
+    }
+
+    /// Puts `guard` before each start of a program, also with a host that
+    /// [`Context::replace_host`] gives later.
+    pub fn set_start_guard(&mut self, guard: std::sync::Arc<dyn StartGuard>) {
+        self.inner.host.guard = Some(guard);
+    }
+
+    /// Returns the guard that [`Context::set_start_guard`] set, for a start
+    /// with a host outside the context.
+    pub fn start_guard(&self) -> Option<std::sync::Arc<dyn StartGuard>> {
+        self.inner.host.guard.clone()
     }
 
     /// Starts a hold for new messages. Held messages stay out of the conversion log.

@@ -220,21 +220,37 @@ fn a_program_that_the_path_finds_in_the_project_needs_its_hash() {
 /// profile, and the engine of a LaTeX fragment.
 #[cfg(unix)]
 const CAUSED: [(&str, &str, &[&str], &str); 3] = [
-    ("interpreter", "filters: [filt.py]\nto: plain\n", &["doc.md"], "python"),
+    (
+        "interpreter",
+        "filters: [filt.py]\nto: plain\n",
+        &["doc.md"],
+        "python",
+    ),
     (
         "profile",
         "profiles:\n  ctx:\n    to: context\n    output-file: out.pdf\n",
         &["--profile", "ctx", "doc.md"],
         "context",
     ),
-    ("fragment", "pdf-fallback: fragment\n", &["doc.md", "-o", "out.pdf"], "lualatex"),
+    (
+        "fragment",
+        "pdf-fallback: fragment\n",
+        &["doc.md", "-o", "out.pdf"],
+        "lualatex",
+    ),
 ];
 
 #[cfg(unix)]
 fn caused_project(work: &Work, config: &str) {
     work.write("p/weavon.yaml", config);
-    work.write("p/doc.md", "word `\\textbf{x}`{=latex}\n");
-    work.write("p/filt.py", "import sys\nsys.stdout.write(sys.stdin.read())\n");
+    work.write(
+        "p/doc.md",
+        "word\n\n```{=latex}\n\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}\n```\n",
+    );
+    work.write(
+        "p/filt.py",
+        "import sys\nsys.stdout.write(sys.stdin.read())\n",
+    );
 }
 
 #[cfg(unix)]
