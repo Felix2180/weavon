@@ -24,6 +24,9 @@ LOOKUPS = {
     "crates/weavon-highlight/tools/oracle-tokens.py": lambda tool: [
         case for unit in sorted(HIGHLIGHT_CASES.glob("unit_*.rs")) for case in tool.cases(unit)
     ],
+    "crates/weavon-align/tools/mutate.py": lambda tool: [
+        tool.Source(tool.__file__, ROOT / path).index(old) for _, _, path, old, _, _ in tool.MUTANTS
+    ],
 }
 
 

@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use weavon::ast::json::JsonWriter;
 use weavon::ast::walk::{Visitor, query};
 use weavon::ast::{Block, Inline, Pandoc};
-use weavon::config::discover_config_path;
 use weavon::{CompatMode, NativeHost, Result, SniffConfidence, shared::stringify};
 
 use super::args::{Arg, Args};
@@ -92,7 +91,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .map(|parent| parent.to_string_lossy().into_owned())
         .filter(|parent| !parent.is_empty())
         .unwrap_or_else(|| ".".to_owned());
-    let config = discover_config_path(&start, &mut NativeHost);
+    let config = crate::native::config::discover(&start, &mut NativeHost);
     let sections = Sections {
         summary: !(extensions || meta),
         extensions: extensions || !meta,

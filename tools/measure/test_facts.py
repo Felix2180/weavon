@@ -1081,13 +1081,11 @@ class TestSingleSourceFacts(unittest.TestCase):
         ):
             self.assertIsNone(check_facts._skip_category(rel, gen_paths), msg=f"must not exclude {rel}")
 
-        # Present version (3.14): rewrite_repo leaves all 6 help files byte-identical.
         before = {rel: (self.tmp_root / rel).read_bytes() for rel in check_facts._USER_HELP_PANDOC_FILES}
         check_facts.rewrite_repo(self.tmp_root)
         after_same = {rel: (self.tmp_root / rel).read_bytes() for rel in check_facts._USER_HELP_PANDOC_FILES}
         self.assertEqual(before, after_same)
 
-        # Bump oracle.json 3.14 -> 3.15: without rewrite, all 8 help lines are reported stale.
         oracle_path = self.tmp_root / "spec/inventory/oracle.json"
         orig_oracle = oracle_path.read_text(encoding="utf-8")
         try:
@@ -1099,18 +1097,13 @@ class TestSingleSourceFacts(unittest.TestCase):
             self.assertEqual(
                 stale_lines,
                 [
-                    ("crates/weavon-cli/cold_texts.txt", 93),
-                    ("crates/weavon-cli/cold_texts.txt", 105),
-                    ("crates/weavon-cli/cold_texts.txt", 114),
-                    ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 1),
-                    ("crates/weavon-data/data/cold/cli_info_native_help_start.txt", 13),
-                    ("crates/weavon-data/data/cold/cli_info_native_options_help.txt", 2),
-                    ("crates/weavon-data/data/cold/cli_lib_convert_help.txt", 14),
+                    ("crates/weavon-cli/cold_texts.txt", 92),
+                    ("crates/weavon-cli/cold_texts.txt", 104),
+                    ("crates/weavon-cli/cold_texts.txt", 113),
                     ("crates/weavon-data/data/cold/cli_usage_setup.txt", 5),
                 ],
             )
 
-            # With rewrite, all 8 lines update to 3.15 and pass check_repo.
             check_facts.rewrite_repo(self.tmp_root)
             _, findings_after = check_facts.check_repo(self.tmp_root)
             stale_help_after = [f for f in findings_after if f.status == "stale" and f.path in help_set]

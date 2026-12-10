@@ -211,6 +211,12 @@ pub fn format_spec_with_mode(spec: &str, mode: CompatMode) -> FormatSpec {
     FormatSpec::parse(spec)
 }
 
+/// Returns `true` when a format name is a custom Lua reader or writer
+/// script, for example `custom.lua`.
+pub fn is_lua_script(name: &str) -> bool {
+    name.ends_with(".lua")
+}
+
 /// Returns `true` for a reader or writer name that only native mode knows.
 pub fn is_native_only_format(name: &str) -> bool {
     NATIVE_READERS.contains(&name) || NATIVE_WRITERS.contains(&name)

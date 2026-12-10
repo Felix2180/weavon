@@ -7,7 +7,7 @@ Change only the rows that your change is about. Do not sort or rewrap the other 
 
 ## Complete accounting of the <!-- fact:conformance_deliberate -->25<!-- /fact --> non-passing baseline units
 
-Of the <!-- fact:conformance_total -->66,872<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,847<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.96%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->25<!-- /fact --> units is an intentional difference in one of three categories.
+Of the <!-- fact:conformance_total -->66,920<!-- /fact --> non-skipped units in `conformance/expected/`, `spec/baseline.json` records <!-- fact:conformance_passing -->66,895<!-- /fact --> passing units (<!-- fact:conformance_pct -->99.96%<!-- /fact -->). Every one of the remaining <!-- fact:conformance_deliberate -->25<!-- /fact --> units is an intentional difference in one of three categories.
 
 Weavon does not bundle the GPL data files of Pandoc (`reference.docx`, `reference.odt`, `reference.pptx` and `epub.css`, see `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02` and `I-ODT-01`). 21 units write a file with these defaults. Their cases name the files in `oracle_data`. The harness gets each file from the oracle at run time and gives it to Weavon with `--data-dir`, so these units pass. Without the oracle, `weavon-harness run` skips these units, names the cause and fails.
 
@@ -244,6 +244,7 @@ tests. Raw LaTeX support and font coverage have limits. See [ADR 31](ADR.md#adr-
 | I-ORG-03 | Org writer | In command case `6367.md`, Pandoc writes `#+begin_src jupyter-python` for a Python code cell from a Jupyter notebook. The Weavon Org writer omits the `jupyter-` prefix. | Open. |
 | I-PDF-01 | PDF engine driver and CLI | PDF engine diagnostics, repeated `wkhtmltopdf` variables, and the Lua type of `pdf-engine` can differ. | Partial. The reported case with a non-executable PDF engine now matches Pandoc. |
 | I-POD-01 | POD reader | Pandoc reports a parse error for an unescaped space in a URI link, for example `L<https://example.org/a b>`. Weavon reads it as a manual reference. | Open. |
+| I-ROFF-03 | man and ms writers | A metadata value with blocks, for example a YAML literal block scalar, gives its paragraphs with no paragraph macro. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes `.PP`. For ms, it also writes `.LP` before an author or a date, and the first body paragraph then starts with `.PP`, where Weavon writes `.LP`. A value with inlines, such as `title: "one\\\n.so two"`, gives the same bytes. | Open. |
 | I-RST-01 | RST reader | A code span can end beyond its paragraph in Pandoc. Weavon stops at the paragraph boundary. This can change the interpretation of adjacent backticks and namespaced directives in the Sphinx Python domain and cross-reference documentation. | Open. |
 | I-RST-02 | RST writer | Weavon and Pandoc can differ in the placement of empty comments between block quotes. Grid table widths and character escapes can also differ in the Sphinx corpus. | Open. |
 | I-RST-03 | RST date substitutions | Weavon supports year, month, and day formats with `%Y`, `%m`, and `%d`. Pandoc also supports other date format specifiers. | Open. |
