@@ -1005,3 +1005,42 @@ fn a_script_gets_the_debug_results_of_pandoc_and_an_error_for_a_c_upvalue() {
         assert_eq!(folder.run(&["lua", "-"], script), ok(expected), "{script}");
     }
 }
+
+/// In native `--sandbox`, a filter reads the processor clock of the program
+/// host, and its standard streams go through the host. The standard output
+/// is unchanged, and the standard error output shows a control character as
+/// a visible character.
+#[test]
+fn a_sandboxed_filter_uses_the_clock_and_the_streams_of_the_host() {
+    let folder = Folder::new("lua-sandbox-host");
+    std::fs::write(
+        folder.0.join("host.lua"),
+        "function Pandoc(doc)\n\
+           local first, n = os.clock(), 0\n\
+           for i = 1, 200000 do n = n + i end\n\
+           print('clock', os.clock() > first)\n\
+           io.stderr:write('e\\27[31m\\n')\n\
+           return doc\n\
+         end\n",
+    )
+    .unwrap();
+    let result = folder.run(
+        &[
+            "--compat=native",
+            "--sandbox",
+            "-f",
+            "native",
+            "-t",
+            "native",
+            "-o",
+            "out.native",
+            "--lua-filter",
+            "host.lua",
+        ],
+        "[]\n",
+    );
+    assert_eq!(
+        result,
+        (0, "clock\ttrue\n".to_owned(), "e\u{241b}[31m\n".to_owned())
+    );
+}
