@@ -146,6 +146,10 @@ pub(super) fn accounts() -> std::io::Result<Accounts> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`NativeHost` reads the facts of the file system and the accounts here"
+)]
 mod unix {
     use std::io;
     use std::os::unix::fs::MetadataExt;
@@ -455,48 +459,144 @@ mod unix {
 }
 
 #[cfg(windows)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`NativeHost` starts PowerShell and reads `SystemRoot` here"
+)]
 mod windows {
-    use std::io;
-    use std::process::{Command, Stdio};
+    use std::io::{self, BufRead, BufReader, Write};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::Mutex;
 
     use weavon_ast::Text;
 
     use super::{Accounts, EntryAccess, WindowsAccounts};
 
-    /// The PowerShell script that prints the facts of each path. `PATHS` is
-    /// a list of paths in UTF-8 and base64, so no path character can end a
-    /// string of the script. The script has no double quote, so the command
-    /// line keeps it as one argument.
+    /// The PowerShell script of a session. It prints `U` and the SID of the
+    /// user, then reads one line for each query: the paths in UTF-8 and
+    /// base64, with a comma between two paths, so no path character can end
+    /// a string of the script. For each path it prints one `E` line and one
+    /// `A` line for each rule, then `.` after the query, or `X` and the
+    /// error. The script has no double quote, so the command line keeps it
+    /// as one argument.
     const SCRIPT: &str = "$ErrorActionPreference='Stop';\
+        [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
         $t=[System.Security.Principal.SecurityIdentifier];\
         $n=[System.Security.Principal.NTAccount];\
         function N($s){try{$s.Translate($n).Value}catch{''}};\
-        foreach($b in @(PATHS)){\
+        function W($s){[Console]::Out.WriteLine($s)};\
+        W ('U '+[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value);\
+        while($null -ne ($l=[Console]::In.ReadLine())){\
+        try{foreach($b in $l.Split(',')){\
         $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b));\
         $i=Get-Item -LiteralPath $p -Force;\
         $k='F';if($i.Attributes -band [IO.FileAttributes]::ReparsePoint){$k='L'}elseif($i.PSIsContainer){$k='D'};\
         $a=Get-Acl -LiteralPath $p;$o=$a.GetOwner($t);\
-        'E '+$k+' '+$o.Value+' '+(N $o);\
+        W ('E '+$k+' '+$o.Value+' '+(N $o));\
         foreach($r in $a.GetAccessRules($true,$true,$t)){\
-        'A '+$r.AccessControlType.value__+' '+$r.FileSystemRights.value__+' '+$r.PropagationFlags.value__+' '+$r.IdentityReference.Value+' '+(N $r.IdentityReference)}}";
+        W ('A '+$r.AccessControlType.value__+' '+$r.FileSystemRights.value__+' '+$r.PropagationFlags.value__+' '+$r.IdentityReference.Value+' '+(N $r.IdentityReference))}};\
+        W '.'}catch{W ('X '+($_.Exception.Message -replace '\\s+',' '))}}";
 
-    pub(crate) fn entry_access(paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
-        let list = paths
-            .iter()
-            .map(|path| format!("'{}'", base64(path.as_bytes())))
-            .collect::<Vec<_>>()
-            .join(",");
-        let output = Command::new(system_program("WindowsPowerShell\\v1.0\\powershell.exe"))
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(SCRIPT.replace("PATHS", &list))
-            .stdin(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    /// One PowerShell process for each run of Weavon. It ends when Weavon
+    /// closes its input, also when Weavon stops.
+    struct Session {
+        _child: Child,
+        input: ChildStdin,
+        output: BufReader<ChildStdout>,
+        user: String,
+    }
+
+    static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+    impl Session {
+        fn start() -> io::Result<Session> {
+            let mut child = Command::new(system_program("WindowsPowerShell\\v1.0\\powershell.exe"))
+                .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+                return Err(io::Error::other("PowerShell has no pipe"));
+            };
+            let mut output = BufReader::new(output);
+            let first = read_line(&mut output)?;
+            let user = first
+                .strip_prefix("U ")
+                .filter(|sid| sid.starts_with("S-1-"))
+                .ok_or_else(|| io::Error::other("PowerShell gave no SID of the user"))?
+                .to_owned();
+            Ok(Session {
+                _child: child,
+                input,
+                output,
+                user,
+            })
+        }
+
+        fn query(&mut self, paths: &[&str]) -> io::Result<String> {
+            let line = paths
+                .iter()
+                .map(|path| base64(path.as_bytes()))
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(self.input, "{line}")?;
+            self.input.flush()?;
+            let mut out = String::new();
+            loop {
+                let line = read_line(&mut self.output)?;
+                if line == "." {
+                    return Ok(out);
+                }
+                if let Some(error) = line.strip_prefix("X ") {
+                    return Err(io::Error::other(error.to_owned()));
+                }
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+    }
+
+    fn read_line(output: &mut BufReader<ChildStdout>) -> io::Result<String> {
+        let mut line = String::new();
+        if output.read_line(&mut line)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "PowerShell stopped",
             ));
         }
-        let entries = super::parse_windows(&String::from_utf8_lossy(&output.stdout));
+        Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    /// Runs `work` on the session, and starts the session first when no
+    /// session runs. A failed session stops, so the next call starts a new
+    /// one.
+    fn with_session<T>(work: impl FnOnce(&mut Session) -> io::Result<T>) -> io::Result<T> {
+        let mut slot = SESSION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(Session::start()?);
+        }
+        let Some(session) = slot.as_mut() else {
+            return Err(io::Error::other("PowerShell did not start"));
+        };
+        let result = work(session);
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::UnexpectedEof)
+        {
+            *slot = None;
+        }
+        result
+    }
+
+    pub(crate) fn entry_access(paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let output = with_session(|session| session.query(paths))?;
+        let entries = super::parse_windows(&output);
         if entries.len() != paths.len() {
             return Err(io::Error::other(
                 "PowerShell did not give the permissions of each path",
@@ -506,20 +606,9 @@ mod windows {
     }
 
     pub(crate) fn accounts() -> io::Result<Accounts> {
-        let output = Command::new(system_program("whoami.exe"))
-            .args(["/user", "/fo", "csv", "/nh"])
-            .stdin(Stdio::null())
-            .output()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let sid = text
-            .trim()
-            .rsplit(',')
-            .next()
-            .map(|field| field.trim_matches('"'))
-            .filter(|sid| sid.starts_with("S-1-"))
-            .ok_or_else(|| io::Error::other("whoami gave no SID"))?;
+        let user = with_session(|session| Ok(session.user.clone()))?;
         Ok(Accounts::Windows(WindowsAccounts {
-            user: Text::from(sid),
+            user: Text::from(user),
         }))
     }
 
@@ -593,11 +682,12 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
     const MASK: u16 = 0x10;
     const WRITE: u16 = 0x02;
     let (version, rest) = bytes.split_first_chunk::<4>()?;
-    if u32::from_le_bytes(*version) != 2 || rest.len() % 8 != 0 {
+    let (entries, tail) = rest.as_chunks::<8>();
+    if u32::from_le_bytes(*version) != 2 || !tail.is_empty() {
         return None;
     }
-    let entries: Vec<(u16, u16, u32)> = rest
-        .chunks_exact(8)
+    let entries: Vec<(u16, u16, u32)> = entries
+        .iter()
         .map(|entry| {
             (
                 u16::from_le_bytes([entry[0], entry[1]]),

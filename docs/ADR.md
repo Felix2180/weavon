@@ -1408,7 +1408,11 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   already in the tree, has no extended attribute call. `rustix` 1.1.6 reads
   the extended attribute `system.posix_acl_access` through the system call,
   with no C library. The facts of the Windows ACL come from `Get-Acl` of
-  Windows PowerShell, which each Windows system has.
+  Windows PowerShell, which each Windows system has. A direct call of the
+  Win32 security functions needs `unsafe`. `windows-permissions` 0.2.4
+  (MIT) has a safe interface for them, but it panics on some results of the
+  system (`expect` in `Acl::len`, `Acl::get_ace` and `Acl::revision_level`),
+  and its last release is from 2021.
 - **Why.** `exacl` on macOS and `rustix` on Linux give each fact through a
   safe interface, so the workspace keeps `#![forbid(unsafe_code)]`. The
   Linux format of the extended attribute is small and stable (version 2,
@@ -1418,6 +1422,8 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   Apache-2.0 OR MIT; Weavon uses them under MIT. No code is copied.
 - **Consequences.** A program on the `PATH` that Weavon trusts by its name
   has no recorded hash, and the rule does not apply to it. A file system
-  with no ACL support gives no ACL entries. On Windows, each check starts
-  PowerShell once, and the record of one project starts it once for each
-  program.
+  with no ACL support gives no ACL entries. On Windows, one PowerShell
+  process serves each check of one run of Weavon. It reads one line of
+  paths for each check, and it stops when Weavon closes its input. The
+  check `trust-check-cost` of the Windows platform job prints the start
+  time of PowerShell and the cost of one check.
