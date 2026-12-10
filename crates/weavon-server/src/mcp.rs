@@ -115,10 +115,45 @@ fn too_large(what: &str, limit: u64, max_input: u64) -> String {
     }
 }
 
-fn check_document(document: &[u8], cx: &Context) -> Result<(), String> {
+/// The string arguments of the tools that hold a document as text, each
+/// with the noun of its refusal. Each one gets the input limit before the
+/// tool runs.
+const DOCUMENT_ARGUMENTS: &[(&str, &str)] = &[
+    ("input", "document"),
+    ("old", "document"),
+    ("new", "document"),
+    ("bibliography", "bibliography"),
+];
+
+/// The other string arguments of the tools: paths, format names and modes.
+#[cfg(test)]
+const SHORT_ARGUMENTS: &[&str] = &["path", "from", "to", "math", "format", "mode"];
+
+/// Returns `true` when `input` is Base64 because `from` names a binary
+/// format.
+fn binary_input(a: Args<'_>) -> bool {
+    a.str("from")
+        .and_then(|from| formats::reader_with_mode(from, CompatMode::Native))
+        .is_some_and(|reader| matches!(reader, Reader::Binary(_)))
+}
+
+/// Refuses each document argument over the input limit. The size of a
+/// Base64 `input` is the size of its decoded bytes.
+fn check_documents(a: Args<'_>, cx: &Context) -> Result<(), String> {
     let max_input = cx.limits.max_input_size;
-    if u64::try_from(document.len()).unwrap_or(u64::MAX) > max_input {
-        return Err(too_large("document", max_input, max_input));
+    for &(key, what) in DOCUMENT_ARGUMENTS {
+        let Some(value) = a.str(key) else {
+            continue;
+        };
+        let size = if key == "input" && binary_input(a) {
+            let padding = value.bytes().rev().take_while(|&byte| byte == b'=').count();
+            (value.len() / 4 * 3 + value.len() % 4 * 3 / 4).saturating_sub(padding)
+        } else {
+            value.len()
+        };
+        if u64::try_from(size).unwrap_or(u64::MAX) > max_input {
+            return Err(too_large(what, max_input, max_input));
+        }
     }
     Ok(())
 }
@@ -293,7 +328,7 @@ impl McpServer {
         let a = Args(raw_args);
         let mut cx = self.context(deadline);
         let cx = &mut cx;
-        let out = match name {
+        let out = check_documents(a, cx).and_then(|()| match name {
             "convert" => self.convert(a, cx),
             "extract" => self.extract(a, cx),
             "chunk" => self.chunk(a, cx),
@@ -302,8 +337,8 @@ impl McpServer {
             "inspect" => self.inspect(a, cx),
             "fmt" => fmt(a, cx),
             "resolve_citations" => self.citations(a, cx),
-            _ => return Err((INVALID_PARAMS, weavon_data::concat2("unknown tool: ", name))),
-        };
+            _ => Err(weavon_data::concat2("unknown tool: ", name)),
+        });
         Ok(tool_result(out))
     }
 
@@ -316,16 +351,11 @@ impl McpServer {
         let Some(input) = a.str("input") else {
             return Err("missing required argument: provide `input` or `path`".to_owned());
         };
-        let binary = a
-            .str("from")
-            .and_then(|from| formats::reader_with_mode(from, CompatMode::Native))
-            .is_some_and(|reader| matches!(reader, Reader::Binary(_)));
-        let bytes = if binary {
+        let bytes = if binary_input(a) {
             base64_decode(input).ok_or("`input` of a binary format must be Base64")?
         } else {
             input.as_bytes().to_vec()
         };
-        check_document(&bytes, cx)?;
         Ok((bytes, None))
     }
 
@@ -635,7 +665,6 @@ fn diff(a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
     let from = a.str("from").unwrap_or("markdown");
     let read = |key: &str, cx: &mut Context| -> Result<Pandoc, String> {
         let source = a.need(key)?;
-        check_document(source.as_bytes(), cx)?;
         Ok(
             read_bytes(source.as_bytes(), "", Some(from), false, false, cx)
                 .map_err(text)?
@@ -667,7 +696,6 @@ fn fmt(a: Args<'_>, cx: &mut Context) -> Result<Out, String> {
         verify_ast: true,
     };
     let input = a.need("input")?;
-    check_document(input.as_bytes(), cx)?;
     let result = format_markdown(input, &options, cx).map_err(text)?;
     Ok(Out::Text(result.formatted))
 }
@@ -874,7 +902,7 @@ mod tests {
 
     #[test]
     fn each_document_argument_of_each_tool_gets_the_input_limit() {
-        let short = ["path", "from", "to", "math", "format", "mode"];
+        let documents: Vec<&str> = DOCUMENT_ARGUMENTS.iter().map(|&(key, _)| key).collect();
         let server = McpServer::new(McpConfig {
             max_input: MIB,
             ..McpConfig::default()
@@ -886,10 +914,16 @@ mod tests {
                 .split(',')
                 .filter_map(|prop| prop.strip_suffix(":string"))
                 .collect();
-            for key in strings.iter().filter(|key| !short.contains(key)) {
+            for key in &strings {
+                assert!(
+                    documents.contains(key) != SHORT_ARGUMENTS.contains(key),
+                    "{tool}: put `{key}` in DOCUMENT_ARGUMENTS or SHORT_ARGUMENTS"
+                );
+            }
+            for key in strings.iter().filter(|key| documents.contains(key)) {
                 let args: Vec<String> = strings
                     .iter()
-                    .filter(|other| !short.contains(other))
+                    .filter(|other| documents.contains(other))
                     .map(|other| {
                         let value = if other == key { big.as_str() } else { "a" };
                         format!("{}:{}", q(other), q(value))
@@ -897,11 +931,17 @@ mod tests {
                     .collect();
                 let reply = call(&server, tool, &format!("{{{}}}", args.join(",")));
                 assert!(
-                    reply.contains("is larger than 1048576 bytes, the limit that --max-input 1 sets"),
+                    reply.contains(
+                        "is larger than 1048576 bytes, the limit that --max-input 1 sets"
+                    ),
                     "{tool} {key}: {reply:.300}"
                 );
             }
         }
+        let at_limit = base64_encode(&vec![0; usize::try_from(MIB).unwrap()]);
+        let args = format!(r#"{{"input":{},"from":"docx"}}"#, q(&at_limit));
+        let reply = call(&server, "convert", &args);
+        assert!(!reply.contains("is larger than"), "{reply:.300}");
     }
 
     #[test]
