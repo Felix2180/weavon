@@ -20,6 +20,7 @@ STORAGE_RECORD = "0008-storage-modes.md"
 STORAGE_MODES = ("WholeDocument", "WindowedStream", "EditOverlay")
 LOCATOR_RECORD = "0002-locators.md"
 VECTOR_HEADER = "| Input | Path | Part | Error |"
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def local_links(text: str) -> set[str]:
@@ -64,7 +65,12 @@ def vector_errors(lines: list[str]) -> list[str]:
         if given in seen:
             errors.append(f"{LOCATOR_RECORD}: vector {given} is in the table more than once")
         seen.add(given)
-        if not ((path and part and not error) or (error and not path and not part)):
+        if CONTROL.search(given + path):
+            errors.append(f"{LOCATOR_RECORD}: vector {given.strip('`')!r} holds a raw control character. Write it as \\uXXXX")
+        if "#" not in given:
+            if (path, part, error) != (given, "", ""):
+                errors.append(f"{LOCATOR_RECORD}: vector {given} has no `#`, so its path is the input, with no part and no error")
+        elif not ((path and part and not error) or (error and not path and not part)):
             errors.append(f"{LOCATOR_RECORD}: vector {given} must have a path and a part, or an error, not both")
     return errors
 

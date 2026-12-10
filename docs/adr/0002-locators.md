@@ -16,7 +16,7 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    | --- | --- | --- | --- |
    | `pN` | `report.pdf#p12` | Page `N` of the file | Fixed pages |
    | `pN/bM` | `report.pdf#p12/b3` | Block `M` on page `N` | Fixed pages |
-   | `bM` | `notes.md#b12` | Block `M` of the whole document | No fixed pages |
+   | `bM` | `notes.md#b12` | Block `M` of the whole document | Flow formats (rule 10) |
    | `hNUMBER` | `contract.pdf#h4.2` | The section of the heading or clause with the number `NUMBER` | Each format with headings |
    | `SHEET/CELL:CELL` | `book.xlsx#Sheet1/B4:F20` | The cell range from the first cell to the second cell on the sheet `SHEET` | Spreadsheets |
 
@@ -27,7 +27,7 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    ```abnf
    locator    = path "#" part
    path       = 1*( escape / path-char )
-   path-char  = %x01-22 / %x24 / %x26-7F / UTF8-non-ascii   ; not "#" and not "%"
+   path-char  = %x20-22 / %x24-7E / UTF8-non-ascii          ; not a control character and not "#"
    escape     = "%23" / "%25"                               ; "#" and "%"
    part       = page / block / doc-block / heading / range / pdf-page
    page       = %x70 number                                 ; "p"
@@ -37,27 +37,33 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    clause     = number *( "." number )
    range      = sheet "/" cell ":" cell
    sheet      = 1*( escape / sheet-char )
-   sheet-char = %x20-22 / %x24 / %x26-29 / %x2B-2E / %x30-39 / %x3B-3E / %x40-5A / %x5E-7E / UTF8-non-ascii
+   sheet-char = %x20-22 / %x24-29 / %x2B-2E / %x30-39 / %x3B-3E / %x40-5A / %x5E-7E / UTF8-non-ascii
    cell       = 1*3upper number                             ; column, then row
    upper      = %x41-5A                                     ; "A" to "Z"
    number     = %x31-39 *%x30-39                            ; ASCII digits, no leading zero, not 0
    pdf-page   = %x70.61.67.65 "=" number *( "&" 1*pdf-param-char )   ; "page=N", RFC 8118
-   pdf-param-char = %x30-39 / %x41-5A / %x61-7A / "=" / "," / "." / "-"
+   pdf-param-char = %x25 / %x30-39 / %x41-5A / %x61-7A / "=" / "," / "." / "-"
    ```
 
-   `UTF8-non-ascii` is each character above U+007F, in UTF-8. `sheet-char` excludes the characters that Excel refuses in a sheet name (`\ / ? * [ ] :`), and also `#` and `%`.
+   `UTF8-non-ascii` is each character above U+007F, in UTF-8. `sheet-char` excludes the characters that Excel refuses in a sheet name (`\ / ? * [ ] :`), and also `#`. The text `%23` and `%25` also matches `path-char` or `sheet-char` three times. The parser reads from left to right, and at each `%` an escape wins. So each string has one reading.
 
 3. A locator holds exactly one `#`. `PATH` is the text before it, and `PART` is the text after it.
-4. A `#` or a `%` in a file name or in a sheet name has one escape. Write `#` as `%23` and `%` as `%25`. No other text is escaped. For example, `notes%232.pdf#p3` is page 3 of the file `notes#2.pdf`, and `book.xlsx#Q1%232026/A1:B2` is the range `A1:B2` on the sheet `Q1#2026`. Weavon prints each locator in this escaped form.
-5. A command that takes a locator reads an argument with a `#` as a locator. An argument with no `#` is a path, and the command decodes `%23` and `%25` in it. When the text after the `#` is not a valid `PART`, or a `%` starts no escape, the command refuses the argument. It does not read the argument as a file name. For example, `report.pdf#p0` and `book.xlsx#Sheet1!B4:F20` are errors.
-6. Spaces and characters above U+007F are written as they are, with no escape. The shell needs quotes for spaces, for example `weavon read "book.xlsx#Sales Q1 2026/A1:Z99"`.
+4. In the path and in the sheet name of a locator, `%23` is `#` and `%25` is `%`. These are the only escapes. A `%` that `23` or `25` does not follow is a literal `%`. For example:
+   - `notes%232.pdf#p3` is page 3 of the file `notes#2.pdf`.
+   - `rate% list.pdf#p1` is page 1 of the file `rate% list.pdf`.
+   - `book.xlsx#Q1%232026/A1:B2` is the range `A1:B2` on the sheet `Q1#2026`.
+   - A name that holds the text `%23` or `%25` writes its `%` as `%25`. So page 1 of the file `a%23b.pdf` is `a%2523b.pdf#p1`.
+
+   Weavon prints each `#` of a name as `%23` and each `%` of a name as `%25`.
+5. A command that takes a locator reads an argument with a `#` as a locator. An argument with no `#` is a plain path. The command never decodes a plain path. So `rate% list.pdf` and `note%230.pdf` name the files with exactly those names. When the text after the `#` is not a valid `PART`, the command refuses the argument. It does not read the argument as a file name. For example, `report.pdf#p0` and `book.xlsx#Sheet1!B4:F20` are errors.
+6. Spaces and characters above U+007F are written as they are, with no escape. The shell needs quotes for spaces, for example `weavon read "book.xlsx#Sales Q1 2026/A1:Z99"`. A locator that holds a control character (U+0000 to U+001F, or U+007F) is an error. This rule does not apply to a plain path.
 
 ### Pages and blocks
 
 7. Page numbers and block numbers count from 1. A number has ASCII digits only, and no leading zero. So `p0`, `b0`, `p012` and `p１２` are errors.
 8. `N` is the position of the page in the file, not the page label that the page prints.
-9. `pN` and `pN/bM` are valid only on a format with fixed pages: PDF, and PPTX with one page for each slide. So `deck.pptx#p3` is slide 3. On each other format, Weavon refuses `pN` and `pN/bM`. The error message suggests `bM` or `hNUMBER`.
-10. `bM` is valid only on a format with no fixed pages, for example Markdown, HTML, DOCX, ODT and EPUB. It counts the top-level blocks of the whole document in reading order. On a format with fixed pages, Weavon refuses `bM` and suggests `pN/bM`.
+9. `pN` and `pN/bM` are valid only on a format with fixed pages: PDF, and PPTX with one page for each slide. So `deck.pptx#p3` is slide 3. On each other format, Weavon refuses `pN` and `pN/bM`. The error message suggests `bM` or `hNUMBER`, or `SHEET/CELL:CELL` on a spreadsheet.
+10. `bM` is valid only on a flow format. A flow format has no fixed pages and is not a spreadsheet, for example Markdown, HTML, DOCX, ODT, EPUB, CSV and JSON Lines. `bM` counts the top-level blocks of the whole document in reading order. In CSV and JSON Lines, each row is one block. On a format with fixed pages, Weavon refuses `bM` and suggests `pN/bM`. On a spreadsheet (XLSX or ODS), Weavon refuses `bM` and suggests `SHEET/CELL:CELL`.
 11. A block number depends on how the reader divides the document into blocks. The number `M` of `bM` and of `pN/bM` stays the same for the same input and the same version of that division. [0003](0003-stability.md) tells how a program finds out that the division changed.
 12. Weavon accepts `page=N` as input, as the PDF media type defines it in RFC 8118, on each format with fixed pages. Weavon prints the same page as `pN`. Weavon ignores the other parameters of RFC 8118 after `&`, for example `zoom`. `page=N` does not take `/bM`. For example, `report.pdf#page=12&zoom=50` gives `report.pdf#p12`, and `report.pdf#page=12/b3` is an error.
 13. `--pages` takes page positions in the count of `pN`. It takes a number, a range `N-M`, and a list of these, separated by commas. For example, `--pages 5-7` and `--pages 1,3,5-7`. A locator in the output of a command with `--pages` names the page in the original file. With `--pages 5-7`, the first page of the output is `p5`, not `p1`.
@@ -89,7 +95,7 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    | Format family | `address` | Example |
    | --- | --- | --- |
    | Fixed pages: PDF, PPTX | `pN/bM` of the first block. A chunk that continues on a later page keeps the address of its first block, and `page_end` gives its last page. | `report.pdf#p4/b7` |
-   | No fixed pages: Markdown, HTML, DOCX, ODT, EPUB and the other text formats | `bM` of the first block | `notes.md#b12` |
+   | Flow formats other than CSV and JSON Lines: Markdown, HTML, DOCX, ODT, EPUB and the other text formats | `bM` of the first block | `notes.md#b12` |
    | Spreadsheets: XLSX, ODS | `SHEET/CELL:CELL` of the cells of the chunk | `book.xlsx#Sales/A1:F40` |
    | CSV and JSON Lines | `bM`, with one block for each row | `rows.csv#b200` |
 
@@ -108,6 +114,7 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    | `page` | Only on a format with fixed pages | integer | The first page of the chunk in the original file |
    | `page_end` | Only when the chunk continues on a later page | integer | The last page of the chunk in the original file |
    | `bbox` | No | array of 4 numbers | The box of the chunk on its page, in the form of [0003](0003-stability.md) |
+   | `coord_origin` | Only with `bbox` | string | `"top-left"` or `"bottom-left"`, the corner of the page at the point (0, 0) of `bbox`. In JSON Lines output, each line with a box holds `coord_origin`. An output with no box has no `coord_origin`, also when the document has no page. By [0003](0003-stability.md) |
    | `heading_path` | No | array of strings | The heading texts from the top level down to the section of the chunk |
    | `page_width`, `page_height` | Only with `bbox` | number | The size of the page of `bbox`, in the form of [0003](0003-stability.md) |
    | `segmentation_version` | When `address` holds a block number | string | The version of the block division that gives the block numbers of `address`, by [0003](0003-stability.md) |
@@ -115,7 +122,12 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
 
 ### Test vectors
 
-27. Each row of this table gives one input and exactly one result. The result is a path and a part, or an error. The path is decoded. The part is the form that Weavon prints. A parser test reads this table, and `tools/check_adrs.py` checks that each row has exactly one result.
+27. Each row of this table gives one input and exactly one result.
+   - For an input with a `#`, the result is a path and a part, or an error. The path is decoded. The part is the form that Weavon prints.
+   - For an input with no `#`, the result is a plain path. The Path column holds the input with no change (rule 5), and the Part and Error columns are empty.
+   - The Input and Path columns write a control character as `\uXXXX`, for example `\u0009` for a tab.
+
+   A parser test reads this table. `tools/check_adrs.py` checks that each row follows these rules.
 
    | Input | Path | Part | Error |
    | --- | --- | --- | --- |
@@ -125,6 +137,7 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    | `deck.pptx#p3` | `deck.pptx` | `p3` |  |
    | `deck.pptx#page=3` | `deck.pptx` | `p3` |  |
    | `report.pdf#page=12&zoom=50` | `report.pdf` | `p12` |  |
+   | `report.pdf#page=12&nameddest=sec%201` | `report.pdf` | `p12` |  |
    | `report.pdf#page=12/b3` |  |  | `page=N` does not take `/bM` |
    | `report.pdf#p0` |  |  | Page numbers count from 1 |
    | `report.pdf#p012` |  |  | A number has no leading zero |
@@ -140,7 +153,18 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    | `日本語%231.pdf#p4` | `日本語#1.pdf` | `p4` |  |
    | `日本語#1.pdf#p4` |  |  | A locator holds exactly one `#`. Write `#` in a name as `%23` |
    | `rate%25.md#b1` | `rate%.md` | `b1` |  |
-   | `rate%.md#b1` |  |  | A `%` starts no escape. Write `%` as `%25` |
+   | `rate%.md#b1` | `rate%.md` | `b1` |  |
+   | `rate% list.pdf#p1` | `rate% list.pdf` | `p1` |  |
+   | `a%2523b.pdf#p1` | `a%23b.pdf` | `p1` |  |
+   | `a%2.pdf#p1` | `a%2.pdf` | `p1` |  |
+   | `a%%25.pdf#p1` | `a%%.pdf` | `p1` |  |
+   | `a\u0009b.pdf#p1` |  |  | A locator holds no control character |
+   | `report.pdf#p1\u000A` |  |  | A locator holds no control character |
+   | `a\u007Fb.md#b1` |  |  | A locator holds no control character |
+   | `rate% list.pdf` | `rate% list.pdf` |  |  |
+   | `note%230.pdf` | `note%230.pdf` |  |  |
+   | `rate%25.md` | `rate%25.md` |  |  |
+   | `a\u0009b.pdf` | `a\u0009b.pdf` |  |  |
    | `file#h1.pdf` |  |  | Not a valid part. A clause number has digits and dots only |
    | `contract.pdf#h4.2` | `contract.pdf` | `h4.2` |  |
    | `minutes.pdf#h2.10` | `minutes.pdf` | `h2.10` |  |
@@ -152,6 +176,9 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
    | `book.xlsx#Sheet1!B4:F20` |  |  | Not a valid part. A range uses `/`, not `!` |
    | `book.xlsx#Q1#2026/A1:B2` |  |  | A locator holds exactly one `#`. Write `#` in a sheet name as `%23` |
    | `book.xlsx#Q1%232026/A1:B2` | `book.xlsx` | `Q1%232026/A1:B2` |  |
+   | `book.xlsx#Rate%/A1:B2` | `book.xlsx` | `Rate%25/A1:B2` |  |
+   | `book.xlsx#b1` |  |  | A spreadsheet has no `bM`. Use `SHEET/CELL:CELL` |
+   | `rows.csv#b200` | `rows.csv` | `b200` |  |
    | `book.xlsx#p1/A1:B2` | `book.xlsx` | `p1/A1:B2` |  |
    | `book.xlsx#p1/b2:b9` |  |  | Column letters are upper case |
    | `book.xlsx#p1/b2` |  |  | XLSX has no fixed pages. `p1/b2` is a page and a block, not a cell |
@@ -170,6 +197,11 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
 - A grammar in ABNF gives each string one result, and a parser test can read the vectors.
 - One `#` and one escape give each locator one split. A rule that searches for the last valid part gives two readings when a name holds `#`.
 - An error for an invalid part tells the user about a typing mistake. A file name with `#` is rare, and the escape covers it.
+- A command never decodes a plain path, so each file name works as it does in each other program. Only a locator has escapes.
+- A literal `%` keeps a name such as `rate% list.pdf` easy to type in a locator. Only `%23` and `%25` change a name.
+- A control character is not visible in a terminal or a log, so two different locators can look the same. A plain path keeps each name that the file system permits.
+- A spreadsheet has cells, not blocks. One form for each format family gives each string one result.
+- The parameters of RFC 8118, for example `nameddest`, can hold percent-encoded text.
 - A page label can repeat or be absent, so it cannot be an address. PDF tools and RFC 8118 count page positions from 1.
 - The pages of a DOCX file depend on the installed fonts. The same `notes.docx#p3` would name different text on two machines.
 - `bM` gives each block of a document with no fixed pages an address. A heading number can be absent or repeat, so it cannot be the only form.
@@ -187,6 +219,9 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
 
 - **A different grammar for each command.** A locator from one command would not work in a different command.
 - **`PATH` up to the last `#` that a valid part follows.** A sheet name or a directory name with `#` would have two readings, and a mistyped part would become a file name.
+- **Decoding of `%23` and `%25` in a plain path.** A file with `%23` in its name would need a different spelling with and without a part.
+- **An error for a `%` that starts no escape.** `rate% list.pdf#p1` would be an error, although it has one reading.
+- **`bM` on a spreadsheet.** Two locators would name one place, and a block of a sheet has no clear order.
 - **A backslash escape.** The shell also reads a backslash, so a user would type two of them.
 - **The printed page label as `N`.** Two pages can have the same label.
 - **`pN` on a DOCX file now.** The pages change with the installed fonts.

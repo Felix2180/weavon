@@ -130,6 +130,18 @@ class CheckAdrsTest(unittest.TestCase):
         self.replace_text("0002-locators.md", "| `report.pdf#p12` | `report.pdf` | `p12` |  |", "| `report.pdf#p12` | `report.pdf` | `p12` |  |\n| `report.pdf#p12` | `report.pdf` | `p12` |  |")
         self.assertFailsWith("0002-locators.md: vector `report.pdf#p12` is in the table more than once")
 
+    def test_a_plain_path_vector_with_a_decoded_path_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `note%230.pdf` | `note%230.pdf` |  |  |", "| `note%230.pdf` | `note#0.pdf` |  |  |")
+        self.assertFailsWith("0002-locators.md: vector `note%230.pdf` has no `#`, so its path is the input, with no part and no error")
+
+    def test_a_plain_path_vector_with_an_error_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `note%230.pdf` | `note%230.pdf` |  |  |", "| `note%230.pdf` |  |  | Not a locator |")
+        self.assertFailsWith("0002-locators.md: vector `note%230.pdf` has no `#`, so its path is the input, with no part and no error")
+
+    def test_a_vector_with_a_raw_control_character_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `a\\u0009b.pdf#p1` |", "| `a\tb.pdf#p1` |")
+        self.assertFailsWith("0002-locators.md: vector 'a\\tb.pdf#p1' holds a raw control character. Write it as \\uXXXX")
+
     def test_a_record_of_locators_with_no_vector_table_fails(self) -> None:
         self.replace_text("0002-locators.md", "| Input | Path | Part | Error |", "| Input | Path | Part | Mistake |")
         self.assertFailsWith("0002-locators.md: no table with the header '| Input | Path | Part | Error |'")
