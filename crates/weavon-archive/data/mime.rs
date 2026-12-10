@@ -1,4 +1,4 @@
-//! MIME types observed with Pandoc 3.13 `--embed-resources`.
+//! MIME types observed with Pandoc `--embed-resources`.
 //!
 //! The table comes from the black-box probe results in `embed-mime.tsv`.
 

@@ -433,12 +433,6 @@
       "reason": "binding or editor plugin API example, limit, or dependency version"
     },
     {
-      "path": "crates/weavon-archive/src/mime.rs",
-      "text": "//! MIME types observed with Pandoc 3.13 `--embed-resources`.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-archive/src/xml.rs",
       "text": "// Without interning, 501 elements * 4 KiB > 2 MiB; with interning, well under 128 KiB.",
       "class": "not-a-fact",
@@ -601,12 +595,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/haskell.rs",
-      "text": "// Each expected string is from `pandoc -f json -t json` (Pandoc 3.13).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-ast-core/src/json/mod.rs",
       "text": "/// The encoder writes pieces of about 64 KiB, so the JSON text of a large",
       "class": "not-a-fact",
@@ -721,24 +709,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// Each expected value is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// Issue I-001. Each expected text is from Pandoc 3.13, after \"JSON parse error: \".",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json.rs",
-      "text": "// The expected string is from `pandoc -f json -t json` (Pandoc 3.13).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-ast/src/json/api.rs",
       "text": "//! that uses an older library can write version 1.22. That version has no",
       "class": "not-a-fact",
@@ -767,18 +737,6 @@
       "text": "/// Version 1.22, which [`from_json_compat`] reads. The list is the",
       "class": "not-a-fact",
       "reason": "Pandoc JSON AST API protocol version (1.22/1.23), not Weavon or Pandoc CLI version"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/decode.rs",
-      "text": "// Each expected form is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-ast/src/json/parse.rs",
-      "text": "// Each expected text is from Pandoc 3.13, after \"JSON parse error: \".",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-ast/src/json/parse.rs",
@@ -917,12 +875,6 @@
       "text": "// that a 1 ms timeout and a cross-thread cancel trigger reliably.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-citeproc/src/filter.rs",
-      "text": "//! manual and from black-box probes of Pandoc 3.13 only.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-citeproc/src/loader.rs",
@@ -1421,12 +1373,6 @@
       "text": "/// assert_eq!(nfc(\"\\u{212B}\"), \"\\u{C5}\");",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-core/src/shared/schemes.rs",
-      "text": "//! The 268 schemes come from black-box autolink probes of Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-core/src/sniff.rs",
@@ -2041,18 +1987,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/parity_tests.rs",
-      "text": "//! Wave 9 parity cases with expected texts from Pandoc 3.13: raw TeX math",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-html/src/shared.rs",
-      "text": "// Each expected value comes from Pandoc 3.13 (`width=...` on an image).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-html/src/shared.rs",
       "text": "/// A length from an image attribute such as `width=\"50%\"`.",
       "class": "not-a-fact",
@@ -2225,12 +2159,6 @@
       "text": "/// Parses a dimension such as `50%`, `3cm` or `300`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-latex/src/standalone.rs",
-      "text": "//! Pandoc 3.13 gave the rules:",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-latex/tests/depth.rs",
@@ -2642,24 +2570,6 @@
     },
     {
       "path": "crates/weavon-native/src/lib.rs",
-      "text": "// Each expected string is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
-      "text": "// Each expected string is from `pandoc -f native -t native` (Pandoc 3.13).",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
-      "text": "// From Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-native/src/lib.rs",
       "text": "/// 0.027 s for 64 KB and 0.33 s for 256 KB of named escapes (12.4 times),",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2711,18 +2621,6 @@
       "text": "/// Whether `fo:margin-left` was a percentage value (treated as blockquote when > 0%).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-odt/src/writer/package_tests.rs",
-      "text": "// Each expected value is the output of Pandoc 3.13 for the same input.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
-      "path": "crates/weavon-org/src/oracle_cases.rs",
-      "text": "// Generated from Pandoc 3.13 output for the inputs below. Do not edit by hand.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-pdf/NOTICE.md",
@@ -3113,12 +3011,6 @@
       "text": "/// or whose length exceeds `MAX_COMPACT_LEN`. Empty for all inputs `< 2 GiB`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-tagsoup/src/tokens.rs",
-      "text": "// The expected values come from Pandoc 3.13 with `-f html+raw_html`.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-tagsoup/src/tokens.rs",
@@ -3533,12 +3425,6 @@
       "text": "// A code is at most 10 bytes, so the scan for `;` stops there and",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon/src/json_format.rs",
-      "text": "// Review finding opus F-08. The expected result is from Pandoc 3.13.",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon/src/lib.rs",
