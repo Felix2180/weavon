@@ -176,9 +176,15 @@ pub(super) fn processor_time() -> io::Result<std::time::Duration> {
         .map_err(io::Error::from)
 }
 
+#[cfg(windows)]
+pub(super) fn processor_time() -> io::Result<std::time::Duration> {
+    cpu_time::ProcessTime::try_now().map(|time| time.as_duration())
+}
+
 /// Gives an error of the kind [`io::ErrorKind::Unsupported`]: this system
 /// has no processor clock that safe Rust can read.
 #[cfg(not(any(
+    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -201,8 +207,9 @@ fn map_windows_dir_error(path: &str, error: io::Error) -> io::Error {
 ///
 /// The host has no network: each fetch fails. [`ConfiguredNativeHost`] is
 /// the same host with a [`NetworkPolicy`] of its own. The processor time comes from the clock
-/// `CLOCK_PROCESS_CPUTIME_ID` on Linux, macOS and the BSD systems; other
-/// systems give [`io::ErrorKind::Unsupported`].
+/// `CLOCK_PROCESS_CPUTIME_ID` on Linux, macOS and the BSD systems, and from
+/// `GetProcessTimes` on Windows; other systems give
+/// [`io::ErrorKind::Unsupported`].
 /// Environment changes are a table of the program that
 /// [`Host::environment_variable`], [`Host::environment`] and
 /// [`Host::run_process`] apply; the process environment stays unchanged.

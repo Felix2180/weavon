@@ -1213,3 +1213,12 @@ fn the_sandbox_host_writes_the_standard_streams_of_the_program() {
     assert!(has(&output.stdout, b"<out>"));
     assert!(has(&output.stderr, "<err\u{241b}>".as_bytes()));
 }
+
+#[test]
+fn the_sandbox_host_gives_the_processor_time_of_the_native_host() {
+    let mut host = SandboxHost::new(&Settings::default(), &[], "");
+    let native = weavon::Host::processor_time(&mut weavon::NativeHost);
+    let sandbox = weavon::Host::processor_time(&mut host);
+    assert_eq!(sandbox.is_ok(), native.is_ok());
+    assert!(sandbox.is_err() || sandbox.is_ok_and(|time| time > std::time::Duration::ZERO));
+}

@@ -272,6 +272,10 @@ impl weavon::Host for LuaSandboxHost {
         weavon::Host::write_standard_stream(&mut NativeHost, stream, bytes);
     }
 
+    fn processor_time(&mut self) -> std::io::Result<std::time::Duration> {
+        weavon::Host::processor_time(&mut NativeHost)
+    }
+
     fn environment_variable(&mut self, _name: &str) -> Option<weavon::ast::Text> {
         None
     }
@@ -735,6 +739,15 @@ pub fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
 #[cfg(all(test, feature = "lua"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lua_sandbox_host_gives_the_processor_time_of_the_native_host() {
+        let mut host = LuaSandboxHost::from_inputs(&[]);
+        let native = weavon::Host::processor_time(&mut NativeHost);
+        let sandbox = weavon::Host::processor_time(&mut host);
+        assert_eq!(sandbox.is_ok(), native.is_ok());
+        assert!(sandbox.is_err() || sandbox.is_ok_and(|time| time > std::time::Duration::ZERO));
+    }
 
     #[test]
     fn the_lua_sandbox_host_writes_the_standard_streams_of_the_program() {

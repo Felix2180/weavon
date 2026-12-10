@@ -620,8 +620,12 @@ replaced `quick-xml` (matching ADR 10).
   `processor_time` originally had no `NativeHost` body: `std` has no processor
   clock, and a body needs a dependency or `unsafe`. In v0.2.0, `NativeHost`
   implemented `processor_time` on Unix (Linux, Android, macOS, and BSD) via
-  `nix::time::clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)`; non-Unix
-  systems still return `Unsupported`. Pandoc 3.14 permits each of
+  `nix::time::clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)`. On
+  Windows it reads `GetProcessTimes` through `cpu-time` 1.0.0, which has
+  a safe interface, so Weavon has no `unsafe` code for the clock. The C
+  function `clock` of Windows gives the time since the start of the
+  process, not the processor time, so it is not a fallback. Other systems
+  return `Unsupported`. Pandoc 3.14 permits each of
   these Lua functions under `--sandbox` (probed); a refusal in Weavon is a
   difference that needs a decision for the command-line program.
 
