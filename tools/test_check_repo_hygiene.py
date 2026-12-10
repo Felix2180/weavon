@@ -121,6 +121,20 @@ class RepoHygieneTests(unittest.TestCase):
         findings = hygiene.check_pandoc_version(root)
         self.assertEqual([f.split(" ", 1)[0] for f in findings], ["crates/weavon-demo/src/lib.rs:3:"], findings)
 
+    def test_planted_rust_identifier_naming_pandoc_3_13_fails_and_the_alias_passes(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            "#[test]\nfn messages_match_pandoc_3_13() {}\nfn typst_matches_pandoc_313() {}\n"
+            "const M: i32 = WEAVON_MODE_COMPAT_PANDOC_3_13;\nfn s() -> &'static str { \"pandoc_3_13\" }\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        self.assertEqual(
+            [f.split(" ", 1)[0] for f in findings],
+            ["crates/weavon-demo/src/lib.rs:2:", "crates/weavon-demo/src/lib.rs:3:"],
+            findings,
+        )
+
     def test_committed_baseline_fails_on_a_new_unmarked_line(self) -> None:
         baseline = json.loads((hygiene.ROOT / hygiene.DEFAULT_BASELINE_REL).read_text(encoding="utf-8"))
         results = {"pandoc-version": ["docs/GUIDE.md:3: stale Pandoc 3.13 reference: Targets Pandoc 3.13."]}
