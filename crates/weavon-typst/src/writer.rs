@@ -13,7 +13,7 @@ use weavon_core::{
     WriterOptions,
 };
 use weavon_layout::{
-    Doc, after_break, blankline, cr, empty, hang, hcat, literal, nest, nowrap, space,
+    Doc, Parts, Stream, after_break, blankline, cr, empty, hang, hcat, literal, nest, nowrap, space,
 };
 use weavon_templates::Val;
 
@@ -32,12 +32,15 @@ pub(super) fn write(
         highlight: None,
         csl: Attr::default(),
     });
-    let (body, last) = writer.borrow_mut().block_layout(&doc.blocks, depth)?;
     let width = (options.wrap_text == WrapOption::WrapAuto)
         .then(|| usize::try_from(options.columns).ok())
         .flatten();
     let Some(template) = &options.template else {
-        let mut text = body.render(width);
+        let mut stream = Stream::new(width);
+        let last = writer
+            .borrow_mut()
+            .block_layout_into(&doc.blocks, depth, &mut stream)?;
+        let mut text = stream.finish();
         if last.is_some_and(fragment_has_line) && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -68,6 +71,7 @@ pub(super) fn write(
         }
         return Ok(text);
     };
+    let (body, _) = writer.borrow_mut().block_layout(&doc.blocks, depth)?;
     let mut vars = meta_to_context(
         &doc.meta,
         &options.variables,
@@ -224,8 +228,20 @@ impl Renderer<'_> {
         blocks: &'a [Block],
         depth: usize,
     ) -> Result<(Doc, Option<&'a Block>)> {
+        let mut body = empty();
+        let last = self.block_layout_into(blocks, depth, &mut body)?;
+        Ok((body, last))
+    }
+
+    /// Lays out the blocks into `out` and returns the last block that is
+    /// not empty.
+    fn block_layout_into<'a>(
+        &mut self,
+        blocks: &'a [Block],
+        depth: usize,
+        out: &mut impl Parts,
+    ) -> Result<Option<&'a Block>> {
         check_depth(depth)?;
-        let mut docs = Vec::new();
         let mut previous: Option<&Block> = None;
         // Like Pandoc, an empty paragraph keeps its blank line before the next block.
         let mut gap = false;
@@ -239,10 +255,10 @@ impl Renderer<'_> {
                 continue;
             }
             if std::mem::take(&mut gap) {
-                docs.push(blankline());
+                out.push(blankline());
             }
             if let Some(prior) = previous {
-                docs.push(
+                out.push(
                     if matches!(prior, Block::Plain(_) | Block::Header(..) | Block::Div(..))
                         || matches!(prior, Block::RawBlock(..))
                         || matches!(prior, Block::CodeBlock(..))
@@ -255,10 +271,10 @@ impl Renderer<'_> {
                     },
                 );
             }
-            docs.push(rendered);
+            out.push(rendered);
             previous = Some(block);
         }
-        Ok((hcat(docs), previous))
+        Ok(previous)
     }
 
     fn block(&mut self, block: &Block, depth: usize) -> Result<Doc> {
