@@ -78,6 +78,24 @@ fn document(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlElement> 
     .map_err(Into::into)
 }
 
+/// Refuses a chapter that uses an external entity of its internal DTD
+/// subset. The HTML reader keeps such a reference as text, so the chapter
+/// goes through the XML parser, which refuses it as for each other XML part.
+fn refuse_external_entities(text: &str, limits: &XmlLimits) -> Result<()> {
+    let has_subset = text.find("<!DOCTYPE").is_some_and(|start| {
+        weavon_core::shared::xml_scan::doctype_subset(&text.as_bytes()[start..]).is_some()
+    });
+    if !has_subset {
+        return Ok(());
+    }
+    match xml::parse(text, limits, XmlOptions::default()) {
+        Err(err) => err
+            .native_refusal("EPUB")
+            .map_or(Ok(()), |refusal| Err(refusal.into())),
+        Ok(_) => Ok(()),
+    }
+}
+
 fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let mode = context.compat_mode();
     let mut archive =
@@ -186,6 +204,9 @@ fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<
         let original = context.limits;
         let depth = original.max_nesting_depth.min(tree::STACK_DEPTH);
         let text = utf8(&bytes)?;
+        if context.compat_mode().is_native() {
+            refuse_external_entities(text, &xml_limits)?;
+        }
         let sources = if options.extensions.contains(Extension::EpubHtmlExts) {
             Sources::from_text(xhtml::select_switches(text, depth)?.into_owned())
         } else {
