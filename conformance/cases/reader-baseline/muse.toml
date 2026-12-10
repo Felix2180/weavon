@@ -229,3 +229,44 @@ and post
 
 Hinge
 '''
+
+[[case]]
+id = "div-regions"
+input = '''
+<div id="gate" class="north east" data-x="1">
+The gate is shut.
+
+ - Hinge
+ - Latch
+</div>
+
+  <div>
+    The post is new.
+  </div>
+
+<div>
+<div id="inner">
+Only the inner div closes.
+</div>
+
+<div>
+[1] A note line inside a div is text.
+</div>
+'''
+
+[[case]]
+id = "regions-need-a-close-tag"
+input = '''
+<quote>
+This quote has no close tag.
+
+<div id="a" >
+A space before the end of the tag makes it text.
+</div>
+
+<center>
+* Not a heading
+
+  Not a quote
+</center>
+'''

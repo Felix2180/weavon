@@ -1222,3 +1222,131 @@ fn native_mode_keeps_an_unclosed_muse_element_as_text() {
         );
     }
 }
+
+/// Each case is from `pandoc -f muse -t native` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A region needs a close
+/// tag with the same indent, a region without one is text, and a heading is
+/// a heading only outside regions and lists.
+#[test]
+fn muse_regions_match_pandoc() {
+    let para = |words: &[&str]| {
+        let mut xs = Vec::new();
+        for (index, word) in words.iter().enumerate() {
+            if index > 0 {
+                xs.push(Inline::SoftBreak);
+            }
+            xs.extend(words_of(word));
+        }
+        Block::Para(xs)
+    };
+    let attr = |id: &str, classes: &[&str], pairs: &[(&str, &str)]| {
+        Attr::new(
+            id,
+            classes.iter().map(|c| (*c).into()).collect(),
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        )
+    };
+    let cases = [
+        (
+            "<div id=\"x\">\npara\n</div>\n",
+            vec![Block::div(attr("x", &[], &[]), vec![para(&["para"])])],
+        ),
+        (
+            "<div id=\"x\" class=\"c d\" foo=\"z\">\npara\n</div>\n",
+            vec![Block::div(
+                attr("x", &["c", "d"], &[("foo", "z")]),
+                vec![para(&["para"])],
+            )],
+        ),
+        (
+            "<div id=\"a\" id=\"b\" class=\"c\" class=\"d\">\nx\n</div>\n",
+            vec![Block::div(attr("a", &["c"], &[]), vec![para(&["x"])])],
+        ),
+        (
+            "<div  id=\"x\">\np\n</div>\n",
+            vec![Block::div(attr("x", &[], &[]), vec![para(&["p"])])],
+        ),
+        (
+            "<div id=\"x\" >\np\n</div>\n",
+            vec![para(&["<div id=\"x\" >", "p", "</div>"])],
+        ),
+        ("<div>\npara\n", vec![para(&["<div>", "para"])]),
+        ("<div>\nx\n </div>\n", vec![para(&["<div>", "x", "</div>"])]),
+        (
+            " <div>\nx\n </div>\n",
+            vec![Block::div(attr("", &[], &[]), vec![para(&["x"])])],
+        ),
+        (
+            "<div>\n</div>\n",
+            vec![Block::div(attr("", &[], &[]), vec![])],
+        ),
+        (
+            "<div>\n<div id=\"i\">\nx\n</div>\n",
+            vec![
+                para(&["<div>"]),
+                Block::div(attr("i", &[], &[]), vec![para(&["x"])]),
+            ],
+        ),
+        (
+            "<div>\n<quote>\nx\n</div>\n",
+            vec![Block::div(
+                attr("", &[], &[]),
+                vec![para(&["<quote>", "x"])],
+            )],
+        ),
+        (
+            "<div>\n<quote>\nx\n</div>\n</quote>\n",
+            vec![
+                para(&["<div>"]),
+                Block::BlockQuote(vec![para(&["x", "</div>"])]),
+            ],
+        ),
+        (
+            "<div>\n* h\n</div>\n",
+            vec![Block::div(attr("", &[], &[]), vec![para(&["* h"])])],
+        ),
+        (
+            "<quote>\na\n* h\n</quote>\n",
+            vec![Block::BlockQuote(vec![para(&["a", "* h"])])],
+        ),
+        ("<quote>\nx\n", vec![para(&["<quote>", "x"])]),
+        ("<center>\n* h\n</center>\n", vec![para(&["* h"])]),
+        ("<center>\n  para\n</center>\n", vec![para(&["para"])]),
+        (
+            "  <div>\n    para\n  </div>\n",
+            vec![Block::div(attr("", &[], &[]), vec![para(&["para"])])],
+        ),
+        (
+            "<div>\n[1] note\n</div>\n",
+            vec![Block::div(attr("", &[], &[]), vec![para(&["[1] note"])])],
+        ),
+        (
+            " - * h\n",
+            vec![Block::BulletList(vec![vec![para(&["* h"])]])],
+        ),
+        (
+            "<div>\n<example>\n</div>\n</example>\n</div>\n",
+            vec![Block::div(
+                attr("", &[], &[]),
+                vec![Block::code_block(Attr::default(), "</div>".into())],
+            )],
+        ),
+    ];
+    for (input, blocks) in cases {
+        assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
+    }
+}
+
+fn words_of(text: &str) -> Vec<Inline> {
+    let mut xs = Vec::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            xs.push(Inline::Space);
+        }
+        xs.push(Inline::Str(word.into()));
+    }
+    xs
+}

@@ -13,8 +13,8 @@ use crate::inline::{Parser, T2tMacros, attributes, muse_literal_open, t2t_macro}
 use crate::{Format, check_depth, expansion_budget};
 use lists::{definition, list_marker};
 use muse::{
-    MuseRegion, close_muse_region, muse_indent_mark, muse_region, trim_line, trim_line_start,
-    verse_line,
+    BlockRegion, MuseRegion, match_regions, muse_indent_mark, region_line, region_open, trim_line,
+    trim_line_start, verse_line,
 };
 use tables::table_start;
 
@@ -59,10 +59,19 @@ pub(crate) fn read(
         strip_t2t_comments(&mut lines);
     }
     let amuse = options.extensions.contains(Extension::Amuse);
+    // A Muse note is defined only outside regions.
+    let mut in_region = vec![false; lines.len()];
+    if format == Format::Muse {
+        for (open, close) in match_regions(&lines).into_iter().enumerate() {
+            if let Some(close) = close {
+                in_region[open..close].fill(true);
+            }
+        }
+    }
     let mut current = 0;
     let mut content = Vec::new();
     while let Some(&line) = lines.get(current) {
-        if let Some((id, body)) = note_definition(format, line) {
+        if let Some((id, body)) = note_definition(format, line).filter(|_| !in_region[current]) {
             let mut end = current + 1;
             while let Some(next) = lines.get(end)
                 && note_definition(format, next).is_none()
@@ -110,13 +119,25 @@ impl State<'_> {
         check_depth(depth, self.inline.limit)?;
         let format = self.inline.format;
         let mut out = Vec::new();
-        let mut regions = Vec::new();
+        let mut regions: Vec<(usize, BlockRegion, Attr, Vec<Block>)> = Vec::new();
+        let region_close = if format == Format::Muse {
+            match_regions(lines)
+        } else {
+            Vec::new()
+        };
+        let mut boundary = vec![false; region_close.len()];
+        for (open, close) in region_close.iter().enumerate() {
+            if let Some(close) = *close {
+                boundary[open] = true;
+                boundary[close] = true;
+            }
+        }
         let mut last_pre_close = None;
         let last_example_close = (format == Format::Muse)
             .then(|| lines.iter().rposition(|line| line.contains("}}}")))
             .flatten();
         let mut i = 0;
-        while let Some(&line) = lines.get(i) {
+        'lines: while let Some(&line) = lines.get(i) {
             let trim = line.trim();
             let depth = depth.saturating_add(regions.len());
             if trim.is_empty() {
@@ -138,17 +159,22 @@ impl State<'_> {
                 continue;
             }
             if format == Format::Muse {
-                if let Some(close) = muse_region(trim) {
-                    check_depth(depth + 1, self.inline.limit)?;
-                    regions.push((close, std::mem::take(&mut out)));
-                    i += 1;
-                    continue;
-                }
-                if regions.last().is_some_and(|(close, _)| *close == trim)
-                    && let Some((close, mut outer)) = regions.pop()
+                while let Some(&(close, ..)) = regions.last()
+                    && close <= i
+                    && let Some((_, region, attr, mut outer)) = regions.pop()
                 {
-                    close_muse_region(&mut outer, out, close);
+                    region.close(attr, out, &mut outer);
                     out = outer;
+                    if close == i {
+                        i += 1;
+                        continue 'lines;
+                    }
+                }
+                if let Some(close) = region_close[i]
+                    && let Some((region, attr, _)) = region_open(line)
+                {
+                    check_depth(depth + 1, self.inline.limit)?;
+                    regions.push((close, region, attr, std::mem::take(&mut out)));
                     i += 1;
                     continue;
                 }
@@ -165,7 +191,8 @@ impl State<'_> {
                 i += 1;
                 continue;
             }
-            if let Some((level, mut attr, title)) = heading(format, line) {
+            let nested = format == Format::Muse && (!regions.is_empty() || self.open_lists > 0);
+            if let Some((level, mut attr, title)) = heading(format, line).filter(|_| !nested) {
                 let extensions = self.inline.options.extensions;
                 i += 1;
                 let xs = if format == Format::Muse && extensions.contains(Extension::Amuse) {
@@ -498,9 +525,14 @@ impl State<'_> {
                 continue;
             }
             let quoted = format == Format::Muse
+                && regions.is_empty()
                 && (2..6).contains(&(line.len() - line.trim_start_matches(' ').len()));
             let start = i;
-            i = paragraph_end(format, lines, i + 1);
+            i = if format == Format::Muse {
+                muse_paragraph_end(lines, i + 1, &boundary, nested)
+            } else {
+                paragraph_end(format, lines, i + 1)
+            };
             let text = lines
                 .get(start..i)
                 .unwrap_or_default()
@@ -533,8 +565,8 @@ impl State<'_> {
                 }
             }
         }
-        while let Some((close, mut outer)) = regions.pop() {
-            close_muse_region(&mut outer, out, close);
+        while let Some((_, region, attr, mut outer)) = regions.pop() {
+            region.close(attr, out, &mut outer);
             out = outer;
         }
         Ok(out)
@@ -859,20 +891,42 @@ fn paragraph_ends(format: Format, line: &str) -> bool {
                 || list_marker(format, line).is_some()
         }
         Format::Muse => {
-            heading(format, line).is_some()
-                || table_start(format, line)
-                || list_marker(format, line).is_some()
-                || line.starts_with("<example>")
-                || line.trim_start().starts_with("{{{")
-                || muse_literal_open(line.trim()).is_some_and(|(_, rest)| rest.is_empty())
-                || muse_region(line.trim()).is_some()
-                || matches!(line.trim(), "</quote>" | "</center>" | "</right>")
-                || line.starts_with("> ")
-                || line.starts_with("; ")
-                || line.trim().starts_with("<comment>")
+            heading(format, line).is_some() || region_line(line) || muse_block_start(line)
         }
         _ => false,
     }
+}
+
+/// Returns `true` when a Muse line starts a block other than a heading or a
+/// region.
+fn muse_block_start(line: &str) -> bool {
+    let format = Format::Muse;
+    table_start(format, line)
+        || list_marker(format, line).is_some()
+        || line.starts_with("<example>")
+        || line.trim_start().starts_with("{{{")
+        || muse_literal_open(line.trim()).is_some_and(|(_, rest)| rest.is_empty())
+        || MuseRegion::from_open_tag(line.trim()).is_some()
+        || line.starts_with("> ")
+        || line.starts_with("; ")
+        || line.trim().starts_with("<comment>")
+}
+
+/// Returns the end of a Muse paragraph from line `i`. Only a region tag
+/// with a match in `boundary` ends it, and a heading line ends it only when
+/// the paragraph is not `nested` in a region or a list.
+fn muse_paragraph_end(lines: &[&str], mut i: usize, boundary: &[bool], nested: bool) -> usize {
+    while let Some(line) = lines.get(i) {
+        if line.trim().is_empty()
+            || boundary.get(i).copied().unwrap_or(false)
+            || muse_block_start(line)
+            || !nested && heading(Format::Muse, line).is_some()
+        {
+            break;
+        }
+        i += 1;
+    }
+    i
 }
 
 fn classed_code(classes: &[&str], text: &str) -> Inline {

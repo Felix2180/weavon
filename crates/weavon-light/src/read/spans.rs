@@ -8,6 +8,7 @@
 
 use weavon_core::ReaderOptions;
 
+use super::muse::{last_brace_close, raw_open, raw_region_end};
 use crate::CrateResult as Result;
 use crate::inline::{MUSE_RAW_TAGS, muse_scan};
 
@@ -26,7 +27,7 @@ impl<'a> Lines<'a> {
             .iter()
             .map(|line| line.as_ptr() as usize - input.as_ptr() as usize)
             .collect();
-        let last_brace_close = lines.iter().rposition(|line| line.contains("}}}"));
+        let last_brace_close = last_brace_close(&lines);
         Self {
             input,
             lines,
@@ -51,44 +52,12 @@ impl<'a> Lines<'a> {
         self.lines[index].trim().is_empty()
     }
 
-    /// Returns the text after the open tag and the close tag of the region
-    /// at `index` whose text the block reader does not read as markup: an
-    /// example, a literal, a comment or a comment line.
-    fn raw_open(&self, index: usize) -> Option<(&'a str, &'static str)> {
-        let line = self.lines[index];
-        let trim = line.trim();
-        Some(if line.starts_with("; ") {
-            ("", "")
-        } else if trim == "<example>" {
-            ("", "</example>")
-        } else if let Some(rest) = trim.strip_prefix("<comment>") {
-            (rest, "</comment>")
-        } else if let Some(rest) = trim.strip_prefix("{{{")
-            && self
-                .last_brace_close
-                .is_some_and(|last| last > index || last == index && rest.contains("}}}"))
-        {
-            (rest, "}}}")
-        } else if crate::inline::muse_literal_open(trim).is_some_and(|(_, rest)| rest.is_empty()) {
-            ("", "</literal>")
-        } else {
-            return None;
-        })
+    fn raw_open(&self, index: usize) -> bool {
+        raw_open(&self.lines, index, self.last_brace_close).is_some()
     }
 
-    /// Returns the last line of the region that [`Lines::raw_open`] finds at
-    /// `index`.
     fn raw_region(&self, index: usize) -> Option<usize> {
-        let (rest, close) = self.raw_open(index)?;
-        if close.is_empty() || rest.contains(close) {
-            return Some(index);
-        }
-        let last = self.lines.len() - 1;
-        Some(
-            (index + 1..=last)
-                .find(|&next| self.lines[next].contains(close))
-                .unwrap_or(last),
-        )
+        raw_region_end(&self.lines, index, self.last_brace_close)
     }
 
     /// Returns the end of the lines from `from` that the reader reads as one
@@ -96,7 +65,7 @@ impl<'a> Lines<'a> {
     /// markup unless `blank_only`.
     fn run_end(&self, from: usize, blank_only: bool) -> usize {
         (from..self.lines.len())
-            .find(|&index| self.blank(index) || !blank_only && self.raw_open(index).is_some())
+            .find(|&index| self.blank(index) || !blank_only && self.raw_open(index))
             .unwrap_or(self.lines.len())
     }
 }
