@@ -354,8 +354,6 @@ class ConvertFileTest(CompatTestCase):
 
     def test_the_extension_table_is_the_table_of_the_command_line(self) -> None:
         source = Path(__file__).resolve().parents[3] / "crates/weavon/src/formats.rs"
-        if not source.is_file():
-            self.skipTest("the Rust source is not in this checkout")
         block = source.read_text(encoding="utf-8").split("const EXTENSION_FORMATS")[1].split("];")[0]
         rows = {f".{ext}": name for ext, name in re.findall(r'\("([^"]+)", "([^"]+)"\)', block)}
         self.assertEqual(pypandoc._EXTENSION_FORMATS, rows)
