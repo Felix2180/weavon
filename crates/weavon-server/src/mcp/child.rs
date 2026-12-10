@@ -114,7 +114,7 @@ impl ChildJob {
 }
 
 impl crate::worker::Job for ChildJob {
-    fn run(&mut self, payload: &[u8]) -> Vec<u8> {
+    fn run(&mut self, payload: &[u8]) -> worker::Reply {
         let result = (|| {
             let mut job = Decoder(payload);
             let deadline = Instant::now().checked_add(Duration::from_millis(job.u64().ok()?));
@@ -131,7 +131,11 @@ impl crate::worker::Job for ChildJob {
                 reply.str(&message);
             }
         }
-        reply.0
+        // Each tool call has a child of its own.
+        worker::Reply {
+            payload: reply.0,
+            last: true,
+        }
     }
 }
 

@@ -52,7 +52,15 @@ pub trait Guard {
 }
 
 pub(crate) trait Job {
-    fn run(&mut self, payload: &[u8]) -> Vec<u8>;
+    fn run(&mut self, payload: &[u8]) -> Reply;
+}
+
+/// The reply of a job.
+pub(crate) struct Reply {
+    pub(crate) payload: Vec<u8>,
+    /// The job passed its deadline or caught a panic, so the child does not
+    /// serve another job.
+    pub(crate) last: bool,
 }
 
 /// Serves the jobs of a child of `kind` on standard input and standard
@@ -96,7 +104,12 @@ fn serve(new_job: &mut NewJob<'_>, guard: &dyn Guard) -> io::Result<()> {
         };
         write_frame(
             &mut output,
-            &[&number.to_le_bytes(), &peak.to_le_bytes(), &reply],
+            &[
+                &number.to_le_bytes(),
+                &peak.to_le_bytes(),
+                &u64::from(reply.last).to_le_bytes(),
+                &reply.payload,
+            ],
         )?;
         output.flush()?;
         guard.rest();
@@ -181,7 +194,11 @@ pub enum Isolation {
 
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    Reply { payload: Vec<u8>, peak: u64 },
+    Reply {
+        payload: Vec<u8>,
+        peak: u64,
+        last: bool,
+    },
     MemoryStop,
     Stopped,
     Failed(String),
@@ -189,7 +206,7 @@ pub(crate) enum Outcome {
 
 impl Outcome {
     pub(crate) fn keeps_child(&self, max_peak: u64) -> bool {
-        matches!(self, Outcome::Reply { peak, .. } if *peak <= max_peak)
+        matches!(self, Outcome::Reply { peak, last: false, .. } if *peak <= max_peak)
     }
 }
 
@@ -303,9 +320,11 @@ impl Child {
             }
         };
         match frame.map(split_reply) {
-            Some(Some((number, peak, payload))) if number == self.job => {
-                Outcome::Reply { payload, peak }
-            }
+            Some(Some((number, peak, last, payload))) if number == self.job => Outcome::Reply {
+                payload,
+                peak,
+                last,
+            },
             Some(_) => {
                 let _ = self.end();
                 Outcome::Failed("the conversion process sent a bad reply".to_owned())
@@ -357,13 +376,15 @@ pub(crate) fn run_once(
     }
 }
 
-/// Splits a reply frame into the job number, the peak and the payload.
-fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, Vec<u8>)> {
+/// Splits a reply frame into the job number, the peak, the last flag and
+/// the payload.
+fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, bool, Vec<u8>)> {
     let mut fields = Decoder(&frame);
     let number = fields.u64().ok()?;
     let peak = fields.u64().ok()?;
-    frame.drain(..16);
-    Some((number, peak, frame))
+    let last = fields.flag().ok()?;
+    frame.drain(..24);
+    Some((number, peak, last, frame))
 }
 
 fn is_memory_stop(code: Option<i32>, stderr: &[u8]) -> bool {
@@ -508,7 +529,7 @@ mod tests {
     struct Noisy;
 
     impl Job for Noisy {
-        fn run(&mut self, payload: &[u8]) -> Vec<u8> {
+        fn run(&mut self, payload: &[u8]) -> Reply {
             let mut fake = Encoder::default();
             fake.u64(0);
             fake.u64(0);
@@ -519,7 +540,10 @@ mod tests {
             let _ = stdout.write_all(b"printed text\n");
             let _ = stdout.flush();
             let _ = write_frame(&mut io::stderr(), &[&fake.0]);
-            payload.to_vec()
+            Reply {
+                payload: payload.to_vec(),
+                last: false,
+            }
         }
     }
 

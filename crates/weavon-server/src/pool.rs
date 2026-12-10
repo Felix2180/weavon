@@ -10,7 +10,7 @@ use weavon_core::{CancelToken, CompatMode};
 
 use crate::http::{Deadline, Request, Response};
 use crate::routes::{self, Scope};
-use crate::worker::{Child, Decoder, Encoder, Job, Outcome};
+use crate::worker::{Child, Decoder, Encoder, Job, Outcome, Reply};
 use crate::{ServerConfig, ServerLimits, v1};
 
 const KIND: &str = "http";
@@ -89,23 +89,32 @@ impl HttpJob {
 }
 
 impl Job for HttpJob {
-    fn run(&mut self, payload: &[u8]) -> Vec<u8> {
-        let response = match decode_job(payload) {
-            Ok((request, path, query, time_left)) => {
-                let scope = Scope {
-                    limits: self.limits,
-                    deadline: Deadline::new(time_left),
-                    cancel: CancelToken::new(),
-                    config: &self.config,
-                };
-                catch_unwind(AssertUnwindSafe(|| {
-                    routes::route_path(&request, &path, &query, &scope)
-                }))
-                .unwrap_or_else(|_| Response::empty(500))
-            }
-            Err(_) => Response::empty(500),
+    fn run(&mut self, payload: &[u8]) -> Reply {
+        let Ok((request, path, query, time_left)) = decode_job(payload) else {
+            return Reply {
+                payload: encode_response(&Response::empty(500)),
+                last: false,
+            };
         };
-        encode_response(&response)
+        let scope = Scope {
+            limits: self.limits,
+            deadline: Deadline::new(time_left),
+            cancel: CancelToken::new(),
+            config: &self.config,
+        };
+        let routed = catch_unwind(AssertUnwindSafe(|| {
+            routes::route_path(&request, &path, &query, &scope)
+        }));
+        reply(routed, scope.deadline)
+    }
+}
+
+/// The reply of a routed request. After a caught panic or past its deadline
+/// the child is replaced.
+fn reply(routed: std::thread::Result<Response>, deadline: Deadline) -> Reply {
+    Reply {
+        last: routed.is_err() || deadline.remaining().is_zero(),
+        payload: encode_response(&routed.unwrap_or_else(|_| Response::empty(500))),
     }
 }
 
@@ -336,6 +345,18 @@ mod tests {
         assert_eq!(back.status, 200);
         assert_eq!(back.headers, response.headers);
         assert_eq!(back.body, response.body);
+    }
+
+    #[test]
+    fn a_panic_or_a_passed_deadline_ends_the_child_after_its_reply() {
+        let open = Deadline::new(Duration::from_secs(60));
+        let passed = Deadline::new(Duration::ZERO);
+        let ok = || Ok(Response::empty(200));
+        assert!(!reply(ok(), open).last);
+        assert!(reply(ok(), passed).last);
+        let panic = reply(Err(Box::new("a panic")), open);
+        assert!(panic.last);
+        assert_eq!(decode_response(&panic.payload).unwrap().status, 500);
     }
 
     #[test]
