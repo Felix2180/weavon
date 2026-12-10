@@ -1,6 +1,6 @@
 # 0003. Stability of structured output
 
-Status. Proposed. Recorded on 2026-12-09. The owner makes it accepted, because each rule in it is a promise to the programs that read Weavon output.
+Status. Accepted. Recorded on 2026-12-09, accepted on 2026-12-10. Each rule in it is a promise to the programs that read Weavon output.
 
 ## Context
 

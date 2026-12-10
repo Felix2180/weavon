@@ -1,6 +1,6 @@
 # 0009. Scope guard
 
-Status. Accepted. Recorded on 2026-12-09. The list of products does not depend on another record. The interfaces that it names as examples come from 0001, 0002 and 0004, which are proposed.
+Status. Accepted. Recorded on 2026-12-09. The list of products does not depend on another record. The interfaces that it names as examples come from 0001, 0002 and 0004.
 
 ## Context
 

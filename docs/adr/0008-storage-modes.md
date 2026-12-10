@@ -1,6 +1,6 @@
 # 0008. Storage modes
 
-Status. Accepted. Recorded on 2026-12-09. The modes are accepted. The command names in the table come from [0001](0001-commands.md), which is proposed. When the owner changes a name there, the row in this record follows the new name.
+Status. Accepted. Recorded on 2026-12-09. The modes are accepted. The command names in the table come from [0001](0001-commands.md). When a name changes there, the row in this record follows the new name.
 
 ## Context
 

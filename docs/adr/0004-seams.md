@@ -1,6 +1,6 @@
 # 0004. Seams, the four homes of code
 
-Status. Proposed. Recorded on 2026-12-09. The owner makes it accepted, because it holds licence rules.
+Status. Accepted. Recorded on 2026-12-09, accepted on 2026-12-10. It binds licence rules.
 
 ## Context
 

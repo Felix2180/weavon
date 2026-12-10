@@ -1,6 +1,6 @@
 # 0002. Locators
 
-Status. Proposed. Recorded on 2026-12-09. The owner makes it accepted, because users and agents type locators.
+Status. Accepted. Recorded on 2026-12-09, accepted on 2026-12-10. It binds the locators that users and agents type.
 
 ## Context
 

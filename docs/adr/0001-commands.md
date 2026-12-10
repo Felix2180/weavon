@@ -1,6 +1,6 @@
 # 0001. Commands
 
-Status. Proposed. Recorded on 2026-12-09. The owner makes it accepted, because each name in it is a word that users type.
+Status. Accepted. Recorded on 2026-12-09, accepted on 2026-12-10. It binds the command names that users type.
 
 ## Context
 

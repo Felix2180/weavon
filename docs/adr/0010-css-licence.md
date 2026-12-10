@@ -1,6 +1,6 @@
 # 0010. CSS crates under MPL-2.0
 
-Status. Proposed. Recorded on 2026-12-09. The owner makes it accepted, because it holds licence rules. Neither crate is a dependency yet.
+Status. Accepted. Recorded on 2026-12-09, accepted on 2026-12-10. It binds licence rules. Neither crate is a dependency yet.
 
 ## Context
 
