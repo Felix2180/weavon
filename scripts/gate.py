@@ -1130,7 +1130,6 @@ def check_rust_tests(ctx: GateContext) -> Result:
 
 
 def update_spec_files(ctx: GateContext, harness_bin: Path) -> Result:
-    """The site and the facts read the baseline and the capabilities, so they are written after them."""
     code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-harness"], ctx)
     if code != 0:
         return failed(f"cargo build weavon-harness failed (exit {code})")
@@ -1258,7 +1257,6 @@ GENERATOR_CHECKS = (
 )
 
 
-# Each pair is a source and a stored copy that must keep the same bytes.
 COPIED_FILES = (
     ("crates/weavon-wasm/js/weavon.mjs", "bindings/node/core.mjs"),
     ("crates/weavon-wasm/js/weavon.d.ts", "bindings/node/core.d.ts"),
