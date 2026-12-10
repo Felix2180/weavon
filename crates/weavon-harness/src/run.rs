@@ -111,7 +111,10 @@ pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitR
         if let Some(reason) = unix_only_on(cfg!(windows), unit) {
             return RunOutcome::UnixOnly(reason);
         }
-        let data_args = match (&unit.oracle_data[..], &session.oracle_data_dir) {
+        let data_args = match (
+            &unit.oracle_data[..],
+            session.oracle_data_dirs.get(&unit.oracle_data),
+        ) {
             ([], _) => Vec::new(),
             (names, None) => {
                 return RunOutcome::WithoutOracleData(format!(

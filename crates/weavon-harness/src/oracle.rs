@@ -6,11 +6,19 @@ use crate::cases::{self, Outcome, Unit, UnitKind};
 use crate::exec::{Program, parallel_map};
 use crate::{Session, write_json};
 
-/// The file that declares the official oracle: its version line and the SHA-256 of its binary.
+/// The file that declares the official oracle: its version line, the SHA-256
+/// of its binary and the SHA-256 of each data file that a unit needs.
 pub(crate) const DECLARED_ORACLE: &str = "spec/inventory/oracle.json";
 
 /// The official oracle of the repository. Each stored oracle result names
 /// this version, and `record` runs only this binary.
+///
+/// A unit with `oracle_data` runs Weavon with data files that the oracle
+/// prints. Each platform has its own build of the oracle, so the binary
+/// SHA-256 proves only the build that recorded the results. Under the fixed
+/// `SOURCE_DATE_EPOCH` of the harness, each build of the version prints the
+/// same data files, and their SHA-256 proves them. Without it, the zip
+/// archives hold the time of the run.
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeclaredOracle {
@@ -18,6 +26,10 @@ pub(crate) struct DeclaredOracle {
     pub(crate) version: String,
     /// The SHA-256 of the oracle binary, in lowercase hexadecimal.
     pub(crate) sha256: String,
+    /// The SHA-256 of each data file that a unit names in `oracle_data`, as
+    /// `pandoc --print-default-data-file NAME` prints it. `record` writes them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) data_files: BTreeMap<String, String>,
 }
 
 impl DeclaredOracle {
@@ -28,14 +40,13 @@ impl DeclaredOracle {
     }
 }
 
-/// Returns the oracle program and its version line after three checks: the
-/// program is not Weavon, and its version and SHA-256 are the declared ones.
-/// With `--register-oracle` the program becomes the declared oracle instead.
+/// Returns the oracle program and its version line, after a check that the
+/// program is not Weavon.
 ///
 /// The harness starts each program under the name `pandoc`, which selects the
-/// compatibility mode of Weavon. Without these checks, a path to a Weavon
+/// compatibility mode of Weavon. Without this check, a path to a Weavon
 /// binary would record the output of Weavon as oracle results.
-fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
+fn oracle_version(session: &Session) -> Result<(Program, String), String> {
     let oracle = session.oracle()?;
     let outcome = oracle.run(
         &["--version".to_owned()],
@@ -59,10 +70,20 @@ fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
     if outcome.exit != 0 || version.is_empty() {
         return Err("the oracle did not print its version".to_owned());
     }
+    Ok((oracle, version))
+}
+
+/// Returns the oracle program and the declaration after a check that its
+/// version and its binary SHA-256 are the declared ones. With
+/// `--register-oracle` the program becomes the declared oracle instead.
+fn checked_oracle(session: &Session) -> Result<(Program, DeclaredOracle), String> {
+    let (oracle, version) = oracle_version(session)?;
+    let binary = oracle.binary.display().to_string();
     let bytes = fs::read(&oracle.binary).map_err(|e| format!("{binary}: {e}"))?;
     let found = DeclaredOracle {
         version,
         sha256: weavon_core::shared::sha256_hex(&bytes),
+        data_files: BTreeMap::new(),
     };
     let root = &session.config.root;
     if session.config.register_oracle {
@@ -71,49 +92,124 @@ fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
             "harness: {DECLARED_ORACLE} now declares {} with SHA-256 {}",
             found.version, found.sha256
         );
-    } else {
-        let declared = DeclaredOracle::load(root)?;
-        if found != declared {
-            return Err(format!(
-                "{binary} is {} with SHA-256 {}, but {DECLARED_ORACLE} declares {} with SHA-256 {}. \
+        return Ok((oracle, found));
+    }
+    let declared = DeclaredOracle::load(root)?;
+    if (&found.version, &found.sha256) != (&declared.version, &declared.sha256) {
+        return Err(format!(
+            "{binary} is {} with SHA-256 {}, but {DECLARED_ORACLE} declares {} with SHA-256 {}. \
                  Use the declared binary, or run `weavon-harness record --register-oracle` \
                  to make this binary the official oracle on purpose.",
-                found.version, found.sha256, declared.version, declared.sha256
-            ));
-        }
+            found.version, found.sha256, declared.version, declared.sha256
+        ));
     }
-    Ok((oracle, found.version))
+    Ok((oracle, declared))
 }
 
-pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
-    let names: BTreeSet<String> = session
+fn data_file(session: &Session, oracle: &Program, name: &str) -> Result<Vec<u8>, String> {
+    let outcome = oracle.run(
+        &["--print-default-data-file".to_owned(), name.to_owned()],
+        b"",
+        &BTreeMap::new(),
+        &session.work_dir(0),
+    )?;
+    if outcome.exit != 0 {
+        return Err(format!(
+            "the oracle does not print its data file {name} (exit code {})",
+            outcome.exit
+        ));
+    }
+    Ok(outcome.stdout_bytes())
+}
+
+fn oracle_data_names(session: &Session) -> BTreeSet<&str> {
+    session
         .units
         .iter()
-        .flat_map(|unit| unit.oracle_data.iter().cloned())
-        .collect();
-    if names.is_empty() || session.config.oracle.is_none() {
+        .flat_map(|unit| unit.oracle_data.iter().map(String::as_str))
+        .collect()
+}
+
+/// Writes the data files of the oracle that the units name, one folder for
+/// each set of names. The oracle can be any build of the declared version,
+/// for example the Linux build in CI, when each data file has the declared
+/// SHA-256.
+pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
+    if oracle_data_names(session).is_empty() || session.config.oracle.is_none() {
         return Ok(());
     }
-    let (oracle, _) = checked_oracle(session)?;
-    let dir = session.scratch.join("oracle-data");
-    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for name in names {
-        let outcome = oracle.run(
-            &["--print-default-data-file".to_owned(), name.clone()],
-            b"",
-            &BTreeMap::new(),
-            &session.work_dir(0),
-        )?;
-        if outcome.exit != 0 {
-            return Err(format!(
-                "the oracle does not print its data file {name} (exit code {})",
-                outcome.exit
-            ));
-        }
-        let path = dir.join(&name);
-        fs::write(&path, outcome.stdout_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (oracle, version) = oracle_version(session)?;
+    let declared = DeclaredOracle::load(&session.config.root)?;
+    if version != declared.version {
+        return Err(format!(
+            "{} is {version}, but {DECLARED_ORACLE} declares {}",
+            oracle.binary.display(),
+            declared.version
+        ));
     }
-    session.oracle_data_dir = Some(dir);
+    let mut files = BTreeMap::new();
+    for name in oracle_data_names(session) {
+        let bytes = data_file(session, &oracle, name)?;
+        let found = weavon_core::shared::sha256_hex(&bytes);
+        match declared.data_files.get(name) {
+            Some(sha256) if *sha256 == found => {}
+            Some(sha256) => {
+                return Err(format!(
+                    "the data file {name} of {} has SHA-256 {found}, but {DECLARED_ORACLE} declares {sha256}",
+                    oracle.binary.display()
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{DECLARED_ORACLE} declares no SHA-256 for the data file {name}. Run `weavon-harness record` with the declared oracle."
+                ));
+            }
+        }
+        files.insert(name.to_owned(), bytes);
+    }
+    let sets: BTreeSet<Vec<String>> = session
+        .units
+        .iter()
+        .filter(|unit| !unit.oracle_data.is_empty())
+        .map(|unit| unit.oracle_data.clone())
+        .collect();
+    let mut dirs = BTreeMap::new();
+    for (index, names) in sets.into_iter().enumerate() {
+        let dir = session.scratch.join(format!("oracle-data/{index}"));
+        for name in &names {
+            let path = dir.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            fs::write(&path, &files[name]).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        dirs.insert(names, dir);
+    }
+    session.oracle_data_dirs = dirs;
+    Ok(())
+}
+
+/// Writes the SHA-256 of each data file that a unit names to the declaration,
+/// from the checked declared binary.
+fn declare_data_files(
+    session: &Session,
+    oracle: &Program,
+    mut declared: DeclaredOracle,
+) -> Result<(), String> {
+    let before = declared.data_files.clone();
+    for name in oracle_data_names(session) {
+        let bytes = data_file(session, oracle, name)?;
+        declared
+            .data_files
+            .insert(name.to_owned(), weavon_core::shared::sha256_hex(&bytes));
+    }
+    if declared.data_files != before {
+        write_json(&session.config.root.join(DECLARED_ORACLE), &declared)?;
+        println!(
+            "harness: {DECLARED_ORACLE} now declares the SHA-256 of {} data files",
+            declared.data_files.len()
+        );
+    }
     Ok(())
 }
 
@@ -130,7 +226,9 @@ enum RecordUpdate {
 }
 
 pub(super) fn record(mut session: Session) -> Result<bool, String> {
-    let (oracle, version) = checked_oracle(&session)?;
+    let (oracle, declared) = checked_oracle(&session)?;
+    let version = declared.version.clone();
+    declare_data_files(&session, &oracle, declared)?;
     let all = session.config.all;
     let mut recorded = 0usize;
     let mut errors = 0usize;
@@ -249,7 +347,7 @@ struct VerifiedFile {
 }
 
 pub(super) fn verify_oracle(session: Session) -> Result<bool, String> {
-    let (oracle, version) = checked_oracle(&session)?;
+    let (oracle, DeclaredOracle { version, .. }) = checked_oracle(&session)?;
     let cache_path = session
         .config
         .root

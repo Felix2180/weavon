@@ -224,6 +224,7 @@ impl Fixture {
         let declared = super::oracle::DeclaredOracle {
             version: stdout.lines().next().unwrap_or("").to_owned(),
             sha256: weavon_core::shared::sha256_hex(&fs::read(oracle).unwrap()),
+            data_files: BTreeMap::new(),
         };
         write_json(&self.root.join("spec/inventory/oracle.json"), &declared).unwrap();
     }
@@ -1357,6 +1358,32 @@ fn another_build_of_the_declared_version_gives_the_data_files_when_their_hashes_
     let changed = build("changed-data", "OTHER");
     let error = run(fixture.session("run", &[], &changed, &weavon)).unwrap_err();
     assert!(error.contains("ref.txt"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_unit_sees_only_the_data_files_that_it_names() {
+    let fixture = Fixture::new("oracle-data-own");
+    fixture.cases("[[case]]\nid = \"d\"\ncmd = [\"x\"]\noracle_data = [\"ref.txt\"]\n[[case]]\nid = \"e\"\ncmd = [\"y\"]\noracle_data = [\"other.txt\"]\n");
+    let oracle = fixture.program(
+        "oracle",
+        "case \"$1\" in --version) echo 'fake 1'; exit 0;; --print-default-data-file) printf \"$2\"; exit 0;; esac\nprintf DATA",
+    );
+    let weavon = fixture.program(
+        "weavon",
+        "for a in \"$@\"; do case \"$a\" in --data-dir=*) ls \"${a#--data-dir=}\" | grep -qvx -e ref.txt -e other.txt && exit 3; [ \"$(ls \"${a#--data-dir=}\" | wc -l)\" -eq 1 ] && printf DATA; exit 0;; esac; done\nprintf OWN",
+    );
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let baseline = fixture.baseline();
+    let extra = [
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--update-baseline",
+    ];
+    assert!(run(fixture.session("run", &extra, &oracle, &weavon)).unwrap());
+    let statuses = fixture.report_statuses();
+    assert_eq!(statuses["s/f/d#cmd"], "pass");
+    assert_eq!(statuses["s/f/e#cmd"], "pass");
 }
 
 #[cfg(unix)]

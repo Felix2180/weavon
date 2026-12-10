@@ -923,8 +923,9 @@ RECORD_TESTS = (
     "records::",
     "tests::a_skipped_unit_fails_the_gate_and_names_its_cause",
     "tests::without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_run",
+    "tests::a_stored_unit_with_another_fingerprint_is_a_stale_record",
 )
-RECORD_TEST_COUNT = 5
+RECORD_TEST_COUNT = 8
 
 
 def check_record_labels(ctx: GateContext) -> Result:

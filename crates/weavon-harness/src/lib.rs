@@ -173,7 +173,9 @@ struct Session {
     expected: BTreeMap<String, ExpectedFile>,
     expected_dir: PathBuf,
     scratch: PathBuf,
-    oracle_data_dir: Option<PathBuf>,
+    /// The data folder of each set of `oracle_data` names. It holds only the
+    /// files of that set, so a unit that names too few files fails.
+    oracle_data_dirs: BTreeMap<Vec<String>, PathBuf>,
 }
 
 impl Session {
@@ -212,7 +214,7 @@ impl Session {
             expected,
             expected_dir,
             scratch,
-            oracle_data_dir: None,
+            oracle_data_dirs: BTreeMap::new(),
         })
     }
 
