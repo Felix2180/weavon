@@ -1,7 +1,9 @@
 //! `weavon diff`: a semantic diff of two documents (ADR 34 item 7).
 
+use std::collections::HashMap;
 use std::io::IsTerminal;
 
+use weavon::ast::Text;
 use weavon::ast::diff::{DiffOptions, DiffStats, diff_documents, render_criticmarkup_diff};
 use weavon::ast::walk::{VisitorMut, walk_mut};
 use weavon::ast::{Inline, Pandoc};
@@ -9,7 +11,7 @@ use weavon::{
     CompatMode, Context, Error, Extension, MediaBag, Output, Result, WriterOptions,
     default_extensions, formats,
 };
-use weavon_archive::media::hashed_media_path;
+use weavon_archive::media::{hashed_media_path, sha1_hex};
 
 use super::args::{Arg, Args};
 use super::document::{LoadOptions, load, native_context, note, write_output};
@@ -109,21 +111,6 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             "weavon diff: give two inputs, OLD and NEW.\nTry weavon diff --help for more information.",
         ));
     };
-    let mut media = MediaBag::default();
-    let mut read = |path: &str, format: Option<String>| -> Result<Pandoc> {
-        let options = LoadOptions {
-            from: format,
-            ..LoadOptions::default()
-        };
-        let mut context = native_context();
-        let mut doc = load(Some(path), &options, &mut context)?.doc;
-        let mut copy = CopyMediaByHash {
-            from: &context.media,
-            into: &mut media,
-        };
-        walk_mut(&mut doc, &mut copy);
-        Ok(doc)
-    };
     // A binary output to a terminal fails before any read or render.
     let format = to.unwrap_or_else(|| DiffFormat::for_output(output.as_deref()));
     let binary = match format {
@@ -139,13 +126,30 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             "Cannot write {name} output to terminal.\nSpecify an output file using the -o option."
         )));
     }
+    let mut media = MediaNames::new(binary.is_some());
+    let mut read = |path: &str, format: Option<String>| -> Result<Pandoc> {
+        let options = LoadOptions {
+            from: format,
+            ..LoadOptions::default()
+        };
+        let mut context = native_context();
+        let mut doc = load(Some(path), &options, &mut context)?.doc;
+        walk_mut(
+            &mut doc,
+            &mut NameMedia {
+                from: &context.media,
+                names: &mut media,
+            },
+        );
+        Ok(doc)
+    };
     let old = read(old_path, from_old.or_else(|| from.clone()))?;
     let new = read(new_path, from_new.or(from))?;
     let result = diff_documents(&old, &new, &options);
     if stats {
         note(&stats_line(&result.stats));
     }
-    let bytes = render(&result.document, format, standalone, media)?;
+    let bytes = render(&result.document, format, standalone, media.bag)?;
     write_output(output.as_deref(), &bytes)?;
     let differs = old.meta != new.meta
         || result.stats.blocks_added > 0
@@ -156,23 +160,56 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     Ok(if exit_code && differs { 1 } else { 0 })
 }
 
-struct CopyMediaByHash<'a> {
-    from: &'a MediaBag,
-    into: &'a mut MediaBag,
+/// The output name of each image of the two inputs, and the media of the
+/// output. Equal bytes get one name, so an image that only moved or got a new
+/// name is no change. A package output names each image by its content hash.
+/// A text output keeps the input path, and a path that the other input uses
+/// for different bytes becomes the hash name.
+struct MediaNames {
+    hashed: bool,
+    by_digest: HashMap<String, Text>,
+    bag: MediaBag,
 }
 
-impl VisitorMut for CopyMediaByHash<'_> {
+impl MediaNames {
+    fn new(hashed: bool) -> Self {
+        Self {
+            hashed,
+            by_digest: HashMap::new(),
+            bag: MediaBag::default(),
+        }
+    }
+
+    fn name(&mut self, url: &str, item: &weavon::MediaItem) -> Text {
+        let digest = sha1_hex(&item.contents);
+        if let Some(name) = self.by_digest.get(&digest) {
+            return name.clone();
+        }
+        let name: Text = if self.hashed || self.bag.get(url).is_some() {
+            hashed_media_path(url, &item.contents)
+        } else {
+            url.into()
+        };
+        self.bag.insert(name.clone(), item.clone());
+        self.by_digest.insert(digest, name.clone());
+        name
+    }
+}
+
+struct NameMedia<'a> {
+    from: &'a MediaBag,
+    names: &'a mut MediaNames,
+}
+
+impl VisitorMut for NameMedia<'_> {
     fn inline(&mut self, inline: &mut Inline) {
         let Inline::Image(image) = inline else {
             return;
         };
         let target = &mut image.2;
-        let Some(item) = self.from.get(&target.url) else {
-            return;
-        };
-        let name = hashed_media_path(&target.url, &item.contents);
-        self.into.insert(name.clone(), item.clone());
-        target.url = name;
+        if let Some(item) = self.from.get(&target.url) {
+            target.url = self.names.name(&target.url, item);
+        }
     }
 }
 
