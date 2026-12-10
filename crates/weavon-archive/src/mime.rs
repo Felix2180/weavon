@@ -24,6 +24,88 @@ pub fn by_extension(ext: &str) -> Option<&'static str> {
     table.rows.get(index).map(|&(_, mime)| table.text(mime))
 }
 
+/// Returns the MIME type that Pandoc knows for an extension.
+///
+/// The table gives `application/octet-stream` to each extension that
+/// Pandoc does not know, because `--embed-resources` writes that type for
+/// them. This function returns `None` for those extensions.
+pub fn known_type(ext: &str) -> Option<&'static str> {
+    let ext = ext.to_ascii_lowercase();
+    if UNKNOWN_TO_PANDOC.binary_search(&ext.as_str()).is_ok() {
+        return None;
+    }
+    by_extension(&ext)
+}
+
+/// The extensions of the table that Pandoc 3.14 does not know, sorted.
+const UNKNOWN_TO_PANDOC: [&str; 65] = [
+    "3gpp2",
+    "a",
+    "adoc",
+    "adts",
+    "asciidoc",
+    "ass",
+    "cjs",
+    "csl",
+    "fb2",
+    "fits",
+    "ggs",
+    "glb",
+    "gltf",
+    "go",
+    "h5",
+    "heic",
+    "heics",
+    "heif",
+    "heifs",
+    "ipynb",
+    "jp2",
+    "jpx",
+    "jsonld",
+    "jsx",
+    "ksh",
+    "kt",
+    "loas",
+    "lua",
+    "m2t",
+    "m2ts",
+    "m4p",
+    "mac",
+    "mht",
+    "mhtml",
+    "mpa",
+    "nq",
+    "nt",
+    "nws",
+    "pict",
+    "pnt",
+    "pntg",
+    "ppa",
+    "pwz",
+    "qti",
+    "qtif",
+    "rb",
+    "rst",
+    "sfnt",
+    "sqlite",
+    "sqlite3",
+    "svelte",
+    "swift",
+    "t38",
+    "tfx",
+    "toml",
+    "trig",
+    "tsx",
+    "typ",
+    "typst",
+    "vue",
+    "webmanifest",
+    "wiz",
+    "xpdl",
+    "yaml",
+    "yml",
+];
+
 /// Returns the MIME type for the extension of a file path.
 pub fn by_path(path: &str) -> Option<&'static str> {
     by_extension(std::path::Path::new(path).extension()?.to_str()?)
