@@ -20,7 +20,7 @@ The current help screen lists each command word on its own line. Some words name
    | `read` | Name of the plan | Read the part of a document that a locator names |
    | `extract` | Exists. It extracts documents and URLs to Markdown, JSON or chunks. | Also the chunks of `chunk` |
    | `index` | Name of the plan | A search index of documents |
-   | `edit` | Name of the plan | Change a document. Signing, as `edit --sign`. Markdown formatting, as `edit --fmt` |
+   | `edit` | Name of the plan | Change a document. Signing, as `edit --sign`. Formatting, as `edit --fmt` |
    | `fill` | Name of the plan. Today `weavon merge` fills a template from a data file and needs `--output-dir DIR`, also for one row. | Data in a template: a document template or a PDF form. One row gives one output with `-o`. Many rows need `--output-dir` |
    | `redact` | Exists | No change of the command |
    | `pdf` | Name of the plan | Page operations on a PDF file |
@@ -34,7 +34,7 @@ The current help screen lists each command word on its own line. Some words name
 
 2. The help screen shows a command only when its code exists. The list of 17 is the target. A command that does not exist yet is not on the screen.
 3. `index` is the one new top-level command. Each other command on the list holds the job of one or more old commands.
-4. `weavon help licenses` is a help topic and not a command. It is a name of the plan. Today `weavon licenses` and `weavon help licenses` give the error "unknown command".
+4. `check` never writes a document. There is no `check --fix`. `weavon help licenses` is a help topic and not a command. It is a name of the plan. Today `weavon licenses` and `weavon help licenses` give the error "unknown command".
 
 ### Old names
 
@@ -64,12 +64,14 @@ The current help screen lists each command word on its own line. Some words name
    | `weavon render FILE --png --contact-sheet` | Never shipped | `weavon FILE -o p.png --contact-sheet` |
    | `weavon new deck talk.md` | Never shipped | `weavon talk.md -o talk.pptx --reference-doc master.pptx` |
    | `weavon licenses` | Never shipped | `weavon help licenses` |
+   | `weavon patch` | Never shipped | `weavon edit` |
 
 6. In one release, an alias and its new form give the same exit code and the same file state. They also give the same bytes on standard output and on standard error. The promise compares two commands of the same release. It does not promise the bytes of an older release. When a new form changes an output, [0003](0003-stability.md) names the change of each structured output, and the release notes name each change. For example, `weavon chunk` writes the chunk schema `"1.0"` of 0003 from the release that adds the alias.
 7. Examples of `weavon fmt`:
    - `weavon fmt f.md` prints the formatted text and does not change `f.md`. The exit code is 0.
    - `weavon fmt --check f.md` prints `would reformat` and the path when the file would change. The exit code is then 1.
    - `weavon fmt -w f.md` is `weavon edit --fmt --in-place f.md`.
+   - `weavon fmt` is `weavon edit --fmt` for each format. For an Office or EPUB package, it writes the canonical form of the package.
    - `weavon fmt -w` with standard input, or with `-`, refuses the input, as `--in-place` does in rule 15. Today it prints the formatted text and exits with 0, so the release notes name this change.
 8. The change that adds a command also adds a test for each of its aliases. The test `alias_NAME` checks that the alias gives the same bytes as its new form.
 9. `locate`, `synth` and `view` are not on the help screen. `weavon help --all` lists them.
@@ -91,7 +93,7 @@ The current help screen lists each command word on its own line. Some words name
    | `redact` | Nothing. `redact` has no `-i`. Use `--ignore-case` or `--in-place` | `redact` has `--ignore-case` and no `-i` |
    | A conversion, with or without the word `convert` | The Pandoc option `--incremental` | Works |
 
-   The row for `redact` changes decision E, which gave `-i` the meaning `--in-place` on `redact`. The owner confirms this change.
+   The row for `redact` changes the earlier rule for `-i`, which gave `-i` the meaning `--in-place` on `redact`. On `redact`, `--in-place` and `--ignore-case` have only the long form. The owner decided this change on 2026-12-10.
 
 ## Reasons
 
@@ -117,7 +119,7 @@ The current help screen lists each command word on its own line. Some words name
 - **Show the old names on the help screen.** Two words for one job make the user ask which word to use.
 - **Remove the old names.** Scripts that use them would fail.
 - **Show a command before its code exists.** The user would get an error from a command that the screen offers.
-- **Markdown formatting as `check --fix`.** `check` writes no file today, and its standard output is a report in human, JSON or SARIF form. A formatted document on the same output would mix two things.
+- **Formatting as `check --fix`, for Markdown or for the canonical form of a package.** `check` writes no document, and its standard output is a report in human, JSON or SARIF form. A formatted document on the same output would mix two things.
 - **`merge` as a part of `build`.** `merge` has one template and many outputs. `build` has many inputs.
 - **Give `-F` a Weavon meaning, for example a format.** A Pandoc command line with `-F` would run a different operation.
 - **`-i` as `--in-place` on `redact`.** A user who types `weavon redact -i` to ignore case, as on `grep`, would overwrite the file.
@@ -126,13 +128,6 @@ The current help screen lists each command word on its own line. Some words name
 - **Examples that write the input file.** A user who copies an example could lose the original file.
 - **A `licenses` command.** It only prints text, so it is a help topic.
 - **`server` as the main name.** It is a noun among verbs. It stays as an alias.
-
-## Not decided
-
-The owner decides these two questions.
-
-- **`weavon patch`.** It stays a hidden alias, but its new form is not settled.
-- **The canonical form of an Office or EPUB package.** Rule 5 gives `weavon edit --fmt` for `weavon fmt`. A second form, `weavon check --fix`, can also write the canonical form of an Office or EPUB package. The owner decides whether that job stays in `edit --fmt` or goes to `check --fix`.
 
 ## Later records
 

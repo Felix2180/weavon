@@ -29,7 +29,7 @@ Data files that Weavon reads at run time and does not compile in, for example te
 Code compiled to WebAssembly that Weavon runs in its WebAssembly sandbox.
 
 - Signature rule. A pack that Weavon downloads or installs needs a valid signature before it runs. A `.wasm` file that the user names on the command line, for example `--filter f.wasm`, runs in the sandbox with no signature.
-- Licence rule. A third-party pack has the licence that its manifest states. An official pack holds no LGPL code.
+- Licence rule. A third-party pack has the licence that its manifest states. An official pack holds no LGPL code. An official pack can hold unchanged MPL-2.0 files from a published release. The pack then holds the MPL-2.0 notice, the licence text and a link to the source, and `weavon help licenses` has a row for those files. A changed MPL-2.0 file is not allowed. The core binary keeps the permissive list of `deny.toml`. [0010](0010-css-licence.md) gives the rules for the CSS crates.
 - Size rule. The sandbox applies `WasmFilterLimits`. These limit the module size, the memory, the output size and the fuel (the count of executed instructions). A large table or model goes into a data pack.
   - Today, `Context::limits` caps only the output size, with `max_output_size`. `Limits` has no field for the module size or the memory. Its field `max_filter_steps` does not set the fuel.
   - Target. `Context::limits` caps each of the four limits, so `--sandbox` lowers each of them.
@@ -65,10 +65,6 @@ Weavon starts a different program and exchanges data with it. The `--filter` opt
 - **A fixed total limit for each data pack.** The archive limits of `Context::limits` already bound the total, and the size ledger gives each pack its own gate.
 - **A default timeout on hooks.** It would stop slow filters that Pandoc completes.
 - **Untyped hooks that exchange free text.** Each side would parse text with no schema, and a change on one side would break the other side with no error.
-
-## Not decided
-
-The owner decides whether an official WebAssembly pack can hold unchanged MPL-2.0 files, under the rules of [0010](0010-css-licence.md).
 
 ## Later records
 

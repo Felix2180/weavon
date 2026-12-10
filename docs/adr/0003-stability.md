@@ -51,7 +51,11 @@ No output has a box, `coord_origin` or a page height yet. Each rule below is the
    | `char_count` | Removed. Count the characters of `text` |
    | `block_start`, `block_end` | Removed. See `address` |
 
-7. A field with no value is absent in each new field. The fields that print `null` today keep `null` until the next major version of their schema. These are `location`, `help` and `suggestion` of a diagnostic, and the `null` values of `weavon audit`. A program treats an absent field and `null` in the same way.
+7. From version `"1.0"` of a schema, an optional new field with no value is absent. It is never `null`. For example, a chunk of a format with no fixed pages has no `page` field. A field that prints `null` on `origin/main` today keeps that form until the next major version of its schema. These fields are:
+   - `location`, `help` and `suggestion` of a diagnostic, and `location` of each item of its `secondary` list
+   - `subject`, `node_path`, `node_kind` and `location` of an event of `weavon audit`
+
+   A program treats an absent field and `null` in the same way.
 8. The tables of [0002](0002-locators.md) and of this record give the JSON type of each field. `schema`, `schema_version`, `coord_origin`, `id`, `text` and `address` are strings. `page`, `page_end` and `tokens` are integers. `bbox` is an array of 4 numbers. `page_width` and `page_height` are numbers.
 9. The result of a `weavon mcp` tool puts the root object of the output into `structuredContent`, as the Model Context Protocol defines it. `content` holds the same object as JSON text. The fields of this record are in that object, not on the envelope of the result.
 
