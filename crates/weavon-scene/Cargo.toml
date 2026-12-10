@@ -1,6 +1,6 @@
 [package]
 name = "weavon-scene"
-description = "Format-neutral layout model of a Weavon source document and its link to the document tree"
+description = "Format-neutral layout model of a Weavon source document"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,6 @@ authors.workspace = true
 
 [dependencies]
 weavon-ast = { workspace = true }
-weavon-core = { workspace = true }
 
 [lints]
 workspace = true
