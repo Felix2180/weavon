@@ -42,7 +42,7 @@ Commands:
       replay data.
 
 Memory and time: at most 2 oracle processes run at the same time, each with
-a limit of 60 seconds. `env.sh` limits the heap of each oracle process.
+a limit of 60 seconds. The tool sets `GHCRTS` to `-M3g` for each oracle process.
 """
 
 import argparse
