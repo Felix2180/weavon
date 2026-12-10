@@ -360,6 +360,15 @@ class ConvertFileTest(CompatTestCase):
         rows = {f".{ext}": name for ext, name in re.findall(r'\("([^"]+)", "([^"]+)"\)', block)}
         self.assertEqual(pypandoc._EXTENSION_FORMATS, rows)
 
+    def test_a_format_with_no_reader_is_refused_by_name(self) -> None:
+        for name, format in [("scan.pdf", "pdf"), ("old.doc", "doc"), ("files.zip", "zip")]:
+            with self.subTest(name=name):
+                path = self.dir / name
+                path.write_bytes(b"\xd0\xcf\x11\xe0\xff")
+                with self.assertRaises(CompatError) as raised:
+                    pypandoc.convert_file(path, "html")
+                self.assertEqual(str(raised.exception), f"Unknown input format '{format}'")
+
     def test_the_extension_picks_the_reader(self) -> None:
         cases = [
             ("page.1", ".B bold\n", "<strong>bold</strong>"),
