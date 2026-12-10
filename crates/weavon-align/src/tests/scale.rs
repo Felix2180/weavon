@@ -29,92 +29,127 @@ fn check_scaling(name: &str, sizes: [usize; 4], make: impl Fn(usize) -> (Vec<S>,
     eprintln!("{name}: sizes {sizes:?} steps {counts:?}");
 }
 
-const SIZES: [usize; 4] = [250, 1000, 4000, 16000];
+type Make = fn(usize) -> (Vec<S>, Vec<S>);
 
-#[test]
-fn half_removed_scales_linearly() {
-    check_scaling("half_removed_unique", SIZES, |n| {
-        (
-            words((0..n).map(|i| format!("w{i}"))),
-            words((0..n).step_by(2).map(|i| format!("w{i}"))),
-        )
-    });
+fn half_removed(n: usize) -> (Vec<S>, Vec<S>) {
+    (
+        words((0..n).map(|i| format!("w{i}"))),
+        words((0..n).step_by(2).map(|i| format!("w{i}"))),
+    )
 }
 
-#[test]
-fn all_changed_scales_linearly() {
-    check_scaling("all_changed_unique", SIZES, |n| {
-        (
-            words((0..n).map(|i| format!("w{i}"))),
-            words((n..2 * n).map(|i| format!("w{i}"))),
-        )
-    });
+fn all_changed(n: usize) -> (Vec<S>, Vec<S>) {
+    (
+        words((0..n).map(|i| format!("w{i}"))),
+        words((n..2 * n).map(|i| format!("w{i}"))),
+    )
 }
 
-#[test]
-fn alternating_with_the_first_removed_scales_linearly() {
-    check_scaling("alternating_first_removed", SIZES, |n| {
-        (
-            words((0..n).map(|i| format!("w{}", i % 2))),
-            words((1..n).map(|i| format!("w{}", i % 2))),
-        )
-    });
+fn alternating(n: usize) -> (Vec<S>, Vec<S>) {
+    (
+        words((0..n).map(|i| format!("w{}", i % 2))),
+        words((1..n).map(|i| format!("w{}", i % 2))),
+    )
 }
 
-#[test]
-fn first_and_last_changed_scales_linearly() {
-    check_scaling("first_and_last_changed", SIZES, |n| {
-        let mut tree: Vec<String> = vec!["first".into()];
-        tree.extend((1..n - 1).map(|i| format!("w{i}")));
-        tree.push("last".into());
-        (words((0..n).map(|i| format!("w{i}"))), words(tree))
-    });
+fn first_and_last(n: usize) -> (Vec<S>, Vec<S>) {
+    let mut tree: Vec<String> = vec!["first".into()];
+    tree.extend((1..n - 1).map(|i| format!("w{i}")));
+    tree.push("last".into());
+    (words((0..n).map(|i| format!("w{i}"))), words(tree))
 }
 
+/// The quadratic input of the review: `2n + 1` source blocks.
+fn reviewer(n: usize) -> (Vec<S>, Vec<S>) {
+    let k = n / 2;
+    let mut src = Vec::new();
+    for i in 0..k {
+        src.push(format!("u{}", i + 1));
+        src.push(format!("u{i}"));
+    }
+    src.push(format!("u{k}"));
+    let mut tree = vec!["S0".to_string()];
+    tree.extend((0..=k).map(|i| format!("u{i}")));
+    tree.push("Send".into());
+    (words(src), words(tree))
+}
+
+fn join_fanin(n: usize) -> (Vec<S>, Vec<S>) {
+    let mut src = vec![p("AnchorStart")];
+    src.extend((0..n).map(|i| p(&format!("tok{i}"))));
+    src.push(p("AnchorEnd"));
+    let joined: Vec<String> = (0..n).map(|i| format!("tok{i}")).collect();
+    let tree = vec![p("AnchorStart"), p(&joined.join(" ")), p("AnchorEnd")];
+    (src, tree)
+}
+
+fn join_fanout(n: usize) -> (Vec<S>, Vec<S>) {
+    let all: Vec<String> = (0..n).map(|i| format!("tok{i}")).collect();
+    let all = all.join(" ");
+    let src = vec![
+        p("AnchorStart"),
+        p(&format!("{all} uniqA")),
+        p(&format!("{all} uniqB")),
+        p("AnchorEnd"),
+    ];
+    let mut tree = vec![p("AnchorStart")];
+    tree.extend((0..n).map(|i| p(&format!("tok{i}"))));
+    tree.push(p("AnchorEnd"));
+    (src, tree)
+}
+
+/// The inputs of the scaling tests and of the bench: the four input kinds
+/// of the first review, its quadratic input, and the two join inputs.
+const INPUTS: [(&str, Make); 7] = [
+    ("half_removed", half_removed),
+    ("all_changed", all_changed),
+    ("alternating", alternating),
+    ("first_and_last", first_and_last),
+    ("reviewer", reviewer),
+    ("join_fanin", join_fanin),
+    ("join_fanout", join_fanout),
+];
+
 #[test]
-fn the_reviewers_quadratic_input_scales_linearly() {
-    check_scaling("reviewer", [62, 250, 1000, 4000], |k| {
-        let mut src = Vec::new();
-        for i in 0..k {
-            src.push(format!("u{}", i + 1));
-            src.push(format!("u{i}"));
+fn each_input_scales_linearly() {
+    for (name, make) in INPUTS {
+        check_scaling(name, [250, 1000, 4000, 16000], make);
+    }
+}
+
+/// The release bench. Run it with
+/// `WEAVON_ALIGN_BENCH=<input or all>:<blocks> cargo test --release -p weavon-align --lib bench -- --ignored --nocapture`.
+#[test]
+#[ignore = "a release bench that runs by hand"]
+fn bench() {
+    let spec = std::env::var("WEAVON_ALIGN_BENCH").unwrap_or_else(|_| "all:100000".into());
+    let (only, blocks) = spec.split_once(':').unwrap();
+    let blocks: usize = blocks.parse().unwrap();
+    for (name, make) in INPUTS
+        .into_iter()
+        .filter(|(n, _)| only == "all" || *n == only)
+    {
+        let (src, filtered) = make(blocks);
+        let fixture = source(&src);
+        let tree = tree(&filtered);
+        let mut times = Vec::new();
+        let mut steps = 0;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let linked = link(&fixture.built.scene, &tree, u64::MAX);
+            times.push(start.elapsed());
+            steps = linked.steps;
         }
-        src.push(format!("u{k}"));
-        let mut tree = vec!["S0".to_string()];
-        tree.extend((0..=k).map(|i| format!("u{i}")));
-        tree.push("Send".into());
-        (words(src), words(tree))
-    });
-}
-
-#[test]
-fn a_join_of_many_sources_scales_linearly() {
-    check_scaling("join_fanin", [100, 400, 1600, 6400], |n| {
-        let mut src = vec![p("AnchorStart")];
-        src.extend((0..n).map(|i| p(&format!("tok{i}"))));
-        src.push(p("AnchorEnd"));
-        let joined: Vec<String> = (0..n).map(|i| format!("tok{i}")).collect();
-        let tree = vec![p("AnchorStart"), p(&joined.join(" ")), p("AnchorEnd")];
-        (src, tree)
-    });
-}
-
-#[test]
-fn many_parts_of_two_sources_scale_linearly() {
-    check_scaling("join_fanout", [200, 800, 3200, 12800], |n| {
-        let all: Vec<String> = (0..n).map(|i| format!("tok{i}")).collect();
-        let all = all.join(" ");
-        let src = vec![
-            p("AnchorStart"),
-            p(&format!("{all} uniqA")),
-            p(&format!("{all} uniqB")),
-            p("AnchorEnd"),
-        ];
-        let mut tree = vec![p("AnchorStart")];
-        tree.extend((0..n).map(|i| p(&format!("tok{i}"))));
-        tree.push(p("AnchorEnd"));
-        (src, tree)
-    });
+        times.sort();
+        eprintln!(
+            "BENCH {name} source {} tree {} median_ms {:.1} min_ms {:.1} max_ms {:.1} steps {steps}",
+            src.len(),
+            filtered.len(),
+            times[2].as_secs_f64() * 1e3,
+            times[0].as_secs_f64() * 1e3,
+            times[4].as_secs_f64() * 1e3,
+        );
+    }
 }
 
 #[test]
