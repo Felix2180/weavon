@@ -363,3 +363,37 @@ fn max_memory_must_be_a_positive_number_of_mebibytes() {
     assert_eq!(one.code, 0, "{}", one.stderr);
     assert_eq!(one.replies[0]["result"], json!({}));
 }
+
+/// A tool call that is larger than the memory limit gets the named error
+/// before a child reads it.
+#[test]
+fn a_call_larger_than_the_memory_limit_gets_the_named_error() {
+    let work = Work::new("large-call");
+    let session = mcp(
+        &work,
+        &["--max-memory", "4"],
+        &[
+            tool_call(
+                "convert",
+                json!({"input": "a".repeat(10 << 20), "to": "html"}),
+            ),
+            tool_call(
+                "convert",
+                json!({"input": "A *small* document.", "to": "html"}),
+            ),
+        ],
+    );
+    assert_eq!(session.code, 0, "{}", session.stderr);
+    assert_eq!(session.replies.len(), 2, "{:?}", session.replies);
+    let stopped = &session.replies[0]["result"];
+    assert_eq!(stopped["isError"], json!(true), "{}", session.replies[0]);
+    assert_eq!(
+        result_text(stopped),
+        "The conversion needs more than 4 MiB of memory. Raise the limit with --max-memory, or raise --max-input."
+    );
+    let converted = &session.replies[1]["result"];
+    assert!(
+        result_text(converted).contains("<em>small</em>"),
+        "{converted}"
+    );
+}

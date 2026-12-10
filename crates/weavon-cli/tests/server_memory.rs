@@ -274,3 +274,26 @@ fn a_worker_is_replaced_after_a_timeout() {
     assert_eq!(after.len(), 4, "{after:?}");
     assert_ne!(after, before, "no worker was replaced");
 }
+
+#[test]
+fn a_request_larger_than_the_memory_limit_gets_413() {
+    let (_server, address) = start(&["--max-memory", "4"]);
+    let (status, body) = post(
+        &address,
+        "/",
+        "application/json",
+        &pandoc_json(&"a".repeat(9 << 20), "html"),
+    );
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(
+        body,
+        "The conversion needs more than 4 MiB of memory. Raise the limit with --max-memory."
+    );
+    let (status, body) = post(
+        &address,
+        "/v1/convert?from=markdown&to=html",
+        "text/markdown",
+        &vec![b'a'; 10 << 20],
+    );
+    assert_eq!(status, 413, "{body}");
+}
