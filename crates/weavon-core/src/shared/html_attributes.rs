@@ -10,11 +10,7 @@ pub fn is_html5_attribute(key: &str) -> bool {
         || is_html5_attribute_name(key)
 }
 
-/// Returns `true` when HTML5 writes `name` without a `data-` prefix.
-///
-/// Names that start with `data-` or `aria-`, and names with a `:`,
-/// also have no prefix (checked by [`is_html5_attribute`]).
-pub fn is_html5_attribute_name(name: &str) -> bool {
+fn is_html5_attribute_name(name: &str) -> bool {
     HTML5_ATTRIBUTES
         .binary_search_by(|&span| text(span).cmp(name))
         .is_ok()
