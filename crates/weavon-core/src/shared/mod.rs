@@ -9,8 +9,7 @@
 //!   the CommonMark reader).
 //! - HTML character references: [`named_entity`], [`numeric_entity`].
 //! - HTML escapes and URL percent encoding: [`escape_html`], [`percent_encode`].
-//! - The attribute names that HTML5 writes without a `data-` prefix:
-//!   [`is_html5_attribute`], [`is_html5_attribute_name`].
+//! - The attribute names that HTML5 writes without a `data-` prefix: [`is_html5_attribute`].
 //! - Emoji: [`emoji_from_alias`], [`alias_from_emoji`], [`replace_emoji_with_aliases`].
 //! - The default abbreviations of the `smart` extension: [`default_abbreviations`].
 //! - Unicode Normalization Form C: [`nfc`], [`is_nfc_quick`].
@@ -74,7 +73,7 @@ pub use escape::{Quotes, escape_html, escape_html_into, percent_encode};
 pub use fast_identifiers::{FastIdentifierSet, ascii_auto_identifier_into};
 pub use flatten::blocks_to_inlines;
 pub use fx_hash::{FastHashMap, FastHashSet, FxHasher};
-pub use html_attributes::{is_html5_attribute, is_html5_attribute_name};
+pub use html_attributes::is_html5_attribute;
 pub use identifiers::{
     CommonmarkIdentifierSet, IdentifierSet, auto_identifier, commonmark_auto_identifier,
     is_haskell_alphanum, is_haskell_space,
