@@ -544,6 +544,7 @@ dependencies = [
  "weavon-citeproc",
  "weavon-commonmark",
  "weavon-core",
+ "weavon-data",
  "weavon-djot",
  "weavon-docx",
  "weavon-epub",
