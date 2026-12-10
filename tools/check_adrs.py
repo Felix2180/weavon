@@ -39,9 +39,10 @@ def table_rows(lines: list[str], header: str) -> list[list[str]] | None:
 
 
 def status_error(name: str, lines: list[str]) -> str | None:
-    """The status is the first line with text under the title line."""
-    body = [line for line in lines[1:] if line.strip()]
-    match = STATUS.match(body[0]) if lines and lines[0].startswith("# ") and body else None
+    if not lines or not lines[0].startswith("# "):
+        return f"{name}: the first line is not a title"
+    under_title = next((line for line in lines[1:] if line.strip()), "")
+    match = STATUS.match(under_title)
     if match is None:
         return f"{name}: no 'Status.' line under the title"
     if match.group(1) not in STATUS_VALUES:
