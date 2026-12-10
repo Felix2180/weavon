@@ -179,4 +179,10 @@ fn native_keeps_the_svg_and_adds_one_png_copy() {
         "{}",
         run.document
     );
+    assert!(
+        run.stderr
+            .contains("[WARNING] Could not convert image bad.svg: "),
+        "{}",
+        run.stderr
+    );
 }
