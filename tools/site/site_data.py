@@ -574,6 +574,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
 
     byte_identical = int(units["byte_identical"])
     skipped_units = int(units["skipped"])
+    regressed_units = int(units["regressions"])
 
     bench_files = bench_result_files(root)
     bench = {platform: parse_bench_result(root, rel) for platform, rel in bench_files.items()}
@@ -647,8 +648,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
             "byteIdentical": byte_identical,
             "skipped": skipped_units,
             "deliberate": total_units - passing_units,
-            # weavon-harness writes the matrix only after a run with no regression.
-            "regressions": 0,
+            "regressions": regressed_units,
         },
         "inputFormats": {
             "passing": int(caps["summary"]["input_formats"]["passing"]),

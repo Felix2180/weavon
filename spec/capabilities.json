@@ -2655,6 +2655,7 @@
     "units": {
       "byte_identical": 66720,
       "passing": 66847,
+      "regressions": 0,
       "skipped": 0,
       "total": 66872
     }

@@ -1325,6 +1325,8 @@ class SiteSeoTests(unittest.TestCase):
             self.assertEqual(raw.count(widget), 1, widget)
         self.assertEqual(re.findall(r'<a href="#([a-z0-9]+)" data-sec=', raw), ["hero", "v03", "bench", "try", "spec", "install"])
         self.assertIn("Pandoc 3.14", raw)
+        units = load_repo("spec/capabilities.json")["summary"]["units"]
+        self.assertIn(f"Pandoc 3.14 parity, {units['regressions']} regressions", raw)
         self.assertNotIn("100% drop-in", raw.lower())
         race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
         bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")

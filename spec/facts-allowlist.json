@@ -6649,6 +6649,12 @@
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },
     {
+      "path": "scripts/workflow_audit.py",
+      "text": "(CI, \"check\", \"Install the Pandoc 3.14 oracle with a SHA-256 check\"): \"setup: installs the oracle for the data-file units of the rust-tests check\",",
+      "class": "record",
+      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle"
+    },
+    {
       "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
       "text": "// One /Pages node with a 20 KB inline /Resources and 50,000 kids that",
       "class": "not-a-fact",
@@ -6845,6 +6851,24 @@
       "text": "    \"$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new \"",
       "class": "not-a-fact",
       "reason": "invented sample text of the line error in tools/fonts/metric_widths.py"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "text": "- name: Install the Pandoc 3.14 oracle with a SHA-256 check",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "text": "PANDOC_URL: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "text": "echo \"WEAVON_ORACLE_PANDOC=$RUNNER_TEMP/pandoc-3.14/bin/pandoc\" >> \"$GITHUB_ENV\"",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
     }
   ],
   "classes": [
