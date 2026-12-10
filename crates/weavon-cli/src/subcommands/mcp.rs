@@ -10,12 +10,16 @@ pub(super) fn run(_arguments: &[String]) -> Result<i32> {
 
 #[cfg(feature = "server")]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
+    use std::num::NonZeroU64;
     use std::time::Duration;
+    use weavon::memory::MemoryLimit;
     use weavon_server::mcp::{MAX_INPUT_MIB, McpConfig, McpServer, bind_mcp_http, run_mcp_stdio};
+    use weavon_server::worker::Isolation;
 
     use super::args::{Arg, Args};
 
-    const KNOWN: &str = "http token root sandbox allow-write allow-network timeout max-input help";
+    const KNOWN: &str =
+        "http token root sandbox allow-write allow-network timeout max-input max-memory help";
     let mut args = Args::new("mcp", KNOWN, arguments);
     let mut config = McpConfig {
         root: Some(".".into()),
@@ -24,7 +28,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             .filter(|t| !t.is_empty()),
         ..McpConfig::default()
     };
-    let (mut http, mut sandbox) = (None, false);
+    let (mut http, mut sandbox, mut max_memory) = (None, false, None);
     while let Some(arg) = args.next_arg() {
         match arg {
             Arg::Option(name, value) => match name.as_str() {
@@ -52,6 +56,13 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     }
                     config.max_input = mebibytes << 20;
                 }
+                "--max-memory" => {
+                    let mebibytes =
+                        NonZeroU64::new(args.number(&name, value)? as u64).ok_or_else(|| {
+                            crate::opt_err("weavon mcp: --max-memory must be 1 or more")
+                        })?;
+                    max_memory = Some(MemoryLimit::from_mib(mebibytes));
+                }
                 "--sandbox" | "--allow-write" | "--allow-network" => {
                     args.flag(&name, value)?;
                     match name.as_str() {
@@ -68,6 +79,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if sandbox {
         config.root = None;
     }
+    let fail = |error: std::io::Error| crate::app_err_fmt(format_args!("weavon mcp: {error}"));
+    config.isolation = Isolation::Children {
+        program: std::env::current_exe().map_err(fail)?,
+        limit: max_memory.unwrap_or_else(|| MemoryLimit::for_input(config.max_input)),
+    };
     let root_label = config
         .root
         .as_ref()
@@ -80,7 +96,6 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .unwrap_or_else(|| "none (--sandbox)".to_owned());
     let has_token = config.token.is_some();
     let auth_label = if has_token { "bearer" } else { "off" };
-    let fail = |error: std::io::Error| crate::app_err_fmt(format_args!("weavon mcp: {error}"));
     let server = McpServer::new(config).map_err(fail)?;
     let Some(addr) = http else {
         run_mcp_stdio(&server).map_err(fail)?;

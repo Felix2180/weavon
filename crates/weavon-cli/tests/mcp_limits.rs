@@ -303,3 +303,59 @@ fn max_input_must_be_a_positive_number_of_mebibytes_that_fits() {
     assert_eq!(largest.code, 0, "{}", largest.stderr);
     assert_eq!(largest.replies[0]["result"], json!({}));
 }
+
+/// Each tool call runs in a child process with the memory limit. A call
+/// over the limit gets the named error as a tool error, and the same server
+/// process answers the next call.
+#[test]
+fn a_call_over_the_memory_limit_gets_the_named_error_and_the_next_call_converts() {
+    let work = Work::new("memory");
+    let paragraph = "Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n";
+    work.write("big.md", paragraph.repeat(40_000).as_bytes());
+    work.write("small.md", b"A *small* document.\n");
+    let session = mcp(
+        &work,
+        &["--max-memory", "32"],
+        &[
+            tool_call("convert", json!({"path": "big.md", "to": "native"})),
+            tool_call("convert", json!({"path": "small.md", "to": "html"})),
+        ],
+    );
+    assert_eq!(session.code, 0, "{}", session.stderr);
+    assert_eq!(session.replies.len(), 2, "{:?}", session.replies);
+    let stopped = &session.replies[0]["result"];
+    assert_eq!(stopped["isError"], json!(true), "{stopped}");
+    assert_eq!(
+        result_text(stopped),
+        "The conversion needs more than 32 MiB of memory. Raise the limit with --max-memory, or raise --max-input."
+    );
+    let converted = &session.replies[1]["result"];
+    assert_eq!(converted["isError"], json!(false), "{converted}");
+    assert!(
+        result_text(converted).contains("<em>small</em>"),
+        "{converted}"
+    );
+}
+
+#[test]
+fn max_memory_must_be_a_positive_number_of_mebibytes() {
+    let work = Work::new("memory-option");
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let zero = mcp(&work, &["--max-memory", "0"], std::slice::from_ref(&ping));
+    assert_eq!(zero.code, 6);
+    assert!(
+        zero.stderr
+            .contains("weavon mcp: --max-memory must be 1 or more"),
+        "{}",
+        zero.stderr
+    );
+    let lots = mcp(
+        &work,
+        &["--max-memory", "lots"],
+        std::slice::from_ref(&ping),
+    );
+    assert_eq!(lots.code, 6);
+    let one = mcp(&work, &["--max-memory", "1"], &[ping]);
+    assert_eq!(one.code, 0, "{}", one.stderr);
+    assert_eq!(one.replies[0]["result"], json!({}));
+}
