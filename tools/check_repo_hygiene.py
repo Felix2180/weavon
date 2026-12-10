@@ -83,10 +83,9 @@ PANDOC_313_ALIAS_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 4. Checker, its baseline with the reason of each allowed place, and its own unit tests.
+# 4. Checker and its own unit tests.
 SELF_CHECK_FILES = {
     "tools/check_repo_hygiene.py",
-    "tools/repo-hygiene-baseline.json",
     "tools/test_check_repo_hygiene.py",
 }
 
@@ -279,7 +278,8 @@ def check_pandoc_version(root: Path) -> list[str]:
     for rel in list_tracked_files(root):
         if rel in SELF_CHECK_FILES or rel in PANDOC_313_ALIAS_FILES or rel in FACTS_CHECK_FILES:
             continue
-        if HISTORICAL_BENCH_RE.match(rel):
+        # Each reason in the baseline names the version that it allows.
+        if rel == DEFAULT_BASELINE_REL or HISTORICAL_BENCH_RE.match(rel):
             continue
         lines = read_text_lines(root / rel)
         if lines is None:
@@ -304,7 +304,7 @@ def check_pandoc_version(root: Path) -> list[str]:
                 continue
 
             # A Rust string literal is test data, but a Rust comment states a fact.
-            if is_rs and not line.lstrip().startswith(("//", "/*", "*")):
+            if is_rs and not line.lstrip().startswith(("//", "/*", "* ")):
                 continue
 
             if not is_pandoc_313_reference(lines, idx):
