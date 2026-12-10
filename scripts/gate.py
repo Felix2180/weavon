@@ -255,6 +255,9 @@ def run_cmd(
 ) -> tuple[int, str]:
     merged_env = {**os.environ, **(env or {})}
     work_dir = cwd or ctx.root
+    if argv[0] == PYTHON:
+        script = next((arg for arg in argv[1:] if not arg.startswith("-")), "")
+        note(ctx, f"Python {platform.python_version()} at {PYTHON} runs {script}")
     if ctx.log_path is not None:
         with open(ctx.log_path, "a", encoding="utf-8") as stream:
             stream.write(f"$ {' '.join(argv)}\n")
@@ -1269,6 +1272,17 @@ def check_install_ps1(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"install.ps1 install test failed (exit {code})")
 
 
+GENERATOR_CHECKS = (
+    "crates/weavon-html/tools/attributes.py",
+    "tools/icc_gen.py",
+)
+
+
+def check_generated_files(ctx: GateContext) -> Result:
+    stale = [rel for rel in GENERATOR_CHECKS if run_cmd([PYTHON, "-I", rel, "--check"], ctx)[0] != 0]
+    return failed(f"a stored file differs from the output of {', '.join(stale)}") if stale else PASSED
+
+
 def check_tool_tests(ctx: GateContext) -> Result:
     folders: list[Path] = []
     if (ctx.root / "scripts/test_gate.py").is_file():
@@ -1571,6 +1585,51 @@ def check_bindings_native(ctx: GateContext) -> Result:
         code, _ = run_cmd(["node", "--test", "bindings/node/tests/test_native.mjs"], ctx, env=env)
         if code != 0:
             return failed(f"Node N-API native tests failed (exit {code})")
+    return PASSED
+
+
+def binding_manifests(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for folder, subfolders, files in os.walk(root / "bindings"):
+        subfolders[:] = [name for name in subfolders if name not in {"node_modules", "target"}]
+        if "Cargo.toml" in files and "Cargo.lock" in files:
+            found.append(Path(folder) / "Cargo.toml")
+    return sorted(found)
+
+
+def is_offline_cache_miss(cargo_error: str) -> bool:
+    stale = "cannot update the lock file" in cargo_error or "needs to be updated" in cargo_error
+    return not stale and "offline" in cargo_error.lower()
+
+
+def check_binding_locks(ctx: GateContext) -> Result:
+    if shutil.which("cargo") is None:
+        return skipped("cargo is not on the PATH")
+    manifests = binding_manifests(ctx.root)
+    if not manifests:
+        return failed("found no Cargo.toml with a Cargo.lock beside it under bindings/")
+    stale: list[str] = []
+    uncached: list[str] = []
+    for manifest in manifests:
+        path = manifest.relative_to(ctx.root).as_posix()
+        argv = ["cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--manifest-path", path]
+        code, output = run_cmd(argv, ctx, capture=True)
+        if code == 0:
+            continue
+        text = output.strip()[:600]
+        if is_offline_cache_miss(text):
+            uncached.append(
+                f"{path} needs crates that are not in the Cargo cache, so cargo cannot read it offline. "
+                f"Run cargo fetch --locked --manifest-path {path} and run the check again. Cargo said {text}"
+            )
+        else:
+            stale.append(f"{path} {text}")
+    for message in stale:
+        note(ctx, f"FAIL {message}")
+    if stale:
+        return failed(f"stale or unreadable binding lock file, {stale[0]}")
+    if uncached:
+        return skipped(uncached[0])
     return PASSED
 
 
@@ -2069,6 +2128,7 @@ def check_trust_check_cost(ctx: GateContext) -> Result:
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "quick", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
     Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "quick", "ci", "platform", "measure", "precheck"), "Rust formatting"),
+    Check("binding-locks", check_binding_locks, ("precheck",), "Each Cargo.lock under bindings/ is current (cargo metadata --locked --offline)"),
     Check("no-oracle-call", check_no_oracle_call, ("local", "quick", "ci", "platform", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
     Check("msrv-metadata", check_msrv_metadata, ("local", "quick", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "quick", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
@@ -2080,6 +2140,7 @@ CHECKS: list[Check] = [
     Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck"), "site/ matches site generator output"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/ISSUES.md table sorting and closed rows"),
+    Check("generated-files", check_generated_files, ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Generated files match the output of their generator"),
     # The licence index is private to the maintainer machine, so CI does not list this check.
     Check("licence-scan", check_licence_scan, ("local", "maintainer", "measure", "precheck"), "Copyleft shingle scan"),
     Check("weakened-checks", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py", "--weakened"], tool_from_checkout=True), ("local", "quick", "ci"), "No ignore mark, skip, exclusion or baseline number gets weaker without a register or issue id"),
