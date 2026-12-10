@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Block, MetaValue, Pandoc};
+use weavon_ast::{Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_layout::{Doc, literal};
 use weavon_templates::Val;
@@ -37,12 +37,6 @@ impl Writer<'_> {
         if !titleblock.is_empty() {
             fields.insert("titleblock", Val::Simple(titleblock));
         }
-        let mut body = self.render_blocks(&doc.blocks, 0, true)?;
-        self.append_definitions(&mut body)?;
-        fields.insert("body", Val::Simple(body));
-        if self.raw_tex {
-            fields.insert("rawtex", Val::Bool(true));
-        }
         if options.table_of_contents {
             fields.insert("toc", Val::Bool(true));
         }
@@ -53,11 +47,45 @@ impl Writer<'_> {
         let Some(template) = &options.template else {
             return Ok(String::new());
         };
-        (self
-            .context
-            .render_template(template, &fields, self.width()))
-        .map_err(Into::into)
+        fields.0.remove("body");
+        // Without raw TeX in the body, the field `rawtex` is known before the
+        // body, so the body is laid out into the template block by block.
+        if !has_raw_tex(&doc.blocks) {
+            if self.raw_tex {
+                fields.insert("rawtex", Val::Bool(true));
+            }
+            if let Some(mut out) = self
+                .context
+                .template_body(template, &mut fields, self.width())
+            {
+                self.render_blocks_into(&doc.blocks, 0, true, &mut out)?;
+                self.append_definitions(&mut out)?;
+                if let Some(text) = self.context.finish_template_body(out)? {
+                    return Ok(text);
+                }
+                fields.insert("body", Val::Simple(Doc::default()));
+                return (self.context.render_template(template, fields, self.width()))
+                    .map_err(Into::into);
+            }
+        }
+        let mut body = self.render_blocks(&doc.blocks, 0, true)?;
+        self.append_definitions(&mut body)?;
+        fields.insert("body", Val::Simple(body));
+        if self.raw_tex {
+            fields.insert("rawtex", Val::Bool(true));
+        }
+        (self.context.render_template(template, fields, self.width())).map_err(Into::into)
     }
+}
+
+/// Whether `blocks` have a raw TeX inline, which makes the writer set the
+/// field `rawtex`.
+fn has_raw_tex(blocks: &Vec<Block>) -> bool {
+    let mut found = false;
+    weavon_ast::walk::query_inlines(blocks, |inline| {
+        found |= matches!(inline, Inline::RawInline(raw) if raw.0 == "tex" || raw.0 == "latex");
+    });
+    found
 }
 
 fn abstract_needs_blank_line(first_block: Option<&Block>) -> bool {

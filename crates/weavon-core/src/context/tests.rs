@@ -1966,15 +1966,18 @@ fn a_large_body_renders_as_in_one_piece() {
                 let expected = template
                     .render_limited_width(&whole, width, usize::MAX, usize::MAX, None)
                     .expect("the template renders");
-                let streamed = context.render_template(&template, &whole, width);
+                let streamed = context.render_template(&template, whole, width);
                 assert_eq!(streamed.ok().as_ref(), Some(&expected), "{source:?}");
                 let parts = context.template_body(&template, &mut fields, width);
                 assert_eq!(parts.is_some(), streams, "{source:?}");
                 if let Some(mut out) = parts {
-                    out.push_items(body);
+                    out.push_items(body.clone());
                     let text = context.finish_template_body(out).expect("the body fits");
                     assert_eq!(text.as_ref(), Some(&expected), "{source:?} in parts");
                 }
+                let tape = weavon_layout::doc_to_tape(body).expect("each node has an event");
+                let text = context.render_template_body(&template, fields, tape, width);
+                assert_eq!(text.ok().as_ref(), Some(&expected), "{source:?} as a tape");
             }
         }
     }

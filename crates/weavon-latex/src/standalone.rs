@@ -267,7 +267,6 @@ impl LatexWriter<'_> {
                 .0
                 .values()
                 .any(|value| stringify_meta(value).contains('\u{200C}'));
-        new.push(("body", Val::Simple(weavon_layout::tape_to_doc(body))));
         for (name, key) in [("title-meta", "title"), ("subtitle-meta", "subtitle")] {
             if let Some(value) = meta.get(key) {
                 let text = self.escape(StringContext::Text, &stringify_meta(value));

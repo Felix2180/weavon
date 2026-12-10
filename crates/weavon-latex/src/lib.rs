@@ -160,7 +160,7 @@ fn write(
         (Some(template), Some(fields)) => {
             let body = out.into_tape();
             writer.add_writer_fields(fields, doc, &body, context)?;
-            context.render_template(template, fields, width)?
+            context.render_template_body(template, std::mem::take(fields), body, width)?
         }
         _ => finish_fragment(out, width),
     };

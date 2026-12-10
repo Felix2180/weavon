@@ -61,7 +61,7 @@ pub use operations::{
     rblock_limited, remove_final_newline, replace_top_blanklines, space, split_edges, strikeout,
     strip_prefix, strip_suffix, text, underlined, vcat, vfill, vsep,
 };
-pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, tape_to_doc};
+pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, doc_to_tape, tape_to_doc};
 pub use style::Color;
 pub use width::{
     char_width, is_emoji_variation, is_skin_tone_modifier, is_zwj, real_length,
@@ -138,10 +138,10 @@ pub trait Parts {
         }
     }
 
-    /// Adds a copy of `doc` in parts of a few thousand items, as
-    /// [`Parts::push`] adds `doc`. A [`Stream`] frees each copy when it is
-    /// laid out, so a large document needs no layout of all of it at once.
-    fn push_items(&mut self, doc: &Doc)
+    /// Adds `doc` in parts of a few thousand items, as [`Parts::push`] adds
+    /// it. A [`Stream`] lays out each part when it arrives, so a large
+    /// document needs no layout of all of it at once.
+    fn push_items(&mut self, doc: Doc)
     where
         Self: Sized,
     {
@@ -149,13 +149,14 @@ pub trait Parts {
         let mut part_items = 0;
         let mut docs = vec![doc];
         while let Some(doc) = docs.pop() {
-            match &doc.0 {
+            match doc.into_node() {
                 Node::Concat(items, summary) if summary.items > PART_ITEMS => {
-                    docs.extend(items.iter().rev());
+                    docs.extend(items.into_iter().rev());
                 }
-                _ => {
-                    part_items += item_count(doc);
-                    part.push(doc.clone());
+                node => {
+                    let doc = Doc(node);
+                    part_items += item_count(&doc);
+                    part.push(doc);
                     if part_items >= PART_ITEMS {
                         self.push(operations::hcat(std::mem::take(&mut part)));
                         part_items = 0;

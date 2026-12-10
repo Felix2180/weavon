@@ -94,7 +94,7 @@ impl W<'_> {
             .entry("body".to_owned())
             .or_insert(Val::Simple(body));
         conversion
-            .render_template(template, &context, width)
+            .render_template(template, context, width)
             .map(Text::from)
     }
 

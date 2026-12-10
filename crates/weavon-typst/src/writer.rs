@@ -181,7 +181,7 @@ pub(super) fn write(
         default("nocite-ids", Val::List(ids));
     }
     vars.insert("body", Val::Simple(body));
-    (context.render_template(template, &vars, width)).map_err(Into::into)
+    (context.render_template(template, vars, width)).map_err(Into::into)
 }
 
 /// Where an inline is in its list.

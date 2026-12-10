@@ -167,7 +167,7 @@ impl TextWriter for XmlWriter {
         vars.insert("body", Val::Simple(body));
         let text = writer
             .context
-            .render_template(template, &vars, writer.width())?;
+            .render_template(template, vars, writer.width())?;
         let text = writer.escape_output(text);
         if text.len() as u64 > writer.context.limits.max_output_size {
             return Err(weavon_core::Error::App(weavon_core::shared::text_from(

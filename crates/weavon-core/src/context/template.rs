@@ -1,6 +1,6 @@
 //! Template rendering within the conversion limits.
 
-use weavon_layout::{Doc, Parts, Stream, remove_final_newline};
+use weavon_layout::{Doc, Parts, Stream, Tape, doc_to_tape, remove_final_newline, tape_to_doc};
 use weavon_templates::{Template, Val};
 
 use super::Context;
@@ -45,28 +45,58 @@ impl Context {
     pub fn render_template(
         &self,
         template: &Template,
-        fields: &weavon_templates::Context,
+        mut fields: weavon_templates::Context,
         width: Option<usize>,
     ) -> Result<String> {
         let (limit, work_limit) = self.template_limits();
         let deadline = self.inner.deadline;
         if let Some(Val::Simple(body)) = fields.get("body")
             && (STREAMED_BODY_BYTES..=work_limit).contains(&body.estimated_size())
+            && let Some(Val::Simple(body)) = fields.0.remove("body")
         {
-            let mut around = weavon_templates::Context(
-                (fields.0.iter())
-                    .filter(|(name, _)| *name != "body")
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            );
-            if let Some(mut out) = self.template_body(template, &mut around, width) {
+            if let Some(mut out) = self.template_body(template, &mut fields, width) {
                 out.push_items(body);
                 return self.finish_body(out);
             }
+            fields.insert("body", Val::Simple(body));
         }
-        let output = template.render_limited_width(fields, width, work_limit, limit, deadline);
+        let output = template.render_limited_width(&fields, width, work_limit, limit, deadline);
         self.check_deadline()?;
         output.ok_or_else(output_limit_error)
+    }
+
+    /// Renders template fields with the events of `body` as the value of
+    /// `body`, unless `fields` has a body. When the template puts the body
+    /// in one place, the template and the body are laid out in one pass,
+    /// without a document of the body.
+    pub fn render_template_body(
+        &self,
+        template: &Template,
+        mut fields: weavon_templates::Context,
+        mut body: Tape,
+        width: Option<usize>,
+    ) -> Result<String> {
+        if fields.get("body").is_none() && !body.is_empty() {
+            let (limit, work_limit) = self.template_limits();
+            let deadline = self.inner.deadline;
+            if let Some((before, after)) =
+                template.render_around(&mut fields, "body", work_limit, deadline)
+                && let Some(mut tape) = doc_to_tape(&before)
+                && let Some(after) = doc_to_tape(&after)
+            {
+                body.remove_final_newline();
+                tape.append(&body);
+                tape.append(&after);
+                let output = tape.render_limited_until(width, limit, deadline);
+                self.check_deadline()?;
+                return output.ok_or_else(output_limit_error);
+            }
+        }
+        fields
+            .0
+            .entry("body".to_owned())
+            .or_insert_with(|| Val::Simple(tape_to_doc(&body)));
+        self.render_template(template, fields, width)
     }
 
     /// Starts a template whose body the writer adds in parts, or returns

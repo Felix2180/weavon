@@ -895,7 +895,7 @@ fn a_body_streamed_into_a_split_document_renders_as_the_whole() {
         let (head, tail) = template.split_at_text(MARK).expect("the mark is in place");
         let mut stream = Stream::new(width);
         stream.push(head);
-        stream.push_items(&body);
+        stream.push_items(body.clone());
         stream.push(tail);
         let whole = before.clone() + body + after.clone();
         assert_eq!(stream.finish(), whole.render(width), "{before:?} {after:?}");

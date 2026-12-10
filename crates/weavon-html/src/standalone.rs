@@ -58,10 +58,9 @@ impl Html<'_> {
         &mut self,
         context: &mut TemplateContext,
         meta: &Meta,
-        body: Doc,
         core: &mut Context,
     ) -> Result<()> {
-        let mut fields: Vec<(&str, Val)> = vec![("body", Val::Simple(body))];
+        let mut fields: Vec<(&str, Val)> = Vec::new();
         if self.options.table_of_contents
             && !self
                 .slides
