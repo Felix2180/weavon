@@ -411,7 +411,7 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
         let help = Some(hint.trim_start().to_owned()).filter(|hint| !hint.is_empty());
         let suggestion = native_args.and_then(|args| native::hints::error_suggestion(&error, args));
         let text = convert::native_steps::render_error(&error, help, suggestion, format);
-        let _ = stderr::report(&text);
+        let _ = stderr::text(&text);
         return error.exit_code();
     }
     let _ = stderr::text(&format!("{error}{hint}\n"));

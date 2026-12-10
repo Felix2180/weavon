@@ -6,8 +6,8 @@ pub(crate) fn text(text: &str) -> io::Result<()> {
     io::stderr().write_all(weavon::terminal_text(text).as_bytes())
 }
 
-pub(crate) fn report(text: &str) -> io::Result<()> {
-    io::stderr().write_all(text.as_bytes())
+pub(crate) fn styled(text: &weavon::TerminalText) -> io::Result<()> {
+    io::stderr().write_all(text.as_str().as_bytes())
 }
 
 /// Writes the standard error of a child program, such as a filter,

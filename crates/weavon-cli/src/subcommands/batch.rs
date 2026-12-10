@@ -2563,7 +2563,11 @@ fn emit_book_target(
             }
             let bytes = weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &opts, &mut ctx)?;
             if !ctx.diagnostics().is_empty() {
-                note(weavon::render_human(ctx.diagnostics(), ctx.source_map(), false).trim_end());
+                note(
+                    weavon::render_human(ctx.diagnostics(), ctx.source_map(), false)
+                        .as_str()
+                        .trim_end(),
+                );
             }
             write_bytes_atomic(out_path, &bytes)?;
         }

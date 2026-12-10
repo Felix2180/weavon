@@ -667,7 +667,7 @@ class RustCountTests(unittest.TestCase):
             self.root,
             "crates/weavon-cli/src/stderr.rs",
             "pub(crate) fn text(t: &str) { let _ = io::stderr().write_all(t.as_bytes()); }\n"
-            "pub(crate) fn report(t: &str) { let _ = io::stderr().write_all(t.as_bytes()); }\n",
+            "pub(crate) fn styled(t: &TerminalText) { let _ = io::stderr().write_all(t.as_bytes()); }\n",
         )
         write(self.root, "crates/weavon-core/src/context/native.rs", "fn other() {}\n")
         self.assertEqual(self.counts("stderr-write"), {"weavon-demo": 3, "weavon-core": 3})

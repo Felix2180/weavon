@@ -48,12 +48,12 @@ impl Severity {
         }
     }
 
-    fn ansi_color(self) -> &'static str {
+    fn paint(self) -> Paint {
         match self {
-            Severity::Error => "\x1b[1;31m",
-            Severity::Warning => "\x1b[1;33m",
-            Severity::Info => "\x1b[1;36m",
-            Severity::Hint => "\x1b[1;32m",
+            Severity::Error => Paint::Red,
+            Severity::Warning => Paint::Yellow,
+            Severity::Info => Paint::Cyan,
+            Severity::Hint => Paint::Green,
         }
     }
 }
@@ -240,23 +240,89 @@ pub fn terminal_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 // ---------------------------------------------------------------------------
 // Human form
 
-const BLUE: &str = "\x1b[1;34m";
-const BOLD: &str = "\x1b[1m";
-const RESET: &str = "\x1b[0m";
-
-struct Style {
-    color: bool,
-    /// The spaces of the line number gutter.
-    pad: String,
+/// A color of [`TerminalText`]. Each color is bold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    /// Bold with no color.
+    Bold,
+    /// Errors.
+    Red,
+    /// Warnings.
+    Yellow,
+    /// Information.
+    Cyan,
+    /// Hints.
+    Green,
+    /// The gutter and the secondary spans.
+    Blue,
 }
 
-impl Style {
-    fn paint(&self, code: &'static str, text: &str) -> String {
-        if self.color {
-            format!("{code}{text}{RESET}")
-        } else {
-            text.to_owned()
+impl Paint {
+    fn code(self) -> &'static str {
+        match self {
+            Paint::Bold => "\x1b[1m",
+            Paint::Red => "\x1b[1;31m",
+            Paint::Yellow => "\x1b[1;33m",
+            Paint::Cyan => "\x1b[1;36m",
+            Paint::Green => "\x1b[1;32m",
+            Paint::Blue => "\x1b[1;34m",
         }
+    }
+}
+
+const RESET: &str = "\x1b[0m";
+
+/// Text for a terminal. Each control character of the text, other than a
+/// line break and a tab, shows as one visible character, as in
+/// [`terminal_text`]. So the only escape sequences in the text are the
+/// codes of [`Paint`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalText {
+    text: String,
+    color: bool,
+}
+
+impl TerminalText {
+    /// Returns empty text. With `color`, [`TerminalText::paint`] adds the
+    /// codes of its color.
+    pub fn new(color: bool) -> TerminalText {
+        TerminalText {
+            text: String::new(),
+            color,
+        }
+    }
+
+    /// Adds `text`.
+    pub fn push(&mut self, text: &str) {
+        self.text.push_str(&terminal_text(text));
+    }
+
+    /// Adds `text` in the color `paint`.
+    pub fn paint(&mut self, paint: Paint, text: &str) {
+        if self.color {
+            self.text.push_str(paint.code());
+            self.push(text);
+            self.text.push_str(RESET);
+        } else {
+            self.push(text);
+        }
+    }
+
+    /// Returns the text with its color codes.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns the text with its color codes.
+    pub fn into_string(self) -> String {
+        self.text
+    }
+}
+
+impl std::fmt::Write for TerminalText {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.push(text);
+        Ok(())
     }
 }
 
@@ -276,39 +342,27 @@ impl Style {
 ///   = help: Pandoc extension names use '_'
 ///   = suggestion: fenced_divs
 /// ```
-pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool) -> String {
-    let mut style = Style {
-        color,
-        pad: String::new(),
-    };
-    let mut out = String::new();
+pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool) -> TerminalText {
+    let mut out = TerminalText::new(color);
     for (index, diagnostic) in diagnostics.iter().enumerate() {
         if index > 0 {
-            out.push('\n');
+            out.push("\n");
         }
-        render_one_human(&mut out, diagnostic, sources, &mut style);
+        render_one_human(&mut out, diagnostic, sources);
     }
     out
 }
 
-fn render_one_human(
-    out: &mut String,
-    diagnostic: &Diagnostic,
-    sources: &SourceMap,
-    style: &mut Style,
-) {
+fn render_one_human(out: &mut TerminalText, diagnostic: &Diagnostic, sources: &SourceMap) {
     let severity = diagnostic.severity;
     let title = if diagnostic.code.is_empty() {
         severity.as_str().to_owned()
     } else {
         format!("{}[{}]", severity.as_str(), diagnostic.code)
     };
-    let _ = writeln!(
-        out,
-        "{}{}",
-        style.paint(severity.ansi_color(), &title),
-        style.paint(BOLD, &format!(": {}", terminal_text(&diagnostic.message)))
-    );
+    out.paint(severity.paint(), &title);
+    out.paint(Paint::Bold, &format!(": {}", diagnostic.message));
+    out.push("\n");
 
     let primary = diagnostic
         .primary
@@ -328,37 +382,32 @@ fn render_one_human(
         .map(|range| range.start.line)
         .max()
         .unwrap_or(0);
-    style.pad = " ".repeat(widest_line.to_string().len());
-    let style = &*style;
-    let pad = &style.pad;
+    let pad = " ".repeat(widest_line.to_string().len());
 
     if let Some(range) = &primary {
         let marker = Marker {
             first: '^',
             rest: '~',
-            color: severity.ansi_color(),
+            paint: severity.paint(),
         };
-        render_snippet(out, sources, range, "-->", marker, "", style);
+        render_snippet(out, sources, range, "-->", marker, "", &pad);
     }
     for (range, label) in &secondary {
         let marker = Marker {
             first: '-',
             rest: '-',
-            color: BLUE,
+            paint: Paint::Blue,
         };
-        render_snippet(out, sources, range, ":::", marker, label, style);
+        render_snippet(out, sources, range, ":::", marker, label, &pad);
     }
     for (name, text) in [
         ("help", &diagnostic.help),
         ("suggestion", &diagnostic.suggestion),
     ] {
         if let Some(text) = text {
-            let _ = writeln!(
-                out,
-                "{pad} {} {name}: {}",
-                style.paint(BLUE, "="),
-                terminal_text(text)
-            );
+            let _ = write!(out, "{pad} ");
+            out.paint(Paint::Blue, "=");
+            let _ = writeln!(out, " {name}: {text}");
         }
     }
 }
@@ -367,49 +416,43 @@ fn render_one_human(
 struct Marker {
     first: char,
     rest: char,
-    color: &'static str,
+    paint: Paint,
 }
 
 fn render_snippet(
-    out: &mut String,
+    out: &mut TerminalText,
     sources: &SourceMap,
     range: &SourceRange,
     arrow: &str,
     marker: Marker,
     label: &str,
-    style: &Style,
+    pad: &str,
 ) {
-    let pad = &style.pad;
+    out.push(pad);
+    out.paint(Paint::Blue, arrow);
     let _ = writeln!(
         out,
-        "{pad}{} {}:{}:{}",
-        style.paint(BLUE, arrow),
-        terminal_text(display_name(&range.file_name)),
+        " {}:{}:{}",
+        display_name(&range.file_name),
         range.start.line,
         range.start.col
     );
-    let bar = style.paint(BLUE, "|");
-    let _ = writeln!(out, "{pad} {bar}");
+    let bar = |out: &mut TerminalText| {
+        out.push(pad);
+        out.push(" ");
+        out.paint(Paint::Blue, "|");
+    };
+    bar(out);
+    out.push("\n");
     let line = sources
         .line_text(range.byte_span.file, range.start.line)
         .unwrap_or("");
-    let shown: String = line
-        .chars()
-        .map(|c| {
-            if c == '\t' {
-                "    ".to_owned()
-            } else {
-                terminal_char(c).unwrap_or(c).to_string()
-            }
-        })
-        .collect();
+    let shown = line.replace('\t', "    ");
     let number = format!("{:>width$}", range.start.line, width = pad.len());
-    let _ = writeln!(
-        out,
-        "{} {bar} {}",
-        style.paint(BLUE, &number),
-        shown.trim_end()
-    );
+    out.paint(Paint::Blue, &number);
+    out.push(" ");
+    out.paint(Paint::Blue, "|");
+    let _ = writeln!(out, " {}", shown.trim_end());
 
     // The marker starts at the start column and ends at the end column, or
     // at the end of the line for a span over more than one line.
@@ -438,16 +481,15 @@ fn render_snippet(
     let mut underline = String::with_capacity(length);
     underline.push(marker.first);
     underline.extend(std::iter::repeat_n(marker.rest, length - 1));
-    let mut mark = format!(
-        "{}{}",
-        " ".repeat(indent),
-        style.paint(marker.color, &underline)
-    );
+    bar(out);
+    out.push(" ");
+    out.push(&" ".repeat(indent));
+    out.paint(marker.paint, &underline);
     if !label.is_empty() {
-        mark.push(' ');
-        mark.push_str(&style.paint(marker.color, &terminal_text(label)));
+        out.push(" ");
+        out.paint(marker.paint, label);
     }
-    let _ = writeln!(out, "{pad} {bar} {mark}");
+    out.push("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -901,7 +943,7 @@ warning[broken-anchor]: no heading has the id 'nosuch'
 
 error[io]: cannot read \"a\\b\"\n\u{2401}
 ";
-        assert_eq!(render_human(&diagnostics, &map, false), expected);
+        assert_eq!(render_human(&diagnostics, &map, false).as_str(), expected);
     }
 
     #[test]
@@ -939,10 +981,15 @@ error[io]: cannot read \"a\\b\"\n\u{2401}
             .with_secondary(ByteSpan::new(file, 0, 1), &controls)
             .with_help(&controls)
             .with_suggestion(&controls);
-        let colors = [BLUE, BOLD, RESET, Severity::Warning.ansi_color()];
+        let colors = [
+            Paint::Blue.code(),
+            Paint::Bold.code(),
+            RESET,
+            Paint::Yellow.code(),
+        ];
         for color in [false, true] {
             let text = colors.iter().fold(
-                render_human(std::slice::from_ref(&diagnostic), &map, color),
+                render_human(std::slice::from_ref(&diagnostic), &map, color).into_string(),
                 |text, code| text.replace(code, ""),
             );
             let raw: Vec<char> = text
@@ -975,13 +1022,13 @@ error: m
 1 | ab    cd
   |       ^~
 ";
-        assert_eq!(render_human(&[diagnostic], &map, false), expected);
+        assert_eq!(render_human(&[diagnostic], &map, false).as_str(), expected);
     }
 
     #[test]
     fn human_text_with_color_has_ansi_codes() {
         let (map, diagnostics) = sample();
-        let text = render_human(&diagnostics[..1], &map, true);
+        let text = render_human(&diagnostics[..1], &map, true).into_string();
         assert!(text.starts_with("\x1b[1;33mwarning[broken-anchor]\x1b[0m"));
         assert!(text.contains("\x1b[1;34m-->\x1b[0m"));
         assert!(text.contains("\x1b[1;33m^~~~~~~\x1b[0m"));
@@ -1124,7 +1171,7 @@ error: m
             let end = start + needle.len();
             let diag = Diagnostic::warning("broken-anchor", "missing anchor")
                 .with_span(ByteSpan::new(file, start as u32, end as u32));
-            let rendered = render_human(&[diag], &map, false);
+            let rendered = render_human(&[diag], &map, false).into_string();
             let lines: Vec<&str> = rendered.lines().collect();
             let Some(caret_line) = lines.iter().find(|l| l.contains('^')) else {
                 unreachable!("caret line present");

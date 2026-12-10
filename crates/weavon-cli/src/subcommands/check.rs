@@ -141,7 +141,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let sources = SourceMap::new();
     let text = match format {
         DiagnosticFormat::Human => {
-            render_human(&findings, &sources, std::io::stdout().is_terminal())
+            render_human(&findings, &sources, std::io::stdout().is_terminal()).into_string()
         }
         DiagnosticFormat::Json => render_json(&findings, &sources),
         DiagnosticFormat::Sarif => render_lint_sarif(&findings, &sources, WEAVON_VERSION),

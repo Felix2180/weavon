@@ -100,7 +100,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     };
     context.check_deadline()?;
     if format != "json" && !context.diagnostics().is_empty() {
-        note(weavon::render_human(context.diagnostics(), context.source_map(), false).trim_end());
+        note(
+            weavon::render_human(context.diagnostics(), context.source_map(), false)
+                .as_str()
+                .trim_end(),
+        );
     }
     write_output(output.as_deref(), result.as_bytes())?;
     Ok(0)

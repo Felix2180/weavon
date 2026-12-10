@@ -847,7 +847,7 @@ fn lint(request: &Request, query: &str, scope: &Scope) -> Outcome {
     let sources = context.source_map();
     let (content_type, text) = match format {
         "json" => (JSON, render_json(&findings, sources)),
-        "human" | "text" => (PLAIN, render_human(&findings, sources, false)),
+        "human" | "text" => (PLAIN, render_human(&findings, sources, false).into_string()),
         _ => (
             SARIF,
             render_lint_sarif(&findings, sources, weavon::WEAVON_VERSION),

@@ -348,7 +348,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
                 context.source_map(),
                 std::io::stderr().is_terminal(),
             );
-            let _ = crate::stderr::report(&text);
+            let _ = crate::stderr::styled(&text);
             return;
         }
     };
@@ -365,7 +365,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             context.source_map(),
             std::io::stderr().is_terminal(),
         );
-        let _ = crate::stderr::report(&text);
+        let _ = crate::stderr::styled(&text);
         return;
     }
     // One JSON document holds the log messages, the diagnostics and the
@@ -386,8 +386,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         }
         *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
     }
-    let text = render_machine(&all, context.source_map(), format);
-    let _ = crate::stderr::report(&text);
+    let _ = crate::stderr::text(&render_machine(&all, context.source_map(), format));
 }
 
 /// The `--diagnostics` form of the conversion of `weavon FILE...`, when it

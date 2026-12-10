@@ -243,7 +243,7 @@ fn report_text(report: &Report) -> String {
             }
         }
     }
-    out
+    weavon::terminal_text(&out).into_owned()
 }
 
 fn report_json(report: &Report) -> String {

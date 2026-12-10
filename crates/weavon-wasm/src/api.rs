@@ -1595,7 +1595,7 @@ fn lint_request(request: LintRequest) -> Result<Vec<u8>, Failure> {
     drop_deep(loaded.document);
     let sources = context.source_map();
     let text = match format {
-        DiagnosticFormat::Human => render_human(&findings, sources, false),
+        DiagnosticFormat::Human => render_human(&findings, sources, false).into_string(),
         DiagnosticFormat::Json => render_json(&findings, sources),
         DiagnosticFormat::Sarif => render_sarif(&findings, sources, weavon::WEAVON_VERSION),
     };
