@@ -1,5 +1,3 @@
-"""Tests for `tools/hygiene_anchors.py` and the `tool-anchors` hygiene rule."""
-
 from __future__ import annotations
 
 import sys

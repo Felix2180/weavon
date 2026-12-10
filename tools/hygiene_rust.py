@@ -15,6 +15,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
+from source_anchor import Source
 from tool_missing import EXIT_TOOL_MISSING, ToolMissing, run_rule
 
 RUST_RULES = (
@@ -397,7 +398,7 @@ class RustTree:
                 names.update(line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
         path = self.root / NATIVE_FORMATS_FILE
         if path.is_file():
-            for array in _FORMAT_ARRAY_RE.finditer(path.read_text(encoding="utf-8")):
+            for array in Source(__file__, path).finditer(_FORMAT_ARRAY_RE):
                 names.update(re.findall(r'"([^"]+)"', array.group("body")))
         return frozenset(names)
 

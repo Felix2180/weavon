@@ -1,12 +1,3 @@
-"""Rule `tool-anchors`: a tool that reads a Rust file finds its text through `tools/source_anchor.py`.
-
-A Python tool in `tools/`, `crates/*/tools/` or `scripts/` is a finding when it has
-a string that names a Rust file (a string without spaces that ends in `.rs`, not a
-glob or a suffix), reads a file with `read_text`, `read_bytes` or `open`, and does
-not import `source_anchor`. A test file is not a tool. A tool that has a reason to
-read a Rust file without the helper is in `ALLOWED`.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -20,10 +11,8 @@ ALLOWED: dict[str, str] = {
     "crates/weavon-core/tools/abbreviations.py": "writes abbreviation_table.rs and reads other data files",
     "crates/weavon-core/tools/shared_nfc.py": "writes nfc_tables.rs and reads Unicode data files",
     "crates/weavon-core/tools/shared_tables.py": "writes tables.rs and reads other data files",
-    "scripts/gen_inventory.py": "writes extensions_data.rs and reads oracle output",
+    "scripts/gen_inventory.py": "writes extensions_data.rs and reads it back to compare the whole file",
     "tools/adr/check_crates.py": "the absence of a deny line in src/lib.rs is the finding that it reports",
-    "tools/check_repo_hygiene.py": "reads every tracked file as lint input, and names Rust files in rule allowlists",
-    "tools/hygiene_rust.py": "reads every tracked Rust file as lint input, and a missing formats.rs list raises the count of a ratcheted rule",
     "tools/site/build_site.py": "names formats.rs as the source of a fact, and site_data.py reads it",
     "tools/site/check_facts.py": "names formats.rs as the source of a fact, and reads each tracked file as a token source",
 }
@@ -39,7 +28,8 @@ def rust_file_name(node: ast.AST) -> bool:
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
         and node.value.endswith(".rs")
-        and not node.value.startswith(("*", "."))
+        and "*" not in node.value
+        and not node.value.startswith(".")
         and not any(char.isspace() for char in node.value)
     )
 
@@ -67,7 +57,6 @@ def imports_helper(tree: ast.AST) -> bool:
 
 
 def unhelped_readers(root: Path, tracked: list[str]) -> dict[str, tuple[int, str]]:
-    """The tools that name a Rust file and read a file without the helper, each with its first Rust file name."""
     found: dict[str, tuple[int, str]] = {}
     for rel in tracked:
         if not is_tool(rel):

@@ -459,7 +459,6 @@ def _parse_rust_string_slice(source: Source, const_name: str) -> list[str]:
 
 
 def native_formats(root: Path) -> tuple[list[str], list[str]]:
-    """The native reader names and writer names of `crates/weavon/src/formats.rs`."""
     source = Source(__file__, root / "crates/weavon/src/formats.rs")
     return _parse_rust_string_slice(source, "NATIVE_READERS"), _parse_rust_string_slice(source, "NATIVE_WRITERS")
 

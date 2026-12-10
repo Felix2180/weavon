@@ -11,7 +11,6 @@ ROOT = TOOLS.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TOOLS))
 
-import hygiene_anchors  # noqa: E402
 import source_anchor  # noqa: E402
 
 HIGHLIGHT_CASES = ROOT / "crates/weavon-highlight/tests/clean_languages"
@@ -21,6 +20,7 @@ LOOKUPS = {
     "crates/weavon-markdown-writer/tools/json_cases_probe.py": lambda tool: tool.cases(),
     "crates/weavon-lua/tools/classic-probe.py": lambda tool: tool.cases(),
     "tools/site/site_data.py": lambda tool: tool.native_formats(ROOT),
+    "tools/hygiene_rust.py": lambda tool: tool.RustTree(ROOT, []).format_names,
     "crates/weavon-highlight/tools/oracle-tokens.py": lambda tool: [
         case for unit in sorted(HIGHLIGHT_CASES.glob("unit_*.rs")) for case in tool.cases(unit)
     ],
@@ -41,7 +41,8 @@ def tools_that_use_anchors() -> set[str]:
         for path in folder.rglob("*.py"):
             if path.name in ("source_anchor.py", Path(__file__).name):
                 continue
-            if hygiene_anchors.imports_helper(ast.parse(path.read_text(encoding="utf-8"))):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            if any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "Source" for n in ast.walk(tree)):
                 found.add(path.relative_to(ROOT).as_posix())
     return found
 

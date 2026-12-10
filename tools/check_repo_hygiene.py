@@ -25,6 +25,7 @@ import hygiene_paths  # noqa: E402
 import hygiene_weakened  # noqa: E402
 import issues_tidy  # noqa: E402
 import tool_missing  # noqa: E402
+from source_anchor import AnchorMissing  # noqa: E402
 from hygiene_rust import RUST_RULES, Findings, count_by_crate, evaluate_counts, filter_crates, format_counts  # noqa: E402
 import hygiene_rust  # noqa: E402
 
@@ -850,6 +851,9 @@ def main(argv: list[str] | None = None) -> int:
     except tool_missing.ToolMissing as error:
         print(f"repo-hygiene: {error}", file=sys.stderr)
         return tool_missing.EXIT_TOOL_MISSING
+    except AnchorMissing as error:
+        print(f"repo-hygiene: {error}", file=sys.stderr)
+        return 1
 
 
 def _main(argv: list[str] | None) -> int:
