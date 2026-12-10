@@ -5,7 +5,7 @@ The tool runs both readers on the same inputs and prints the difference
 classes by signature. A signature is the path of element names to the
 first difference of the two document trees.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
   cargo build -p weavon-html-reader --examples
   tools/differential.py cases FILE...      compare the cases of case files

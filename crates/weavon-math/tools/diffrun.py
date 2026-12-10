@@ -14,7 +14,7 @@ Between the two steps, run the Weavon side:
 The formulas put each command of the symbol table (`src/symbols.rs`) and a
 list of constructs in each argument place of `CONTEXTS`, in inline and in
 display math. `probe.py record` records the oracle results in batches.
-Source env.sh first: it sets the heap limit of the oracle.
+Set `GHCRTS` to `-M3g` to limit the heap of the oracle.
 """
 
 import collections

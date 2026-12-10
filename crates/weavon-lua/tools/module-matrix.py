@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the oracle matrix of the functions of the `pandoc` Lua module.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-lua/tools/module-matrix.py
     python3 -I crates/weavon-lua/tools/record-replay.py modules

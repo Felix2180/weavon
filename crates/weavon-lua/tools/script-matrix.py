@@ -3,7 +3,7 @@
 readers (`pandoc -f s.lua`), custom writers (`pandoc -t s.lua`) and the
 interpreter (`pandoc lua s.lua`).
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-lua/tools/script-matrix.py
 
@@ -143,7 +143,7 @@ def record(pandoc, case):
 def main():
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
-        sys.exit("source env.sh first: WEAVON_ORACLE_PANDOC and GHCRTS must be set")
+        sys.exit("set WEAVON_ORACLE_PANDOC and GHCRTS first")
     parts = [
         "# The oracle matrix of the script entrances.\n",
         "# `tools/script-matrix.py` writes this file. Do not edit it.\n",

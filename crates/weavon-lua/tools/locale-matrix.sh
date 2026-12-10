@@ -1,7 +1,7 @@
 #!/bin/sh
 # The oracle matrix of the character locale (row I-LUA-13).
 #
-# Usage (after `. env.sh`, from the root of the worktree):
+# Usage (with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`, from the root of the worktree):
 #
 #     cargo build -p weavon-lua --example weavon-lua
 #     sh crates/weavon-lua/tools/locale-matrix.sh SCRATCH_FOLDER
