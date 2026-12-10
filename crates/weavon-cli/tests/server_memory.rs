@@ -232,3 +232,45 @@ fn text_that_a_filter_writes_to_standard_output_does_not_reach_a_client() {
         );
     }
 }
+
+/// The process identifiers of the workers of `server`, in order.
+#[cfg(unix)]
+fn workers(server: &Server) -> Vec<u32> {
+    let output = Command::new("pgrep")
+        .args(["-P", &server.0.id().to_string()])
+        .output()
+        .unwrap();
+    let mut pids: Vec<u32> = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// A worker that sends its own timeout response is replaced, as after a
+/// memory stop. The PDF writer takes more than the timeout of one second.
+#[cfg(unix)]
+#[test]
+fn a_worker_is_replaced_after_a_timeout() {
+    let (server, address) = start(&["--timeout", "1"]);
+    let before = workers(&server);
+    assert_eq!(before.len(), 4, "{before:?}");
+    let text = "Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
+        .repeat(6000);
+    let (status, body) = post(
+        &address,
+        "/v1/convert?from=markdown&to=pdf",
+        "text/markdown",
+        text.as_bytes(),
+    );
+    assert_eq!(status, 504, "{body}");
+    let started = std::time::Instant::now();
+    let mut after = workers(&server);
+    while (after.len() != 4 || after == before) && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        after = workers(&server);
+    }
+    assert_eq!(after.len(), 4, "{after:?}");
+    assert_ne!(after, before, "no worker was replaced");
+}
