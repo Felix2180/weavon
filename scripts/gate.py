@@ -2059,6 +2059,13 @@ def check_trust_second_user(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"the second-user test failed in {image} (exit {code})")
 
 
+def check_trust_check_cost(ctx: GateContext) -> Result:
+    """Print the cost of the owner check of weavon trust on Windows."""
+    weavon = repo_paths.cargo_binary("weavon", "debug", root=ctx.root)
+    code, _ = run_cmd([PYTHON, "-B", "tools/measure/trust_check_cost.py", str(weavon)], ctx)
+    return PASSED if code == 0 else failed(f"trust_check_cost.py failed (exit {code})")
+
+
 # Single canonical check registry. Adding a check is one entry here.
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "quick", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
@@ -2092,6 +2099,7 @@ CHECKS: list[Check] = [
     Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos")),
     Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests"),
     Check("rust-tests", check_rust_tests, ("local", "ci", "platform"), "Workspace tests and conformance baseline"),
+    Check("trust-check-cost", check_trust_check_cost, ("platform",), "The cost of the owner check of weavon trust on Windows", hosts=("windows",)),
     Check("trust-second-user", check_trust_second_user, ("ci",), "A second user cannot change a trusted program, in a container with two users", hosts=("linux",)),
     Check("cargo-features", check_cargo_features, ("ci",), "All 11 Cargo feature sets and server isolation"),
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
