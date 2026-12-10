@@ -2,22 +2,13 @@
   "description": "Exact-count ratchet baseline for repository hygiene findings. Counts may only go down; lower the matching entry (or remove it when it reaches 0) in the same commit that removes hits.",
   "checks": {
     "pandoc-version": {
-      "THIRD_PARTY_NOTICES.md": {
-        "count": 3
-      },
       "conformance/": {
         "count": 2
       },
       "crates/": {
-        "count": 14
+        "count": 12
       },
       "docs/CORPUS.md": {
-        "count": 1
-      },
-      "docs/DATA_FILES_LICENCES.md": {
-        "count": 4
-      },
-      "docs/README.md": {
         "count": 1
       },
       "site/": {
