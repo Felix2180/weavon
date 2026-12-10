@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -60,6 +61,73 @@ class PrecheckTests(unittest.TestCase):
             self.assertRegex(run.stdout, rf"gate \[precheck\]: {re.escape(name)} \(", f"{name} did not run")
         self.assertRegex(run.stdout, r"SKIP licence-scan")
         self.assertNotIn("FAIL at licence-scan", run.stderr)
+
+
+FAKE_PYTHON = """#!/bin/sh
+if [ "$1" = "-c" ]; then
+  case "$2" in *print*) echo {version} ;; esac
+  exit 0
+fi
+echo "{name} $*" >> "$PRECHECK_TEST_LOG"
+"""
+
+
+class PrecheckPythonTests(unittest.TestCase):
+    """precheck.sh picks the Python. The interpreters here are fakes that log their arguments."""
+
+    def run_precheck(self, versions: dict[str, int], **env_changes: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+        with tempfile.TemporaryDirectory(prefix="weavon-precheck-python-") as tmp:
+            bin_dir = Path(tmp)
+            for tool in ("sort", "head", "dirname"):
+                (bin_dir / tool).symlink_to(shutil.which(tool))
+            for name, version in versions.items():
+                fake = bin_dir / name
+                fake.write_text(FAKE_PYTHON.format(name=name, version=version), encoding="utf-8")
+                fake.chmod(0o755)
+            log = bin_dir / "log"
+            env = {"PATH": str(bin_dir), "PRECHECK_TEST_LOG": str(log), **env_changes}
+            run = subprocess.run(
+                [str(ROOT / "scripts/precheck.sh")], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+            )
+            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return run, calls
+
+    def test_the_oldest_python_of_several_runs_the_gate(self) -> None:
+        run, calls = self.run_precheck({"python3.14": 314, "python3.12": 312, "python3.13": 313, "python3": 315})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(calls, ["python3.12 -B scripts/gate.py --profile precheck --keep-going"])
+        self.assertRegex(run.stdout, r"oldest of several, Python 3\.12 at \S+/python3\.12")
+
+    def test_a_python_below_3_11_is_not_used(self) -> None:
+        run, calls = self.run_precheck({"python3.11": 310, "python3.13": 313})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([call.split()[0] for call in calls], ["python3.13"])
+
+    def test_one_python_is_used_and_the_run_says_that_it_is_the_only_one(self) -> None:
+        run, calls = self.run_precheck({"python3": 315})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([call.split()[0] for call in calls], ["python3"])
+        self.assertRegex(run.stdout, r"only one Python 3\.11 or later exists, Python 3\.15 at \S+/python3\b")
+
+    def test_the_same_version_under_two_names_counts_once(self) -> None:
+        run, _ = self.run_precheck({"python3.15": 315, "python3": 315})
+        self.assertIn("only one Python", run.stdout)
+
+    def test_a_named_interpreter_replaces_the_search(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-precheck-named-") as tmp:
+            named = Path(tmp) / "my-python"
+            named.write_text(FAKE_PYTHON.format(name="my-python", version=313), encoding="utf-8")
+            named.chmod(0o755)
+            run, calls = self.run_precheck({"python3.12": 312}, WEAVON_PYTHON=str(named))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(calls, ["my-python -B scripts/gate.py --profile precheck --keep-going"])
+        self.assertIn("WEAVON_PYTHON names the Python", run.stdout)
+
+    def test_no_python_is_an_error_that_names_the_variable(self) -> None:
+        run, calls = self.run_precheck({})
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(calls, [])
+        self.assertIn("WEAVON_PYTHON", run.stderr)
 
 
 if __name__ == "__main__":

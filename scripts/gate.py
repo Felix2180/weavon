@@ -255,6 +255,9 @@ def run_cmd(
 ) -> tuple[int, str]:
     merged_env = {**os.environ, **(env or {})}
     work_dir = cwd or ctx.root
+    if argv[0] == PYTHON:
+        script = next((arg for arg in argv[1:] if not arg.startswith("-")), "")
+        note(ctx, f"Python {platform.python_version()} at {PYTHON} runs {script}")
     if ctx.log_path is not None:
         with open(ctx.log_path, "a", encoding="utf-8") as stream:
             stream.write(f"$ {' '.join(argv)}\n")
