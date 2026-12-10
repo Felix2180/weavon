@@ -27,8 +27,21 @@ FAKE_TARGET = '#!/bin/sh\necho "target $*" >> "$FUZZ_TEST_LOG"\nexit "${FUZZ_TES
 
 
 def read_table() -> dict[str, int]:
-    rows = [line.split("\t") for line in TABLE.read_text(encoding="utf-8").splitlines() if line]
+    rows = [line.split("\t") for line in TABLE.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     return {target: int(length) for target, length in rows}
+
+
+def largest_seed(crate: str, target: str) -> int:
+    seeds = (ROOT / "crates" / crate / "fuzz/seeds" / target).iterdir()
+    return max(seed.stat().st_size for seed in seeds if not seed.name.startswith("._"))
+
+
+def expected_max_len(seed_size: int) -> int:
+    """Four times the largest seed, rounded up to a power of two, and at least 4096."""
+    length = 4096
+    while length < 4 * seed_size:
+        length *= 2
+    return length
 
 
 def workflow_matrix() -> list[dict[str, str]]:
@@ -99,6 +112,18 @@ class FuzzWorkflowTests(unittest.TestCase):
         targets = [entry["target"] for entry in workflow_matrix()]
         self.assertEqual(sorted(targets), sorted(read_table()))
         self.assertEqual(len(targets), len(set(targets)))
+
+    def test_each_limit_is_four_times_the_largest_seed_rounded_up_to_a_power_of_two(self) -> None:
+        table = read_table()
+        for entry in workflow_matrix():
+            target = entry["target"]
+            size = largest_seed(entry["crate"], target)
+            self.assertGreaterEqual(table[target], size, f"{target} has a seed that the limit cuts")
+            self.assertEqual(
+                table[target],
+                expected_max_len(size),
+                f"scripts/fuzz-max-len.tsv gives {table[target]} for {target}, and its largest seed has {size} bytes",
+            )
 
 
 if __name__ == "__main__":
