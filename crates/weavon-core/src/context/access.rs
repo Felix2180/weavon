@@ -214,7 +214,7 @@ mod unix {
 
     #[cfg(target_os = "macos")]
     fn acl_writers(path: &str) -> io::Result<Vec<Principal>> {
-        use exacl::{AclEntryKind, AclOption, Perm};
+        use exacl::{AclEntryKind, AclOption, Flag, Perm};
         let change = Perm::WRITE
             | Perm::APPEND
             | Perm::DELETE
@@ -230,7 +230,11 @@ mod unix {
         };
         Ok(entries
             .into_iter()
-            .filter(|entry| entry.allow && entry.perms.intersects(change))
+            .filter(|entry| {
+                entry.allow
+                    && entry.perms.intersects(change)
+                    && !entry.flags.contains(Flag::ONLY_INHERIT)
+            })
             .map(|entry| match entry.kind {
                 AclEntryKind::Group => Principal::Group(entry.name.into()),
                 _ => Principal::User(entry.name.into()),
