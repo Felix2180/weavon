@@ -973,41 +973,33 @@ end
     assert_eq!(got_canon, expected_cwd);
 }
 
-/// Each script changes a value that the program reads with no type check
-/// through `debug` or a `__gc` function, and gets a Lua error or a usable
-/// value. The program does not stop with a signal.
+/// Each script uses `debug` on a value of the program and gets the result of
+/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua -` on the same script, with two
+/// differences of row I-LUA-36. A change to an upvalue of a C function gives
+/// a Lua error, where the oracle exits with code 139. An LPeg pattern has no
+/// `__gc` function and keeps its code in user value 2, where the oracle
+/// gives `function` and `true 2`.
 #[test]
-fn a_script_gets_an_error_for_a_change_to_a_value_of_the_program() {
-    let folder = Folder::new("lua-debug-guards");
+fn a_script_gets_the_debug_results_of_pandoc_and_an_error_for_a_c_upvalue() {
+    let folder = Folder::new("lua-debug");
     for (script, expected) in [
         (
-            "print(pcall(debug.setupvalue, math.random, 1, 0))",
-            "false\tbad argument #1 to 'debug.setupvalue' (Lua function expected)\n",
+            "print(pcall(debug.setupvalue, math.random, 1, 0)) print(math.type(math.random(3)))",
+            "false\tbad argument #1 to 'debug.setupvalue' (Lua function expected)\ninteger\n",
         ),
         (
-            "print(pcall(debug.getupvalue, math.random, 1))",
-            "false\tbad argument #1 to 'debug.getupvalue' (Lua function expected)\n",
+            "print(select('#', debug.getupvalue(math.random, 1)), \
+             type(select(2, debug.getupvalue(math.random, 1))))",
+            "2\tuserdata\n",
         ),
         (
-            "print(pcall(debug.setmetatable, pandoc.Str 'x', nil))",
-            "false\tbad argument #1 to 'debug.setmetatable' (a userdata keeps its metatable)\n",
+            "print(debug.getupvalue(math.random, 2), debug.upvalueid(math.random, 2))",
+            "nil\tnil\n",
         ),
+        ("print(type(getmetatable(lpeg.P'a').__gc))", "nil\n"),
         (
-            "print(pcall(debug.setuservalue, pandoc.Str 'x', {}, 1))",
-            "false\tbad argument #1 to 'debug.setuservalue' (a userdata keeps its user values)\n",
-        ),
-        (
-            "print(pcall(debug.setlocal, 1, 1, nil))",
-            "false\tbad argument #1 to 'debug.setlocal' (level is a C function)\n",
-        ),
-        (
-            "print(debug.getmetatable(pandoc.Str 'x'), debug.getregistry()[1])",
-            "false\tnil\n",
-        ),
-        (
-            "local p = lpeg.P'a' local gc = getmetatable(p).__gc \
-             p:match('a') gc(p) gc(p) collectgarbage() print(p:match('a'))",
-            "2\n",
+            "local p = lpeg.P'a' debug.setuservalue(p, io.stdout, 2) print(pcall(lpeg.match, p, 'a'))",
+            "false\tthe pattern has no valid code\n",
         ),
     ] {
         assert_eq!(folder.run(&["lua", "-"], script), ok(expected), "{script}");
