@@ -210,6 +210,22 @@ pub(crate) fn refuse_finalizers(
     }
 }
 
+/// Returns a new table of the functions of the `debug` library, and sets no
+/// global. A test reads the values of a state of a restricted mode with it.
+#[cfg(test)]
+#[allow(
+    unsafe_code,
+    reason = "makes a Lua function from `luaopen_debug` with `create_c_function`"
+)]
+pub(crate) fn debug_library(lua: &Lua) -> mlua::Result<Table> {
+    // SAFETY: `luaopen_debug` is the function of `ldblib.c` that this crate
+    // compiles with the Lua 5.4.8 headers. It takes no argument, pushes one
+    // new table with `luaL_newlib` and raises errors only with `lua_error`
+    // inside the protected call of `Function::call`.
+    let open = unsafe { lua.create_c_function(mlua::ffi::luaopen_debug) }?;
+    open.call(())
+}
+
 /// Resolves the current user's home directory from the OS user database when
 /// `HOME` is absent from the active Lua environment (I-LUA-19).
 #[allow(

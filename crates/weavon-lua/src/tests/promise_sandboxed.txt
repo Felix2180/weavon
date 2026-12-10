@@ -1,0 +1,383 @@
+# Each function that a script of sandboxed mode reaches from _G and from the metatables.
+# A note after "#" names the check in front of each function that reaches the host.
+<string>.__add
+<string>.__div
+<string>.__idiv
+<string>.__mod
+<string>.__mul
+<string>.__pow
+<string>.__sub
+<string>.__unm
+_G.PANDOC_STATE<mt>.__index
+_G.assert
+_G.collectgarbage  # a finalizer of a sandbox file writes through the host of the conversion
+_G.coroutine.close
+_G.coroutine.create
+_G.coroutine.isyieldable
+_G.coroutine.resume
+_G.coroutine.running
+_G.coroutine.status
+_G.coroutine.wrap
+_G.coroutine.yield
+_G.dofile  # Host::read_file of the conversion (sandbox.lua, vfs.rs)
+_G.error
+_G.getmetatable
+_G.io.close  # Host::write_file of the conversion; a standard stream is refused
+_G.io.input  # Host::read_file of the conversion when the argument is a path
+_G.io.lines  # Host::read_file of the conversion when the argument is a path
+_G.io.open  # Host::read_file or Host::write_file of the conversion
+_G.io.output  # Host::write_file of the conversion when the argument is a path
+_G.io.popen  # refused (sandbox.lua)
+_G.io.read  # the default input is an empty file in memory, never the standard input
+_G.io.tmpfile  # a file in memory with no path
+_G.io.type
+_G.io.write  # no check while the default output is io.stdout, writes the standard output of the process
+_G.ipairs
+_G.load  # text chunks only (restrict.lua)
+_G.loadfile  # Host::read_file of the conversion (sandbox.lua, vfs.rs)
+_G.lpeg.B
+_G.lpeg.C
+_G.lpeg.Carg
+_G.lpeg.Cb
+_G.lpeg.Cc
+_G.lpeg.Cf
+_G.lpeg.Cg
+_G.lpeg.Cmt
+_G.lpeg.Cp
+_G.lpeg.Cs
+_G.lpeg.Ct
+_G.lpeg.P
+_G.lpeg.R
+_G.lpeg.S
+_G.lpeg.V
+_G.lpeg.locale  # no check, reads the LC_CTYPE classes of the C library and changes nothing
+_G.lpeg.match
+_G.lpeg.pcode
+_G.lpeg.ptree
+_G.lpeg.setmaxstack
+_G.lpeg.type
+_G.lpeg.utfR
+_G.math.abs
+_G.math.acos
+_G.math.asin
+_G.math.atan
+_G.math.ceil
+_G.math.cos
+_G.math.deg
+_G.math.exp
+_G.math.floor
+_G.math.fmod
+_G.math.log
+_G.math.max
+_G.math.min
+_G.math.modf
+_G.math.rad
+_G.math.random
+_G.math.randomseed
+_G.math.sin
+_G.math.sqrt
+_G.math.tan
+_G.math.tointeger
+_G.math.type
+_G.math.ult
+_G.next
+_G.os.clock  # Host::processor_time of the conversion; when the host refuses, the clock() of the C library
+_G.os.date  # Host::current_time of the conversion
+_G.os.difftime
+_G.os.execute  # refused (sandbox.lua)
+_G.os.exit  # refused (sandbox.lua)
+_G.os.getenv  # Host::environment_variable of the conversion, which has an allow list
+_G.os.remove  # Host::remove_file or Host::remove_directory of the conversion
+_G.os.rename  # Host::rename of the conversion
+_G.os.setlocale  # gives "C" or nil, never calls setlocale of the C library
+_G.os.time  # Host::current_time of the conversion
+_G.os.tmpname  # Host::environment_variable, Host::file_exists and Host::write_file of the conversion
+_G.package.loaded.pandoc.scaffolding.Writer.Block<mt>.__call
+_G.package.loaded.pandoc.scaffolding.Writer.Blocks
+_G.package.loaded.pandoc.scaffolding.Writer.Inline<mt>.__call
+_G.package.loaded.pandoc.scaffolding.Writer.Inlines
+_G.package.loaded.pandoc.scaffolding.Writer.Pandoc
+_G.package.loaded.pandoc.scaffolding.Writer<mt>.__call
+_G.package.loaded.pandoc.scaffolding.Writer<mt>.__index
+_G.package.searchpath  # Host::file_exists of the conversion (sandbox.lua, vfs.rs)
+_G.pairs
+_G.pandoc.Attr
+_G.pandoc.AttributeList
+_G.pandoc.Block.constructor.BlockQuote
+_G.pandoc.Block.constructor.BulletList
+_G.pandoc.Block.constructor.CodeBlock
+_G.pandoc.Block.constructor.DefinitionList
+_G.pandoc.Block.constructor.Div
+_G.pandoc.Block.constructor.Figure
+_G.pandoc.Block.constructor.Header
+_G.pandoc.Block.constructor.HorizontalRule
+_G.pandoc.Block.constructor.LineBlock
+_G.pandoc.Block.constructor.OrderedList
+_G.pandoc.Block.constructor.Para
+_G.pandoc.Block.constructor.Plain
+_G.pandoc.Block.constructor.RawBlock
+_G.pandoc.Block.constructor.Table
+_G.pandoc.BlockQuote
+_G.pandoc.Blocks
+_G.pandoc.BulletList
+_G.pandoc.Caption
+_G.pandoc.Cell
+_G.pandoc.Citation
+_G.pandoc.Cite
+_G.pandoc.Code
+_G.pandoc.CodeBlock
+_G.pandoc.DefinitionList
+_G.pandoc.Div
+_G.pandoc.Emph
+_G.pandoc.Figure
+_G.pandoc.Header
+_G.pandoc.HorizontalRule
+_G.pandoc.Image
+_G.pandoc.Inline.constructor.Cite
+_G.pandoc.Inline.constructor.Code
+_G.pandoc.Inline.constructor.Emph
+_G.pandoc.Inline.constructor.Image
+_G.pandoc.Inline.constructor.LineBreak
+_G.pandoc.Inline.constructor.Link
+_G.pandoc.Inline.constructor.Math
+_G.pandoc.Inline.constructor.Note
+_G.pandoc.Inline.constructor.Quoted
+_G.pandoc.Inline.constructor.RawInline
+_G.pandoc.Inline.constructor.SmallCaps
+_G.pandoc.Inline.constructor.SoftBreak
+_G.pandoc.Inline.constructor.Space
+_G.pandoc.Inline.constructor.Span
+_G.pandoc.Inline.constructor.Str
+_G.pandoc.Inline.constructor.Strikeout
+_G.pandoc.Inline.constructor.Strong
+_G.pandoc.Inline.constructor.Subscript
+_G.pandoc.Inline.constructor.Superscript
+_G.pandoc.Inline.constructor.Underline
+_G.pandoc.Inlines
+_G.pandoc.LineBlock
+_G.pandoc.LineBreak
+_G.pandoc.Link
+_G.pandoc.List.__concat
+_G.pandoc.List.__eq
+_G.pandoc.List.__tostring
+_G.pandoc.List.at
+_G.pandoc.List.clone
+_G.pandoc.List.extend
+_G.pandoc.List.filter
+_G.pandoc.List.find
+_G.pandoc.List.find_if
+_G.pandoc.List.includes
+_G.pandoc.List.insert
+_G.pandoc.List.iter
+_G.pandoc.List.map
+_G.pandoc.List.new
+_G.pandoc.List.remove
+_G.pandoc.List.sort
+_G.pandoc.List<mt>.__call
+_G.pandoc.ListAttributes
+_G.pandoc.Math
+_G.pandoc.Meta
+_G.pandoc.MetaBlocks
+_G.pandoc.MetaBool
+_G.pandoc.MetaInlines
+_G.pandoc.MetaList
+_G.pandoc.MetaMap
+_G.pandoc.MetaString
+_G.pandoc.Note
+_G.pandoc.OrderedList
+_G.pandoc.Pandoc
+_G.pandoc.Para
+_G.pandoc.Plain
+_G.pandoc.Quoted
+_G.pandoc.RawBlock
+_G.pandoc.RawInline
+_G.pandoc.ReaderOptions
+_G.pandoc.Row
+_G.pandoc.SimpleTable
+_G.pandoc.SmallCaps
+_G.pandoc.SoftBreak
+_G.pandoc.Space
+_G.pandoc.Span
+_G.pandoc.Str
+_G.pandoc.Strikeout
+_G.pandoc.Strong
+_G.pandoc.Subscript
+_G.pandoc.Superscript
+_G.pandoc.Table
+_G.pandoc.TableBody
+_G.pandoc.TableFoot
+_G.pandoc.TableHead
+_G.pandoc.Underline
+_G.pandoc.WriterOptions
+_G.pandoc.cli.parse_options
+_G.pandoc.cli.repl  # no check, tests the terminal and writes the banner to the standard output
+_G.pandoc.format.all_extensions
+_G.pandoc.format.default_extensions
+_G.pandoc.format.extensions
+_G.pandoc.format.from_path
+_G.pandoc.image.format
+_G.pandoc.image.size
+_G.pandoc.json.decode
+_G.pandoc.json.encode
+_G.pandoc.layout.after_break
+_G.pandoc.layout.before_non_blank
+_G.pandoc.layout.bg
+_G.pandoc.layout.blanklines
+_G.pandoc.layout.bold
+_G.pandoc.layout.braces
+_G.pandoc.layout.brackets
+_G.pandoc.layout.cblock
+_G.pandoc.layout.chomp
+_G.pandoc.layout.concat
+_G.pandoc.layout.double_quotes
+_G.pandoc.layout.fg
+_G.pandoc.layout.flush
+_G.pandoc.layout.hang
+_G.pandoc.layout.height
+_G.pandoc.layout.inside
+_G.pandoc.layout.is_empty
+_G.pandoc.layout.italic
+_G.pandoc.layout.lblock
+_G.pandoc.layout.literal
+_G.pandoc.layout.min_offset
+_G.pandoc.layout.nest
+_G.pandoc.layout.nestle
+_G.pandoc.layout.nowrap
+_G.pandoc.layout.offset
+_G.pandoc.layout.parens
+_G.pandoc.layout.prefixed
+_G.pandoc.layout.quotes
+_G.pandoc.layout.rblock
+_G.pandoc.layout.real_length
+_G.pandoc.layout.render
+_G.pandoc.layout.strikeout
+_G.pandoc.layout.underlined
+_G.pandoc.layout.update_column
+_G.pandoc.layout.vfill
+_G.pandoc.log.info  # Host::show_log_message of the host of the conversion
+_G.pandoc.log.silence
+_G.pandoc.log.warn  # Host::show_log_message of the host of the conversion
+_G.pandoc.mediabag.delete
+_G.pandoc.mediabag.empty
+_G.pandoc.mediabag.fetch  # the host of the conversion
+_G.pandoc.mediabag.fill  # the host of the conversion
+_G.pandoc.mediabag.insert
+_G.pandoc.mediabag.items
+_G.pandoc.mediabag.list
+_G.pandoc.mediabag.lookup
+_G.pandoc.mediabag.make_data_uri
+_G.pandoc.mediabag.write  # refused by require_full in host.rs
+_G.pandoc.path.directory
+_G.pandoc.path.exists  # refused, the prelude stub of the modes without system functions
+_G.pandoc.path.filename
+_G.pandoc.path.is_absolute
+_G.pandoc.path.is_relative
+_G.pandoc.path.join
+_G.pandoc.path.make_relative
+_G.pandoc.path.normalize
+_G.pandoc.path.split
+_G.pandoc.path.split_extension
+_G.pandoc.path.split_search_path
+_G.pandoc.path.treat_strings_as_paths
+_G.pandoc.pipe  # refused, the prelude stub of the modes without system functions
+_G.pandoc.read  # the host of the conversion
+_G.pandoc.readers<mt>.__call
+_G.pandoc.readers<mt>.__index
+_G.pandoc.readers<mt>.__newindex
+_G.pandoc.readers<mt>.__pairs
+_G.pandoc.sha1
+_G.pandoc.structure.make_sections
+_G.pandoc.structure.slide_level
+_G.pandoc.structure.split_into_chunks
+_G.pandoc.structure.table_of_contents
+_G.pandoc.structure.unique_identifier
+_G.pandoc.template.apply
+_G.pandoc.template.default  # the host of the conversion
+_G.pandoc.template.get  # the host of the conversion
+_G.pandoc.template.meta_to_context
+_G.pandoc.text.fromencoding
+_G.pandoc.text.len
+_G.pandoc.text.lower
+_G.pandoc.text.reverse
+_G.pandoc.text.sub
+_G.pandoc.text.subscript
+_G.pandoc.text.superscript
+_G.pandoc.text.toencoding
+_G.pandoc.text.upper
+_G.pandoc.types.Sources
+_G.pandoc.types.Version
+_G.pandoc.utils.Version
+_G.pandoc.utils.blocks_to_inlines
+_G.pandoc.utils.documentation
+_G.pandoc.utils.equals
+_G.pandoc.utils.from_simple_table
+_G.pandoc.utils.make_sections
+_G.pandoc.utils.normalize_date
+_G.pandoc.utils.references  # the host of the conversion
+_G.pandoc.utils.run_json_filter  # refused by require_full in host.rs
+_G.pandoc.utils.run_lua_filter  # refused by require_full in host.rs
+_G.pandoc.utils.sha1
+_G.pandoc.utils.stringify
+_G.pandoc.utils.to_roman_numeral
+_G.pandoc.utils.to_simple_table
+_G.pandoc.utils.type
+_G.pandoc.walk_block
+_G.pandoc.walk_inline
+_G.pandoc.with_state
+_G.pandoc.write  # the host of the conversion
+_G.pandoc.write_classic
+_G.pandoc.writers<mt>.__call
+_G.pandoc.writers<mt>.__index
+_G.pandoc.writers<mt>.__newindex
+_G.pandoc.writers<mt>.__pairs
+_G.pandoc.zip.Archive
+_G.pandoc.zip.Entry  # Host::current_time of the conversion when modtime is missing
+_G.pandoc.zip.read_entry  # refused by require_full in host.rs
+_G.pandoc.zip.zip  # refused by require_full in host.rs
+_G.pcall
+_G.print  # no check, writes the standard output of the process, as Pandoc does with --sandbox
+_G.rawequal
+_G.rawget
+_G.rawlen
+_G.rawset
+_G.re.compile
+_G.re.find
+_G.re.gsub
+_G.re.match
+_G.re.updatelocale  # no check, reads the LC_CTYPE classes of the C library and changes nothing
+_G.require  # Host::file_exists and Host::read_file of the conversion (sandbox.lua, vfs.rs)
+_G.select
+_G.setmetatable
+_G.string.byte
+_G.string.char
+_G.string.find
+_G.string.format
+_G.string.gmatch
+_G.string.gsub
+_G.string.len
+_G.string.lower
+_G.string.match
+_G.string.pack
+_G.string.packsize
+_G.string.rep
+_G.string.reverse
+_G.string.sub
+_G.string.unpack
+_G.string.upper
+_G.table.concat
+_G.table.insert
+_G.table.move
+_G.table.pack
+_G.table.remove
+_G.table.sort
+_G.table.unpack
+_G.tonumber
+_G.tostring
+_G.type
+_G.utf8.char
+_G.utf8.codepoint
+_G.utf8.codes
+_G.utf8.len
+_G.utf8.offset
+_G.warn  # no check after warn("@on"), writes the standard error of the process; the log goes to Host::show_log_message
+_G.xpcall

@@ -6,6 +6,7 @@ mod document_limits;
 mod host;
 mod lpeg;
 mod pool;
+mod promise;
 mod sandbox;
 
 use mlua::{Function, Value};
