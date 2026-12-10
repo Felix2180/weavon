@@ -918,8 +918,6 @@ def check_facts(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"tools/site/check_facts.py failed (exit {code})")
 
 
-# The tests that prove the record rules: each stored record names the declared
-# oracle (an old label fails), and a skipped unit fails the run.
 RECORD_TESTS = (
     "records::",
     "tests::a_skipped_unit_fails_the_gate_and_names_its_cause",

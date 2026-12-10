@@ -69,7 +69,6 @@ class Runner:
         if ghcrts:
             self.env["GHCRTS"] = ghcrts
         self.reference: Runner | None = None
-        # The tests where the tree differs from the oracle: they compare with the oracle output.
         self.against_oracle: frozenset = frozenset()
 
     def execute(self, command, stdin: bytes) -> testsuite.Outcome:

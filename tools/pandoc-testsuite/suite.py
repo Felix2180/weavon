@@ -140,7 +140,6 @@ class AstCase:
 
 
 def compare_documents(actual: Outcome, expected: Outcome) -> str | None:
-    """Compares two runs that print Pandoc JSON."""
     for name, out in (("actual", actual), ("expected", expected)):
         if out.timed_out:
             return f"timeout ({name})"

@@ -23,7 +23,6 @@ fn each_unit_of_the_baseline_passes() {
         check.skipped.len(),
         check.skipped.join("\n")
     );
-    // The units that need data files of the oracle compare only with Pandoc.
     let without_pandoc =
         if std::env::var_os("WEAVON_ORACLE_PANDOC").is_some_and(|path| !path.is_empty()) {
             0

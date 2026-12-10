@@ -14,10 +14,10 @@ runs that copy. Each program runs in its own new case folder under
 At most one Pandoc process and two Weavon processes run at a time.
 
 The comparison uses the exit code, standard output, standard error and the
-files that the program writes in the case folder (by the SHA-256 of all
-their bytes). It normalises only the
-case folder path (`{root}`), the `pandoc: ` prefix and the GHC backtrace
-(I-CLI-06), and the second line of `--version` (D-001).
+files that the program writes in the case folder, by the SHA-256 of all
+their bytes. It normalises only the case folder path (`{root}`), the
+`pandoc: ` prefix and the GHC backtrace (I-CLI-06), and the second line of
+`--version` (D-001).
 
 Results go to `results.jsonl` (one line for each case; a new run skips the
 cases that the file has) and the signature table to `signatures.txt`.
@@ -414,15 +414,14 @@ def normalise(root, c, exit_code, out, err, written):
         if len(lines) > 1:
             lines[1] = b"{D-001}"
         out = b"\n".join(lines)
-    files = {k: written_file(fix(v)) for k, v in sorted(written.items())}
+    files = {k: file_digest(fix(v)) for k, v in sorted(written.items())}
     # surrogateescape keeps each byte that is not UTF-8 apart, so FF and FE stay different.
     return {"exit": exit_code, "out": out.decode("utf-8", "surrogateescape"),
             "err": err.decode("utf-8", "surrogateescape"),
             "files": files}
 
 
-def written_file(data):
-    """Compares a written file by all of its bytes and keeps a short text for the report."""
+def file_digest(data):
     return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
             "text": data[:200].decode("utf-8", "replace")}
 

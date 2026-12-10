@@ -631,13 +631,8 @@ class Counting(unittest.TestCase):
         self.assertEqual(suite.count_entries(source, "testMediaBag|testForWarningsWithOpts"), 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class AgainstOracle(unittest.TestCase):
-    """A test where the tree differs from the declared oracle compares with the oracle output."""
-
     def test_a_command_compares_with_the_oracle_and_not_with_the_tree(self):
         case = suite.CommandCase("c#1", "command", "pandoc", "in\n", "tree text\n")
         oracle = lambda c, s: Outcome(0, b"oracle\n", b"")  # noqa: E731
@@ -673,3 +668,7 @@ class AgainstOracle(unittest.TestCase):
         ran = run.summarize(found, {"command/1.md#1": None, "command/2.md#1": None}, listed, "weavon")
         self.assertEqual((ran["totals"]["pass"], ran["totals"]["skipped"]), (2, 0))
         self.assertEqual(ran["excluded_tests"], {})
+
+
+if __name__ == "__main__":
+    unittest.main()

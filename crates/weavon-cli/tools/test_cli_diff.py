@@ -1,5 +1,3 @@
-"""Tests of the comparison in cli_diff.py."""
-
 import importlib
 import os
 import sys
@@ -17,7 +15,6 @@ CASE = {"args": ["-o", "out.bin"], "files": {}}
 
 
 def written_files(content: bytes) -> dict:
-    """The file part of the result for a run that writes `content` to out.bin."""
     with tempfile.TemporaryDirectory() as root:
         with open(os.path.join(root, "out.bin"), "wb") as handle:
             handle.write(content)

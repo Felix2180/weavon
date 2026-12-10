@@ -39,7 +39,6 @@ struct CaseDef {
     reader_error: Option<bool>,
     #[serde(default)]
     covers: Vec<String>,
-    /// Data files that the oracle has built in, for example `reference.docx`.
     #[serde(default)]
     oracle_data: Vec<String>,
 }

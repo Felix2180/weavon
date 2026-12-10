@@ -103,7 +103,6 @@ pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, 
     for relative in json_files(&expected, "")? {
         check(&format!("conformance/expected/{relative}"), Stamp::JsonKey)?;
     }
-    // A JSON file in spec/ with a key `oracle` is a record, also when the list does not name it.
     for relative in json_files(&root.join("spec"), "spec/")? {
         let listed = RECORDS.iter().any(|(path, _)| *path == relative);
         let text = fs::read_to_string(root.join(&relative)).unwrap_or_default();
