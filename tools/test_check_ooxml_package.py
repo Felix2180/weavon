@@ -183,9 +183,10 @@ class CheckTest(unittest.TestCase):
 
     def test_an_unreadable_entry_is_a_fault(self) -> None:
         path = self.write("one.docx", package({}))
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("word/document.xml")
         data = bytearray(path.read_bytes())
-        start = data.index(b"word/document.xml") + len("word/document.xml")
-        data[start] ^= 0xFF
+        data[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF
         path.write_bytes(bytes(data))
         faults = check_ooxml_package.check(path)
         self.assertEqual(len(faults), 1, faults)
@@ -193,9 +194,8 @@ class CheckTest(unittest.TestCase):
 
         encrypted = self.write("two.docx", package({}))
         data = bytearray(encrypted.read_bytes())
-        for signature, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
-            at = data.index(signature + bytes(2 if signature == b"PK\x03\x04" else 4))
-            data[at + flags] |= 1
+        data[6] |= 1
+        data[data.index(b"PK\x01\x02") + 8] |= 1
         encrypted.write_bytes(bytes(data))
         self.assertIn("[Content_Types].xml: the entry is encrypted", check_ooxml_package.check(encrypted))
 
