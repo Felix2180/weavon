@@ -221,6 +221,10 @@ impl Outcome {
 const STDERR_TAIL: usize = 4096;
 
 const STOP_POLL: Duration = Duration::from_millis(50);
+/// The time that a child that closed its channel gets to exit, so that its
+/// exit code tells why it stopped.
+const EXIT_TIME: Duration = Duration::from_secs(1);
+const EXIT_POLL: Duration = Duration::from_millis(5);
 
 pub(crate) struct Child {
     process: process::Child,
@@ -333,7 +337,7 @@ impl Child {
                 Err(RecvTimeoutError::Disconnected) => break None,
                 Err(RecvTimeoutError::Timeout) => {
                     if stop() || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                        let _ = self.end();
+                        let _ = self.end(Duration::ZERO);
                         return Outcome::Stopped;
                     }
                 }
@@ -346,11 +350,11 @@ impl Child {
                 last,
             },
             Some(_) => {
-                let _ = self.end();
+                let _ = self.end(Duration::ZERO);
                 Outcome::Failed("the conversion process sent a bad reply".to_owned())
             }
             None => {
-                let (status, stderr) = self.end();
+                let (status, stderr) = self.end(EXIT_TIME);
                 let code = status.as_ref().ok().and_then(ExitStatus::code);
                 if is_memory_stop(code, &stderr) {
                     Outcome::MemoryStop
@@ -361,8 +365,14 @@ impl Child {
         }
     }
 
-    fn end(&mut self) -> (io::Result<ExitStatus>, Vec<u8>) {
+    /// Closes the channel, waits up to `grace` for the child to exit, and
+    /// kills it when it still runs.
+    fn end(&mut self, grace: Duration) -> (io::Result<ExitStatus>, Vec<u8>) {
         drop(self.channel.take());
+        let until = Instant::now() + grace;
+        while matches!(self.process.try_wait(), Ok(None)) && Instant::now() < until {
+            thread::sleep(EXIT_POLL);
+        }
         let _ = self.process.kill();
         let status = self.process.wait();
         let stderr = self
@@ -377,7 +387,7 @@ impl Child {
 impl Drop for Child {
     fn drop(&mut self) {
         if self.channel.is_some() || self.tail.is_some() {
-            let _ = self.end();
+            let _ = self.end(Duration::ZERO);
         }
     }
 }
@@ -596,6 +606,31 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// The name of the test that is the child of
+    /// `a_child_that_closes_its_channel_before_its_exit_gets_time_to_exit`.
+    const SLOW_EXIT_CHILD: &str = "a_slow_exit_child_closes_its_channel";
+
+    #[test]
+    fn a_slow_exit_child_closes_its_channel() {
+        if std::env::args().any(|argument| argument == WORKER_ARGUMENT) {
+            let mut channel = BufReader::new(connect().unwrap());
+            let _settings = read_frame(&mut channel, MAX_SETTINGS);
+            let _job = read_frame(&mut channel, MAX_SETTINGS);
+            drop(channel);
+            thread::sleep(Duration::from_millis(200));
+            process::exit(MEMORY_EXIT_CODE);
+        }
+    }
+
+    #[test]
+    fn a_child_that_closes_its_channel_before_its_exit_gets_time_to_exit() {
+        let program = std::env::current_exe().unwrap();
+        let limit = MemoryLimit::from_bytes(1 << 30);
+        let mut child = Child::start(&program, limit, SLOW_EXIT_CHILD, b"").unwrap();
+        let outcome = child.run(&[b"job"], None, &|| false);
+        assert!(matches!(outcome, Outcome::MemoryStop), "{outcome:?}");
     }
 
     #[test]
