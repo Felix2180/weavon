@@ -19,6 +19,33 @@ pub fn is_uri_scheme(scheme: &str) -> bool {
         .is_ok()
 }
 
+/// Returns `true` when `url` does not name a local file: it is empty, it is a
+/// fragment (`#a`) or a network path (`//host`), or it starts with a scheme
+/// of two or more characters and a colon (`http:`, `mailto:`).
+pub fn is_non_local_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return true;
+    }
+    trimmed.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
+}
+
+/// Returns `true` for a URL with a scheme of two or more characters and `://`,
+/// for example `https://x.test/a.csl`.
+pub fn is_scheme_url(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
 /// The text of `SCHEMES`.
 const SCHEME_TEXT: &str = concat!(
     "ms-secondary-screen-controllerms-settings-connectabledevicesms-settings-displays-topolog",

@@ -61,7 +61,7 @@ pub use identifiers::{
 pub use inlines::{ascii_words_to_inlines, words_to_inlines};
 pub use lang::Bcp47Lang;
 pub use nfc::{is_nfc_quick, nfc, nfc_with_spans};
-pub use schemes::is_uri_scheme;
+pub use schemes::{is_non_local_url, is_scheme_url, is_uri_scheme};
 pub use text::{
     normalize_line_endings, parse_roman_numeral, read_as_int, stringify, stringify_blocks,
     stringify_meta,

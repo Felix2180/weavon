@@ -25,6 +25,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use weavon::ast::walk::walk_inlines_mut;
 use weavon::ast::{Inline, Pandoc, Text};
+use weavon::shared::is_non_local_url;
 use weavon::shared::sha256_hex;
 use weavon::{Context, Error, MediaItem, Result};
 use weavon_archive::image::{ImageType, image_type};
@@ -473,19 +474,6 @@ pub(crate) fn rebase_asset_urls(
             }
         }
     });
-}
-
-fn is_non_local_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-        return true;
-    }
-    trimmed.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.len() > 1
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-    })
 }
 
 /// Computes a POSIX relative path from `from_dir` to `to_file`.

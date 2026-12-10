@@ -48,6 +48,7 @@ use super::assets::{self, AssetOptimizer, AssetReadPolicy};
 use super::document::{native_context, note};
 use super::output_record::{Existing, OutputRecord, Prune, recover_interrupted_build};
 use crate::settings::Settings;
+use weavon::shared::is_scheme_url as is_url_like;
 
 /// The largest default number of threads.
 const MAX_DEFAULT_JOBS: usize = 8;
@@ -1435,15 +1436,6 @@ pub(super) fn ensure_within_root(
         )));
     }
     Ok(resolved)
-}
-
-fn is_url_like(value: &str) -> bool {
-    value.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.len() > 1
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
 }
 
 /// Validates canonical project-root containment on all book inputs and resource

@@ -3,6 +3,7 @@
 //! Both formats are registered exclusively in [`weavon_core::CompatMode::Native`]
 //! and are completely absent in `--compat=pandoc`.
 
+pub(crate) use weavon_core::shared::is_non_local_url as is_external_or_special_url;
 pub(crate) use weavon_core::shared::words_to_inlines;
 
 #[cfg(feature = "format-html")]
@@ -248,20 +249,6 @@ pub(crate) fn resolve_virtual_path(base_dir: &str, rel: &str) -> Option<String> 
         }
     }
     Some(parts.join("/"))
-}
-
-/// Returns `true` if `url` has an explicit external or special scheme (`http:`, `mailto:`, etc.).
-pub(crate) fn is_external_or_special_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-        return true;
-    }
-    trimmed.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.len() > 1
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-    })
 }
 
 /// Emits a structured warning when a ZIP archive image URL escapes the archive root.
