@@ -298,6 +298,9 @@ pub enum TheoremStyle {
 #[derive(Clone)]
 pub struct TheoremDefinition {
     pub title: Arc<[Tok]>,
+    /// The counter name as written: the theorem itself, or the name in the
+    /// optional argument. When that name is no theorem at the time of use,
+    /// for example `table` or `chapter`, each number is 1.
     pub counter: Text,
     pub style: TheoremStyle,
 }
