@@ -1374,3 +1374,50 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   bytes. It checks each INDEX size before it allocates. The fuzz target
   `cff_subset` covers the parser. A short CJK document now gives a PDF of 16
   to 22 KB.
+
+## ADR 39: Who can change a trusted program (2026-12-10)
+
+- **Context.** `weavon trust` records the hash of each JSON filter and
+  `pdf-engine` program of a project, and Weavon checks the hash directly
+  before each start. The system starts the program from its path, so a
+  person who can write the program or a folder of its path can replace the
+  program after that check.
+- **Decision.** `weavon trust` and each start of a program with a recorded
+  hash apply one rule to each entry that the system visits to open the
+  program: each folder from the root, each symbolic link, and each entry of
+  its target. The rule is a table of checks in
+  `crates/weavon-cli/src/native/trust/rule.rs`, and the first check that
+  fails names the entry and the cause.
+  - Unix: the owner is the user, root, or a member of an administrator
+    group (`admin` on macOS; `sudo`, `wheel`, `admin` on Linux). Other
+    users cannot write the entry, except in a folder with the sticky bit. A
+    group can write the entry only when it is an administrator group or the
+    private group of the user, which the system proves from its local
+    account files. An ACL gives write access only to these accounts. A
+    macOS volume that ignores owners passes only when the Mac has no other
+    login account and no directory binding.
+  - Windows: the owner and each account with a right that can replace the
+    entry is the user, `SYSTEM`, `Administrators`, or `TrustedInstaller`.
+    On a folder, the rights to add a file or a folder do not count, because
+    the root of a drive gives them to `Authenticated Users`.
+  The facts come through `Host::entry_access` and `Host::accounts`, so a
+  sandboxed or embedded host refuses the check and no program starts.
+- **Candidates studied.** For the ACL of a file: `exacl` 0.13.0 (MIT) reads
+  macOS and Linux ACLs through the C library. On Linux it links `libacl`,
+  which the musl build and the container image do not have. `nix` 0.31.3,
+  already in the tree, has no extended attribute call. `rustix` 1.1.6 reads
+  the extended attribute `system.posix_acl_access` through the system call,
+  with no C library. The facts of the Windows ACL come from `Get-Acl` of
+  Windows PowerShell, which each Windows system has.
+- **Why.** `exacl` on macOS and `rustix` on Linux give each fact through a
+  safe interface, so the workspace keeps `#![forbid(unsafe_code)]`. The
+  Linux format of the extended attribute is small and stable (version 2,
+  8-byte entries), and its parser has a unit test.
+- **Licence.** `exacl` is MIT and brings `uuid` (Apache-2.0 OR MIT) on
+  macOS. `rustix` and `linux-raw-sys` are Apache-2.0 WITH LLVM-exception OR
+  Apache-2.0 OR MIT; Weavon uses them under MIT. No code is copied.
+- **Consequences.** A program on the `PATH` that Weavon trusts by its name
+  has no recorded hash, and the rule does not apply to it. A file system
+  with no ACL support gives no ACL entries. On Windows, each check starts
+  PowerShell once, and the record of one project starts it once for each
+  program.

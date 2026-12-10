@@ -447,9 +447,24 @@ The record cannot control each thing that a trusted script does. A script can st
 - Load a module from the working folder when the working folder is outside the project.
 - Change `package.searchers` or use the `debug` library to go around the checks of the code loaders.
 
-JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts, and again directly before each start of the program. The system starts the program from its path, so a change in the short time between that last check and the start can still run. Trust a script only when you trust what it does.
+JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts, and again directly before each start of the program. The system starts the program from its path, so `weavon trust` and each start also check who can change the program. Only you and the administrators of the computer can change the program, each folder of its path, and each symbolic link of its path. So no other person can replace the program after the last hash check.
 
-A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name and does not record its hash. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
+- On Linux and macOS, the owner of each entry is you, root, or a member of an administrator group. An administrator group is `admin` on macOS, and `sudo`, `wheel`, or `admin` on Linux.
+- Other users cannot write an entry. A folder with the sticky bit, for example `/tmp`, is an exception, because other users cannot remove or rename your entries in it.
+- A group can write an entry only when it is an administrator group or your private group. A private group has your name, and no other account has it.
+- An access control list gives write access only to you, root, an administrator group, or your private group.
+- On a macOS volume that ignores the owners of files, for example an external drive, the check passes only when the Mac has no other login account and no directory binding.
+- On Windows, the owner of each entry and each account with write access is you, `SYSTEM`, `Administrators`, or `TrustedInstaller`. The right to add a file or a folder to a folder is not write access.
+
+When the check fails, the message names the first entry that another person can change, the cause, and the fix:
+
+```text
+/srv/share is writable by group staff. Remove the write permission of the group, for example with 'chmod g-w', or move the program.
+```
+
+Trust a script only when you trust what it does.
+
+A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name. It does not record the hash of the program or check who can change it. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
 
 ## Legacy JSON filter compatibility with `--filter-api`
 

@@ -214,3 +214,110 @@ fn a_program_that_the_path_finds_in_the_project_needs_its_hash() {
         changed.stderr
     );
 }
+
+#[cfg(unix)]
+fn set_mode(work: &Work, name: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(work.path(name), std::fs::Permissions::from_mode(mode))
+        .expect("the mode is set");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_each_user_can_write_stops_trust_and_the_start() {
+    let work = Work::new("open-folder");
+    work.write("p/weavon.yaml", "filters: [bin/mark.sh]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    marking_filter(&work, "p/bin/mark.sh", "1");
+    let message = "/p/bin is writable by all users. Remove that permission, for example with 'chmod o-w', or move the program.";
+    set_mode(&work, "p/bin", 0o777);
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(trust.stderr.contains(message), "{}", trust.stderr);
+    set_mode(&work, "p/bin", 0o755);
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    set_mode(&work, "p/bin", 0o777);
+    let run = work.run("p", &["doc.md"]);
+    assert_ne!(run.code, 0, "{}", run.stdout);
+    assert!(run.stderr.contains(message), "{}", run.stderr);
+    assert!(!work.path("FILTER-RAN").exists(), "{}", run.stderr);
+    set_mode(&work, "p/bin", 0o1777);
+    converts(&work.run("p", &["doc.md"]), "word\n");
+    assert!(work.path("FILTER-RAN").exists());
+}
+
+/// The second user runs a loop that replaces the program in a folder of
+/// group `shared` with a copy that writes `EVIL-RAN`, and back.
+/// `scripts/gate.py --check trust-second-user` makes the users and the loop
+/// in a container and gives the folder in `WEAVON_SWAP_FOLDER`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a second user, which the trust-second-user check of scripts/gate.py makes"]
+fn a_second_user_cannot_change_a_trusted_program() {
+    use std::os::unix::fs::PermissionsExt;
+    const GOOD: &str = "#!/bin/sh\ncat\n";
+    let folder = std::path::PathBuf::from(
+        std::env::var("WEAVON_SWAP_FOLDER").expect("WEAVON_SWAP_FOLDER names the folder"),
+    );
+    let evil = folder.with_file_name("EVIL-RAN");
+    let program = folder.join("prog");
+    std::fs::create_dir(&folder).expect("the folder is made");
+    let chgrp = std::process::Command::new("chgrp")
+        .arg("shared")
+        .arg(&folder)
+        .status()
+        .expect("chgrp runs");
+    assert!(chgrp.success());
+    std::fs::write(&program, GOOD).expect("the program is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("the program is executable");
+    let work = Work::new("second-user");
+    work.write(
+        "p/weavon.yaml",
+        &format!("filters: ['{}']\nto: plain\n", program.display()),
+    );
+    work.write("p/doc.md", "word\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    converts(&work.run("p", &["doc.md"]), "word\n");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o2775))
+        .expect("group shared can write the folder");
+    let message = format!("{} is writable by group shared.", folder.display());
+    let mut swapped = false;
+    for _ in 0..200 {
+        let run = work.run("p", &["doc.md"]);
+        assert_ne!(run.code, 0, "{}", run.stdout);
+        assert!(run.stderr.contains(&message), "{}", run.stderr);
+        swapped |= std::fs::read(&program).is_ok_and(|bytes| bytes != GOOD.as_bytes());
+    }
+    let trust = work.run("p", &["trust"]);
+    assert!(trust.stderr.contains(&message), "{}", trust.stderr);
+    assert!(!evil.exists());
+    assert!(swapped, "the second user did not replace the program");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_that_everyone_can_change_stops_trust() {
+    let work = Work::new("open-folder-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin"))
+        .args(["/grant", "*S-1-1-0:(M)"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(
+        trust.stderr.contains(r"\p\bin is writable by ")
+            && trust.stderr.contains("through its access control list."),
+        "{}",
+        trust.stderr
+    );
+}

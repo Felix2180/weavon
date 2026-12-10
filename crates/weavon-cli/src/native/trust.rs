@@ -16,6 +16,7 @@ use weavon::Host;
 use weavon::config::{ProjectFile, ResolvedConfig, ScriptKind};
 use weavon::shared::sha256_hex;
 
+mod rule;
 mod store;
 
 pub use store::{Entry, Lookup, Record, RecordState, Store};
@@ -368,13 +369,12 @@ impl TrustedScripts {
                 let same = host
                     .read_regular_file(file, Some(MAX_SCRIPT_BYTES))
                     .is_ok_and(|bytes| Sha256::of(&bytes) == *digest);
-                if same {
-                    Ok(())
-                } else {
-                    Err(format!(
+                if !same {
+                    return Err(format!(
                         "{file} changed after 'weavon trust'. Run 'weavon trust' to trust the new version."
-                    ))
+                    ));
                 }
+                rule::check(file, host).map_err(|refusal| refusal.to_string())
             }
         }
     }
@@ -671,6 +671,9 @@ pub fn record(
                 scripts.push(script);
             }
         }
+    }
+    for script in scripts.iter().filter(|script| !script.kind.is_lua()) {
+        rule::check(&script.file, host).map_err(|refusal| refusal.to_string())?;
     }
     let lua_folders: Vec<String> = scripts
         .iter()
