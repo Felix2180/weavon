@@ -318,20 +318,20 @@ impl State<'_> {
                 let xs = if format == Format::Muse && extensions.contains(Extension::Amuse) {
                     let start = i;
                     while let Some(next) = lines.get(i)
-                        && !next.trim().is_empty()
+                        && !trim_line(format, next).is_empty()
                         && heading(format, next).is_none()
                     {
                         i += 1;
                     }
                     // The leading space keeps the title out of the first column.
-                    let mut text = format!(" {}", title.trim());
+                    let mut text = format!(" {}", trim_line(format, title));
                     for line in lines.get(start..i).unwrap_or_default() {
                         text.push('\n');
                         text.push_str(muse_indent_mark(format, line));
                     }
                     self.muse_text(&text, depth)?
                 } else {
-                    self.inline.parse(title.trim(), depth)?
+                    self.inline.parse(trim_line(format, title), depth)?
                 };
                 if matches!(format, Format::Muse | Format::Textile) {
                     if attr.id.is_empty() && extensions.contains(Extension::AutoIdentifiers) {
@@ -839,13 +839,14 @@ fn note_definition(format: Format, line: &str) -> Option<(&str, &str)> {
                 ('{', '}')
             };
             let (id, body) = line.strip_prefix(open)?.split_once(close)?;
-            return (!id.is_empty()
-                && id.bytes().all(|c| c.is_ascii_digit())
-                && body.starts_with(char::is_whitespace))
-            .then_some((
-                weavon_core::shared::str_to(line, id.len() + 2),
-                weavon_core::shared::str_from(body, body.len() - body.trim_start().len() - 1),
-            ));
+            let text = body.trim_start_matches([' ', '\t']);
+            return (!id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()) && text != body)
+                .then(|| {
+                    (
+                        weavon_core::shared::str_to(line, id.len() + 2),
+                        weavon_core::shared::str_from(body, body.len() - text.len() - 1),
+                    )
+                });
         }
         _ => return None,
     };
@@ -914,17 +915,9 @@ fn heading(format: Format, line: &str) -> Option<(i64, Attr, &str)> {
         Format::Muse | Format::Haddock => {
             let marker = if format == Format::Muse { b'*' } else { b'=' };
             let count = line.bytes().take_while(|&c| c == marker).count();
-            if count == 0
-                || count > 6
-                || !weavon_core::shared::str_from(line, count).starts_with(char::is_whitespace)
-            {
-                return None;
-            }
-            Some((
-                count as i64,
-                Attr::default(),
-                weavon_core::shared::str_from(line, count),
-            ))
+            let title = weavon_core::shared::str_from(line, count);
+            let spaced = trim_line_start(format, title).len() < title.len();
+            ((1..=6).contains(&count) && spaced).then_some((count as i64, Attr::default(), title))
         }
         _ => None,
     }
@@ -963,15 +956,33 @@ fn textile_block(line: &str) -> Option<(&str, Attr, bool, &str)> {
     None
 }
 
+/// Trims a line. Muse white space is a space, a tab or a carriage return.
+fn trim_line(format: Format, line: &str) -> &str {
+    if format == Format::Muse {
+        line.trim_matches([' ', '\t', '\r'])
+    } else {
+        line.trim()
+    }
+}
+
+/// Trims the start of a line in the same way as `trim_line`.
+fn trim_line_start(format: Format, line: &str) -> &str {
+    if format == Format::Muse {
+        line.trim_start_matches([' ', '\t', '\r'])
+    } else {
+        line.trim_start()
+    }
+}
+
 /// Trims a paragraph line. A Muse line with leading white space keeps one
 /// space, so an anchor can start only in the first column of a source line.
-fn muse_indent_mark<'a>(format: Format, line: &'a str) -> &'a str {
-    let trimmed = line.trim();
-    let indent = line.len() - line.trim_start().len();
-    if format == Format::Muse && indent > 0 && !trimmed.is_empty() {
-        weavon_core::shared::str_from(line, indent - 1).trim_end()
+fn muse_indent_mark(format: Format, line: &str) -> &str {
+    let text = trim_line(format, line);
+    let indent = line.len() - trim_line_start(format, line).len();
+    if format == Format::Muse && indent > 0 && !text.is_empty() {
+        weavon_core::shared::str_from(line, indent - 1).trim_end_matches([' ', '\t', '\r'])
     } else {
-        trimmed
+        text
     }
 }
 

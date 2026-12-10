@@ -481,8 +481,7 @@ impl Parser<'_> {
                         };
                         let can_close = (html_close
                             || extra > 0
-                            || !inner.starts_with('<')
-                                && prev.is_some_and(|c: char| !c.is_whitespace()))
+                            || !inner.starts_with('<') && prev.is_some_and(|c| !self.space(c)))
                             && (self.format != Format::Textile
                                 || if matches!(mark, Mark::Span) {
                                     bracket_close || next.is_none_or(char::is_whitespace)
@@ -601,12 +600,12 @@ impl Parser<'_> {
                             }
                             pos = end;
                         }
-                    } else if markup_space(ch)
+                    } else if self.space(ch)
                         && (!matches!(self.format, Format::T2t)
                             || ch != '\t'
                             || prev.is_some_and(|c| "|-+:*".contains(c)))
                     {
-                        let end = rest.find(|c: char| !markup_space(c)).unwrap_or(rest.len());
+                        let end = rest.find(|c: char| !self.space(c)).unwrap_or(rest.len());
                         let x = if rest.get(..end).is_some_and(|spaces| spaces.contains('\n')) {
                             if self.format == Format::Textile {
                                 Inline::LineBreak
@@ -855,6 +854,15 @@ impl Parser<'_> {
 }
 
 impl Parser<'_> {
+    /// Muse white space is a space, a tab or a line break.
+    fn space(&self, ch: char) -> bool {
+        if self.format == Format::Muse {
+            matches!(ch, ' ' | '\t' | '\n' | '\r')
+        } else {
+            markup_space(ch)
+        }
+    }
+
     fn atom(
         &mut self,
         text: &str,
