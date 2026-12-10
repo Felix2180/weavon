@@ -81,6 +81,7 @@ class DataFolderTests(unittest.TestCase):
             {
                 "tools/paths.py": 'raw = os.environ.get("WEAVON_ENV")\n',
                 "tools/test_paths.py": 'os.environ["WEAVON_CACHE"] = "x"\n',
+                "tools/measure/licence_scan.py": 'if os.environ.get("WEAVON_ENV"):\n',
                 "tools/f.py": 'cache = paths.cache_dir() / "fmt"\nenv = {"WEAVON_DATA_DIR": str(paths.datapack_dir())}\n',
                 "tools/g.py": '"""Read os.environ.get("WEAVON_ENV") in the helper."""\n# os.environ["WEAVON_CACHE"]\nx = 1\n',
                 "tools/h.sh": 'out="${WEAVON_ENV:?source env.sh first}/x"\n',

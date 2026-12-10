@@ -61,9 +61,6 @@ from array import array
 from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-import paths  # noqa: E402
-
 N = 8
 # The suffixes of the CSL data files (styles, locales, their JSON forms).
 DATA_SUFFIXES = {".csl", ".xml", ".json"}
@@ -159,6 +156,22 @@ def build_index(src: Path, folder: Path, env: Path) -> None:
 
 class ToolError(Exception):
     pass
+
+
+def env_dir(root: Path | None = None) -> Path:
+    """Returns `WEAVON_ENV`, or the `env` folder next to the main clone.
+
+    A copy of this file runs alone, outside the repository, so it cannot import
+    `tools/paths.py`. This lookup follows the same rule as `paths.env_dir()`,
+    and a test keeps the two equal.
+    """
+    if os.environ.get("WEAVON_ENV"):
+        return Path(os.environ["WEAVON_ENV"])
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
+                            capture_output=True, text=True).stdout.strip()
+    if not common:
+        raise ToolError("not in a Git clone; set WEAVON_ENV to the folder that holds licence-index")
+    return Path(common).parent.parent / "env"
 
 
 def load_index(folder: Path) -> dict[str, array]:
@@ -375,10 +388,10 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.cmd == "build-index":
-            env = paths.env_dir()
+            env = env_dir()
             build_index(Path(args.src or env / "pandoc-src"), Path(args.index or env / "licence-index"), env)
             return 0
-        index = load_index(Path(args.index or paths.env_dir() / "licence-index"))
+        index = load_index(Path(args.index or env_dir() / "licence-index"))
         if args.all:
             return scan_tree(index, args.min_hits)
         return scan_commits(args.base, index, args.min_hits)
