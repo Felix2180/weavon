@@ -199,6 +199,18 @@ class CheckTest(unittest.TestCase):
         encrypted.write_bytes(bytes(data))
         self.assertIn("[Content_Types].xml: the entry is encrypted", check_ooxml_package.check(encrypted))
 
+    def test_a_local_header_that_differs_from_the_central_directory_fails(self) -> None:
+        path = self.write("one.docx", package({}))
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("word/document.xml")
+        data = bytearray(path.read_bytes())
+        data[info.header_offset + 14] ^= 0xFF
+        path.write_bytes(bytes(data))
+        self.assertEqual(
+            check_ooxml_package.check(path),
+            ["word/document.xml: the local header does not match the central directory"],
+        )
+
     def test_an_entry_over_the_size_or_ratio_limit_is_not_read(self) -> None:
         path = self.folder / "bomb.docx"
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
