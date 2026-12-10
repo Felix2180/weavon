@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -351,15 +352,25 @@ class ConvertFileTest(CompatTestCase):
             media = [name for name in archive.namelist() if name.startswith("word/media/")]
             self.assertEqual(media, [], f"symlinked media must not be embedded: {media}")
 
-    def test_each_extension_names_a_known_reader(self) -> None:
-        for extension, name in sorted(pypandoc._EXTENSION_FORMATS.items()):
-            if name in pypandoc._BINARY_INPUTS:
-                continue
-            with self.subTest(extension=extension):
-                try:
-                    weavon.convert("a", "html", name, mode=CompatMode.PANDOC_3_14)
-                except WeavonError as error:
-                    self.assertNotIn("Unknown input format", str(error))
+    def test_the_extension_table_is_the_table_of_the_command_line(self) -> None:
+        source = Path(__file__).resolve().parents[3] / "crates/weavon/src/formats.rs"
+        if not source.is_file():
+            self.skipTest("the Rust source is not in this checkout")
+        block = source.read_text(encoding="utf-8").split("const EXTENSION_FORMATS")[1].split("];")[0]
+        rows = {f".{ext}": name for ext, name in re.findall(r'\("([^"]+)", "([^"]+)"\)', block)}
+        self.assertEqual(pypandoc._EXTENSION_FORMATS, rows)
+
+    def test_the_extension_picks_the_reader(self) -> None:
+        cases = [
+            ("page.1", ".B bold\n", "<strong>bold</strong>"),
+            ("page.9", ".B bold\n", "<strong>bold</strong>"),
+            ("notes.txt", "*a*\n", "<em>a</em>"),
+            ("notes.text", "*a*\n", "<em>a</em>"),
+            ("list.mdwn", "*a*\n", "<em>a</em>"),
+        ]
+        for name, text, expected in cases:
+            with self.subTest(name=name):
+                self.assertIn(expected, pypandoc.convert_file(self.write(name, text), "html"))
 
 
 if __name__ == "__main__":
