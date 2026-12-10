@@ -373,6 +373,7 @@ fn label_text(text: &str, smart: bool, limit: usize) -> Result<Vec<Inline>> {
         format: crate::Format::Opml,
         options: &options,
         limit,
+        anchor_depth: None,
         notes: Default::default(),
         links: Default::default(),
         active: Default::default(),

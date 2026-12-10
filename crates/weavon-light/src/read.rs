@@ -30,8 +30,10 @@ pub(crate) fn read(
             budget: expansion_budget(input.len(), limits.max_input_size),
             decode_entities: true,
             t2t_macros,
+            anchor_depth: None,
         },
         ids: IdentifierSet::new(),
+        open_lists: 0,
         padding: limits.max_table_cells,
         meta: Meta::default(),
     };
@@ -140,9 +142,24 @@ struct State<'a> {
     ids: IdentifierSet,
     padding: usize,
     meta: Meta,
+    /// The count of open lists. A Muse line in a list is not in the first
+    /// column.
+    open_lists: usize,
 }
 
 impl State<'_> {
+    /// Parses text whose line starts are the first column of a source line,
+    /// so that a Muse line there can start with an anchor.
+    fn muse_text(&mut self, text: &str, depth: usize) -> Result<Vec<Inline>> {
+        let outer = self.inline.anchor_depth;
+        if self.open_lists == 0 {
+            self.inline.anchor_depth = Some(depth);
+        }
+        let xs = self.inline.parse(text, depth);
+        self.inline.anchor_depth = outer;
+        xs
+    }
+
     fn metadata(&mut self, lines: &[&str]) -> std::result::Result<usize, MetadataError> {
         let mut start = 0;
         if self.inline.format == Format::T2t && self.inline.options.standalone {
@@ -442,7 +459,7 @@ impl State<'_> {
                         let mut verse = Vec::new();
                         for line in text.lines() {
                             let text = verse_line(line);
-                            verse.push(self.inline.parse(&text, depth + 1)?);
+                            verse.push(self.muse_text(&text, depth + 1)?);
                         }
                         Block::LineBlock(verse)
                     }
@@ -616,13 +633,17 @@ impl State<'_> {
                 continue;
             }
             if definition(format, line).is_some() {
+                self.open_lists += 1;
                 let (end, block) = self.definitions(lines, i, depth)?;
+                self.open_lists -= 1;
                 out.push(block);
                 i = end;
                 continue;
             }
             if list_marker(format, line).is_some() {
+                self.open_lists += 1;
                 let (end, blocks) = self.lists(lines, i, depth)?;
+                self.open_lists -= 1;
                 out.extend(blocks);
                 i = end;
                 continue;
@@ -636,10 +657,10 @@ impl State<'_> {
                 .unwrap_or_default()
                 .iter()
                 .filter(|line| format != Format::T2t || !t2t_comment(line))
-                .map(|line| line.trim())
+                .map(|line| muse_indent_mark(format, line))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let xs = self.inline.parse(&text, depth)?;
+            let xs = self.muse_text(&text, depth)?;
             if format == Format::Textile {
                 split_textile_html(xs, &mut out);
             } else {
@@ -827,7 +848,7 @@ fn note_definition(format: Format, line: &str) -> Option<(&str, &str)> {
                 && body.starts_with(char::is_whitespace))
             .then_some((
                 weavon_core::shared::str_to(line, id.len() + 2),
-                body.trim_start(),
+                weavon_core::shared::str_from(body, body.len() - body.trim_start().len() - 1),
             ));
         }
         _ => return None,
@@ -944,6 +965,18 @@ fn textile_block(line: &str) -> Option<(&str, Attr, bool, &str)> {
         }
     }
     None
+}
+
+/// Trims a paragraph line. A Muse line with leading white space keeps one
+/// space, so an anchor can start only in the first column of a source line.
+fn muse_indent_mark<'a>(format: Format, line: &'a str) -> &'a str {
+    let trimmed = line.trim();
+    let indent = line.len() - line.trim_start().len();
+    if format == Format::Muse && indent > 0 && !trimmed.is_empty() {
+        weavon_core::shared::str_from(line, indent - 1).trim_end()
+    } else {
+        trimmed
+    }
 }
 
 fn block_html(line: &str) -> bool {

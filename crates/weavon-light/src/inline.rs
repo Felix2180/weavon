@@ -198,6 +198,9 @@ pub(crate) struct Parser<'a> {
     pub(crate) budget: usize,
     pub(crate) decode_entities: bool,
     pub(crate) t2t_macros: Option<&'a T2tMacros>,
+    /// The depth of the Muse text whose line starts are the first column of
+    /// a source line. Only there can a line start with an anchor.
+    pub(crate) anchor_depth: Option<usize>,
 }
 
 /// Values for the txt2tags macros.
@@ -728,11 +731,12 @@ impl Parser<'_> {
                     .ok_or_else(|| crate::app_err("Expanded notes are too large."))?;
                 let mut paragraphs = Vec::new();
                 if self.format == Format::Muse {
+                    let outer = self.anchor_depth.replace(next);
                     let mut start = 0;
                     let mut offset = 0;
                     for line in body.split_inclusive('\n').chain(std::iter::once("")) {
                         if line.trim().is_empty() {
-                            let text = body.get(start..offset).unwrap_or_default().trim();
+                            let text = body.get(start..offset).unwrap_or_default().trim_end();
                             if !text.is_empty() {
                                 paragraphs
                                     .push(Block::Para(self.parse_unresolved(text, next, true)?));
@@ -741,6 +745,7 @@ impl Parser<'_> {
                         }
                         offset += line.len();
                     }
+                    self.anchor_depth = outer;
                 } else {
                     paragraphs.push(Block::Para(self.parse_unresolved(body, next, true)?));
                 }
@@ -872,7 +877,8 @@ impl Parser<'_> {
         let haddock = self.format == Format::Haddock;
         let muse = self.format == Format::Muse;
         let t2t = self.format == Format::T2t;
-        if muse && depth == 0 && ch == '#' && (pos == 0 || prev == Some('\n')) {
+        if muse && self.anchor_depth == Some(depth) && ch == '#' && (pos == 0 || prev == Some('\n'))
+        {
             let end = after_char
                 .find(char::is_whitespace)
                 .unwrap_or(after_char.len());
