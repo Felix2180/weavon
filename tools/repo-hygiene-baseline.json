@@ -2,26 +2,121 @@
   "description": "Exact-count ratchet baseline for repository hygiene findings. Counts may only go down; lower the matching entry (or remove it when it reaches 0) in the same commit that removes hits.",
   "checks": {
     "pandoc-version": {
-      "conformance/": {
-        "count": 2
+      "conformance/cases/html-reader/roundtrip.toml": {
+        "count": 1,
+        "reason": "test input: an HTML document whose generator meta tag names pandoc 3.13"
       },
-      "crates/": {
-        "count": 6
+      "conformance/expected/html-reader/roundtrip.json": {
+        "count": 1,
+        "reason": "Pandoc 3.14 record of that HTML input; the text is part of the input"
       },
-      "site/": {
-        "count": 13
+      "crates/weavon-citeproc/tests/loader.rs": {
+        "count": 1,
+        "reason": "open: 1 of 46 values differs under Pandoc 3.14; the label changes with the corrected value"
+      },
+      "crates/weavon-data/NOTICE.md": {
+        "count": 2,
+        "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
+      },
+      "crates/weavon-data/data/templates/LICENSE": {
+        "count": 1,
+        "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
+      },
+      "crates/weavon-harness/src/tests.rs": {
+        "count": 1,
+        "reason": "harness test: a record of an older oracle keeps its pandoc 3.13 label"
+      },
+      "crates/weavon-html/tools/classes.py": {
+        "count": 1,
+        "reason": "open: the screen result differs in 3 of 7 places under Pandoc 3.14; the label changes with SPECIAL"
+      },
+      "crates/weavon-lua/src/tests/classic.rs": {
+        "count": 1,
+        "reason": "open: 2 of 17 values differ under Pandoc 3.14; the label changes with the corrected values"
+      },
+      "site/benchmarks.html": {
+        "count": 1,
+        "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
+      },
+      "site/data/benchmarks-0.3.0.json": {
+        "count": 1,
+        "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
+      },
+      "site/data/facts.json": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/data/latest.json": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/faster-pandoc.html": {
+        "count": 1,
+        "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
+      },
+      "site/feed.xml": {
+        "count": 1,
+        "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
+      },
+      "site/llms-full.txt": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/llms.txt": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/pandoc-lua-filters-rust.html": {
+        "count": 3,
+        "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
+      },
+      "site/pandoc-server-rust.html": {
+        "count": 2,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
       },
       "spec/server-summary.json": {
-        "count": 1
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
       },
-      "third_party/": {
-        "count": 2
+      "third_party/licences/dzslides.txt": {
+        "count": 1,
+        "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
       },
-      "tools/": {
-        "count": 13
+      "third_party/licences/pandoc-templates.txt": {
+        "count": 1,
+        "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
       },
-      "tools/site/": {
-        "count": 5
+      "tools/bench/test_pdf_engines.py": {
+        "count": 3,
+        "reason": "unit test input: the version output of a fake program"
+      },
+      "tools/bench/test_run.py": {
+        "count": 4,
+        "reason": "unit test input: the version output of a fake program"
+      },
+      "tools/corpus/test_corpus.py": {
+        "count": 3,
+        "reason": "unit test input: the version output of a fake program"
+      },
+      "tools/measure/suites/lua_probe.lua": {
+        "count": 1,
+        "reason": "probe input: a version value for pandoc.types.Version"
+      },
+      "tools/measure/test_ecosystem.py": {
+        "count": 1,
+        "reason": "test of the `pandoc-3.13` alias"
+      },
+      "tools/measure/test_installers.py": {
+        "count": 1,
+        "reason": "unit test input: the version output of a fake program"
+      },
+      "tools/site/check_facts.py": {
+        "count": 1,
+        "reason": "facts check grammar: example forms of an unbound Pandoc version"
+      },
+      "tools/site/site_copy.py": {
+        "count": 4,
+        "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
       }
     },
     "local-paths": {}
