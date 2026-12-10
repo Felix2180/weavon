@@ -5,7 +5,8 @@ use std::io;
 
 use weavon_ast::{MetaValue, Pandoc, Text};
 use weavon_core::{
-    CapabilityPolicy, Context, Error, Host, LogMessage, PathKind, PolicyHost, PureHost, Timestamp,
+    CapabilityPolicy, Context, Error, Host, LogMessage, PathKind, PolicyHost, PureHost,
+    StandardStream, Timestamp,
 };
 
 use super::environment;
@@ -254,6 +255,35 @@ fn pandoc_system_cputime_reads_the_clock_of_os_clock() {
         )
         .unwrap(),
         "integer 1500000000000"
+    );
+}
+
+/// A host that keeps each write to a standard stream.
+#[derive(Default)]
+struct StreamHost(std::sync::Arc<std::sync::Mutex<Vec<(StandardStream, Vec<u8>)>>>);
+
+impl Host for StreamHost {
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.0.lock().unwrap().push((stream, bytes.to_vec()));
+    }
+}
+
+#[test]
+fn io_stdout_and_io_stderr_write_to_the_host() {
+    let host = StreamHost::default();
+    let writes = std::sync::Arc::clone(&host.0);
+    let mut context = Context::new(Box::new(host));
+    sandboxed(
+        "io.write('w') io.stdout:flush() io.stderr:write('e\\27') return 1",
+        &mut context,
+    )
+    .unwrap();
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            (StandardStream::Output, b"w".to_vec()),
+            (StandardStream::Error, b"e\x1b".to_vec())
+        ]
     );
 }
 
