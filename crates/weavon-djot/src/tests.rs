@@ -715,6 +715,49 @@ fn writer_drops_a_lone_space_at_the_end_of_a_line_like_pandoc() {
 }
 
 #[test]
+fn writer_puts_empty_braces_before_a_space_that_starts_a_paragraph_like_pandoc() {
+    let s = |text: &str| Inline::Str(text.into());
+    let para = |inlines| Block::Para(inlines);
+    let cases = [
+        (vec![para(vec![s(" a")])], "{} a\n"),
+        (vec![para(vec![Inline::Space, s("a")])], "{} a\n"),
+        (vec![para(vec![s(""), s("  a")])], "{}  a\n"),
+        (vec![para(vec![s(" ")])], "{}\n"),
+        (vec![para(vec![s(" \nb")])], "{}\nb\n"),
+        (vec![para(vec![s("x")]), para(vec![s(" a")])], "x\n\n{} a\n"),
+        (
+            vec![Block::BlockQuote(vec![para(vec![s(" a")])])],
+            "> {} a\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                para(vec![s("x")]),
+                para(vec![s(" a")]),
+            ]])],
+            "- x\n\n  {} a\n",
+        ),
+        // Pandoc writes no braces where the space does not start a line.
+        (
+            vec![Block::BulletList(vec![vec![para(vec![s(" a")])]])],
+            "-  a\n",
+        ),
+        (
+            vec![Block::Header(Box::new((1, Attr::default(), vec![s(" a")])))],
+            "#  a\n",
+        ),
+        (vec![para(vec![Inline::Emph(vec![s(" a")])])], "{_ a_}\n"),
+        (vec![para(vec![s("\ta")])], "\ta\n"),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
 fn writer_matches_pandoc_block_blank_lines_and_chomp() {
     let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
     let figure = |blocks| {
