@@ -608,6 +608,18 @@ fn unicode_path_overrides(raw: &[u8], extra: &[u8]) -> bool {
     }
 }
 
+/// Returns `true` when the comment of the end record at `eocd` ends the file.
+/// A cut-off archive can still hold the signature in its entry data.
+fn ends_file(bytes: &[u8], eocd: usize) -> bool {
+    le_u16(bytes, eocd + 20).is_some_and(|len| eocd + EOCD_LEN + usize::from(len) == bytes.len())
+}
+
+/// Returns `true` when a directory with no entries follows a local header, so
+/// the directory cannot belong to the archive.
+fn orphans_data(bytes: &[u8], dir: &Directory<'_>) -> bool {
+    dir.entries.is_empty() && le_u32(bytes, 0) == Some(LOCAL_SIG)
+}
+
 fn missing_directory(bytes: &[u8], saw_eocd: bool) -> ArchiveError {
     if !saw_eocd && le_u32(bytes, 0) == Some(LOCAL_SIG) {
         return ArchiveError::Truncated;
@@ -720,8 +732,9 @@ impl<'a> Archive<'a> {
             let Some(eocd) = next_eocd(bytes, &mut cursor, first) else {
                 break;
             };
-            saw_eocd = true;
-            if let Some(dir) = parse_directory(bytes, eocd) {
+            saw_eocd |= ends_file(bytes, eocd);
+            if let Some(dir) = parse_directory(bytes, eocd).filter(|dir| !orphans_data(bytes, dir))
+            {
                 directory = Some(dir);
                 break;
             }
