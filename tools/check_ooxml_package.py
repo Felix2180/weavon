@@ -7,8 +7,9 @@ A folder gives each *.docx, *.pptx and *.xlsx file below it. A package fails
 when one of these is true:
 
 - two ZIP entries have one name, or an entry name is not a valid part name
-- an entry is encrypted or cannot be read, or it is above the size or
-  compression ratio limit
+- an entry is encrypted, its local header differs from the central
+  directory, its CRC-32 is wrong, or it is above the size or compression
+  ratio limit
 - `_rels/.rels` is missing or has no officeDocument relationship
 - an internal relationship points to a part that is not in the package, or
   two relationships of one part have one id
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import io
 import posixpath
+import struct
 import sys
 import zipfile
 import zlib
@@ -82,6 +84,28 @@ class Unreadable(Exception):
     pass
 
 
+LOCAL_HEADER = struct.Struct("<4s2xHH4xIII")
+SIZE_IN_ZIP64_FIELD = 0xFFFFFFFF
+
+
+def local_header_matches(package: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
+    """Returns True when the local header has the method, the CRC-32 and the
+    sizes of the central directory. With a data descriptor (flag bit 3), the
+    local CRC-32 and sizes may be zero."""
+    assert package.fp is not None
+    package.fp.seek(info.header_offset)
+    raw = package.fp.read(LOCAL_HEADER.size)
+    if len(raw) < LOCAL_HEADER.size:
+        return False
+    signature, flags, method, crc, compressed, size = LOCAL_HEADER.unpack(raw)
+    if signature != b"PK\x03\x04" or method != info.compress_type:
+        return False
+    if flags & 8 and crc == compressed == size == 0:
+        return True
+    sizes = [(compressed, info.compress_size), (size, info.file_size)]
+    return crc == info.CRC and all(local in (central, SIZE_IN_ZIP64_FIELD) for local, central in sizes)
+
+
 def key(part_name: str) -> str:
     """Returns the form in which two names of one part are equal: no leading
     slash, percent-decoded, and without case, as OPC compares part names."""
@@ -105,7 +129,9 @@ def resolve(rels_part: str, target: str) -> str | None:
     return None if resolved == ".." or resolved.startswith("../") else resolved
 
 
-def read(package: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+def read(package: zipfile.ZipFile, info: zipfile.ZipInfo, keep: bool = True) -> bytes:
+    """Returns the bytes of the entry, or b"" when `keep` is false. Each
+    entry is read to its end, so that the CRC-32 check runs."""
     if info.flag_bits & 1:
         raise Unreadable("the entry is encrypted")
     if info.file_size > MAX_PART:
@@ -113,14 +139,21 @@ def read(package: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
     if info.file_size > RATIO_CHECK_MIN and info.file_size > MAX_RATIO * max(info.compress_size, 1):
         ratio = info.file_size // max(info.compress_size, 1)
         raise Unreadable(f"compression ratio {ratio}, above the limit of {MAX_RATIO}")
+    chunks: list[bytes] = []
+    total = 0
     try:
+        if not local_header_matches(package, info):
+            raise Unreadable("the local header does not match the central directory")
         with package.open(info) as entry:
-            data = entry.read(MAX_PART + 1)
+            while chunk := entry.read(1 << 20):
+                total += len(chunk)
+                if total > MAX_PART:
+                    raise Unreadable(f"more than the limit of {MAX_PART} bytes")
+                if keep:
+                    chunks.append(chunk)
     except READ_ERRORS as error:
         raise Unreadable(f"cannot read the entry ({error})") from error
-    if len(data) > MAX_PART:
-        raise Unreadable(f"more than the limit of {MAX_PART} bytes")
-    return data
+    return b"".join(chunks)
 
 
 def ends_with_paragraph(element: ElementTree.Element) -> bool:
@@ -216,10 +249,11 @@ def check_package(package: zipfile.ZipFile) -> list[str]:
         if key(name) not in overrides and extension not in defaults:
             faults.append(f"{name}: no content type")
         lower = name.lower()
-        if not lower.endswith((".xml", ".rels")):
-            continue
+        xml = lower.endswith((".xml", ".rels"))
         try:
-            data = read(package, entries[name])
+            data = read(package, entries[name], keep=xml)
+            if not xml:
+                continue
             if lower.endswith(".rels"):
                 tree = ElementTree.fromstring(data)
                 faults += relationship_faults(name, tree, parts)
