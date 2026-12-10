@@ -341,10 +341,8 @@ fn a_jagged_table_with_a_vertical_merge() {
     let body = d.body;
     let mut span = Cell::new(1, 1);
     span.cols = NonZeroU32::new(2).unwrap();
-    let mut top_cell = Cell::new(0, 0);
-    top_cell.rows = NonZeroU32::MIN;
     let word = vec![
-        top_cell,
+        Cell::new(0, 0),
         Cell::new(0, 1),
         span,
         Cell::new(2, 0),

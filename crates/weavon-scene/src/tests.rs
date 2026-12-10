@@ -137,11 +137,8 @@ fn a_link_from_or_to_a_drawing_that_is_not_a_text_box_is_dropped() {
 #[test]
 fn each_scene_error_names_its_cause() {
     let mut b = builder();
-    let para = b.para(
-        b.body(),
-        Paragraph::new(b.current_defaults().para, b.current_defaults().run),
-    );
-    let para = para.unwrap();
+    let d = b.current_defaults();
+    let para = b.para(b.body(), Paragraph::new(d.para, d.run)).unwrap();
     let path = TreePath::top(2).child(Slot::Blocks, 1);
     let cases = [
         (SceneError::ForeignId, "an id of a different scene builder"),
