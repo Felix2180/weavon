@@ -97,6 +97,16 @@ OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
 }
 
 PANDOC_313_RE = re.compile(r"\b3\.13\b")
+# A Rust identifier that names the old oracle, for example `messages_match_pandoc_3_13`.
+PANDOC_313_IDENT_RE = re.compile(r"\w*pandoc_?3_?13(?![0-9])\w*", re.IGNORECASE)
+# Identifiers that keep the old version, each for the reason above it.
+PANDOC_313_ALIAS_IDENTS = {
+    # The C ABI keeps the old name of the compat mode as a public alias of the 3.14 mode.
+    "WEAVON_MODE_COMPAT_PANDOC_3_13",
+    # A branch in review renames this test. Remove the entry when it lands.
+    "container_error_messages_match_pandoc_3_13",
+}
+RUST_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
 # `/Users/` followed by a quote is a bare prefix literal that a tool uses to find such paths, not a path.
 LOCAL_PATH_RE = re.compile(r"env/env\.sh|env/research|/Volumes/|(?<![A-Za-z]:)/Users/(?!NAME/|[\"'])")
@@ -273,7 +283,7 @@ def facts_history_indexes(lines: list[str]) -> set[int]:
 
 
 def check_pandoc_version(root: Path) -> list[str]:
-    """Check 1: no `3.13` as the current target in tracked files and Rust comments."""
+    """Check 1: no `3.13` as the current target in tracked files, Rust comments and Rust identifiers."""
     findings: list[str] = []
     for rel in list_tracked_files(root):
         if rel in SELF_CHECK_FILES or rel in PANDOC_313_ALIAS_FILES or rel in FACTS_CHECK_FILES:
@@ -303,8 +313,11 @@ def check_pandoc_version(root: Path) -> list[str]:
             if in_changelog_history or in_issues_closed or in_benchmarks_history or idx in facts_history:
                 continue
 
-            # A Rust string literal is test data, but a Rust comment states a fact.
+            # A Rust string literal is test data, but a Rust comment or identifier states a fact.
             if is_rs and not line.lstrip().startswith(("//", "/*", "* ")):
+                names = set(PANDOC_313_IDENT_RE.findall(RUST_STRING_RE.sub('""', line))) - PANDOC_313_ALIAS_IDENTS
+                if names:
+                    findings.append(f"{rel}:{lineno}: stale Pandoc 3.13 identifier: {', '.join(sorted(names))}")
                 continue
 
             if not is_pandoc_313_reference(lines, idx):
