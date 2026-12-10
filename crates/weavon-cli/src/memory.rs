@@ -10,13 +10,13 @@
 
 use std::alloc::System;
 use std::io::{self, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
 use cap::Cap;
-use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
+use weavon::memory::{LimitOptions, MEMORY_EXIT_CODE, MemoryLimit};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -100,10 +100,15 @@ impl Watcher {
     /// the peak live heap, or `None` when the watcher already stops the
     /// process.
     pub fn finish(&self) -> Option<usize> {
-        self.state
-            .phase
-            .compare_exchange(WATCHING, WRITING, Ordering::AcqRel, Ordering::Acquire)
-            .ok()?;
+        match self.state.phase.compare_exchange(
+            WATCHING,
+            WRITING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) | Err(WRITING) => {}
+            Err(_) => return None,
+        }
         let live = live_bytes();
         Some(self.state.peak.fetch_max(live, Ordering::Relaxed).max(live))
     }
@@ -134,6 +139,42 @@ fn watch(state: &State, on_stop: &OnStop) {
             std::process::exit(MEMORY_EXIT_CODE);
         }
         thread::sleep(PERIOD);
+    }
+}
+
+/// The watch of a command-line conversion with `--max-memory`.
+static CONVERSION: OnceLock<Watcher> = OnceLock::new();
+
+/// Starts to watch the conversion of this process when `limit` is given.
+/// Above the limit, the watcher writes the error and ends the process with
+/// [`MEMORY_EXIT_CODE`].
+///
+/// # Errors
+///
+/// The watcher thread does not start.
+pub(crate) fn watch_conversion(limit: Option<MemoryLimit>) -> weavon::Result<()> {
+    let Some(limit) = limit else {
+        return Ok(());
+    };
+    let mut report = limit.message(LimitOptions::Memory);
+    report.push('\n');
+    let watcher = Watcher::start(limit, OnStop::Report(report.into_bytes().into()))
+        .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))?;
+    watcher.arm();
+    let _ = CONVERSION.set(watcher);
+    Ok(())
+}
+
+/// Ends the watch of the conversion before the first byte of its output,
+/// so that a stop does not leave a partial output file. When the watcher
+/// already stops the process, this call does not return.
+pub(crate) fn before_output() {
+    if let Some(watcher) = CONVERSION.get()
+        && watcher.finish().is_none()
+    {
+        loop {
+            thread::park();
+        }
     }
 }
 

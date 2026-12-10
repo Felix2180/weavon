@@ -107,6 +107,8 @@ pub struct NativeSettings {
     pub jobs: Option<usize>,
     /// `--keep-going`.
     pub keep_going: bool,
+    /// `--max-memory=MIB`: the memory limit of the conversion.
+    pub max_memory: Option<weavon::memory::MemoryLimit>,
     /// `--emit-llms-txt`.
     pub emit_llms_txt: bool,
     /// `--config=PATH` names a project file, which the user trusts.
@@ -359,6 +361,18 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "no-config" => native.no_config = true,
         "output-dir" => native.output_dir = Some(value),
         "jobs" => native.jobs = Some(parse_jobs(&value)?),
+        "max-memory" => {
+            let mebibytes = value
+                .parse()
+                .ok()
+                .and_then(std::num::NonZeroU64::new)
+                .ok_or_else(|| {
+                    crate::opt_err_fmt(format_args!(
+                        "--max-memory must be a whole number of MiB from 1, not '{value}'"
+                    ))
+                })?;
+            native.max_memory = Some(weavon::memory::MemoryLimit::from_mib(mebibytes));
+        }
         "keep-going" => native.keep_going = true,
         "emit-llms-txt" => native.emit_llms_txt = true,
         "config" => native.config = Some(value),

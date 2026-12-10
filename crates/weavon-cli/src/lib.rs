@@ -834,6 +834,7 @@ fn run_native_with_origin(
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
+            memory::watch_conversion(settings.native.max_memory)?;
             convert::run_once(*settings, positional)?;
             Ok(0)
         }
@@ -987,6 +988,7 @@ fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
 /// Writes bytes to standard output. A closed downstream pipe (`BrokenPipe`)
 /// exits cleanly like standard Unix CLI tools.
 pub fn write_stdout(bytes: &[u8]) -> Result<()> {
+    memory::before_output();
     let mut stdout = std::io::stdout().lock();
     match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
         Ok(()) => Ok(()),

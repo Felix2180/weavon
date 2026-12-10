@@ -1097,6 +1097,7 @@ fn write_output(output: Option<&str>, bytes: &[u8]) -> Result<()> {
     match output {
         // The output file is written also in sandbox mode, so it bypasses the host.
         Some(path) => {
+            crate::memory::before_output();
             create_parent_dirs(path)?;
             std::fs::write(path, bytes).map_err(|error| write_error(path, "withFile", &error))
         }

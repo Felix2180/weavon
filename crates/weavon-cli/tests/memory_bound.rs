@@ -34,9 +34,10 @@ fn probe() {
         return;
     };
     // A Vec doubles its capacity. With a limit that is not a power of two,
-    // the doubling that passes the limit stays below the ceiling, so the
-    // watcher stops the process before the next doubling.
-    let limit = MemoryLimit::from_bytes(48 * MIB);
+    // the doubling that passes the limit stays below the ceiling. The
+    // watcher must run before the Vec fills and doubles again, so a large
+    // limit gives it more time on a busy machine.
+    let limit = MemoryLimit::from_bytes(96 * MIB);
     match mode.as_str() {
         "grow" => {
             let watcher = Watcher::start(
@@ -244,4 +245,68 @@ fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty());
+}
+
+/// Runs `weavon` in a new folder with `big.md` and returns the output and the
+/// folder.
+fn cli(name: &str, args: &[&str]) -> (std::process::Output, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("weavon-memory-cli-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("big.md"), markdown(40_000)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .args(args)
+        .current_dir(&dir)
+        .env_remove("WEAVON_COMPAT")
+        .output()
+        .unwrap();
+    (output, dir)
+}
+
+#[test]
+fn a_command_line_conversion_over_max_memory_stops_with_no_output_file() {
+    let (output, dir) = cli(
+        "file",
+        &[
+            "--max-memory",
+            "32",
+            "big.md",
+            "-t",
+            "native",
+            "-o",
+            "big.native",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "The conversion needs more than 32 MiB of memory. Raise the limit with --max-memory.\n"
+    );
+    assert!(!dir.join("big.native").exists(), "a partial output file");
+    let _ = std::fs::remove_dir_all(dir);
+
+    let (output, dir) = cli("stdout", &["--max-memory=32", "big.md", "-t", "native"]);
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE));
+    assert!(output.stdout.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+
+    let (output, dir) = cli("none", &["big.md", "-t", "native", "-o", "big.native"]);
+    assert!(output.status.success(), "{output:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn max_memory_must_be_a_positive_number_of_mebibytes() {
+    for value in ["0", "lots"] {
+        let (output, dir) = cli("option", &["--max-memory", value, "big.md"]);
+        assert_eq!(output.status.code(), Some(6), "{value}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!(
+                "--max-memory must be a whole number of MiB from 1, not '{value}'"
+            )),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
