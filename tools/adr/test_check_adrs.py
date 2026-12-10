@@ -79,6 +79,59 @@ class CheckAdrsTest(unittest.TestCase):
         path.write_text(path.read_text(encoding="utf-8").replace("Status. Accepted.", "Status. Superseded."), encoding="utf-8")
         self.assertFailsWith("0008-storage-modes.md: status 'Superseded' is not one of Proposed, Accepted")
 
+    def replace_text(self, name: str, old: str, new: str) -> None:
+        path = self.folder / name
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+    def test_a_missing_index_row_fails_when_another_section_links_the_record(self) -> None:
+        self.remove_line("README.md", "| [0006. Crates and layers](0006-crates.md) | Which crate owns what, and which crate can depend on which crate? |")
+        self.assertFailsWith("0006-crates.md: not in README.md")
+
+    def test_two_missing_index_rows_fail(self) -> None:
+        index = (self.folder / "README.md").read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [line for line in index if not line.startswith(("| [0005.", "| [0008."))]
+        (self.folder / "README.md").write_text("".join(kept), encoding="utf-8")
+        result = self.run_check(self.root)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("0005-four-planes.md: not in README.md", result.stderr)
+        self.assertIn("0008-storage-modes.md: not in README.md", result.stderr)
+
+    def test_a_record_with_no_context_section_fails(self) -> None:
+        self.remove_line("0009-scope-guard.md", "## Context")
+        self.assertFailsWith("0009-scope-guard.md: no '## Context' section")
+
+    def test_a_record_with_no_reasons_section_fails(self) -> None:
+        self.remove_line("0009-scope-guard.md", "## Reasons")
+        self.assertFailsWith("0009-scope-guard.md: no '## Reasons' section")
+
+    def test_a_status_line_that_is_not_under_the_title_fails(self) -> None:
+        self.replace_text("0009-scope-guard.md", "Status. Accepted.", "Draft.")
+        path = self.folder / "0009-scope-guard.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\n```text\nStatus. Accepted.\n```\n", encoding="utf-8")
+        self.assertFailsWith("0009-scope-guard.md: no 'Status.' line under the title")
+
+    def test_a_stray_file_name_fails(self) -> None:
+        shutil.copy(self.folder / "0009-scope-guard.md", self.folder / "0011_BadName.md")
+        self.assertFailsWith("0011_BadName.md: not a record name, README.md or review-sheet.md")
+
+    def test_a_locator_vector_with_two_results_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `report.pdf#p12` | `report.pdf` | `p12` |  |", "| `report.pdf#p12` | `report.pdf` | `p12` | Not a page |")
+        self.assertFailsWith("0002-locators.md: vector `report.pdf#p12` must have a path and a part, or an error, not both")
+
+    def test_a_locator_vector_with_no_result_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `report.pdf#p12` | `report.pdf` | `p12` |  |", "| `report.pdf#p12` |  |  |  |")
+        self.assertFailsWith("0002-locators.md: vector `report.pdf#p12` must have a path and a part, or an error, not both")
+
+    def test_a_locator_vector_given_twice_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| `report.pdf#p12` | `report.pdf` | `p12` |  |", "| `report.pdf#p12` | `report.pdf` | `p12` |  |\n| `report.pdf#p12` | `report.pdf` | `p12` |  |")
+        self.assertFailsWith("0002-locators.md: vector `report.pdf#p12` is in the table more than once")
+
+    def test_a_record_of_locators_with_no_vector_table_fails(self) -> None:
+        self.replace_text("0002-locators.md", "| Input | Path | Part | Error |", "| Input | Path | Part | Mistake |")
+        self.assertFailsWith("0002-locators.md: no table with the header '| Input | Path | Part | Error |'")
+
 
 if __name__ == "__main__":
     unittest.main()
