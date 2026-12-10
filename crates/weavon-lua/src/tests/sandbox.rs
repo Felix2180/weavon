@@ -234,6 +234,32 @@ fn writes_reach_the_host_on_close_and_at_the_end_of_the_conversion() {
     assert!(run("return io.open('/srv/in/a.txt', 'rw')").contains("invalid mode"));
 }
 
+/// A host whose processor clock reads 1.5 seconds.
+struct ClockHost;
+
+impl Host for ClockHost {
+    fn processor_time(&mut self) -> io::Result<std::time::Duration> {
+        Ok(std::time::Duration::from_millis(1500))
+    }
+}
+
+#[test]
+fn pandoc_system_cputime_reads_the_clock_of_os_clock() {
+    let mut context = Context::new(Box::new(ClockHost));
+    assert_eq!(
+        sandboxed("return os.clock()", &mut context).unwrap(),
+        "1.5"
+    );
+    assert_eq!(
+        sandboxed(
+            "local t = pandoc.system.cputime() return math.type(t) .. ' ' .. t",
+            &mut context
+        )
+        .unwrap(),
+        "integer 1500000000000"
+    );
+}
+
 #[test]
 fn os_functions_use_the_host() {
     assert_eq!(
