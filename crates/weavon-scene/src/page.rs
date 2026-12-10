@@ -450,7 +450,7 @@ pub struct DocDefaults {
 }
 
 impl DocDefaults {
-    /// The defaults from their two formats.
+    /// The defaults of a paragraph format and a run format.
     pub fn new(para: ParaFormatId, run: RunFormatId) -> Self {
         Self { para, run }
     }

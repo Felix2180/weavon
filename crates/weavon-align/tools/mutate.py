@@ -166,7 +166,7 @@ MUTANTS = [
     ),
     (
         "X06",
-        "the similarity threshold is 40 %",
+        "the similarity threshold keeps its calibrated value",
         f"{ALIGN}/similar.rs",
         "THRESHOLD_PERCENT: u64 = 40;",
         "THRESHOLD_PERCENT: u64 = 30;",

@@ -1,6 +1,6 @@
 //! The 26 DOCX inputs of the scene review. Each test builds the scene of
-//! one input from the facts of its file and links the tree that Pandoc 3.14
-//! reads from it (`tests/data/docx-oracle.tsv`). No fact of a file gives a
+//! one input from the facts of its file and links the tree that the oracle
+//! Pandoc reads from it (`tests/data/docx-oracle.tsv`). No fact of a file gives a
 //! [`SceneError`] or a fault, and each token of each attached leaf keeps
 //! its source run.
 

@@ -8,7 +8,7 @@ Weavon converts a document in three steps, as Pandoc does.
 
 ## Workspace crates
 
-The <!-- fact:crates -->62<!-- /fact --> workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->61 of 62<!-- /fact -->).
+The <!-- fact:crates -->63<!-- /fact --> workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->62 of 63<!-- /fact -->).
 
 ### Core and library
 
@@ -21,6 +21,7 @@ The <!-- fact:crates -->62<!-- /fact --> workspace members are in [`Cargo.toml`]
 | [`weavon-layout`](../crates/weavon-layout/Cargo.toml) | Text layout, indentation, and line wrapping. |
 | [`weavon`](../crates/weavon/Cargo.toml) | Public library, registry of document formats, Cargo format features, and batch cache. |
 | [`weavon-scene`](../crates/weavon-scene/Cargo.toml) | Format-neutral layout model of a source document and its link to the document tree. |
+| [`weavon-align`](../crates/weavon-align/Cargo.toml) | Link of a filtered document tree to the layout model of its source document. |
 | [`weavon-templates`](../crates/weavon-templates/Cargo.toml) | Template parser and renderer, with pipes and partials. |
 
 ### Format readers and writers
