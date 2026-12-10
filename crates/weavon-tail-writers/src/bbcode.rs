@@ -6,9 +6,7 @@ use weavon_ast::{
 };
 use weavon_core::shared::stringify;
 use weavon_core::{Context, WriterOptions};
-use weavon_layout::{
-    Doc, Measured, Parts, blankline, chomp, cr, empty, hcat, literal, space, vcat,
-};
+use weavon_layout::{Doc, Parts, blankline, chomp, cr, empty, hcat, literal, space, vcat};
 
 use super::{append_output, charge_output, check_layout, check_output};
 
@@ -99,12 +97,10 @@ pub(super) fn write(
     });
     let limit = context.limits.max_input_size;
     if options.template.is_none() {
-        let mut body = Measured::new(super::fragment_stream(context, None));
+        let mut body = super::fragment_stream(context, None);
         renderer.borrow_mut().blocks_into(&doc.blocks, &mut body)?;
-        check_output(body.size, limit)?;
         append_notes(dialect, &mut renderer.borrow_mut().notes, &mut body);
-        check_output(body.size, limit)?;
-        let output = super::finish_fragment(body.parts)?;
+        let output = super::finish_fragment(body)?;
         check_output(output.len(), limit)?;
         return Ok(output);
     }

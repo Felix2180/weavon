@@ -192,33 +192,6 @@ impl Parts for Stream {
     }
 }
 
-/// Parts that also count their estimated memory size, as
-/// [`Doc::estimated_size`] counts it.
-pub struct Measured<P> {
-    /// The target of the parts.
-    pub parts: P,
-    /// The sum of the estimated sizes of the parts so far.
-    pub size: usize,
-}
-
-impl<P> Measured<P> {
-    /// Starts a count of zero for `parts`.
-    pub fn new(parts: P) -> Self {
-        Measured { parts, size: 0 }
-    }
-}
-
-impl<P: Parts> Parts for Measured<P> {
-    fn push(&mut self, doc: Doc) {
-        self.size = self.size.saturating_add(doc.estimated_size());
-        self.parts.push(doc);
-    }
-
-    fn is_empty(&self) -> bool {
-        self.parts.is_empty()
-    }
-}
-
 /// The node of a document. Only `Doc` clones, compares and formats nodes
 /// with children, so the derived impls here run on one level.
 #[derive(Debug, Clone, PartialEq, Default)]

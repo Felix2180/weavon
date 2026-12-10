@@ -11,8 +11,7 @@ use weavon_ast::{
 use weavon_core::shared::{sections::make_sections, stringify_meta};
 use weavon_core::{Context, Extension, TopLevelDivision, WrapOption, WriterOptions};
 use weavon_layout::{
-    Doc, Measured, Parts, blankline, chomp, cr, flush, hcat, inside, literal, nest, nowrap, space,
-    text, vcat,
+    Doc, Parts, blankline, chomp, cr, flush, hcat, inside, literal, nest, nowrap, space, text, vcat,
 };
 use weavon_templates::Val;
 
@@ -34,13 +33,10 @@ pub(super) fn write(
         text_limit_exceeded: false,
     });
     if options.template.is_none() {
-        let mut body =
-            Measured::new(super::fragment_stream(context, super::columns(options)).chomped());
+        let mut body = super::fragment_stream(context, super::columns(options)).chomped();
         render.borrow_mut().blocks_into(&sections, &mut body);
-        render
-            .borrow()
-            .check_size(body.size, context.limits.max_input_size)?;
-        let mut out = super::finish_fragment(body.parts)?;
+        render.borrow().check_text_limit()?;
+        let mut out = super::finish_fragment(body)?;
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
@@ -146,10 +142,15 @@ impl Renderer<'_> {
     }
 
     fn check_size(&self, size: usize, limit: u64) -> Result<()> {
+        self.check_text_limit()?;
+        (super::check_output(size, limit)).map_err(Into::into)
+    }
+
+    fn check_text_limit(&self) -> Result<()> {
         if self.text_limit_exceeded {
             return Err(crate::BoxError::from(super::output_limit_error()));
         }
-        (super::check_output(size, limit)).map_err(Into::into)
+        Ok(())
     }
 
     fn blocks(&mut self, blocks: &[Block]) -> Doc {

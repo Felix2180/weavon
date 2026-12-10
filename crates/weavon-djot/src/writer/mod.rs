@@ -9,7 +9,7 @@ use weavon_core::{
     Context, Result, WrapOption, WriterOptions,
     shared::{meta_context::meta_to_context, stringify},
 };
-use weavon_layout::{self as layout, Doc, Measured, Parts, Stream};
+use weavon_layout::{self as layout, Doc, Parts, Stream};
 use weavon_templates::Val;
 
 use crate::{depth_error, identifier, size_error};
@@ -37,7 +37,7 @@ fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Re
         None
     };
     let mut render = Render::new(options, context);
-    let mut body = Measured::new(Stream::new(width));
+    let mut body = Stream::limited(width, render.budget);
     render.blocks_into(&doc.blocks, 0, &mut body)?;
     let mut notes = Vec::new();
     let mut index = 0;
@@ -55,10 +55,7 @@ fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Re
         body.push_below(references + layout::blankline());
     }
     body.push_below(layout::vsep(notes));
-    if options.template.is_none() && body.size > render.budget {
-        return Err(size_error());
-    }
-    let text = body.parts.finish();
+    let text = body.finish_limited().ok_or_else(size_error)?;
     if let Some(template) = &options.template {
         let mut fields = meta_to_context(
             &doc.meta,

@@ -209,13 +209,10 @@ fn render_template_with(
 /// The layout of a fragment body, as `render_template_width` lays it out:
 /// without a line width, the text stops at the input limit.
 fn fragment_stream(context: &Context, width: Option<usize>) -> Stream {
-    match width {
-        None => Stream::limited(
-            None,
-            usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX),
-        ),
-        Some(_) => Stream::new(width),
-    }
+    Stream::limited(
+        width,
+        usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX),
+    )
 }
 
 fn finish_fragment(stream: Stream) -> Result<String> {
