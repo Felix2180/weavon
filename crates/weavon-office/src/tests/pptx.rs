@@ -362,6 +362,67 @@ fn pptx_reference_lookup_prefers_explicit_resource() {
     assert_eq!(result.blocks.len(), 1);
 }
 
+/// The order in which Pandoc reports layouts that a reference lacks.
+const PANDOC_LAYOUT_ORDER: [&str; 7] = [
+    "Title Slide",
+    "Section Header",
+    "Title and Content",
+    "Two Content",
+    "Comparison",
+    "Content with Caption",
+    "Blank",
+];
+
+fn missing_layouts(warnings: &[String]) -> Vec<&str> {
+    warnings
+        .iter()
+        .filter_map(|text| text.strip_prefix("Couldn't find layout named \""))
+        .filter_map(|text| text.split_once('"').map(|(name, _)| name))
+        .collect()
+}
+
+#[test]
+fn pptx_reports_missing_layouts_in_the_order_of_pandoc() {
+    let mut doc = Pandoc::default();
+    doc.meta
+        .insert("title", MetaValue::MetaString("Title".into()));
+    let options = WriterOptions::default();
+    let deck = write(&doc, &options, &mut Context::pure()).unwrap();
+    let mut archive = Archive::open(&deck, ArchiveLimits::from_limits(&Limits::default())).unwrap();
+    let mut renamed = ArchiveWriter::new();
+    let names: Vec<String> = archive
+        .entry_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for name in names {
+        let bytes = archive.read(&name).unwrap().unwrap();
+        let text = String::from_utf8_lossy(&bytes)
+            .replace("name=\"Title and Content\"", "name=\"Other 1\"")
+            .replace("name=\"Section Header\"", "name=\"Other 2\"");
+        renamed.write_deflated(&name, text.as_bytes()).unwrap();
+    }
+    let mut context = Context::new(Box::new(PureHost {
+        files: BTreeMap::from([("ref.pptx".into(), renamed.finish().unwrap())]),
+        ..PureHost::default()
+    }));
+    let mut options = options.clone();
+    options.reference_doc = Some("ref.pptx".into());
+    write(&doc, &options, &mut context).unwrap();
+    let warnings: Vec<String> = context
+        .log()
+        .iter()
+        .filter_map(|message| match message {
+            LogMessage::PowerpointTemplateWarning(text) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        missing_layouts(&warnings),
+        ["Section Header", "Title and Content"]
+    );
+}
+
 #[test]
 fn pptx_reference_without_a_presentation_is_joined_with_the_default_deck() {
     fn entries(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -432,11 +493,7 @@ fn pptx_reference_without_a_presentation_is_joined_with_the_default_deck() {
                 _ => None,
             })
             .collect();
-        assert_eq!(warnings.len(), 7, "{name}: {warnings:?}");
-        assert!(
-            warnings[0].starts_with("Couldn't find layout named \"Title Slide\""),
-            "{warnings:?}"
-        );
+        assert_eq!(missing_layouts(&warnings), PANDOC_LAYOUT_ORDER, "{name}");
         let mut output = entries(&bytes);
         if *name == "theme.pptx" {
             assert_eq!(
