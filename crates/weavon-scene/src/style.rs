@@ -333,16 +333,10 @@ pub enum Role {
     DefinitionList,
     /// A `Table`.
     Table,
-    /// A table cell.
-    TableCell,
     /// A `Figure`.
     Figure,
-    /// A caption.
-    Caption,
     /// A `Div`, with or without a `custom-style`.
     Div,
-    /// A note.
-    Note,
 }
 
 impl Role {

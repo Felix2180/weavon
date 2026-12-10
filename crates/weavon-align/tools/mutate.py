@@ -18,6 +18,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from source_anchor import AnchorMissing, Source  # noqa: E402
+
 SCENE = "crates/weavon-scene/src"
 ALIGN = "crates/weavon-align/src"
 
@@ -278,8 +281,15 @@ def main() -> int:
     bad = 0
     for name, rule, path, old, new, crate in chosen:
         file = Path(path)
-        text = file.read_text()
-        if text.count(old) != 1:
+        source = Source(__file__, file)
+        text = source.text
+        try:
+            source.index(old)
+        except AnchorMissing as error:
+            print(f"{name}  NOT APPLIED ({error})  {rule}")
+            bad += 1
+            continue
+        if text.count(old) > 1:
             print(f"{name}  NOT APPLIED ({text.count(old)} matches)  {rule}")
             bad += 1
             continue
