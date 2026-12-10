@@ -733,12 +733,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast/src/diff.rs",
-      "text": "/// search holds at most this number squared entries (4 MiB).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-ast/src/json.rs",
       "text": "// 2 MB is the stack of a test thread. 1.25 MB asks for a margin of 1.6:",
       "class": "not-a-fact",
@@ -3065,6 +3059,12 @@
       "text": "# Table: count * 20 bytes: code[8] + left_min(1) + right_min(1) + pad(2) + offset(4) + len(4)",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
+    },
+    {
+      "path": "crates/weavon-scene/src/units.rs",
+      "text": "/// 1,828,800 units. The largest length is 27,273,042,316,900 EMU",
+      "class": "not-a-fact",
+      "reason": "unit definition of Length: half EMU per inch"
     },
     {
       "path": "crates/weavon-server/src/http.rs",
@@ -5977,6 +5977,12 @@
       "reason": "earlier release behaviour or provenance"
     },
     {
+      "path": "CHANGELOG.md",
+      "text": "  all 61 workspace crates, WebAssembly, and Python and Node.js native",
+      "class": "history",
+      "reason": "crate count of the released v0.3.0 workspace"
+    },
+    {
       "path": "crates/weavon-asciidoc/tests/table_gaps.rs",
       "text": "//! Regression tests for AsciiDoc table writer parity with Pandoc 3.14.",
       "class": "record",
@@ -6851,6 +6857,60 @@
       "text": "    \"$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new \"",
       "class": "not-a-fact",
       "reason": "invented sample text of the line error in tools/fonts/metric_widths.py"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//!    mark of a join. A split part has 80 % of its weight in one source,",
+      "class": "not-a-fact",
+      "reason": "constant of the split rule (rule 5), stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Dice | 0.40 | 0.0 %, 0.0 %, 0.0 % | 1.4 %, 1.9 %, 100.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Dice weighted by rarity | 0.40 | 0.0 %, 0.0 %, 0.0 % | 0.5 %, 0.6 %, 49.5 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Dice weighted by rarity | 0.45 | 0.0 %, 0.0 %, 0.3 % | 0.5 %, 0.0 %, 24.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Weighted, no function words | **0.40** | 0.0 %, 0.0 %, 1.1 % | 0.7 %, 0.6 %, 0.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Weighted, no function words | 0.45 | 0.0 %, 0.0 %, 2.5 % | 0.5 %, 0.0 %, 0.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | 80 % of the part in the source | 0.0 % | 4.5 % | 100.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | 80 %, and the parts hold 50 % of the source | 0.0 % | 4.5 % | 0.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | The same, weighted, no function words | 0.1 % | 1.9 % | 0.3 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
     },
     {
       "path": ".github/workflows/ci.yml",
