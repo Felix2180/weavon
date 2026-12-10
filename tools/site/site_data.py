@@ -57,6 +57,7 @@ HEADLINE_PLATFORM = "macos-arm64"
 HEADLINE_TARGET = "aarch64-apple-darwin"
 
 RESULT_FILES = {
+    "conformance": "spec/capabilities.json",
     "server_summary": "spec/server-summary.json",
 }
 
@@ -699,6 +700,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "resultFiles": {**RESULT_FILES, **bench_source_keys(bench_files)},
         "measuredBy": {
             **{f"bench.{platform}": b["measuredBy"] for platform, b in bench.items()},
+            "conformance": str(caps.get("generated_by") or UNRECORDED_RUN_STATE),
             "server_summary": server["measured_by"],
         },
     }
