@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -143,7 +144,7 @@ class CaptureTests(unittest.TestCase):
             (spec_dir / tool.SPEC_FILE).write_text(
                 f"{tool.FENCE} example\n{data}.\n<p>Sample</p>\n{tool.FENCE}\n", encoding="utf-8")
             args = SimpleNamespace(oracle=self.cpu_probe(folder))
-            with patch.dict(sources.os.environ, WEAVON_ENV=folder), patch.object(
+            with patch.dict(os.environ, WEAVON_ENV=folder), patch.object(
                     sources, "load_tool", return_value=tool), patch.object(tool, "check_hash"):
                 rows = list(sources.commonmark_trees(args, pool, conversion.Capture()))
         self.assertEqual(rows, [("commonmark/1", b"60\n" + data.encode())])

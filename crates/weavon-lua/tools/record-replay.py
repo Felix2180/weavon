@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Records the oracle results of the replay cases of weavon-lua.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-lua/tools/record-replay.py [SET]
 
@@ -87,7 +87,7 @@ def run_one(pandoc, folder, filter_name, doc_name):
 def main():
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
-        sys.exit("source env.sh first: WEAVON_ORACLE_PANDOC and GHCRTS must be set")
+        sys.exit("set WEAVON_ORACLE_PANDOC and GHCRTS first")
     name = sys.argv[1] if len(sys.argv) > 1 else "cases"
     if name not in ("cases", "walk", "modules", "system", "convert",
                     "mediabag", "log", "layout", "zip", "image", "simple-table", "run-filter"):

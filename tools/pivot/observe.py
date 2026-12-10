@@ -2,7 +2,6 @@
 
 import io
 import lzma
-import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "crates/weavon-harness/src"))
+sys.path[:0] = [str(ROOT / "crates/weavon-harness/src"), str(ROOT / "tools")]
+import paths
 import snapshot
 
 ZIP_FORMATS = {"docx", "odt", "pptx", "epub", "epub2", "epub3", "chunkedhtml"}
@@ -56,8 +56,7 @@ def run(binary, args, data, *, oracle=False):
             "TZ": "UTC",
             "SOURCE_DATE_EPOCH": "1700000000",
             "GHCRTS": "-M3g",
-            "WEAVON_DATA_DIR": os.environ.get("WEAVON_DATA_DIR")
-            or str(Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "datapack"),
+            "WEAVON_DATA_DIR": str(paths.datapack_dir()),
         }
         command = [sys.executable, str(LIMIT_RUN), "3000", "600", "/bin/sh", "-c",
                    LAUNCH, "pivot", str(program), *args]

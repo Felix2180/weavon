@@ -24,7 +24,7 @@ python3 tools/casegen/casegen.py --seed 17 --count 250 --out /path/to/cases
 # The same cases in one tar archive (better on the exFAT drive, where each
 # file uses at least 1 MB).
 python3 tools/casegen/casegen.py --seed 17 --count 250 --out /path/to/cases-17.tar \
-  --limit-run "$WEAVON_ENV/bin/limit-run"
+  --limit-run tools/measure/bin/limit-run
 
 # Only some families (json-roundtrip needs the oracle, the others do not).
 python3 tools/casegen/casegen.py --seed 17 --count 100 --out /path/to/x --families ext-matrix,options-cli

@@ -5,7 +5,6 @@ import errno
 import hashlib
 import http.client
 import json
-import os
 import socket
 import subprocess
 import sys
@@ -19,6 +18,8 @@ MAX_BODY = 512 << 20
 MAX_CGI_HEADERS = 64 << 10
 MAX_CGI_PROCESSES = 3
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import paths  # noqa: E402
 LIMIT_RUN = ROOT / "tools/measure/bin/limit-run"
 LIMITS = 'ulimit -t 60 && ulimit -f 1048576'
 EXEC_NAMED = r"""
@@ -42,8 +43,7 @@ def environment(work):
         "TZ": "UTC",
         "SOURCE_DATE_EPOCH": "1700000000",
         "GHCRTS": "-M3g",
-        "WEAVON_DATA_DIR": os.environ.get("WEAVON_DATA_DIR")
-        or str(Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "datapack"),
+        "WEAVON_DATA_DIR": str(paths.datapack_dir()),
     }
 
 

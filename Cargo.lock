@@ -575,6 +575,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "weavon-align"
+version = "0.3.0"
+dependencies = [
+ "weavon-ast",
+ "weavon-scene",
+]
+
+[[package]]
 name = "weavon-archive"
 version = "0.3.0"
 dependencies = [
@@ -1148,6 +1156,13 @@ dependencies = [
  "weavon-math",
  "weavon-native",
  "weavon-templates",
+]
+
+[[package]]
+name = "weavon-scene"
+version = "0.3.0"
+dependencies = [
+ "weavon-ast",
 ]
 
 [[package]]

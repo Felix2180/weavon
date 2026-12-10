@@ -18,13 +18,12 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 66826,
+      "passing": 66847,
       "total": 66872,
-      "byteIdentical": 65958,
-      "skipped": 420,
-      "deliberate": 46,
-      "regressions": 0,
-      "note": "Each of the 46 deliberate units has a GPL data part or an oracle crash."
+      "byteIdentical": 66720,
+      "skipped": 0,
+      "deliberate": 25,
+      "regressions": 0
     },
     "inputFormats": {
       "passing": 50,
@@ -48,18 +47,19 @@
       "total": 90
     },
     "options": {
-      "passing": 99,
-      "partial": 9,
+      "passing": 102,
+      "partial": 6,
       "failing": 0,
       "notApplicable": 1,
       "total": 109
     },
     "pandocTestSuite": {
-      "passing": 2214,
-      "failing": 3,
-      "total": 2217,
+      "passing": 2223,
+      "failing": 8,
+      "total": 2231,
       "oracle": "Pandoc 3.14",
-      "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text."
+      "regressions": 4,
+      "note": "Of the 8 failures, 4 are regressions against the test suite baseline. The Pandoc test tree has 4,170 tests. 1,939 of them are Haskell unit tests inside Pandoc, which are not applicable to a black-box run, so these numbers do not count them."
     },
     "corpus": {
       "passing": 690,
@@ -3168,11 +3168,11 @@
     },
     {
       "name": "epub-cover-image",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 4,
+          "passing": 5,
           "total": 5
         }
       ]
@@ -3685,11 +3685,11 @@
     },
     {
       "name": "output",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 17,
+          "passing": 18,
           "total": 18
         }
       ]
@@ -3993,11 +3993,11 @@
     },
     {
       "name": "toc",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 144,
+          "passing": 146,
           "total": 146
         }
       ]

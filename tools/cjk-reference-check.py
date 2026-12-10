@@ -225,7 +225,7 @@ def resolve_pandoc(explicit: str | None) -> Path:
     if found:
         return Path(found)
     raise FileNotFoundError(
-        "pandoc oracle not found; source env.sh or pass --pandoc PATH"
+        "pandoc oracle not found; set WEAVON_ORACLE_PANDOC or pass --pandoc PATH"
     )
 
 
