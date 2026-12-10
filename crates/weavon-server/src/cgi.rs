@@ -31,15 +31,18 @@ pub fn run_cgi(isolation: &Isolation) -> io::Result<()> {
 
     let response = if timeout == 0 {
         Response::empty(503)
-    } else if let Isolation::Children(program) = isolation {
-        handle(method, deadline, Some(program))
     } else {
+        // The body read waits for the client, so it runs under the deadline too.
+        let program = match isolation {
+            Isolation::InProcess => None,
+            Isolation::Children(program) => Some(program.clone()),
+        };
         let (send, receive) = channel::bounded(1);
         crate::spawn_boxed(
             Some("weavon-cgi".into()),
             Some(8 << 20),
             Box::new(move || {
-                let _ = send.send(handle(method, deadline, None));
+                let _ = send.send(handle(method, deadline, program.as_deref()));
             }),
         )?;
         match receive.recv_timeout(deadline.remaining()) {

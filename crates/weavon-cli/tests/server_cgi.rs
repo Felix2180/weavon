@@ -167,3 +167,38 @@ fn a_cgi_conversion_over_the_memory_limit_gets_413() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_cgi_body_that_stops_before_its_length_gets_503_at_the_time_limit() -> io::Result<()> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .arg0("pandoc-server.cgi")
+        .env_clear()
+        .env("REQUEST_METHOD", "POST")
+        .env("PATH_INFO", "/")
+        .env("CONTENT_TYPE", "application/json")
+        .env("CONTENT_LENGTH", "1000")
+        .env("PANDOC_SERVER_TIMEOUT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take();
+    if let Some(input) = input.as_mut() {
+        input.write_all(br#"{"text":"hi","#)?;
+    }
+    let started = std::time::Instant::now();
+    while child.try_wait()?.is_none() && started.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let still_running = child.try_wait()?.is_none();
+    drop(input);
+    let output = child.wait_with_output()?;
+    assert!(
+        !still_running,
+        "the CGI process waited for the body after the time limit"
+    );
+    assert_eq!(
+        output.stdout,
+        b"Status: 503 Service Unavailable\nContent-Type: text/html; charset=utf-8\n\n"
+    );
+    Ok(())
+}
