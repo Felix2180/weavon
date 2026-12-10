@@ -4,6 +4,7 @@ mod classic;
 mod debug;
 mod document_limits;
 mod host;
+mod lpeg;
 mod pool;
 mod sandbox;
 
