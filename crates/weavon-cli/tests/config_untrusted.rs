@@ -863,3 +863,85 @@ fn template_variables(text: &str, out: &mut std::collections::BTreeSet<String>) 
         }
     }
 }
+
+/// Each C0 control character other than a line break, DEL, and each C1
+/// control character.
+fn controls() -> impl Iterator<Item = char> {
+    ('\0'..='\u{9f}').filter(|c| c.is_control() && *c != '\n')
+}
+
+fn yaml_escapes() -> String {
+    controls()
+        .map(|c| format!("\\u{:04X}", u32::from(c)))
+        .collect()
+}
+
+fn raw_controls() -> String {
+    controls().filter(|c| *c != '\0').collect()
+}
+
+/// Asserts that standard error shows `message` and has no control character
+/// other than a line break and a tab.
+fn shows_without_controls(run: &Run, message: &str) {
+    assert!(run.stderr.contains(message), "{:?}", run.stderr);
+    let raw: Vec<String> = run
+        .stderr
+        .chars()
+        .filter(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        .map(|c| format!("U+{:04X}", u32::from(c)))
+        .collect();
+    assert!(raw.is_empty(), "{raw:?} in {:?}", run.stderr);
+}
+
+#[test]
+fn a_message_that_a_project_file_causes_shows_no_control_character() {
+    let escapes = yaml_escapes();
+    let raw = raw_controls();
+    for (config, message) in [
+        (
+            format!("\"{escapes}\": 1\n\"{escapes}\": 2\n"),
+            "duplicate key",
+        ),
+        (format!("\"{escapes}\": *missing\n"), "undefined alias"),
+        (format!("a: [{raw}\n"), "weavon.yaml:1:"),
+        (format!("a: *{raw}\n"), "weavon.yaml:1:"),
+    ] {
+        let work = Work::new("controls", &config);
+        shows_without_controls(&work.run("proj/sub", &["doc.md"]), message);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_in_a_message_shows_no_control_character() {
+    let work = Work::new("control-names", "a: 1\n");
+    let folder = format!("{}x", raw_controls().replace('/', ""));
+    work.write(&format!("{folder}/weavon.yaml"), "a: 1\na: 2\n");
+    work.write(&format!("{folder}/doc.md"), "word\n");
+    shows_without_controls(&work.run(&folder, &["doc.md"]), "duplicate key");
+}
+
+#[test]
+fn a_message_that_a_document_causes_shows_no_control_character() {
+    let work = Work::new("control-document", "a: 1\n");
+    let raw = raw_controls().replace(['[', ']', '\r'], "");
+    work.write(
+        "proj/sub/links.md",
+        &format!("[x{raw}]: /a\n[x{raw}]: /b\n\n[x{raw}]\n"),
+    );
+    work.write("proj/sub/image.md", &format!("![](<a{raw}.png>)\n"));
+    for args in [
+        &["links.md"][..],
+        &["--compat=pandoc-3.14", "links.md"],
+        &["image.md", "-o", "out.docx"],
+        &["--compat=pandoc-3.14", "image.md", "-o", "out.docx"],
+    ] {
+        let run = work.run("proj/sub", args);
+        let message = if args.contains(&"links.md") {
+            "Duplicate link reference"
+        } else {
+            "Could not fetch resource"
+        };
+        shows_without_controls(&run, message);
+    }
+}
