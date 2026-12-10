@@ -1,5 +1,5 @@
-//! Tests of the `debug` library of full mode. A script keeps each use that
-//! changes only its own values. A change to a value of the host gives a Lua
+//! Tests of the `debug` library of full mode. The library gives the results
+//! of Pandoc 3.14, a change to the upvalues of a C function gives a Lua
 //! error, and the hook of the host stays when a script sets a hook.
 
 use std::time::{Duration, Instant};
@@ -56,47 +56,6 @@ fn run_until_the_deadline(source: &str) -> Error {
         assert!(start.elapsed() < Duration::from_secs(10), "{source}");
     }
     error
-}
-
-#[test]
-fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
-    let refusals = filter_value(
-        r#"
-        local str = pandoc.Str 'a'
-        local cases = {
-          { 'getupvalue', function() return debug.getupvalue(math.random, 1) end },
-          { 'setupvalue', function() return debug.setupvalue(math.random, 1, 0) end },
-          { 'upvalueid', function() return debug.upvalueid(math.random, 1) end },
-          { 'setmetatable', function() return debug.setmetatable(str, nil) end },
-          { 'setmetatable of a file', function() return debug.setmetatable(io.stdout, {}) end },
-          { 'setlocal', function()
-              table.sort({ 3, 2, 1 }, function() debug.setlocal(2, 1, 0) return false end)
-            end },
-        }
-        local lines = {}
-        for _, case in ipairs(cases) do
-          local ok, message = pcall(case[2])
-          lines[#lines + 1] = case[1] .. ': '
-            .. (ok and 'permitted' or tostring(message):match('%((.*)%)$') or tostring(message))
-        end
-        return table.concat(lines, '\n')
-        "#,
-    );
-    assert_eq!(
-        refusals,
-        "getupvalue: Lua function expected\n\
-         setupvalue: Lua function expected\n\
-         upvalueid: Lua function expected\n\
-         setmetatable: a userdata keeps its metatable\n\
-         setmetatable of a file: a userdata keeps its metatable\n\
-         setlocal: level is a C function"
-    );
-    let protected = filter_value(
-        "local r = debug.getregistry() r.mine = 1 \
-         return tostring(debug.getmetatable(pandoc.Str 'a')) .. ' ' .. type(r) .. ' ' \
-         .. tostring(debug.getregistry().mine) .. ' ' .. tostring(r[1]) .. ' ' .. tostring(r[2])",
-    );
-    assert_eq!(protected, "false table 1 nil nil");
 }
 
 /// Each function of the `debug` library gives the result of Pandoc 3.14 on
@@ -228,18 +187,6 @@ fn a_script_keeps_each_use_of_the_debug_library_on_its_own_values() {
 }
 
 #[test]
-fn an_object_keeps_its_metatable_when_a_script_changes_it_with_debug() {
-    let output = filter_output(
-        "function Str(s)\n\
-           local ok, message = pcall(debug.setmetatable, s, nil)\n\
-           assert(not ok, 'the metatable changed')\n\
-           return pandoc.Str(pandoc.utils.type(s) .. ' ' .. s.text)\n\
-         end",
-    );
-    assert_eq!(output, "Inline a");
-}
-
-#[test]
 fn a_script_hook_gets_each_event_that_it_asks_for() {
     let runtime = state(Mode::Full);
     let events = eval(
@@ -319,61 +266,6 @@ fn a_script_hook_does_not_remove_the_step_limit() {
     }
 }
 
-#[test]
-fn no_value_that_a_script_can_reach_has_a_finalizer_of_the_host() {
-    let output = filter_output(
-        r#"
-        local seen, found = {}, {}
-        local function walk(v, depth)
-          local kind = type(v)
-          if seen[v] or depth > 8 or not (kind == 'table' or kind == 'function'
-              or kind == 'userdata' or kind == 'thread') then return end
-          seen[v] = true
-          if kind == 'table' then
-            for key, item in next, v do walk(key, depth + 1) walk(item, depth + 1) end
-          elseif kind == 'function' then
-            if debug.getinfo(v, 'S').what == 'C' then
-              if pcall(debug.getupvalue, v, 1) then found[#found + 1] = 'C upvalue' end
-            else
-              for i = 1, 255 do
-                local name, item = debug.getupvalue(v, i)
-                if name == nil then break end
-                walk(item, depth + 1)
-              end
-            end
-          elseif kind == 'userdata' then
-            local mt = debug.getmetatable(v)
-            if type(mt) == 'table' and rawget(mt, '__gc') ~= nil
-                and io.type(v) == nil and lpeg.type(v) == nil then
-              found[#found + 1] = 'finalizer'
-            end
-            walk(debug.getuservalue(v), depth + 1)
-          end
-          walk(debug.getmetatable(v), depth + 1)
-        end
-        local function walk_stack()
-          for level = 1, 100 do
-            if not debug.getinfo(level) then break end
-            for i = 1, 255 do
-              local name, item = debug.getlocal(level, i)
-              if name == nil then break end
-              walk(item, 0)
-            end
-          end
-        end
-        function Str(s)
-          walk_stack()
-          table.sort({ 2, 1 }, function(a, b) walk_stack() return a < b end)
-          walk(_G, 0)
-          walk(debug.getregistry(), 0)
-          walk(debug.getmetatable(''), 0)
-          return pandoc.Str(#found == 0 and 'none' or table.concat(found, ','))
-        end
-        "#,
-    );
-    assert_eq!(output, "none");
-}
-
 /// A script can reach the userdata that holds the captures of a running match
 /// with `debug.getlocal`. A call of its finalizer by the script, on it or on
 /// another value, gives a Lua error, and the match gives its result.
@@ -404,7 +296,7 @@ fn a_script_cannot_run_the_finalizer_of_a_capture_list() {
         return reached .. ' ' .. refused .. ' ' .. captures.n .. ' ' .. captures[captures.n]
         "#,
     );
-    assert_eq!(output, "0 0 42 c");
+    assert_eq!(output, "1 3 42 c");
 }
 
 /// A script hook can change each local of the function that it watches, also

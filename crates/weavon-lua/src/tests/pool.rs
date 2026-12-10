@@ -119,10 +119,10 @@ function Pandoc(doc)
     -- 1. Global mutation and deletion
     LEAKED_GLOBAL = 'from-doc1'
     _G.extra_table = {{ secret = 1 }}
-    -- 2. Metatable mutation on shared types (string, pandoc.List). The metatable of Str is out of reach.
+    -- 2. Metatable mutation on shared types (string, pandoc.List, Str)
     getmetatable('').leaked_str_mt = 'from-doc1'
     pandoc.List.leaked_list_method = 'from-doc1'
-    assert(debug.getmetatable(pandoc.Str('x')) == false, 'AST metatable reachable')
+    debug.getmetatable(pandoc.Str('x')).leaked_ast_mt = 'from-doc1'
     -- 3. Registry value
     debug.getregistry().leaked_reg = 'from-doc1'
     -- 4. Loaded module
@@ -140,6 +140,7 @@ function Pandoc(doc)
     assert(_G.extra_table == nil, 'extra_table leaked')
     assert(getmetatable('').leaked_str_mt == nil, 'string metatable leaked')
     assert(pandoc.List.leaked_list_method == nil, 'pandoc.List metatable leaked')
+    assert(debug.getmetatable(pandoc.Str('x')).leaked_ast_mt == nil, 'AST metatable leaked')
     assert(debug.getregistry().leaked_reg == nil, 'registry leaked')
     assert(package.loaded['leaked.mod'] == nil, 'package.loaded leaked')
     assert(io.output() == io.stdout, 'io.output redirected file leaked')

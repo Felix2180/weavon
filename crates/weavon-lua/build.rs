@@ -573,28 +573,13 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("ldo_inst.c"), ldo)?;
 
-    // 10. ldblib.c: the guards of `src/debug_guard.c` take the place of each
-    //     function that can change the state of a Rust function or of `mlua`.
-    //     The guards go in last, because their table of raw functions has
-    //     the same lines as the table of `ldblib.c`.
+    // 10. ldblib.c: the functions of `src/debug_guard.c` take the place of
+    //     `gethook`, `sethook` and `setupvalue`.
     let mut ldblib = read_utf8_lf(&lua_dir.join("ldblib.c"))?;
     let guards = read_utf8_lf(Path::new("src/debug_guard.c"))?;
     let table = format!("{guards}\n\nstatic const luaL_Reg dblib[] = {{\n");
-    let mut patches = vec![(
-        "  luaL_newlib(L, dblib);\n  return 1;\n".to_owned(),
-        "  luaL_newlib(L, dblib);\n  weavon_debug_raw(L);\n  return 1;\n".to_owned(),
-    )];
-    for name in [
-        "gethook",
-        "getregistry",
-        "getmetatable",
-        "getupvalue",
-        "upvalueid",
-        "sethook",
-        "setlocal",
-        "setmetatable",
-        "setupvalue",
-    ] {
+    let mut patches = Vec::new();
+    for name in ["gethook", "sethook", "setupvalue"] {
         patches.push((
             format!("  {{\"{name}\", db_{name}}},\n"),
             format!("  {{\"{name}\", weavon_db_{name}}},\n"),

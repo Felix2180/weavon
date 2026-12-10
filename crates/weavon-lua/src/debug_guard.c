@@ -1,13 +1,7 @@
 /*
-** Guards of the `debug` library, included in `ldblib.c` before its table
-** of functions (see `build.rs`).
-**
-** The state of a Rust function is upvalue 1 of its C closure, and `mlua`
-** reads that upvalue, the metatable of a userdata, and the registry with
-** no type check. A script that changes one of them makes `mlua` read freed
-** or unrelated memory. Each guard below refuses one such change and calls
-** the function of `ldblib.c` for each other value, in the same C frame, so
-** the stack levels and the argument messages stay those of Lua.
+** Changes to the `debug` library of full mode, included in `ldblib.c`
+** before its table of functions (see `build.rs`). Each other function of
+** the library is that of Lua, as in Pandoc.
 **
 ** The hook of the host (the instruction limit, the deadline and the cancel
 ** check of `runtime.rs`) stays when a script sets or removes its own hook:
@@ -15,67 +9,20 @@
 ** script.
 */
 
-static const char *const WEAVON_SCRIPT_REGISTRY = "weavon.debug.registry";
-static const char *const WEAVON_DEBUG_RAW = "weavon.debug.raw";
 static const char *const WEAVON_HOOKS = "weavon.debug.hooks";
 static const char *const WEAVON_HOST_HOOK = "weavon.debug.host";
 
 
-static int weavon_db_getupvalue (lua_State *L) {
-  luaL_argcheck(L, !lua_iscfunction(L, 1), 1, "Lua function expected");
-  return db_getupvalue(L);
-}
-
-
+/*
+** A change of an upvalue of a C function gives a Lua error. Pandoc stops
+** with a signal on it, and `mlua` reads upvalue 1 of a Rust function with
+** no type check. An index past the last upvalue gives the result of Lua.
+*/
 static int weavon_db_setupvalue (lua_State *L) {
-  luaL_argcheck(L, !lua_iscfunction(L, 1), 1, "Lua function expected");
+  if (lua_iscfunction(L, 1)
+      && lua_getupvalue(L, 1, (int)luaL_checkinteger(L, 2)) != NULL)
+    return luaL_argerror(L, 1, "Lua function expected");
   return db_setupvalue(L);
-}
-
-
-static int weavon_db_upvalueid (lua_State *L) {
-  luaL_argcheck(L, !lua_iscfunction(L, 1), 1, "Lua function expected");
-  return db_upvalueid(L);
-}
-
-
-/* A table of the script in place of the registry of the state. */
-static int weavon_db_getregistry (lua_State *L) {
-  luaL_getsubtable(L, LUA_REGISTRYINDEX, WEAVON_SCRIPT_REGISTRY);
-  return 1;
-}
-
-
-/* For a userdata, the result of the base function `getmetatable`. */
-static int weavon_db_getmetatable (lua_State *L) {
-  luaL_checkany(L, 1);
-  if (lua_type(L, 1) != LUA_TUSERDATA)
-    return db_getmetatable(L);
-  if (!lua_getmetatable(L, 1)) {
-    lua_pushnil(L);
-    return 1;
-  }
-  luaL_getmetafield(L, 1, "__metatable");
-  return 1;
-}
-
-
-static int weavon_db_setmetatable (lua_State *L) {
-  luaL_argcheck(L, lua_type(L, 1) != LUA_TUSERDATA, 1,
-                "a userdata keeps its metatable");
-  return db_setmetatable(L);
-}
-
-
-static int weavon_db_setlocal (lua_State *L) {
-  int arg;
-  lua_Debug ar;
-  lua_State *L1 = getthread(L, &arg);
-  int level = (int)luaL_checkinteger(L, arg + 1);
-  if (lua_getstack(L1, level, &ar) && lua_getinfo(L1, "S", &ar) &&
-      ar.what[0] == 'C')
-    return luaL_argerror(L, arg + 1, "level is a C function");
-  return db_setlocal(L);
 }
 
 
@@ -324,20 +271,4 @@ static int weavon_db_gethook (lua_State *L) {
   lua_pushstring(L, unmakemask(h->mask, buff));
   lua_pushinteger(L, h->count);
   return 3;
-}
-
-
-/*
-** The functions of `ldblib.c` with no guard, for the code of the host. A
-** script cannot reach the registry, so it cannot reach this table.
-*/
-static void weavon_debug_raw (lua_State *L) {
-  static const luaL_Reg raw[] = {
-    {"getregistry", db_getregistry},
-    {"getmetatable", db_getmetatable},
-    {"setmetatable", db_setmetatable},
-    {NULL, NULL}
-  };
-  luaL_newlib(L, raw);
-  lua_setfield(L, LUA_REGISTRYINDEX, WEAVON_DEBUG_RAW);
 }

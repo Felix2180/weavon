@@ -394,8 +394,8 @@ mod tests {
                 end
               end
               for index = 1, 255 do
-                local ok, name, value = pcall(debug.getupvalue, fn, index)
-                if not ok or name == nil then break end
+                local name, value = debug.getupvalue(fn, index)
+                if name == nil then break end
                 if type(value) == 'function' then scan(value, label .. '/' .. index, depth + 1) end
               end
             end
@@ -442,8 +442,8 @@ mod tests {
                     for key, item in next, value do walk(key, depth + 1) walk(item, depth + 1) end
                   elseif kind == 'function' then
                     for index = 1, 255 do
-                      local ok, name, item = pcall(debug.getupvalue, value, index)
-                      if not ok or name == nil then break end
+                      local name, item = debug.getupvalue(value, index)
+                      if name == nil then break end
                       walk(item, depth + 1)
                     end
                   elseif kind == 'userdata' then
