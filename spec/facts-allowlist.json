@@ -3980,12 +3980,6 @@
     },
     {
       "path": "docs/CORPUS.md",
-      "text": "In the recorded Pandoc 3.13 run, Pandoc rejected 15 documents. They stay in the corpus, because Weavon",
-      "class": "record",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/CORPUS.md",
       "text": "These two documents test error handling for missing resources. They do not",
       "class": "not-a-fact",
       "reason": "descriptive prose or specification count (two documents test), not a tracked single-source fact"
@@ -5391,12 +5385,6 @@
     {
       "path": "tools/corpus/test_corpus.py",
       "text": "self.assertEqual(status, \"size mismatch: got 5 bytes\")",
-      "class": "not-a-fact",
-      "reason": "repository tool script constant, timeout, limit, or test fixture"
-    },
-    {
-      "path": "tools/corpus/test_corpus.py",
-      "text": "self.assertIn(\"In the recorded Pandoc 3.13 run, Pandoc rejected 15 documents\", text)",
       "class": "not-a-fact",
       "reason": "repository tool script constant, timeout, limit, or test fixture"
     },
@@ -6935,6 +6923,18 @@
       "text": "| dzslides template | Pandoc 3.14 `data/dzslides/template.html`, from Paul Rouget's dzslides | WTFPL | Credit to Paul Rouget |",
       "class": "record",
       "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
+    },
+    {
+      "path": "docs/CORPUS.md",
+      "text": "Pandoc 3.14 rejects 15 documents. They stay in the corpus, because Weavon",
+      "class": "record",
+      "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
+    },
+    {
+      "path": "tools/corpus/test_corpus.py",
+      "text": "self.assertIn(\"Pandoc 3.14 rejects 15 documents\", text)",
+      "class": "record",
+      "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
     }
   ],
   "classes": [

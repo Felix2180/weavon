@@ -8,9 +8,6 @@
       "crates/": {
         "count": 12
       },
-      "docs/CORPUS.md": {
-        "count": 1
-      },
       "site/": {
         "count": 13
       },
@@ -21,7 +18,7 @@
         "count": 2
       },
       "tools/": {
-        "count": 17
+        "count": 16
       },
       "tools/site/": {
         "count": 6
