@@ -30,7 +30,7 @@ use self::formatting::{flatten_code_inlines, push_text_tokens, trim_para_edges_i
 use self::parts::{
     CommentsPart, NoteKind, NotesPart, PartRels, choose_alternate_content, is_vml_rule,
     load_comments_part, load_notes_part, load_optional_part, load_optional_part_bytes,
-    load_part_rels, parse_relationships,
+    load_part_rels, main_child_part, parse_relationships,
 };
 use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
 use crate::ns::DocxNs;
@@ -98,34 +98,31 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
     drop(root_rels_doc);
 
-    let doc_rels = load_part_rels(&mut archive, &main_part, &xml_limits)?;
-    let styles = load_optional_part(&mut archive, &main_part, &doc_rels, "/styles", &xml_limits)?
+    // Pandoc 3.14 takes the relationships of the main part from `word/_rels/`
+    // and resolves their targets against `word/`, wherever the main part is.
+    let native = mode.is_native();
+    let rels_part = if native {
+        main_part.clone()
+    } else {
+        format!(
+            "word/{}",
+            main_part.rsplit('/').next().unwrap_or(&main_part)
+        )
+    };
+    let doc_rels = load_part_rels(&mut archive, &rels_part, &xml_limits)?;
+    let child = |kind| main_child_part(&rels_part, &doc_rels, kind, native);
+    let styles = load_optional_part(&mut archive, child("/styles"), &xml_limits)?
         .map(|doc| StyleSheet::parse(&doc))
         .unwrap_or_default();
-    let numbering =
-        match load_optional_part_bytes(&mut archive, &main_part, &doc_rels, "/numbering") {
-            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits))?,
-            None => None,
-        }
-        .unwrap_or_default();
+    let numbering = match load_optional_part_bytes(&mut archive, child("/numbering")) {
+        Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits))?,
+        None => None,
+    }
+    .unwrap_or_default();
 
-    let footnotes = load_notes_part(
-        &mut archive,
-        &main_part,
-        &doc_rels,
-        "/footnotes",
-        "footnote",
-        &xml_limits,
-    )?;
-    let endnotes = load_notes_part(
-        &mut archive,
-        &main_part,
-        &doc_rels,
-        "/endnotes",
-        "endnote",
-        &xml_limits,
-    )?;
-    let comments = load_comments_part(&mut archive, &main_part, &doc_rels, &xml_limits)?;
+    let footnotes = load_notes_part(&mut archive, child("/footnotes"), "footnote", &xml_limits)?;
+    let endnotes = load_notes_part(&mut archive, child("/endnotes"), "endnote", &xml_limits)?;
+    let comments = load_comments_part(&mut archive, child("/comments"), &xml_limits)?;
 
     let main_bytes = archive
         .read(&main_part)
@@ -292,7 +289,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
             let res = conv.parse_body_element(
                 child,
                 main_ns,
-                &main_part,
+                &rels_part,
                 PartRels::Loaded(&doc_rels),
                 raw_items,
             );

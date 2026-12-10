@@ -90,13 +90,19 @@ impl<'a, 'b> Converter<'a, 'b> {
                     )?;
                 }
                 KnownTag::Hyperlink => {
-                    let base_url = match ns.r_attr(el, "id") {
+                    let native = self.context.compat_mode().is_native();
+                    let rid = ns.r_attr(el, "id");
+                    let anchor = ns.w_attr(el, "anchor");
+                    // Pandoc 3.14 drops a hyperlink with neither attribute.
+                    if !native && rid.is_none() && anchor.is_none() {
+                        return Ok(());
+                    }
+                    let base_url = match rid {
                         Some(rid) => rels
                             .get(rid, part_path, self.archive, self.context)?
                             .map(|r| r.target),
                         None => None,
                     };
-                    let anchor = ns.w_attr(el, "anchor");
                     let target = match (base_url, anchor) {
                         (Some(u), Some(a)) if !a.is_empty() => {
                             let mut out = Text::new(u);
@@ -105,7 +111,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                             out
                         }
                         (Some(u), _) => Text::new(u),
-                        (None, Some(a)) if !a.is_empty() => {
+                        // Pandoc 3.14 keeps a link with an empty target when
+                        // the relationship is missing, and ignores the anchor.
+                        (None, _) if !native && rid.is_some() => Text::default(),
+                        (None, Some(a)) if !native || !a.is_empty() => {
                             let mut out = Text::default();
                             out.push('#');
                             out.push_str(a);
@@ -130,7 +139,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                         )?;
                     }
                     self.depth -= 1;
-                    if target.is_empty() {
+                    if native && target.is_empty() {
                         out.extend(inner);
                     } else {
                         if target.starts_with('#') {

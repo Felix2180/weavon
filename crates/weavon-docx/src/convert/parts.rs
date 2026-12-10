@@ -721,28 +721,36 @@ pub(super) fn load_part_rels(
     Ok(optional_part(RelsIndex::parse_bytes(bytes, limits))?.unwrap_or_default())
 }
 
-fn find_rel_target(part: &str, rels: &RelsIndex, suffix: &str) -> Option<String> {
-    rels.find_internal_target(part, suffix)
+/// Returns the path of the part of type `kind` (for example `/styles`) of
+/// the main part. Native mode follows the relationship. Compat mode takes the
+/// fixed path in `word/` that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads, whatever the
+/// relationships say.
+pub(super) fn main_child_part(
+    main_part: &str,
+    rels: &RelsIndex,
+    kind: &str,
+    native: bool,
+) -> Option<String> {
+    if native {
+        rels.find_internal_target(main_part, kind)
+    } else {
+        Some(format!("word{kind}.xml"))
+    }
 }
 
 pub(super) fn load_optional_part_bytes(
     archive: &mut PartSource<'_>,
-    parent_part: &str,
-    rels: &RelsIndex,
-    kind_suffix: &str,
+    path: Option<String>,
 ) -> Option<Vec<u8>> {
-    let path = find_rel_target(parent_part, rels, kind_suffix)?;
-    archive.read(&path).ok()?
+    archive.read(&path?).ok()?
 }
 
 pub(super) fn load_optional_part(
     archive: &mut PartSource<'_>,
-    parent_part: &str,
-    rels: &RelsIndex,
-    kind_suffix: &str,
+    path: Option<String>,
     limits: &XmlLimits,
 ) -> Result<Option<CompactDoc>> {
-    let Some(bytes) = load_optional_part_bytes(archive, parent_part, rels, kind_suffix) else {
+    let Some(bytes) = load_optional_part_bytes(archive, path) else {
         return Ok(None);
     };
     optional_part(CompactDoc::parse_bytes(bytes, limits))
@@ -798,13 +806,11 @@ impl NotesPart {
 
 pub(super) fn load_notes_part(
     archive: &mut PartSource<'_>,
-    parent_part: &str,
-    parent_rels: &RelsIndex,
-    kind_suffix: &str,
+    path: Option<String>,
     elem_local: &str,
     limits: &XmlLimits,
 ) -> Result<NotesPart> {
-    let Some(part_path) = find_rel_target(parent_part, parent_rels, kind_suffix) else {
+    let Some(part_path) = path else {
         return Ok(NotesPart::default());
     };
     let Ok(Some(bytes)) = archive.read(&part_path) else {
@@ -874,11 +880,10 @@ impl CommentsPart {
 
 pub(super) fn load_comments_part(
     archive: &mut PartSource<'_>,
-    parent_part: &str,
-    parent_rels: &RelsIndex,
+    path: Option<String>,
     limits: &XmlLimits,
 ) -> Result<CommentsPart> {
-    let Some(part_path) = find_rel_target(parent_part, parent_rels, "/comments") else {
+    let Some(part_path) = path else {
         return Ok(CommentsPart::default());
     };
     let Ok(Some(bytes)) = archive.read(&part_path) else {
