@@ -1,8 +1,7 @@
 //! Tests of the native collaboration features (ADR 34 items 7, 12 and 13):
 //! tracked changes, comment spans, callouts, table styles, reproducible
 //! archives and Google Docs comment marks. Each compat test checks the
-//! output that <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> gave. Nobody has repeated the runs with
-//! <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+//! output that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> gives.
 
 use std::collections::BTreeMap;
 
