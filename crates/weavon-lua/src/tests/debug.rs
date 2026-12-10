@@ -301,3 +301,65 @@ fn no_value_that_a_script_can_reach_has_a_finalizer_of_the_host() {
     );
     assert_eq!(output, "none");
 }
+
+/// A script can reach the userdata that holds the captures of a running match
+/// with `debug.getlocal`. A call of its finalizer by the script, on it or on
+/// another value, gives a Lua error, and the match gives its result.
+#[test]
+fn a_script_cannot_run_the_finalizer_of_a_capture_list() {
+    let output = filter_value(
+        r#"
+        local reached, refused = 0, 0
+        local letter = lpeg.C(lpeg.P'a')
+        local p = letter
+        for i = 1, 40 do p = p * letter end
+        p = p * lpeg.Cmt(lpeg.P'b', function()
+          for i = 1, 20 do
+            local name, value = debug.getlocal(2, i)
+            if not name then break end
+            local mt = type(value) == 'userdata' and debug.getmetatable(value)
+            local gc = type(mt) == 'table' and rawget(mt, '__gc')
+            if gc then
+              reached = reached + 1
+              for _, target in ipairs({ value, io.stdout, {} }) do
+                if not pcall(gc, target) then refused = refused + 1 end
+              end
+            end
+          end
+          return true
+        end) * lpeg.C(lpeg.P'c')
+        local captures = table.pack(p:match(string.rep('a', 41) .. 'bc'))
+        return reached .. ' ' .. refused .. ' ' .. captures.n .. ' ' .. captures[captures.n]
+        "#,
+    );
+    assert_eq!(output, "0 0 42 c");
+}
+
+/// A script hook can change each local of the function that it watches, also
+/// a value that the host keeps there while the hook runs. The hook then runs
+/// as before, and the function gives its result.
+#[test]
+fn a_script_hook_that_changes_the_locals_of_its_function_keeps_working() {
+    let output = filter_value(
+        r#"
+        local changed, calls = 0, 0
+        debug.sethook(function()
+          calls = calls + 1
+          if calls > 1 then return end
+          for i = 1, 60 do
+            local name, value = debug.getlocal(2, i)
+            if not name then break end
+            if type(value) == 'userdata' then
+              debug.setlocal(2, i, 12345)
+              changed = changed + 1
+            end
+          end
+        end, '', 1)
+        local sum = 0
+        for i = 1, 2000 do sum = sum + i end
+        debug.sethook()
+        return changed .. ' ' .. sum .. ' ' .. tostring(calls > 2000)
+        "#,
+    );
+    assert_eq!(output, "1 2001000 true");
+}
