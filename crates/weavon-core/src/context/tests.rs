@@ -1928,3 +1928,54 @@ fn canonical_windows_paths_lose_the_verbatim_prefix_only_when_the_plain_form_is_
     let long = format!(r"\\?\C:\{}", "a".repeat(300));
     assert_eq!(plain(&long), None);
 }
+
+#[test]
+fn a_large_body_renders_as_in_one_piece() {
+    use weavon_layout::{Doc, Parts, blankline, cr, literal, space};
+    let compile = |source: &str| {
+        weavon_templates::Template::compile("t", source, 16, &mut |_| Err::<String, ()>(()))
+            .expect("the template compiles")
+    };
+    let paragraph = |i: usize| literal("word") + space() + literal(i.to_string()) + blankline();
+    let bodies = [
+        (0..40_000).map(paragraph).sum::<Doc>(),
+        (0..40_000).map(paragraph).sum::<Doc>() + literal("end") + cr(),
+        (0..200_000).map(|_| cr()).sum::<Doc>(),
+    ];
+    let templates = [
+        ("$body$", true),
+        ("a\n\n$body$\nb\n", true),
+        ("<$body$>", true),
+        ("  $body$\nx", false),
+        (
+            "$if(body)$yes$endif$\n$body$\n$for(list)$  $it$\n$endfor$",
+            true,
+        ),
+        ("$body$\n$body$", false),
+        ("$body/uppercase$", false),
+    ];
+    let context = Context::pure();
+    for (source, streams) in templates {
+        let template = compile(source);
+        for body in &bodies {
+            for width in [None, Some(20)] {
+                let mut fields = weavon_templates::Context::new();
+                fields.insert("list", weavon_templates::Val::List(vec!["i".into()]));
+                let mut whole = fields.clone();
+                whole.insert("body", body.clone());
+                let expected = template
+                    .render_limited_width(&whole, width, usize::MAX, usize::MAX, None)
+                    .expect("the template renders");
+                let streamed = context.render_template(&template, &whole, width);
+                assert_eq!(streamed.ok().as_ref(), Some(&expected), "{source:?}");
+                let parts = context.template_body(&template, &mut fields, width);
+                assert_eq!(parts.is_some(), streams, "{source:?}");
+                if let Some(mut out) = parts {
+                    out.push_items(body);
+                    let text = context.finish_template_body(out).expect("the body fits");
+                    assert_eq!(text.as_ref(), Some(&expected), "{source:?} in parts");
+                }
+            }
+        }
+    }
+}

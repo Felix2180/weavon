@@ -5,6 +5,7 @@ mod net;
 mod policy;
 mod recording;
 mod scoped;
+mod template;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +38,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
+pub use template::TemplateBody;
 
 /// A point in time with the local time zone offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -981,25 +983,6 @@ impl Context {
             return Err(Error::Timeout);
         }
         Ok(())
-    }
-
-    /// Renders template fields within the conversion limits.
-    pub fn render_template(
-        &self,
-        template: &weavon_templates::Template,
-        fields: &weavon_templates::Context,
-        width: Option<usize>,
-    ) -> Result<String> {
-        let limit = usize::try_from(self.limits.max_output_size).unwrap_or(usize::MAX);
-        let work_limit = limit.saturating_mul(4);
-        let output =
-            template.render_limited_width(fields, width, work_limit, limit, self.inner.deadline);
-        self.check_deadline()?;
-        output.ok_or_else(|| {
-            Error::App(crate::shared::text_from(
-                "The template exceeds the output limit.",
-            ))
-        })
     }
 
     /// Returns the translated label. Uses English when no table is set.
