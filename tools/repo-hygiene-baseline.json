@@ -206,9 +206,8 @@
       "weavon-archive": 3,
       "weavon-cli": 1,
       "weavon-docx": 3,
-      "weavon-html": 4,
+      "weavon-html": 3,
       "weavon-html-core": 3,
-      "weavon-markdown-writer": 1,
       "weavon-wasm": 1
     },
     "test-assert": {},
@@ -259,8 +258,7 @@
     "unused-dep": {
       "weavon-lua": 1
     },
-    "host-call": {},
-    "layer-link": {}
+    "host-call": {}
   },
   "allow": {
     "helper-copy": [
@@ -278,6 +276,16 @@
         "path": "crates/weavon/src/importers/mod.rs",
         "name": "slugify",
         "reason": "Other output: `e` and U+0301 give `e`, and the slugify of weavon-cli batch gives `\u00e9` (NFC first, combining marks stay)."
+      },
+      {
+        "path": "crates/weavon-html/examples/runner.rs",
+        "name": "main",
+        "reason": "The oracle runner of weavon-html. The runner of weavon-markdown-writer has the same loop, and one shared loop needs a dev link between the two crates that 0006-crates.md does not have."
+      },
+      {
+        "path": "crates/weavon-markdown-writer/examples/markdown_runner.rs",
+        "name": "main",
+        "reason": "The oracle runner of weavon-markdown-writer. The runner of weavon-html has the same loop, and one shared loop needs a dev link between the two crates that 0006-crates.md does not have."
       },
       {
         "path": "crates/weavon-data/src/csl.rs",
