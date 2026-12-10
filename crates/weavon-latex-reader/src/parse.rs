@@ -26,13 +26,13 @@ pub(crate) use weavon_latex_reader_core::parse::{
     MacroState, NBSP, Origin, Parameter, ParameterKind, Parser, Processor, R, Rounds, Signature,
     Stop, TheoremDefinition, TheoremStyle, TokenPattern, Until, after_document, code_inlines_into,
     is_stream_noop, letter_symbol, match_environments, match_groups, name_in, parameter_count,
-    plain_scans, push_extracting_spaces_from, skip_option_gap, tokens_text_in, unescape,
-    unescape_owned, without_comments,
+    plain_scans, push_extracting_spaces_from, sectioning_level, skip_option_gap, tokens_text_in,
+    unescape, unescape_owned, without_comments,
 };
 
 pub(crate) use definitions::is_definition;
 use definitions::{dimension, is_def_word, iso_date, key_value_options};
-use document_commands::{sectioning_level, trim_number};
+use document_commands::trim_number;
 #[cfg(test)]
 pub(crate) use environments::ENVIRONMENTS;
 pub(crate) use environments::{EnvironmentKind, environment_class, is_inline_environment};

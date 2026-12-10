@@ -715,30 +715,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(())
     }
 
-    /// Counts a numbered section of LaTeX level `unit` and gives its number,
-    /// as Pandoc prints it for `\ref`: from the chapter when a chapter was
-    /// counted, else from the section (`0.1` for a first `\subsection`).
-    /// A part has no number.
-    fn count_section(&mut self, unit: i64) -> Option<Text> {
-        let unit = usize::try_from(unit).ok()?.min(self.sections.len() - 1);
-        self.sections[unit] = self.sections[unit].saturating_add(1);
-        self.sections[unit + 1..].fill(0);
-        if unit == 0 {
-            self.float_counts = [0; 2];
-        }
-        let first = usize::from(self.sections[0] == 0);
-        let slice = &self.sections[first.min(unit)..=unit];
-        let mut out = Text::with_capacity(slice.len() * 4);
-        use std::fmt::Write;
-        for (i, &val) in slice.iter().enumerate() {
-            if i > 0 {
-                out.push('.');
-            }
-            let _ = write!(out, "{val}");
-        }
-        Some(out)
-    }
-
     pub(super) fn include_file(&mut self, depth: u32, subfile: bool) -> R<()> {
         let argument = self.argument_text_with(false, |tok| tok.kind() != Kind::Comment)?;
         if self.field.is_some() {
@@ -899,25 +875,6 @@ pub(super) fn trim_number(value: f64) -> Text {
     let text = format!("{value:.6}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     weavon_ast::Text::new(text)
-}
-
-/// The heading level of a sectioning command before the shift of `\part`
-/// and `\chapter`.
-#[inline]
-pub(super) fn sectioning_level(name: &str) -> Option<i64> {
-    if !matches!(name.as_bytes().first(), Some(b'p' | b'c' | b's')) {
-        return None;
-    }
-    Some(match name {
-        "part" => -1,
-        "chapter" => 0,
-        "section" => 1,
-        "subsection" => 2,
-        "subsubsection" => 3,
-        "paragraph" => 4,
-        "subparagraph" => 5,
-        _ => return None,
-    })
 }
 
 impl Cold<'_, '_, '_> {
