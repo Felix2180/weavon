@@ -747,6 +747,11 @@ fn writer_puts_empty_braces_before_a_space_that_starts_a_paragraph_like_pandoc()
         ),
         (vec![para(vec![Inline::Emph(vec![s(" a")])])], "{_ a_}\n"),
         (vec![para(vec![s("\ta")])], "\ta\n"),
+        (vec![para(vec![s(""), Inline::Space, s("a")])], "{} a\n"),
+        (
+            vec![para(vec![s(""), s(""), Inline::Space, s("a")])],
+            "{} a\n",
+        ),
     ];
     for (blocks, expected) in cases {
         let doc = Pandoc {
@@ -754,6 +759,39 @@ fn writer_puts_empty_braces_before_a_space_that_starts_a_paragraph_like_pandoc()
             ..Pandoc::default()
         };
         assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn writer_puts_empty_braces_before_a_space_after_a_preserved_soft_break() {
+    let s = |text: &str| Inline::Str(text.into());
+    let cases = [
+        (vec![s("a"), Inline::SoftBreak, s(" b")], "a\n{} b\n"),
+        (vec![s("a"), Inline::SoftBreak, s(""), s(" b")], "a\n{} b\n"),
+        (
+            vec![s("a"), Inline::SoftBreak, Inline::Space, s("b")],
+            "a\n{} b\n",
+        ),
+        (
+            vec![
+                s("a"),
+                Inline::SoftBreak,
+                s(" b"),
+                Inline::SoftBreak,
+                s(" c"),
+            ],
+            "a\n{} b\n{} c\n",
+        ),
+    ];
+    let mut options = WriterOptions::default();
+    options.wrap_text = WrapOption::WrapPreserve;
+    for (inlines, expected) in cases {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(inlines)],
+            ..Pandoc::default()
+        };
+        let out = super::writer::write(&doc, &options, &mut Context::pure()).unwrap();
+        assert_eq!(out, expected);
     }
 }
 
