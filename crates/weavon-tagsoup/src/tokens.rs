@@ -580,7 +580,7 @@ mod tests {
         );
     }
 
-    // The expected values come from Pandoc 3.13 with `-f html+raw_html`.
+    // The expected values come from Pandoc with `-f html+raw_html`.
     #[test]
     fn reads_attribute_forms() {
         assert_eq!(

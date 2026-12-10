@@ -273,12 +273,13 @@ def facts_history_indexes(lines: list[str]) -> set[int]:
 
 
 def check_pandoc_version(root: Path) -> list[str]:
-    """Check 1: no `3.13` as the current target in tracked files and `//!` comments."""
+    """Check 1: no `3.13` as the current target in tracked files and Rust comments."""
     findings: list[str] = []
     for rel in list_tracked_files(root):
         if rel in SELF_CHECK_FILES or rel in PANDOC_313_ALIAS_FILES or rel in FACTS_CHECK_FILES:
             continue
-        if HISTORICAL_BENCH_RE.match(rel):
+        # Each reason in the baseline names the version that it allows.
+        if rel == DEFAULT_BASELINE_REL or HISTORICAL_BENCH_RE.match(rel):
             continue
         lines = read_text_lines(root / rel)
         if lines is None:
@@ -302,10 +303,9 @@ def check_pandoc_version(root: Path) -> list[str]:
             if in_changelog_history or in_issues_closed or in_benchmarks_history or idx in facts_history:
                 continue
 
-            if is_rs:
-                stripped = line.lstrip()
-                if not stripped.startswith("//!"):
-                    continue
+            # A Rust string literal is test data, but a Rust comment states a fact.
+            if is_rs and not line.lstrip().startswith(("//", "/*", "* ")):
+                continue
 
             if not is_pandoc_313_reference(lines, idx):
                 continue
@@ -760,7 +760,7 @@ def evaluate_with_baseline(
     - Any finding falls outside a baselined group.
     - Any group has more findings than its baseline (prints every finding in that group).
     - Any group has fewer findings than its baseline (forces lowering the baseline in the same commit).
-    - Any baseline entry has a non-positive count.
+    - Any baseline entry has a non-positive count or no reason.
     """
     errors: list[str] = []
     checks_cfg: dict[str, dict[str, dict]] = baseline_data.get("checks", {})
@@ -782,6 +782,8 @@ def evaluate_with_baseline(
             errors.append(f"[{check_name}] {item}")
 
         for group, spec in sorted(groups.items()):
+            if not str(spec.get("reason", "")).strip():
+                errors.append(f"[{check_name}] {baseline_label}:1: baseline entry for '{group}' needs a reason")
             expected = spec.get("count")
             if not isinstance(expected, int) or expected <= 0:
                 errors.append(

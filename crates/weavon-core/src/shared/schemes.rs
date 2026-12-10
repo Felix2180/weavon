@@ -1,6 +1,6 @@
 //! URI schemes accepted by <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 //!
-//! The 268 schemes come from black-box autolink probes of Pandoc 3.13.
+//! The 268 schemes come from black-box autolink probes of Pandoc.
 //! Every scheme except `gemini` is also in the 267-scheme list of
 //! `commonmark-extensions` 0.2.7.3 (`RebaseRelativePaths.hs`).
 //!
