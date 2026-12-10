@@ -1,6 +1,7 @@
 //! Tracked paragraph marks that the chosen changes remove: a deleted mark with
 //! `--track-changes=accept` and an inserted mark with `reject`. Each expected
-//! shape is the output of Pandoc for the same body.
+//! shape is the output of Pandoc for the same body. An empty list paragraph,
+//! which such a mark can leave, gives an empty item.
 
 use weavon_ast::{Block, Inline};
 use weavon_core::shared::stringify;
@@ -75,6 +76,10 @@ fn inline_text(inlines: &[Inline]) -> String {
 }
 
 fn read(body: &[String], track_changes: TrackChanges, mode: CompatMode) -> String {
+    shape(&read_blocks(body, track_changes, mode))
+}
+
+fn read_blocks(body: &[String], track_changes: TrackChanges, mode: CompatMode) -> Vec<Block> {
     let parts = Parts {
         styles: STYLES,
         numbering: NUMBERING,
@@ -88,7 +93,7 @@ fn read(body: &[String], track_changes: TrackChanges, mode: CompatMode) -> Strin
         &mut Context::pure().with_compat(mode),
     )
     .unwrap();
-    shape(&doc.blocks)
+    doc.blocks
 }
 
 #[test]
@@ -213,4 +218,67 @@ fn native_mode_keeps_the_text_of_a_removed_mark_before_a_heading() {
         read(&body, TrackChanges::AcceptChanges, CompatMode::Native),
         "P[A] H2#b[B]"
     );
+}
+
+#[test]
+fn an_empty_list_paragraph_gives_an_empty_item() {
+    let (a, b) = (text("A"), text("B"));
+    let cases = [
+        (
+            vec![para("l", "", &a), para("l", "", ""), para("p", "", &b)],
+            "UL(P[A]|) P[B]",
+        ),
+        (vec![para("l", "", ""), para("l", "", &a)], "UL(|P[A])"),
+        (
+            vec![para("l", "", &a), para("l", "", &text(" "))],
+            "UL(P[A]|)",
+        ),
+    ];
+    for mode in [CompatMode::Pandoc3_14, CompatMode::Native] {
+        for (body, want) in &cases {
+            assert_eq!(
+                read(body, TrackChanges::AcceptChanges, mode),
+                *want,
+                "{mode:?}"
+            );
+        }
+    }
+}
+
+/// The classes of the paragraph mark spans at the end of each block.
+fn mark_spans(blocks: &[Block]) -> Vec<Vec<String>> {
+    let classes = |inlines: &[Inline]| {
+        inlines
+            .iter()
+            .filter_map(|inline| match inline {
+                Inline::Span(span) => Some(span.0.classes.join(" ")),
+                _ => None,
+            })
+            .filter(|class| class.starts_with("paragraph-"))
+            .collect()
+    };
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Header(h) => classes(&h.2),
+            Block::Para(inlines) | Block::Plain(inlines) => classes(inlines),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn compat_gives_no_paragraph_mark_span_on_a_heading() {
+    for (mark, class) in [
+        ("ins", "paragraph-insertion"),
+        ("del", "paragraph-deletion"),
+    ] {
+        let body = [para("h", mark, &text("A")), para("p", mark, &text("B"))];
+        let blocks = read_blocks(&body, TrackChanges::AllChanges, CompatMode::Pandoc3_14);
+        assert_eq!(
+            mark_spans(&blocks),
+            [vec![], vec![class.to_owned()]],
+            "{mark}"
+        );
+    }
 }
