@@ -45,6 +45,8 @@ class FontCensusTest(unittest.TestCase):
             result("Calibri", "Carlito", 1000, status="no reference font"),
             result("Arial", "Liberation Sans", 999),
             result("Aptos", "Draft", 1000, usable=False),
+            result("Tahoma", "Tamarack", 1000),
+            result("Tahoma", "Tamarack", 0, status="no open face"),
         ]
         (self.dir / "result.json").write_text(json.dumps({"rows": rows}))
 
@@ -81,13 +83,14 @@ class FontCensusTest(unittest.TestCase):
         self.assertNotIn("Aptos Display", rows)
         self.assertIn("# files whose fonts all have a proved open font\t1 of 2", lines)
 
-    def test_a_manifest_open_font_is_its_own_stand_in_and_a_draft_is_not(self) -> None:
+    def test_a_draft_and_a_pair_with_a_missing_open_face_are_not_stand_ins(self) -> None:
         path = self.docx("open.docx", {"word/document.xml": styles(
-            '<w:rFonts w:ascii="Carlito"/>', '<w:rFonts w:ascii="Draft"/>'
+            '<w:rFonts w:ascii="Carlito"/>', '<w:rFonts w:ascii="Draft"/>', '<w:rFonts w:ascii="Tahoma"/>'
         )})
         run, lines = self.census(path, min_files=2)
         self.assertIn("Carlito\t1\t1\t0\t0\tCarlito", lines)
         self.assertIn("Draft\t1\t1\t0\t0\t", lines)
+        self.assertIn("Tahoma\t1\t1\t0\t0\t", lines)
         self.assertIn("# files whose Latin fonts all have a proved open font\t0 of 1", lines)
 
     def test_a_file_that_is_not_a_docx_is_an_error_and_the_others_count(self) -> None:

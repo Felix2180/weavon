@@ -1,9 +1,4 @@
-"""Count the fonts that a set of DOCX files use, and which of them have a proved open font.
-
-A font has a proved open font when a result file of metric_widths.py has one
-pair for it with a usable open font and 1,000 of 1,000 equal strings in each
-face that it measured. An open font of the manifest is its own open font.
-"""
+"""Count the fonts that a set of DOCX files use, and which of them have a proved open font."""
 
 from __future__ import annotations
 
@@ -116,11 +111,17 @@ def proved_open_fonts(results: list[Path], manifest: Path) -> dict[str, str]:
             if row["usable"]:
                 rows_by_pair.setdefault((row["office"], row["open"]), []).append(row)
     for (office, open_font), rows in rows_by_pair.items():
-        measured = [row for row in rows if row["status"] == "measured"]
-        absent = all(row["status"] in ("measured", "no reference font") for row in rows)
-        if measured and absent and all(row["strings_equal"] == row["strings_compared"] == 1000 for row in measured):
+        if pair_is_proved(rows):
             proved.setdefault(office, open_font)
     return proved
+
+
+def pair_is_proved(rows: list[dict]) -> bool:
+    measured = [row for row in rows if row["status"] == "measured"]
+    each_open_face_found = all(row["status"] in ("measured", "no reference font") for row in rows)
+    return bool(measured) and each_open_face_found and all(
+        row["strings_equal"] == row["strings_compared"] == 1000 for row in measured
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

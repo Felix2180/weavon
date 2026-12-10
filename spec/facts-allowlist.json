@@ -6901,12 +6901,6 @@
       "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
     },
     {
-      "path": "tools/fonts/font_census.py",
-      "text": "pair for it with a usable open font and 1,000 of 1,000 equal strings in each",
-      "class": "not-a-fact",
-      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 test strings)"
-    },
-    {
       "path": "tools/fonts/metric_widths.py",
       "text": "    \"$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new \"",
       "class": "not-a-fact",
