@@ -23,6 +23,7 @@ first.
 | --- | --- |
 | [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->61<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
 | [`ADR.md`](ADR.md) | Architecture decision records through ADR 37 |
+| [`adr/`](adr/README.md) | Decision records for commands, locators, output stability, seams, planes, crate layers, layout input, storage modes, scope, and the CSS licence |
 | [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc, deliberate safety limits, and open findings |
 
 ## Verification, testing, and benchmarks
@@ -122,6 +123,8 @@ first.
 | `tools/icc_gen.py` | Writes the small sRGB ICC profile that the PDF writer embeds |
 | `tools/changelog/join.py` | Joins the fragments of `changelog.d/` into the `[Unreleased]` text of `CHANGELOG.md` (`--check` prints the text, `--release VERSION` writes the version section) |
 | `tools/issues_tidy.py` | Moves closed rows of `ISSUES.md` to the closed table and sorts each table (`--check` only reports) |
+| `tools/check_adrs.py` | Checks the index and the required sections of the decision records in `docs/adr/` |
+| `tools/adr/check_crates.py` | Compares the crate rows and layers of `docs/adr/0006-crates.md` with `cargo metadata` |
 
 ### Commands
 
