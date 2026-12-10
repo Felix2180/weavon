@@ -533,6 +533,12 @@ pub(super) struct Reference {
     pub notes_master_used: bool,
     pub table_style: String,
     entry_order: HashMap<String, usize>,
+    /// The extension types of the document images, in the order of the
+    /// images. Pandoc writes them before the types of the reference entries.
+    pub(super) image_defaults: Vec<(String, String)>,
+    /// The extension types of the media and font entries that the reference
+    /// keeps, as Pandoc orders them.
+    entry_defaults: Vec<(String, String)>,
     next_part_number: Vec<((String, String), usize)>,
     layouts: Vec<LayoutPart>,
     selected_layout: Option<usize>,
@@ -573,7 +579,21 @@ impl Reference {
         let name = options.reference_doc.as_deref().unwrap_or(&path);
         let mut package = open_reference(&data, name, context)?;
         if has_main_part(&mut package)? {
-            Self::import(&mut package, context, false)
+            let mut reference = Self::import(&mut package, context, false)?;
+            // Pandoc takes the application properties of its default deck when
+            // the reference has none.
+            if !reference.parts.contains_key(APP_PART)
+                && let Some(path) = data_dir_reference(context)
+            {
+                let data = read_reference(&path, context)?;
+                let mut default = open_reference(&data, &path, context)?;
+                if default.contains(APP_PART) {
+                    reference
+                        .parts
+                        .insert(APP_PART.into(), default.read(APP_PART)?);
+                }
+            }
+            Ok(reference)
         } else {
             Self::join_with_default(&mut package, context)
         }
@@ -687,6 +707,27 @@ impl Reference {
             }
         }
         result
+    }
+
+    /// The extension types in the order that Pandoc writes them: the XML
+    /// and relationship types, then each other extension once, first for
+    /// the document images and then for the media and fonts that the
+    /// reference keeps.
+    pub fn pandoc_defaults(&self) -> Vec<(&str, &str)> {
+        let mut defaults = vec![
+            ("xml", "application/xml"),
+            (
+                "rels",
+                "application/vnd.openxmlformats-package.relationships+xml",
+            ),
+        ];
+        let mut seen = HashSet::new();
+        for (extension, mime) in self.image_defaults.iter().chain(&self.entry_defaults) {
+            if seen.insert(extension.as_str()) {
+                defaults.push((extension.as_str(), mime.as_str()));
+            }
+        }
+        defaults
     }
 
     pub fn manifest_order(&self, path: &str, mime: &str) -> (u8, usize) {
@@ -930,7 +971,10 @@ impl Reference {
             .and_then(|rel| internal_target(&main_path, rel))
             .unwrap_or_default();
         while let Some(path) = queue.pop() {
-            if !is_safe_media_path(&path) || !seen.insert(path.clone()) {
+            // Pandoc skips a part that a relationship names and the package
+            // does not hold.
+            if !is_safe_media_path(&path) || !package.contains(&path) || !seen.insert(path.clone())
+            {
                 continue;
             }
             let relations = package.relationships(&path)?;
@@ -993,13 +1037,16 @@ impl Reference {
             };
             parts.insert(path, bytes);
         }
-        // Pandoc keeps the other entries of the reference too, such as a theme
-        // that no part uses, but not its slides and their notes.
+        // Pandoc keeps the other entries of a reference only when their names
+        // match its patterns, such as a theme that no part uses. A source deck
+        // keeps all of them, apart from its slides and their notes.
         let names: Vec<String> = package
             .entry_names()
             .into_iter()
             .map(str::to_owned)
             .collect();
+        let mut media_defaults = Vec::new();
+        let mut font_defaults = Vec::new();
         let entry_order = names
             .iter()
             .cloned()
@@ -1016,15 +1063,25 @@ impl Reference {
                     name.as_str(),
                     "[Content_Types].xml" | "_rels/.rels" | "docProps/custom.xml"
                 )
-                || (!from_shadow && name == "docProps/core.xml")
+                || (!from_shadow && (name == "docProps/core.xml" || !kept_unreached(&name)))
             {
                 continue;
             }
             seen.insert(name.clone());
             let bytes = package.read(&name)?;
+            if !from_shadow {
+                add_content_type(
+                    &name,
+                    &mut overrides,
+                    &mut media_defaults,
+                    &mut font_defaults,
+                );
+            }
             parts.insert(name, bytes);
         }
         overrides.retain(|path, _| seen.contains(path));
+        let mut entry_defaults = media_defaults;
+        entry_defaults.append(&mut font_defaults);
         let mut reference = Self {
             parts,
             overrides,
@@ -1038,6 +1095,8 @@ impl Reference {
             notes_master_used: false,
             table_style,
             entry_order,
+            image_defaults: Vec::new(),
+            entry_defaults,
             next_part_number: Vec::new(),
             layouts: Vec::new(),
             selected_layout: None,
@@ -1199,6 +1258,8 @@ impl Reference {
             notes_master_used: false,
             table_style: DEFAULT_TABLE_STYLE.to_owned(),
             entry_order: HashMap::new(),
+            image_defaults: Vec::new(),
+            entry_defaults: Vec::new(),
             next_part_number: Vec::new(),
             layouts: Vec::new(),
             selected_layout: None,
@@ -1671,4 +1732,76 @@ fn register_master_uses_set_membership_for_many_occupied_ids() {
         Some((u32::MAX - count).to_string().as_str())
     );
     assert_eq!(added_el.attr(R, "id"), Some(added_rel.id.as_str()));
+}
+
+/// The entry name patterns of a reference that Pandoc keeps when no
+/// relationship reaches the entry. In each pattern, `*` matches a run of
+/// characters with no `/` that does not start with `.`.
+const KEPT_UNREACHED: [(&str, &str); 6] = [
+    ("ppt/theme/theme", ".xml"),
+    ("ppt/theme/_rels/theme", ".xml.rels"),
+    ("ppt/slideLayouts/slideLayout", ".xml"),
+    ("ppt/slideLayouts/_rels/slideLayout", ".xml.rels"),
+    ("ppt/media/image", ""),
+    ("ppt/fonts/", ""),
+];
+
+const APP_PART: &str = "docProps/app.xml";
+
+fn kept_unreached(name: &str) -> bool {
+    name == APP_PART
+        || KEPT_UNREACHED.iter().any(|(prefix, suffix)| {
+            name.strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .is_some_and(|star| {
+                    !star.contains('/') && !(prefix.ends_with('/') && star.starts_with('.'))
+                })
+        })
+}
+
+/// Gives a kept entry the content type that Pandoc gives its name: a theme or
+/// a layout gets its part type, a media file gets the type of its extension,
+/// and a font gets a type only for the extension `fntdata`.
+fn add_content_type(
+    name: &str,
+    overrides: &mut HashMap<String, String>,
+    media: &mut Vec<(String, String)>,
+    fonts: &mut Vec<(String, String)>,
+) {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    let kind = if !file.ends_with(".xml") {
+        None
+    } else if name.starts_with("ppt/theme/theme") {
+        Some("theme+xml")
+    } else if name.starts_with("ppt/slideLayouts/slideLayout") {
+        Some("presentationml.slideLayout+xml")
+    } else {
+        None
+    };
+    if let Some(kind) = kind {
+        overrides
+            .entry(name.to_owned())
+            .or_insert_with(|| weavon_data::concat2(MIME, kind));
+        return;
+    }
+    let Some((_, extension)) = file.rsplit_once('.') else {
+        return;
+    };
+    let (list, mime) = if name.starts_with("ppt/media/") {
+        let mime =
+            weavon_archive::mime::by_path(file).unwrap_or(weavon_archive::media::OCTET_STREAM);
+        (media, mime)
+    } else if extension == "fntdata" {
+        (fonts, "application/x-fontdata")
+    } else {
+        return;
+    };
+    add_default(list, extension, mime);
+}
+
+/// Adds the type of an extension once.
+pub(super) fn add_default(list: &mut Vec<(String, String)>, extension: &str, mime: &str) {
+    if !list.iter().any(|(known, _)| known == extension) {
+        list.push((extension.to_owned(), mime.to_owned()));
+    }
 }

@@ -605,7 +605,11 @@ impl DocumentState<'_, '_> {
         let ext = extension_for_mime(mime).unwrap_or("bin");
         self.charge(bytes.len())?;
         let path = reference.unused_path("ppt/media/image", ext);
-        reference.overrides.insert(path.clone(), mime.into());
+        if reference.imported && !reference.from_shadow {
+            super::reference::add_default(&mut reference.image_defaults, ext, mime);
+        } else {
+            reference.overrides.insert(path.clone(), mime.into());
+        }
         reference.parts.insert(path.clone(), bytes);
         let media = Media {
             path,
@@ -857,14 +861,25 @@ fn finish(
         TYPES,
         "\">",
     );
-    let mut defaults: Vec<_> = reference.defaults.iter().collect();
+    let mut defaults: Vec<(&str, &str)> = if reference.imported && !reference.from_shadow {
+        reference.pandoc_defaults()
+    } else {
+        reference
+            .defaults
+            .iter()
+            .map(|(ext, mime)| (ext.as_str(), mime.as_str()))
+            .collect()
+    };
     let mut overrides: Vec<_> = reference.overrides.iter().collect();
     if reference.imported {
-        defaults.sort_cold_by_key(|(ext, _)| match ext.as_str() {
-            "xml" => 0,
-            "rels" => 1,
-            _ => 2,
-        });
+        // The order of Pandoc is already in place for a reference deck.
+        if reference.from_shadow {
+            defaults.sort_cold_by_key(|&(ext, _)| match ext {
+                "xml" => 0,
+                "rels" => 1,
+                _ => 2,
+            });
+        }
         overrides.sort_cold_by_key(|(path, mime)| reference.manifest_order(path, mime));
     } else {
         defaults.sort_cold_by(|a, b| a.0.cmp(b.0));
