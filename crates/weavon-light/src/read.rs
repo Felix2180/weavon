@@ -323,17 +323,13 @@ impl State<'_> {
                     {
                         i += 1;
                     }
-                    let text = std::iter::once(title.trim())
-                        .chain(
-                            lines
-                                .get(start..i)
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|line| line.trim()),
-                        )
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    self.inline.parse(&text, depth)?
+                    // The leading space keeps the title out of the first column.
+                    let mut text = format!(" {}", title.trim());
+                    for line in lines.get(start..i).unwrap_or_default() {
+                        text.push('\n');
+                        text.push_str(muse_indent_mark(format, line));
+                    }
+                    self.muse_text(&text, depth)?
                 } else {
                     self.inline.parse(title.trim(), depth)?
                 };
