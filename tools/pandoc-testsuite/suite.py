@@ -7,6 +7,7 @@ the tool runs. The repository holds no Pandoc test content.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -214,10 +215,35 @@ class Unsupported:
 
 @dataclass
 class Discovery:
-    """All cases of the suite and the groups that the tool cannot run."""
+    """All cases of the suite and the groups that the tool cannot run.
+
+    `titles` maps each stored case id to the title of the test in the local tree.
+    """
 
     cases: list = field(default_factory=list)
     unsupported: list = field(default_factory=list)
+    titles: dict = field(default_factory=dict)
+
+    def selects(self, text: str, ident: str) -> bool:
+        """True when the id or the local title of the case contains `text`."""
+        return text in ident or text in self.titles.get(ident, "")
+
+
+def case_id(group: str, title: str) -> str:
+    """The stored id of a case: its group and a hash of its title. A stored file holds no test text of the tree."""
+    return f"{group}/{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
+
+
+def hash_ids(found: Discovery) -> Discovery:
+    titles = {}
+    cases = []
+    for case in found.cases:
+        ident = case_id(case.group, case.id)
+        if ident in titles:
+            raise ValueError(f"the tests {titles[ident]!r} and {case.id!r} have the same id {ident}")
+        titles[ident] = case.id
+        cases.append(replace(case, id=ident))
+    return Discovery(cases, found.unsupported, titles)
 
 
 def decode(data: bytes) -> str:
@@ -985,4 +1011,4 @@ def discover(suite: str) -> Discovery:
     discover_commands(suite, found)
     discover_old(suite, found)
     discover_modules(suite, found)
-    return found
+    return hash_ids(found)

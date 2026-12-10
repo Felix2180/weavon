@@ -131,7 +131,7 @@ def without_reference_cases(found):
     counts = Counter(case.group for case in found.cases if case.needs_reference)
     unsupported = list(found.unsupported)
     unsupported += [testsuite.Unsupported(group, count, NO_ORACLE) for group, count in sorted(counts.items())]
-    return testsuite.Discovery(kept, unsupported)
+    return testsuite.Discovery(kept, unsupported, found.titles)
 
 
 def load_exclusions(path: str) -> dict:
@@ -156,7 +156,7 @@ def summarize(found, results: dict, excluded: dict, program: str, text: str = ""
     does not run). `failing` names each test that fails."""
     groups: dict = {}
     for case in found.cases:
-        if text not in case.id:
+        if not found.selects(text, case.id):
             continue
         totals = groups.setdefault(case.group, Counter())
         if case.id in results:
@@ -193,7 +193,7 @@ def summarize(found, results: dict, excluded: dict, program: str, text: str = ""
         "excluded_tests": {
             case.id: excluded[case.id]
             for case in found.cases
-            if text in case.id and case.id in excluded and case.id not in results
+            if found.selects(text, case.id) and case.id in excluded and case.id not in results
         },
     }
 
@@ -237,7 +237,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--out", help="write the results as JSON to this file")
     parser.add_argument("--label", help="store the results under this key of the --out file and keep the other keys")
-    parser.add_argument("--filter", default="", help="run only the tests whose identifier contains this text")
+    parser.add_argument("--filter", default="", help="run only the tests whose id or title contains this text")
     parser.add_argument("--baseline", help="fail when a test of this baseline file does not pass")
     parser.add_argument("--write-baseline", help="write the identifiers of the passing tests to this file")
     parser.add_argument("--exclusions", default=EXCLUSIONS,
@@ -254,7 +254,7 @@ def main(argv=None) -> int:
     suite = os.path.abspath(args.suite)
     found = testsuite.discover(suite)
     if not args.oracle:
-        unchecked = {case.id for case in found.cases if case.needs_reference and args.filter in case.id}
+        unchecked = {case.id for case in found.cases if case.needs_reference and found.selects(args.filter, case.id)}
         found = without_reference_cases(found)
         if unchecked:
             print(f"{len(unchecked)} reader tests not checked: no reference program "
@@ -269,7 +269,7 @@ def main(argv=None) -> int:
         print(f"Cannot read the baseline file {args.baseline}\n{error}", file=sys.stderr)
         return 2
     # Without the oracle, the tests of the exclusions file have nothing to compare with.
-    selected = [c for c in found.cases if args.filter in c.id and (args.oracle or c.id not in excluded)]
+    selected = [c for c in found.cases if found.selects(args.filter, c.id) and (args.oracle or c.id not in excluded)]
 
     bin_dir = tempfile.mkdtemp(prefix="pandoc-testsuite-")
     started = time.monotonic()
@@ -332,7 +332,7 @@ def main(argv=None) -> int:
                                          "passing": report["passing"]})
 
     if baseline is not None:
-        missing = [i for i in baseline if args.filter in i and (args.oracle or i not in excluded) and results.get(i, "") is not None]
+        missing = [i for i in baseline if found.selects(args.filter, i) and (args.oracle or i not in excluded) and results.get(i, "") is not None]
         for ident in missing:
             reason = " (not checked: no reference program)" if ident in unchecked else ""
             print(f"REGRESSION {ident}{reason}")
