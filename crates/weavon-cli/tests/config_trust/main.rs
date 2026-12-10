@@ -643,6 +643,36 @@ fn a_record_in_a_folder_that_an_access_control_list_opens_is_ignored() {
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_record_that_everyone_can_change_is_ignored_on_windows() {
+    let work = Work::project("store-windows");
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+    let record = work.records().remove(0);
+    let icacls = |args: &[&str]| {
+        let output = Command::new("icacls")
+            .arg(&record)
+            .args(args)
+            .output()
+            .expect("icacls runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    icacls(&["/grant", "*S-1-1-0:(M)"]);
+    let run = work.run("p", &["doc.md"]);
+    icacls(&["/remove:g", "*S-1-1-0"]);
+    converts(&run, "word\n");
+    assert_eq!(
+        run.stderr
+            .matches("through its access control list")
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn weavon_trust_refuses_a_folder_that_gives_each_new_record_a_write_entry() {
