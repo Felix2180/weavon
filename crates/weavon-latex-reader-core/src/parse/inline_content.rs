@@ -2775,8 +2775,6 @@ pub fn push_extracting_spaces_from(
     }
 }
 
-/// The heading level of a sectioning command before the shift of `\part`
-/// and `\chapter`.
 #[inline]
 pub fn sectioning_level(name: &str) -> Option<i64> {
     if !matches!(name.as_bytes().first(), Some(b'p' | b'c' | b's')) {

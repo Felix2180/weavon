@@ -539,8 +539,6 @@ fn fold_ascii_mask(m: u128) -> u128 {
     m | (upper << b'a') | (lower << b'A')
 }
 
-/// Summary of the first two bytes of a pattern, used to derive a fast 2nd-byte
-/// filter for patterns that always match >= 2 bytes starting with an ASCII byte.
 #[derive(Clone, Copy)]
 pub struct Prefix2 {
     pub min_len: u8,

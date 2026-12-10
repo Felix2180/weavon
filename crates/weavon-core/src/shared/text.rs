@@ -372,12 +372,11 @@ fn push_meta<'a>(value: &'a MetaValue, out: &mut Text, stack: &mut Vec<Node<'a>>
     }
 }
 
-/// Tells whether a raw inline is an HTML `<br` tag. The plain text of a
-/// tree and the automatic identifiers count the tag as a space.
 #[inline]
 pub(super) fn is_html_break((format, text): &(Format, Text)) -> bool {
     format.0 == "html" && text.starts_with("<br")
 }
+
 #[cfg(test)]
 mod tests {
     use weavon_ast::Format;
