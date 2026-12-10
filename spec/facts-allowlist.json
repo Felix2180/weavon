@@ -1933,13 +1933,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/shared.rs",
+      "path": "crates/weavon-core/src/shared/dimension.rs",
       "text": "/// A length from an image attribute such as `width=\"50%\"`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/shared.rs",
+      "path": "crates/weavon-core/src/shared/dimension.rs",
       "text": "/// Returns the CSS form of the length, for example `50.0%` or `2.5in`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
