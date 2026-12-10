@@ -1,11 +1,3 @@
-"""Each tool that reads a source file by a text anchor finds its anchor in the tree.
-
-A tool that uses `tools/source_anchor.py` needs a row in `LOOKUPS`. The row
-calls the function of the tool that reads the file. A Rust file that moves or
-changes its text then fails this test, and the error names the tool, the file
-and the anchor.
-"""
-
 from __future__ import annotations
 
 import importlib.util

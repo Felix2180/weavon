@@ -1,14 +1,3 @@
-"""Finds the text that a tool reads in a source file, and names the tool, the file and the text when it is gone.
-
-A tool that reads a Rust file (or another file of the tree) by a fixed text or a
-regular expression opens it with `Source(__file__, path)` and finds each anchor
-with `index`, `search`, `finditer` or `section`. A missing anchor raises
-`AnchorMissing`. `guarded(main)` turns that error into one line on standard
-error and exit code 1.
-
-`tools/test_tool_anchors.py` calls the lookup of each tool that uses this module.
-"""
-
 from __future__ import annotations
 
 import re
@@ -57,7 +46,6 @@ class Source:
         return matches
 
     def section(self, begin: str, end: str | None = None) -> Source:
-        """The text from `begin` up to `end` (to the end of the file when `end` is None)."""
         start = self.index(begin)
         stop = len(self.text) if end is None else self.index(end, start + len(begin))
         return Source(self.tool, self.path, self.text[start:stop])

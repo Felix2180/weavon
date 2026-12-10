@@ -110,13 +110,11 @@ PAIR_CLASSES = {
 
 
 def symbol_rows():
-    """The name and the class of each row of the symbol table. A row of
-    `data/symbols.rs` holds spans of the text `SYMBOL_TEXT`, in bytes."""
     source = Source(__file__, SYMBOLS_RS)
-    pool = "".join(literals(source.section("pub(crate) const SYMBOL_TEXT", "\n);").text)).encode("utf-8")
+    symbol_text = "".join(literals(source.section("pub(crate) const SYMBOL_TEXT", "\n);").text)).encode("utf-8")
     rows = source.section("pub(crate) static SYMBOLS", "\n];")
     row = r"\(\s*\((\d+),\s*(\d+)\),\s*Class::(\w+),"
-    return [(pool[int(start):int(end)].decode("utf-8"), cls) for start, end, cls in map(re.Match.groups, rows.finditer(row))]
+    return [(symbol_text[int(start):int(end)].decode("utf-8"), cls) for start, end, cls in map(re.Match.groups, rows.finditer(row))]
 
 
 def pair_classes():
