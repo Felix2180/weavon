@@ -1534,6 +1534,20 @@ class RepositoryPlantedFaultTests(GateTestCase):
             reason = self.assertFails(gate.check_tool_tests(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
         self.assertIn("tools/demo", reason)
 
+    @planted_fault("tool-tests")
+    def test_planted_fault_failing_crate_tool_test(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-tools-") as tmp:
+            root = Path(tmp)
+            for rel in ("crates/demo/tools", "crates/other/tools/tests"):
+                (root / rel).mkdir(parents=True)
+                (root / rel / "test_demo.py").write_text(
+                    "import unittest\nclass T(unittest.TestCase):\n    def test_planted(self):\n        self.fail('planted')\n",
+                    encoding="utf-8",
+                )
+            reason = self.assertFails(gate.check_tool_tests(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+        self.assertIn("crates/demo/tools", reason)
+        self.assertIn("crates/other/tools/tests", reason)
+
 
 @unittest.skipIf(os.name == "nt", "the probe is for POSIX temporary folders")
 class TempFolderTests(unittest.TestCase):

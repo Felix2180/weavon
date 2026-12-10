@@ -24,8 +24,13 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from source_anchor import Source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -447,12 +452,15 @@ def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
     }
 
 
-def _parse_rust_string_slice(text: str, const_name: str, path: Path) -> list[str]:
-    match = re.search(rf"const\s+{const_name}\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", text, re.S)
-    if not match:
-        raise ValueError(f"{path}: missing const {const_name}")
+def _parse_rust_string_slice(source: Source, const_name: str) -> list[str]:
+    match = source.search(rf"const\s+{const_name}\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", re.S)
     body = re.sub(r"#\[[^\]]*\]", "", match.group(1))
     return re.findall(r'"([^"]+)"', body)
+
+
+def native_formats(root: Path) -> tuple[list[str], list[str]]:
+    source = Source(__file__, root / "crates/weavon/src/formats.rs")
+    return _parse_rust_string_slice(source, "NATIVE_READERS"), _parse_rust_string_slice(source, "NATIVE_WRITERS")
 
 
 UNSAFE_OVERRIDE = re.compile(r"#!?\[(?:allow|deny|expect)\(\s*unsafe_code\b")
@@ -548,10 +556,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
     if len(caps["options"]) != len(opt_entries):
         raise ValueError("spec/capabilities.json options count differs from spec/inventory/options.json")
 
-    formats_rs_path = root / "crates/weavon/src/formats.rs"
-    formats_rs = formats_rs_path.read_text(encoding="utf-8")
-    native_readers = _parse_rust_string_slice(formats_rs, "NATIVE_READERS", formats_rs_path)
-    native_writers = _parse_rust_string_slice(formats_rs, "NATIVE_WRITERS", formats_rs_path)
+    native_readers, native_writers = native_formats(root)
 
     terms_lines = (root / "crates/weavon-data/data/terms.tsv").read_text(encoding="utf-8").splitlines()[1:]
     translated_tags = len({line.split("\t", 1)[0] for line in terms_lines if line.strip()})
