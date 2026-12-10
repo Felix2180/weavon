@@ -1,0 +1,9013 @@
+{
+ "platform": "darwin",
+ "seed": 20261209,
+ "strings": 1000,
+ "tolerance_thousandths_em": 0.5,
+ "rows": [
+  {
+   "office": "Calibri",
+   "open": "Carlito 1.103",
+   "style": "Regular",
+   "version": "1.103",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/carlito",
+   "status": "measured",
+   "reference": {
+    "family": "Calibri",
+    "style": "Regular",
+    "version": "Version 6.20",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "ea801e1f869b55464339058b1d4263d07cc074a18e20aa3ee1d07901423dee53"
+   },
+   "open_face": {
+    "family": "Carlito",
+    "style": "Regular",
+    "version": "Version 1.103",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "b4ff23ba370cc95a3c349336b73f9c28514a1371210f89832efc85c4b1ea7131"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 964,
+   "chars_compared": 2111,
+   "chars_equal": 2109,
+   "chars_exact": 2109,
+   "max_diff": 192.871,
+   "pool_missing_in_open": [
+    "U+00A0",
+    "U+00AD",
+    "U+02C9",
+    "U+2032"
+   ],
+   "differing_strings": [
+    [
+     "©{ķĎŔ†'•ˆÜ=ƒŚfðW‡(Ý6ŌÒ",
+     11117.676,
+     11310.547
+    ],
+    [
+     "ĂņnŞŦŬo5×˙+5'£cmƒĥ/g",
+     9617.188,
+     9810.059
+    ],
+    [
+     "\\ēœİjƒōĈ½˙ķűŇ[Īœ(",
+     7824.219,
+     8017.09
+    ],
+    [
+     "Ë‹ð2Ųöćƒgí‡ļ%ťÙŶ3¨",
+     8272.949,
+     8465.82
+    ],
+    [
+     "|þ~lĔóÞĴŅ‚ĬîƒĜā›˜śø‡",
+     8563.477,
+     8756.348
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+0192",
+     305.176,
+     498.047
+    ],
+    [
+     "U+026A",
+     300.293,
+     229.492
+    ]
+   ]
+  },
+  {
+   "office": "Calibri",
+   "open": "Carlito 1.103",
+   "style": "Bold",
+   "version": "1.103",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/carlito",
+   "status": "measured",
+   "reference": {
+    "family": "Calibri",
+    "style": "Bold",
+    "version": "Version 6.20",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "ac1cf97565de97cdc322228d875dc18c1131656c5138173e2c6d8ac7a37aa7f2"
+   },
+   "open_face": {
+    "family": "Carlito",
+    "style": "Bold",
+    "version": "Version 1.103",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "0f62ab34ad5d079a0a28fac01bcf7c7a724a4db4d6cb99cab9cabff382fbb80f"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 964,
+   "chars_compared": 2111,
+   "chars_equal": 2109,
+   "chars_exact": 2109,
+   "max_diff": 181.641,
+   "pool_missing_in_open": [
+    "U+00A0",
+    "U+00AD",
+    "U+02C9",
+    "U+2032"
+   ],
+   "differing_strings": [
+    [
+     "©{ķĎŔ†'•ˆÜ=ƒŚfðW‡(Ý6ŌÒ",
+     11370.117,
+     11551.758
+    ],
+    [
+     "ĂņnŞŦŬo5×˙+5'£cmƒĥ/g",
+     9811.523,
+     9993.164
+    ],
+    [
+     "\\ēœİjƒōĈ½˙ķűŇ[Īœ(",
+     8028.32,
+     8209.961
+    ],
+    [
+     "Ë‹ð2Ųöćƒgí‡ļ%ťÙŶ3¨",
+     8450.195,
+     8631.836
+    ],
+    [
+     "|þ~lĔóÞĴŅ‚ĬîƒĜā›˜śø‡",
+     8749.512,
+     8931.152
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+0192",
+     316.406,
+     498.047
+    ],
+    [
+     "U+026A",
+     327.148,
+     245.605
+    ]
+   ]
+  },
+  {
+   "office": "Calibri",
+   "open": "Carlito 1.103",
+   "style": "Italic",
+   "version": "1.103",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/carlito",
+   "status": "measured",
+   "reference": {
+    "family": "Calibri",
+    "style": "Italic",
+    "version": "Version 6.20",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "38e28b619448710314a298dd66305a3b8f494a854f19d40aa18b9872e61911fe"
+   },
+   "open_face": {
+    "family": "Carlito",
+    "style": "Italic",
+    "version": "Version 1.103",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "718a0663864d37a4868220a19b9668a5fe10a46197f6df367b4c2c30c04c026c"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 964,
+   "chars_compared": 2111,
+   "chars_equal": 2108,
+   "chars_exact": 2108,
+   "max_diff": 192.871,
+   "pool_missing_in_open": [
+    "U+00A0",
+    "U+00AD",
+    "U+02C9",
+    "U+2032"
+   ],
+   "differing_strings": [
+    [
+     "©{ķĎŔ†'•ˆÜ=ƒŚfðW‡(Ý6ŌÒ",
+     11095.215,
+     11288.086
+    ],
+    [
+     "ĂņnŞŦŬo5×˙+5'£cmƒĥ/g",
+     9589.844,
+     9782.715
+    ],
+    [
+     "\\ēœİjƒōĈ½˙ķűŇ[Īœ(",
+     7692.383,
+     7885.254
+    ],
+    [
+     "Ë‹ð2Ųöćƒgí‡ļ%ťÙŶ3¨",
+     8295.41,
+     8488.281
+    ],
+    [
+     "|þ~lĔóÞĴŅ‚ĬîƒĜā›˜śø‡",
+     8570.312,
+     8763.184
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+0192",
+     305.176,
+     498.047
+    ],
+    [
+     "U+026A",
+     312.5,
+     229.492
+    ],
+    [
+     "U+0299",
+     485.84,
+     479.004
+    ]
+   ]
+  },
+  {
+   "office": "Calibri",
+   "open": "Carlito 1.103",
+   "style": "Bold Italic",
+   "version": "1.103",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/carlito",
+   "status": "measured",
+   "reference": {
+    "family": "Calibri",
+    "style": "Bold Italic",
+    "version": "Version 6.20",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "77117338878fefc82770d27303bcca90e900f2ef59a0a87d294b7744ec158b5b"
+   },
+   "open_face": {
+    "family": "Carlito",
+    "style": "Bold Italic",
+    "version": "Version 1.103",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "380764b6898d7b73ceae6384b2958b196d2a0428962ef3adf138d27947228666"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 964,
+   "chars_compared": 2111,
+   "chars_equal": 2109,
+   "chars_exact": 2109,
+   "max_diff": 181.641,
+   "pool_missing_in_open": [
+    "U+00A0",
+    "U+00AD",
+    "U+02C9",
+    "U+2032"
+   ],
+   "differing_strings": [
+    [
+     "©{ķĎŔ†'•ˆÜ=ƒŚfðW‡(Ý6ŌÒ",
+     11347.656,
+     11529.297
+    ],
+    [
+     "ĂņnŞŦŬo5×˙+5'£cmƒĥ/g",
+     9805.664,
+     9987.305
+    ],
+    [
+     "\\ēœİjƒōĈ½˙ķűŇ[Īœ(",
+     7924.805,
+     8106.445
+    ],
+    [
+     "Ë‹ð2Ųöćƒgí‡ļ%ťÙŶ3¨",
+     8486.816,
+     8668.457
+    ],
+    [
+     "|þ~lĔóÞĴŅ‚ĬîƒĜā›˜śø‡",
+     8757.324,
+     8938.965
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+0192",
+     316.406,
+     498.047
+    ],
+    [
+     "U+026A",
+     330.566,
+     245.605
+    ]
+   ]
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea",
+   "style": "Regular",
+   "version": "1.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/huertatipografica/Caladea",
+   "status": "measured",
+   "reference": {
+    "family": "Cambria",
+    "style": "Regular",
+    "version": "Version 6.90i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "ca2a527ab14967b1c7170a97329ed29f38af51b71c8c2073d89d1c055de22de1"
+   },
+   "open_face": {
+    "family": "Caladea",
+    "style": "Regular",
+    "version": "Version 1.001",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd"
+   },
+   "line_error_mean": 1592.266,
+   "line_error_max": 1956.383,
+   "strings_compared": 1000,
+   "strings_equal": 12,
+   "chars_compared": 434,
+   "chars_equal": 137,
+   "chars_exact": 17,
+   "max_diff": 862.027,
+   "pool_missing_in_open": [
+    "U+0162",
+    "U+0163"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1377.93,
+     1320.0
+    ],
+    [
+     "Word",
+     2420.41,
+     2285.0
+    ],
+    [
+     "document",
+     4294.922,
+     4104.0
+    ],
+    [
+     "paragraph",
+     4450.195,
+     4255.0
+    ],
+    [
+     "justified",
+     3487.305,
+     3346.0
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea",
+   "style": "Bold",
+   "version": "1.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/huertatipografica/Caladea",
+   "status": "measured",
+   "reference": {
+    "family": "Cambria",
+    "style": "Bold",
+    "version": "Version 6.90i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "5f686e13ff1b0f4616d6f3e24bd4b916df671cfb44397f7ddfba3ee03eeee10a"
+   },
+   "open_face": {
+    "family": "Caladea",
+    "style": "Bold",
+    "version": "Version 1.001",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742"
+   },
+   "line_error_mean": 869.107,
+   "line_error_max": 1361.617,
+   "strings_compared": 1000,
+   "strings_equal": 14,
+   "chars_compared": 434,
+   "chars_equal": 142,
+   "chars_exact": 17,
+   "max_diff": 379.785,
+   "pool_missing_in_open": [
+    "U+0162",
+    "U+0163"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1492.676,
+     1478.0
+    ],
+    [
+     "Word",
+     2589.355,
+     2513.0
+    ],
+    [
+     "document",
+     4622.07,
+     4532.0
+    ],
+    [
+     "paragraph",
+     4839.355,
+     4737.0
+    ],
+    [
+     "justified",
+     3806.641,
+     3749.0
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea",
+   "style": "Italic",
+   "version": "1.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/huertatipografica/Caladea",
+   "status": "measured",
+   "reference": {
+    "family": "Cambria",
+    "style": "Italic",
+    "version": "Version 6.90i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "926b632b6ad114075c083539e3db300accdfac3afe2eabbec3e7e4792f3526ec"
+   },
+   "open_face": {
+    "family": "Caladea",
+    "style": "Italic",
+    "version": "Version 1.001",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb"
+   },
+   "line_error_mean": 1094.106,
+   "line_error_max": 1479.332,
+   "strings_compared": 1000,
+   "strings_equal": 13,
+   "chars_compared": 429,
+   "chars_equal": 78,
+   "chars_exact": 16,
+   "max_diff": 379.785,
+   "pool_missing_in_open": [
+    "U+013C",
+    "U+0149",
+    "U+0162",
+    "U+0163"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1332.52,
+     1304.0
+    ],
+    [
+     "Word",
+     2334.473,
+     2219.0
+    ],
+    [
+     "document",
+     4135.254,
+     4069.0
+    ],
+    [
+     "paragraph",
+     4498.535,
+     4322.0
+    ],
+    [
+     "justified",
+     3343.75,
+     3236.0
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Cambria",
+   "open": "Caladea",
+   "style": "Bold Italic",
+   "version": "1.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/huertatipografica/Caladea",
+   "status": "measured",
+   "reference": {
+    "family": "Cambria",
+    "style": "Bold Italic",
+    "version": "Version 6.90i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "dd7fc00fe4c8bd7755788d30632c16c81769f37459b0c9c2813c9c3ff3447c8a"
+   },
+   "open_face": {
+    "family": "Caladea",
+    "style": "Bold Italic",
+    "version": "Version 1.001",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0"
+   },
+   "line_error_mean": 442.522,
+   "line_error_max": 825.398,
+   "strings_compared": 1000,
+   "strings_equal": 18,
+   "chars_compared": 429,
+   "chars_equal": 91,
+   "chars_exact": 14,
+   "max_diff": 379.785,
+   "pool_missing_in_open": [
+    "U+013C",
+    "U+0149",
+    "U+0162",
+    "U+0163"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1441.895,
+     1418.0
+    ],
+    [
+     "Word",
+     2495.605,
+     2503.0
+    ],
+    [
+     "document",
+     4460.449,
+     4476.0
+    ],
+    [
+     "paragraph",
+     4908.691,
+     4868.0
+    ],
+    [
+     "justified",
+     3680.664,
+     3634.0
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Calibri Light",
+   "open": "Vernier Light",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Calibri Light",
+    "style": "Regular",
+    "version": "Version 6.20",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "8c3ce077b95ad9764e839a8103c9e8370ed82309eba7d1e9c1e9f9435487e8d1"
+   },
+   "open_face": {
+    "family": "Vernier Light",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "f80f117be17b51f7f487c5485b919eb72046155c86c80002406d08b8af06638d"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 3365,
+   "chars_equal": 3364,
+   "chars_exact": 3361,
+   "max_diff": 133.789,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+FEEB",
+     625.977,
+     492.188
+    ]
+   ]
+  },
+  {
+   "office": "Calibri Light",
+   "open": "Vernier Light",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Calibri Light Bold in the searched folders"
+  },
+  {
+   "office": "Calibri Light",
+   "open": "Vernier Light",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Calibri Light",
+    "style": "Italic",
+    "version": "Version 6.20",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "fffbd1578355dae5f4c330aa1556fb68a1af5fd4b318469d64aba452910764da"
+   },
+   "open_face": {
+    "family": "Vernier Light",
+    "style": "Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "5123f281266ad1637a2b3c9af82f0d534cc55f5852b3a7b27d116ce19f22f159"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2699,
+   "chars_equal": 2699,
+   "chars_exact": 2699,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Calibri Light",
+   "open": "Vernier Light",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Calibri Light Bold Italic in the searched folders"
+  },
+  {
+   "office": "Cambria Math",
+   "open": "Caladea Math CF",
+   "style": "Regular",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Cambria Math",
+    "style": "Regular",
+    "version": "Version 6.90i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "ca2a527ab14967b1c7170a97329ed29f38af51b71c8c2073d89d1c055de22de1"
+   },
+   "open_face": {
+    "family": "Caladea Math CF",
+    "style": "Regular",
+    "version": "Version 6.99.1",
+    "licence": "http://www.huertatipografica.com.ar",
+    "sha256": "392443c4f23f2f98b8b642a2740e4a697090ec188edae6c86425de473ea7dab6"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 969,
+   "chars_compared": 4325,
+   "chars_equal": 4318,
+   "chars_exact": 4318,
+   "max_diff": 111.816,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     9829.102,
+     9827.148
+    ],
+    [
+     "éįĊmĔLù9Ź7ń˜©µÜĲY",
+     9557.617,
+     9555.664
+    ],
+    [
+     "ŏˇÎĵÛòç_Įč0^ïn3W‚µKĦ]ð",
+     10531.738,
+     10529.785
+    ],
+    [
+     "ũµ!äÒ˚ŕǾē6hÐżħĶá|īð",
+     9383.301,
+     9381.348
+    ],
+    [
+     "ãŔŀÝTĠĸõóµÙĭŔĩĵúċ´đ)˛›",
+     10323.242,
+     10321.289
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B5",
+     545.898,
+     543.945
+    ],
+    [
+     "U+25AD",
+     905.762,
+     970.215
+    ],
+    [
+     "U+25B3",
+     723.633,
+     835.449
+    ],
+    [
+     "U+1D766",
+     693.359,
+     599.121
+    ],
+    [
+     "U+1D767",
+     599.121,
+     693.359
+    ],
+    [
+     "U+1D7A0",
+     718.262,
+     652.344
+    ],
+    [
+     "U+1D7A1",
+     652.344,
+     718.262
+    ]
+   ]
+  },
+  {
+   "office": "Cambria Math",
+   "open": "Caladea Math CF",
+   "style": "Bold",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Cambria Math Bold in the searched folders"
+  },
+  {
+   "office": "Cambria Math",
+   "open": "Caladea Math CF",
+   "style": "Italic",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Cambria Math Italic in the searched folders"
+  },
+  {
+   "office": "Cambria Math",
+   "open": "Caladea Math CF",
+   "style": "Bold Italic",
+   "version": "6.99.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Cambria Math Bold Italic in the searched folders"
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.006",
+   "style": "Regular",
+   "version": "1.006",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Regular",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "4f54eb299fccea7f103edeb0d92437359bfd4441811d53222b82b335369f6218"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Regular",
+    "version": "Version 1.006",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "a0a1c727f15f40b52ff4fee3242c59684cbfcd27ade40f7a21e5d0aaaa5d99d5"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 813,
+   "chars_compared": 690,
+   "chars_equal": 625,
+   "chars_exact": 625,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "ĿÏǾW™¤ÈĆsˇ4høţóńİaÙ",
+     11265.137,
+     11326.66
+    ],
+    [
+     "ĤåMąǿĈxĎŪŦĳŘøĝ3Ę/ŹĝNL0Ê",
+     14304.688,
+     14317.383
+    ],
+    [
+     "«+cűˉxàƒôľ÷Wč·ÿ^à",
+     9187.988,
+     9169.434
+    ],
+    [
+     "€ŸŔĳřô@",
+     4408.691,
+     4421.387
+    ],
+    [
+     "¨ívũņ‛yÅ©ĳÂÌ‘",
+     6615.234,
+     6627.93
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00AF",
+     500.0,
+     643.066
+    ],
+    [
+     "U+00B8",
+     500.0,
+     233.398
+    ],
+    [
+     "U+0132",
+     887.695,
+     907.227
+    ],
+    [
+     "U+0133",
+     572.266,
+     584.961
+    ],
+    [
+     "U+013E",
+     376.465,
+     357.91
+    ],
+    [
+     "U+013F",
+     603.516,
+     665.039
+    ],
+    [
+     "U+018F",
+     690.43,
+     725.098
+    ],
+    [
+     "U+01A0",
+     819.336,
+     744.141
+    ],
+    [
+     "U+01A1",
+     641.602,
+     539.062
+    ],
+    [
+     "U+01AF",
+     859.863,
+     756.348
+    ],
+    [
+     "U+01B0",
+     641.602,
+     575.195
+    ],
+    [
+     "U+01D2",
+     562.5,
+     539.062
+    ],
+    [
+     "U+01EB",
+     562.5,
+     539.062
+    ],
+    [
+     "U+020D",
+     562.5,
+     539.062
+    ],
+    [
+     "U+020F",
+     562.5,
+     539.062
+    ],
+    [
+     "U+022B",
+     562.5,
+     539.062
+    ],
+    [
+     "U+022D",
+     562.5,
+     539.062
+    ],
+    [
+     "U+0231",
+     562.5,
+     539.062
+    ],
+    [
+     "U+02BB",
+     226.562,
+     0.0
+    ],
+    [
+     "U+02DB",
+     500.0,
+     268.555
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+03B4",
+     539.062,
+     660.645
+    ],
+    [
+     "U+03C9",
+     714.844,
+     778.809
+    ],
+    [
+     "U+1E4D",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1E4F",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1E51",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1E53",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ECD",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ECF",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED1",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED3",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED5",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED7",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED9",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1EDA",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EDB",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EDC",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EDD",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EDE",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EDF",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EE0",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EE1",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EE2",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EE3",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EE8",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EE9",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EEA",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EEB",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EEC",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EED",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EEE",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EEF",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EF0",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EF1",
+     641.602,
+     575.195
+    ],
+    [
+     "U+20AB",
+     574.219,
+     579.102
+    ],
+    [
+     "U+20B9",
+     701.66,
+     613.77
+    ],
+    [
+     "U+2206",
+     668.457,
+     660.645
+    ],
+    [
+     "U+2215",
+     81.055,
+     468.75
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.006",
+   "style": "Bold",
+   "version": "1.006",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Bold",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "1cfa9abd55be746c798c22ef4eba88fce82257934897404be2dae53ed0a4142a"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Bold",
+    "version": "Version 1.006",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "3f046687ebea8ff3d01ab8101b7fa1954a8599ab66d0dfa0b3ef76907f340455"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 795,
+   "chars_compared": 690,
+   "chars_equal": 640,
+   "chars_exact": 639,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "ĿÏǾW™¤ÈĆsˇ4høţóńİaÙ",
+     12740.234,
+     12792.48
+    ],
+    [
+     "ĤåMąǿĈxĎŪŦĳŘøĝ3Ę/ŹĝNL0Ê",
+     16135.742,
+     16158.691
+    ],
+    [
+     "«+cűˉxàƒôľ÷Wč·ÿ^à",
+     10486.816,
+     10374.023
+    ],
+    [
+     "€ŸŔĳřô@",
+     5043.945,
+     5066.895
+    ],
+    [
+     "˝-6ūĥµăiċĥŷæāŬ#^‛Ą…İ$ŬŦa",
+     15134.766,
+     15136.719
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+007F",
+     0.0,
+     500.0
+    ],
+    [
+     "U+00B5",
+     667.969,
+     669.922
+    ],
+    [
+     "U+00B8",
+     500.0,
+     254.395
+    ],
+    [
+     "U+010F",
+     825.684,
+     713.379
+    ],
+    [
+     "U+0132",
+     996.094,
+     1041.016
+    ],
+    [
+     "U+0133",
+     676.758,
+     699.707
+    ],
+    [
+     "U+013E",
+     507.324,
+     394.531
+    ],
+    [
+     "U+013F",
+     685.547,
+     737.793
+    ],
+    [
+     "U+018F",
+     771.973,
+     807.129
+    ],
+    [
+     "U+01A0",
+     985.84,
+     819.824
+    ],
+    [
+     "U+01A1",
+     791.992,
+     636.23
+    ],
+    [
+     "U+01AF",
+     990.234,
+     833.008
+    ],
+    [
+     "U+01B0",
+     806.641,
+     676.758
+    ],
+    [
+     "U+02BB",
+     268.555,
+     0.0
+    ],
+    [
+     "U+02DB",
+     500.0,
+     278.32
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+03B4",
+     635.742,
+     739.258
+    ],
+    [
+     "U+03C9",
+     812.5,
+     874.512
+    ],
+    [
+     "U+1EDA",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EDB",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EDC",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EDD",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EDE",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EDF",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EE0",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EE1",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EE2",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EE3",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EE8",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EE9",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EEA",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EEB",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EEC",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EED",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EEE",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EEF",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EF0",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EF1",
+     806.641,
+     676.758
+    ],
+    [
+     "U+20AB",
+     663.086,
+     678.223
+    ],
+    [
+     "U+20B9",
+     797.363,
+     634.766
+    ],
+    [
+     "U+2126",
+     877.441,
+     874.512
+    ],
+    [
+     "U+2206",
+     743.652,
+     739.258
+    ],
+    [
+     "U+2215",
+     94.727,
+     472.168
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.006",
+   "style": "Italic",
+   "version": "1.006",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Italic",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "7758840cacb7382db65aa038e9fd1194d077ba9b55fe748f9cfb196d2773ac4e"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Italic",
+    "version": "Version 1.006",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "7318bcf4e379e0dadddbd70d2042b357015d4bf9dcf6e505c8bace1443fc1e39"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 721,
+   "chars_compared": 693,
+   "chars_equal": 633,
+   "chars_exact": 632,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "½ ¼ ¾",
+     3631.836,
+     3913.086
+    ],
+    [
+     "ń¢þŬIÓŗĉ™bu",
+     6574.219,
+     6560.547
+    ],
+    [
+     "€sć3ŅéųĀÆq=SW¶ñ‛ŲŶĻôÃĹÓ",
+     14084.961,
+     14071.289
+    ],
+    [
+     "ĎƒXō—¨ĪĀ´ŌÑÔ$©kťű",
+     10676.758,
+     10663.086
+    ],
+    [
+     "Į?˘7 üš3ÿOĢÔŇǿÍċØőÅÖÑ×",
+     12677.246,
+     12649.902
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B5",
+     566.895,
+     575.684
+    ],
+    [
+     "U+00B8",
+     500.0,
+     225.586
+    ],
+    [
+     "U+00BC",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+00BD",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+00BE",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+00D2",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D3",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D4",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D6",
+     744.141,
+     730.469
+    ],
+    [
+     "U+010F",
+     686.523,
+     575.195
+    ],
+    [
+     "U+0132",
+     877.93,
+     907.227
+    ],
+    [
+     "U+018F",
+     690.43,
+     712.402
+    ],
+    [
+     "U+01A0",
+     817.383,
+     730.469
+    ],
+    [
+     "U+01A1",
+     669.434,
+     537.109
+    ],
+    [
+     "U+01AF",
+     850.586,
+     756.348
+    ],
+    [
+     "U+01B0",
+     669.434,
+     575.195
+    ],
+    [
+     "U+02BB",
+     195.312,
+     0.0
+    ],
+    [
+     "U+02BC",
+     195.312,
+     0.0
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+03B4",
+     538.574,
+     668.457
+    ],
+    [
+     "U+03C9",
+     725.586,
+     778.809
+    ],
+    [
+     "U+1EDA",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EDB",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EDC",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EDD",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EDE",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EDF",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EE0",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EE1",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EE2",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EE3",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EE8",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EE9",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EEA",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EEB",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EEC",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EED",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EEE",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EEF",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EF0",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EF1",
+     669.434,
+     575.195
+    ],
+    [
+     "U+20AB",
+     575.195,
+     579.102
+    ],
+    [
+     "U+20B9",
+     701.66,
+     613.77
+    ],
+    [
+     "U+2153",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+2154",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215B",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215C",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215D",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215E",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+2215",
+     143.555,
+     468.75
+    ],
+    [
+     "U+FB00",
+     657.227,
+     620.117
+    ],
+    [
+     "U+FB03",
+     886.23,
+     883.789
+    ],
+    [
+     "U+FB04",
+     900.391,
+     883.789
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.006",
+   "style": "Bold Italic",
+   "version": "1.006",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Bold Italic",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "a2036878f47d0da1765869a8747cfb0079b6125776675bad352468b59ca4493d"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Bold Italic",
+    "version": "Version 1.006",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "d94a0f5c188a8d41fda829fcc2d05d0d42050d60c8076e833ad37960330ff940"
+   },
+   "line_error_mean": 0.021,
+   "line_error_max": 0.488,
+   "strings_compared": 1000,
+   "strings_equal": 678,
+   "chars_compared": 693,
+   "chars_equal": 631,
+   "chars_exact": 623,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "½ ¼ ¾",
+     3721.68,
+     4102.539
+    ],
+    [
+     "ĀėŗÎˇǿżê″,",
+     5365.723,
+     5370.605
+    ],
+    [
+     "Ǽ6Í’ţċĠÁēË»ęǻmĥũţůYS­ĂÞ",
+     14755.371,
+     14760.254
+    ],
+    [
+     "ń¢þŬIÓŗĉ™bu",
+     7397.461,
+     7485.352
+    ],
+    [
+     "ĥāŒŏňĎÌ?ŝX´XVatśňÆîwŮ",
+     14470.215,
+     14475.098
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00A2",
+     605.469,
+     693.359
+    ],
+    [
+     "U+00B5",
+     676.758,
+     669.922
+    ],
+    [
+     "U+00B8",
+     500.0,
+     254.883
+    ],
+    [
+     "U+00BC",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+00BD",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+00BE",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+00CC",
+     445.801,
+     450.684
+    ],
+    [
+     "U+00CD",
+     445.801,
+     450.684
+    ],
+    [
+     "U+00CE",
+     445.801,
+     450.684
+    ],
+    [
+     "U+010F",
+     825.684,
+     662.598
+    ],
+    [
+     "U+0132",
+     996.094,
+     1045.898
+    ],
+    [
+     "U+0133",
+     682.129,
+     730.957
+    ],
+    [
+     "U+0160",
+     648.926,
+     652.832
+    ],
+    [
+     "U+018F",
+     771.973,
+     792.969
+    ],
+    [
+     "U+01A0",
+     957.52,
+     819.824
+    ],
+    [
+     "U+01A1",
+     783.691,
+     635.742
+    ],
+    [
+     "U+01AF",
+     998.535,
+     833.496
+    ],
+    [
+     "U+01B0",
+     812.988,
+     685.059
+    ],
+    [
+     "U+02BB",
+     268.555,
+     0.0
+    ],
+    [
+     "U+02BC",
+     268.555,
+     0.0
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+03B4",
+     635.742,
+     743.652
+    ],
+    [
+     "U+03C9",
+     804.199,
+     877.441
+    ],
+    [
+     "U+1EDA",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EDB",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EDC",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EDD",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EDE",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EDF",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EE0",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EE1",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EE2",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EE3",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EE8",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EE9",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EEA",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EEB",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EEC",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EED",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EEE",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EEF",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EF0",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EF1",
+     812.988,
+     685.059
+    ],
+    [
+     "U+20AB",
+     662.598,
+     678.223
+    ],
+    [
+     "U+20B9",
+     797.363,
+     634.766
+    ],
+    [
+     "U+2153",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+2154",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215B",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215C",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215D",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215E",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+2215",
+     94.727,
+     472.168
+    ],
+    [
+     "U+FB00",
+     761.719,
+     717.773
+    ],
+    [
+     "U+FB03",
+     1083.984,
+     1039.062
+    ],
+    [
+     "U+FB04",
+     1100.586,
+     1057.129
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.007",
+   "style": "Regular",
+   "version": "1.007",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Regular",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "4f54eb299fccea7f103edeb0d92437359bfd4441811d53222b82b335369f6218"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Regular",
+    "version": "Version 1.007",
+    "licence": "https://scripts.sil.org/OFL",
+    "sha256": "5f99733733e8ee2d96409f28eba7888dc5ff7626eb40f9df7d9b37b15642b544"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 788,
+   "chars_compared": 711,
+   "chars_equal": 647,
+   "chars_exact": 647,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "Ǽ6Í’ţċĠÁēË»ęǻmĥũţůYS­ĂÞ",
+     12847.168,
+     12473.145
+    ],
+    [
+     "ĿÏǾW™¤ÈĆsˇ4høţóńİaÙ",
+     11265.137,
+     11326.66
+    ],
+    [
+     "Ă'ÆGťŀêĢdóhĜsŧ­!",
+     8458.984,
+     8084.961
+    ],
+    [
+     "ĤåMąǿĈxĎŪŦĳŘøĝ3Ę/ŹĝNL0Ê",
+     14304.688,
+     14317.383
+    ],
+    [
+     "«+cűˉxàƒôľ÷Wč·ÿ^à",
+     9187.988,
+     9169.434
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00AD",
+     374.023,
+     0.0
+    ],
+    [
+     "U+00AF",
+     500.0,
+     643.066
+    ],
+    [
+     "U+00B8",
+     500.0,
+     233.398
+    ],
+    [
+     "U+0132",
+     887.695,
+     907.227
+    ],
+    [
+     "U+0133",
+     572.266,
+     584.961
+    ],
+    [
+     "U+013E",
+     376.465,
+     357.91
+    ],
+    [
+     "U+013F",
+     603.516,
+     665.039
+    ],
+    [
+     "U+018F",
+     690.43,
+     725.098
+    ],
+    [
+     "U+01A0",
+     819.336,
+     744.141
+    ],
+    [
+     "U+01A1",
+     641.602,
+     539.062
+    ],
+    [
+     "U+01AF",
+     859.863,
+     756.348
+    ],
+    [
+     "U+01B0",
+     641.602,
+     575.195
+    ],
+    [
+     "U+01D2",
+     562.5,
+     539.062
+    ],
+    [
+     "U+01EB",
+     562.5,
+     539.062
+    ],
+    [
+     "U+020D",
+     562.5,
+     539.062
+    ],
+    [
+     "U+020F",
+     562.5,
+     539.062
+    ],
+    [
+     "U+022B",
+     562.5,
+     539.062
+    ],
+    [
+     "U+022D",
+     562.5,
+     539.062
+    ],
+    [
+     "U+0231",
+     562.5,
+     539.062
+    ],
+    [
+     "U+02BB",
+     226.562,
+     0.0
+    ],
+    [
+     "U+02DB",
+     500.0,
+     268.555
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+1E4D",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1E4F",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1E51",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1E53",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ECD",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ECF",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED1",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED3",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED5",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED7",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1ED9",
+     562.5,
+     539.062
+    ],
+    [
+     "U+1EDA",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EDB",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EDC",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EDD",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EDE",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EDF",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EE0",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EE1",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EE2",
+     819.336,
+     744.141
+    ],
+    [
+     "U+1EE3",
+     641.602,
+     539.062
+    ],
+    [
+     "U+1EE8",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EE9",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EEA",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EEB",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EEC",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EED",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EEE",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EEF",
+     641.602,
+     575.195
+    ],
+    [
+     "U+1EF0",
+     859.863,
+     756.348
+    ],
+    [
+     "U+1EF1",
+     641.602,
+     575.195
+    ],
+    [
+     "U+20AB",
+     574.219,
+     579.102
+    ],
+    [
+     "U+20B9",
+     701.66,
+     613.77
+    ],
+    [
+     "U+2206",
+     668.457,
+     660.645
+    ],
+    [
+     "U+2215",
+     81.055,
+     468.75
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.007",
+   "style": "Bold",
+   "version": "1.007",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Bold",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "1cfa9abd55be746c798c22ef4eba88fce82257934897404be2dae53ed0a4142a"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Bold",
+    "version": "Version 1.007",
+    "licence": "https://scripts.sil.org/OFL",
+    "sha256": "fc97890f6b059afb5c3ee72ae58707a89281899ecd6e4ad11bf91576ee4c1d95"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 770,
+   "chars_compared": 711,
+   "chars_equal": 662,
+   "chars_exact": 661,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "Ǽ6Í’ţċĠÁēË»ęǻmĥũţůYS­ĂÞ",
+     14669.434,
+     14290.527
+    ],
+    [
+     "ĿÏǾW™¤ÈĆsˇ4høţóńİaÙ",
+     12740.234,
+     12792.48
+    ],
+    [
+     "Ă'ÆGťŀêĢdóhĜsŧ­!",
+     9667.969,
+     9289.062
+    ],
+    [
+     "ĤåMąǿĈxĎŪŦĳŘøĝ3Ę/ŹĝNL0Ê",
+     16135.742,
+     16158.691
+    ],
+    [
+     "«+cűˉxàƒôľ÷Wč·ÿ^à",
+     10486.816,
+     10374.023
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+007F",
+     0.0,
+     500.0
+    ],
+    [
+     "U+00AD",
+     378.906,
+     0.0
+    ],
+    [
+     "U+00B5",
+     667.969,
+     669.922
+    ],
+    [
+     "U+00B8",
+     500.0,
+     254.395
+    ],
+    [
+     "U+010F",
+     825.684,
+     713.379
+    ],
+    [
+     "U+0132",
+     996.094,
+     1041.016
+    ],
+    [
+     "U+0133",
+     676.758,
+     699.707
+    ],
+    [
+     "U+013E",
+     507.324,
+     394.531
+    ],
+    [
+     "U+013F",
+     685.547,
+     737.793
+    ],
+    [
+     "U+018F",
+     771.973,
+     807.129
+    ],
+    [
+     "U+01A0",
+     985.84,
+     819.824
+    ],
+    [
+     "U+01A1",
+     791.992,
+     636.23
+    ],
+    [
+     "U+01AF",
+     990.234,
+     833.008
+    ],
+    [
+     "U+01B0",
+     806.641,
+     676.758
+    ],
+    [
+     "U+02BB",
+     268.555,
+     0.0
+    ],
+    [
+     "U+02DB",
+     500.0,
+     278.32
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+1EDA",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EDB",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EDC",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EDD",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EDE",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EDF",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EE0",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EE1",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EE2",
+     985.84,
+     819.824
+    ],
+    [
+     "U+1EE3",
+     791.992,
+     636.23
+    ],
+    [
+     "U+1EE8",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EE9",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EEA",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EEB",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EEC",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EED",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EEE",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EEF",
+     806.641,
+     676.758
+    ],
+    [
+     "U+1EF0",
+     990.234,
+     833.008
+    ],
+    [
+     "U+1EF1",
+     806.641,
+     676.758
+    ],
+    [
+     "U+20AB",
+     663.086,
+     678.223
+    ],
+    [
+     "U+20B9",
+     797.363,
+     634.766
+    ],
+    [
+     "U+2126",
+     877.441,
+     874.512
+    ],
+    [
+     "U+2206",
+     743.652,
+     739.258
+    ],
+    [
+     "U+2215",
+     94.727,
+     472.168
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.007",
+   "style": "Italic",
+   "version": "1.007",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Italic",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "7758840cacb7382db65aa038e9fd1194d077ba9b55fe748f9cfb196d2773ac4e"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Italic",
+    "version": "Version 1.007",
+    "licence": "https://scripts.sil.org/OFL",
+    "sha256": "0df93b4eb365dbe93b4b22edbded45460add10defc97961c57afb350e069a05b"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 665,
+   "chars_compared": 714,
+   "chars_equal": 652,
+   "chars_exact": 651,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "½ ¼ ¾",
+     3631.836,
+     3913.086
+    ],
+    [
+     "Ǽ6Í’ţċĠÁēË»ęǻmĥũţůYS­ĂÞ",
+     12843.75,
+     12469.727
+    ],
+    [
+     "ń¢þŬIÓŗĉ™bu",
+     6574.219,
+     6560.547
+    ],
+    [
+     "ĿÏǾW™¤ÈĆsˇ4høţóńİaÙ",
+     11310.547,
+     11296.875
+    ],
+    [
+     "ă/ň№ĀÆĒīĹŐº8ŴŰǾĖ[–ìT˚",
+     13510.742,
+     13497.07
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00AD",
+     374.023,
+     0.0
+    ],
+    [
+     "U+00B5",
+     566.895,
+     575.684
+    ],
+    [
+     "U+00B8",
+     500.0,
+     225.586
+    ],
+    [
+     "U+00BC",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+00BD",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+00BE",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+00D2",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D3",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D4",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D6",
+     744.141,
+     730.469
+    ],
+    [
+     "U+00D8",
+     744.141,
+     730.469
+    ],
+    [
+     "U+010F",
+     686.523,
+     575.195
+    ],
+    [
+     "U+0132",
+     877.93,
+     907.227
+    ],
+    [
+     "U+018F",
+     690.43,
+     712.402
+    ],
+    [
+     "U+01A0",
+     817.383,
+     730.469
+    ],
+    [
+     "U+01A1",
+     669.434,
+     537.109
+    ],
+    [
+     "U+01AF",
+     850.586,
+     756.348
+    ],
+    [
+     "U+01B0",
+     669.434,
+     575.195
+    ],
+    [
+     "U+01FE",
+     744.141,
+     730.469
+    ],
+    [
+     "U+0259",
+     471.68,
+     477.539
+    ],
+    [
+     "U+02BB",
+     195.312,
+     0.0
+    ],
+    [
+     "U+02BC",
+     195.312,
+     0.0
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+1EDA",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EDB",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EDC",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EDD",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EDE",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EDF",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EE0",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EE1",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EE2",
+     817.383,
+     730.469
+    ],
+    [
+     "U+1EE3",
+     669.434,
+     537.109
+    ],
+    [
+     "U+1EE8",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EE9",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EEA",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EEB",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EEC",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EED",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EEE",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EEF",
+     669.434,
+     575.195
+    ],
+    [
+     "U+1EF0",
+     850.586,
+     756.348
+    ],
+    [
+     "U+1EF1",
+     669.434,
+     575.195
+    ],
+    [
+     "U+20AB",
+     575.195,
+     579.102
+    ],
+    [
+     "U+20B9",
+     701.66,
+     613.77
+    ],
+    [
+     "U+2153",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+2154",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215B",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215C",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215D",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+215E",
+     1049.805,
+     1143.555
+    ],
+    [
+     "U+2215",
+     143.555,
+     468.75
+    ],
+    [
+     "U+FB00",
+     657.227,
+     620.117
+    ],
+    [
+     "U+FB03",
+     886.23,
+     883.789
+    ],
+    [
+     "U+FB04",
+     900.391,
+     883.789
+    ]
+   ]
+  },
+  {
+   "office": "Georgia",
+   "open": "Gelasio 1.007",
+   "style": "Bold Italic",
+   "version": "1.007",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/SorkinType/Gelasio",
+   "status": "measured",
+   "reference": {
+    "family": "Georgia",
+    "style": "Bold Italic",
+    "version": "Version 5.00x-4",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "a2036878f47d0da1765869a8747cfb0079b6125776675bad352468b59ca4493d"
+   },
+   "open_face": {
+    "family": "Gelasio",
+    "style": "Bold Italic",
+    "version": "Version 1.007",
+    "licence": "https://scripts.sil.org/OFL",
+    "sha256": "839de43ec55423ed6f592150a1bb7629bc0d6f874652fdd86a0f019a332a60b2"
+   },
+   "line_error_mean": 0.021,
+   "line_error_max": 0.488,
+   "strings_compared": 1000,
+   "strings_equal": 661,
+   "chars_compared": 714,
+   "chars_equal": 652,
+   "chars_exact": 644,
+   "max_diff": 500.0,
+   "pool_missing_in_open": [
+    "U+0149",
+    "U+2017",
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "½ ¼ ¾",
+     3721.68,
+     4102.539
+    ],
+    [
+     "ĀėŗÎˇǿżê″,",
+     5365.723,
+     5370.605
+    ],
+    [
+     "Ǽ6Í’ţċĠÁēË»ęǻmĥũţůYS­ĂÞ",
+     14755.371,
+     14381.348
+    ],
+    [
+     "ń¢þŬIÓŗĉ™bu",
+     7397.461,
+     7485.352
+    ],
+    [
+     "ĥāŒŏňĎÌ?ŝX´XVatśňÆîwŮ",
+     14470.215,
+     14475.098
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00A2",
+     605.469,
+     693.359
+    ],
+    [
+     "U+00AD",
+     378.906,
+     0.0
+    ],
+    [
+     "U+00B5",
+     676.758,
+     669.922
+    ],
+    [
+     "U+00B8",
+     500.0,
+     254.883
+    ],
+    [
+     "U+00BC",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+00BD",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+00BE",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+00CC",
+     445.801,
+     450.684
+    ],
+    [
+     "U+00CD",
+     445.801,
+     450.684
+    ],
+    [
+     "U+00CE",
+     445.801,
+     450.684
+    ],
+    [
+     "U+010F",
+     825.684,
+     662.598
+    ],
+    [
+     "U+0132",
+     996.094,
+     1045.898
+    ],
+    [
+     "U+0133",
+     682.129,
+     730.957
+    ],
+    [
+     "U+0160",
+     648.926,
+     652.832
+    ],
+    [
+     "U+018F",
+     771.973,
+     792.969
+    ],
+    [
+     "U+01A0",
+     957.52,
+     819.824
+    ],
+    [
+     "U+01A1",
+     783.691,
+     635.742
+    ],
+    [
+     "U+01AF",
+     998.535,
+     833.496
+    ],
+    [
+     "U+01B0",
+     812.988,
+     685.059
+    ],
+    [
+     "U+0259",
+     557.129,
+     562.012
+    ],
+    [
+     "U+02BB",
+     268.555,
+     0.0
+    ],
+    [
+     "U+02BC",
+     268.555,
+     0.0
+    ],
+    [
+     "U+0300",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0301",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0302",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0306",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0308",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030B",
+     500.0,
+     0.0
+    ],
+    [
+     "U+030C",
+     500.0,
+     0.0
+    ],
+    [
+     "U+0326",
+     500.0,
+     0.0
+    ],
+    [
+     "U+1EDA",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EDB",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EDC",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EDD",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EDE",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EDF",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EE0",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EE1",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EE2",
+     957.52,
+     819.824
+    ],
+    [
+     "U+1EE3",
+     783.691,
+     635.742
+    ],
+    [
+     "U+1EE8",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EE9",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EEA",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EEB",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EEC",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EED",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EEE",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EEF",
+     812.988,
+     685.059
+    ],
+    [
+     "U+1EF0",
+     998.535,
+     833.496
+    ],
+    [
+     "U+1EF1",
+     812.988,
+     685.059
+    ],
+    [
+     "U+20AB",
+     662.598,
+     678.223
+    ],
+    [
+     "U+20B9",
+     797.363,
+     634.766
+    ],
+    [
+     "U+2153",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+2154",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215B",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215C",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215D",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+215E",
+     1071.289,
+     1198.242
+    ],
+    [
+     "U+2215",
+     94.727,
+     472.168
+    ],
+    [
+     "U+FB00",
+     761.719,
+     717.773
+    ],
+    [
+     "U+FB03",
+     1083.984,
+     1039.062
+    ],
+    [
+     "U+FB04",
+     1100.586,
+     1057.129
+    ]
+   ]
+  },
+  {
+   "office": "Aptos",
+   "open": "Inter",
+   "style": "Regular",
+   "version": "4.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/rsms/inter",
+   "status": "measured",
+   "reference": {
+    "family": "Aptos",
+    "style": "Regular",
+    "version": "Version 2.01",
+    "licence": "https://docs.microsoft.com/typography/about",
+    "sha256": "95980114fcfd42f2f9c446dae429b70582bf2f03097d68433ea9e7d85a49da0b"
+   },
+   "open_face": {
+    "family": "Inter",
+    "style": "Regular",
+    "version": "Version 4.001",
+    "licence": "https://openfontlicense.org",
+    "sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+   },
+   "line_error_mean": 3893.555,
+   "line_error_max": 4386.23,
+   "strings_compared": 1000,
+   "strings_equal": 1,
+   "chars_compared": 973,
+   "chars_equal": 25,
+   "chars_exact": 24,
+   "max_diff": 640.625,
+   "pool_missing_in_open": [
+    "U+00AD",
+    "U+0149"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1401.367,
+     1501.465
+    ],
+    [
+     "Word",
+     2338.867,
+     2573.73
+    ],
+    [
+     "document",
+     4450.195,
+     4751.465
+    ],
+    [
+     "paragraph",
+     4420.41,
+     4866.699
+    ],
+    [
+     "justified",
+     3472.656,
+     3738.281
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Aptos",
+   "open": "Inter",
+   "style": "Bold",
+   "version": "4.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/rsms/inter",
+   "status": "no open face",
+   "reason": "Inter 4.001 has no Bold face"
+  },
+  {
+   "office": "Aptos",
+   "open": "Inter",
+   "style": "Italic",
+   "version": "4.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/rsms/inter",
+   "status": "measured",
+   "reference": {
+    "family": "Aptos",
+    "style": "Italic",
+    "version": "Version 2.01",
+    "licence": "https://docs.microsoft.com/typography/about",
+    "sha256": "888909eceb9acd84157078cc097c11f8a94a34ff3bd3fe08194ce7866f5998d1"
+   },
+   "open_face": {
+    "family": "Inter",
+    "style": "Italic",
+    "version": "Version 4.001",
+    "licence": "https://openfontlicense.org",
+    "sha256": "acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6"
+   },
+   "line_error_mean": 4180.473,
+   "line_error_max": 4594.727,
+   "strings_compared": 1000,
+   "strings_equal": 0,
+   "chars_compared": 973,
+   "chars_equal": 23,
+   "chars_exact": 23,
+   "max_diff": 640.625,
+   "pool_missing_in_open": [
+    "U+00AD",
+    "U+0149"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1394.531,
+     1495.117
+    ],
+    [
+     "Word",
+     2337.891,
+     2575.195
+    ],
+    [
+     "document",
+     4442.871,
+     4747.559
+    ],
+    [
+     "paragraph",
+     4418.457,
+     5025.391
+    ],
+    [
+     "justified",
+     3423.34,
+     3736.328
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Aptos",
+   "open": "Inter",
+   "style": "Bold Italic",
+   "version": "4.001",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/rsms/inter",
+   "status": "no open face",
+   "reason": "Inter 4.001 has no Bold Italic face"
+  },
+  {
+   "office": "Aptos",
+   "open": "Open Sans",
+   "style": "Regular",
+   "version": "3.003",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/opensans",
+   "status": "measured",
+   "reference": {
+    "family": "Aptos",
+    "style": "Regular",
+    "version": "Version 2.01",
+    "licence": "https://docs.microsoft.com/typography/about",
+    "sha256": "95980114fcfd42f2f9c446dae429b70582bf2f03097d68433ea9e7d85a49da0b"
+   },
+   "open_face": {
+    "family": "Open Sans",
+    "style": "Regular",
+    "version": "Version 3.003",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "36643644f318a812aab2d2ed3bb98f8cf0872527f835fe9398d95fe6b9adb878"
+   },
+   "line_error_mean": 3164.53,
+   "line_error_max": 3642.578,
+   "strings_compared": 1000,
+   "strings_equal": 2,
+   "chars_compared": 864,
+   "chars_equal": 47,
+   "chars_exact": 21,
+   "max_diff": 988.77,
+   "pool_missing_in_open": [
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1401.367,
+     1531.25
+    ],
+    [
+     "Word",
+     2338.867,
+     2545.41
+    ],
+    [
+     "document",
+     4450.195,
+     4762.695
+    ],
+    [
+     "paragraph",
+     4420.41,
+     4864.258
+    ],
+    [
+     "justified",
+     3472.656,
+     3713.379
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Aptos",
+   "open": "Open Sans",
+   "style": "Bold",
+   "version": "3.003",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/opensans",
+   "status": "no open face",
+   "reason": "Open Sans 3.003 has no Bold face"
+  },
+  {
+   "office": "Aptos",
+   "open": "Open Sans",
+   "style": "Italic",
+   "version": "3.003",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/opensans",
+   "status": "measured",
+   "reference": {
+    "family": "Aptos",
+    "style": "Italic",
+    "version": "Version 2.01",
+    "licence": "https://docs.microsoft.com/typography/about",
+    "sha256": "888909eceb9acd84157078cc097c11f8a94a34ff3bd3fe08194ce7866f5998d1"
+   },
+   "open_face": {
+    "family": "Open Sans",
+    "style": "Italic",
+    "version": "Version 3.003",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "fe269381e992f32e135801740998544d6235061e37c93ec067ad2be3edd5b17b"
+   },
+   "line_error_mean": 1231.467,
+   "line_error_max": 1903.32,
+   "strings_compared": 1000,
+   "strings_equal": 4,
+   "chars_compared": 864,
+   "chars_equal": 35,
+   "chars_exact": 23,
+   "max_diff": 988.77,
+   "pool_missing_in_open": [
+    "U+203E"
+   ],
+   "differing_strings": [
+    [
+     "the",
+     1394.531,
+     1403.809
+    ],
+    [
+     "Word",
+     2337.891,
+     2388.184
+    ],
+    [
+     "document",
+     4442.871,
+     4445.312
+    ],
+    [
+     "paragraph",
+     4418.457,
+     4736.816
+    ],
+    [
+     "justified",
+     3423.34,
+     3481.934
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Aptos",
+   "open": "Open Sans",
+   "style": "Bold Italic",
+   "version": "3.003",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/opensans",
+   "status": "no open face",
+   "reason": "Open Sans 3.003 has no Bold Italic face"
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tamarack",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Tahoma",
+    "style": "Regular",
+    "version": "Version 6.98",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "97e995a383dfb7afd2378297c0c2ce8862190f83f943a1222663871b7860892f"
+   },
+   "open_face": {
+    "family": "Tamarack",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "298b942d68beaa75e447dc7676306546f0f0422f6956d83fd6c44503ec1636d0"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 3704,
+   "chars_equal": 3704,
+   "chars_exact": 3704,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tamarack",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Tahoma",
+    "style": "Bold",
+    "version": "Version 6.98",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "01b32af2fba9b28cebb2031bbcbbecab1762a6221a426a133104ebad373ea29b"
+   },
+   "open_face": {
+    "family": "Tamarack",
+    "style": "Bold",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "e961a7886ac9bd6af2a6a54916b4fa54372be887087c8ca9bbb2a47f7180d179"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 3704,
+   "chars_equal": 3704,
+   "chars_exact": 3704,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tamarack",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Tahoma Italic in the searched folders"
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tamarack",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Tahoma Bold Italic in the searched folders"
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tulkas CF",
+   "style": "Regular",
+   "version": "7.05.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Tahoma",
+    "style": "Regular",
+    "version": "Version 6.98",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "97e995a383dfb7afd2378297c0c2ce8862190f83f943a1222663871b7860892f"
+   },
+   "open_face": {
+    "family": "Tulkas CF",
+    "style": "Regular",
+    "version": "Version 7.05.1",
+    "licence": "http://dejavu.sourceforge.net/wiki/index.php/License",
+    "sha256": "c00c0a9e3fc55c650bfed0c79b69c6ff96b0fe69b533a937c80876bdc523f2a3"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 3691,
+   "chars_equal": 3691,
+   "chars_exact": 3691,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tulkas CF",
+   "style": "Bold",
+   "version": "7.05.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Tahoma",
+    "style": "Bold",
+    "version": "Version 6.98",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "01b32af2fba9b28cebb2031bbcbbecab1762a6221a426a133104ebad373ea29b"
+   },
+   "open_face": {
+    "family": "Tulkas CF",
+    "style": "Bold",
+    "version": "Version 7.05.1",
+    "licence": "http://dejavu.sourceforge.net/wiki/index.php/License",
+    "sha256": "605c552d5723c21f1078c373ee647da029ac61cab93110bfc9184630c07519e8"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 3691,
+   "chars_equal": 3691,
+   "chars_exact": 3691,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tulkas CF",
+   "style": "Italic",
+   "version": "7.05.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Tahoma Italic in the searched folders"
+  },
+  {
+   "office": "Tahoma",
+   "open": "Tulkas CF",
+   "style": "Bold Italic",
+   "version": "7.05.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Tahoma Bold Italic in the searched folders"
+  },
+  {
+   "office": "Verdana",
+   "open": "Glade",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Regular",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "aef25c78eaf9cb243f62508ed5a373bb98918fe880a63b3e17ea0b123270175c"
+   },
+   "open_face": {
+    "family": "Glade",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "99410bf6713c015cc0cf7e59a9482dfd82e2a39d7788cb49a84fce3a255b4267"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 977,
+   "chars_compared": 773,
+   "chars_equal": 770,
+   "chars_exact": 770,
+   "max_diff": 23.438,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "ŮYS­ĂÞ2=Ũx$łVŭ¡Ŗïń¢",
+     11417.48,
+     11419.922
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13594.727,
+     13597.168
+    ],
+    [
+     "ąh-Aĺ˚©UĦõz<Ŭſŭ*Ŷªĩ",
+     11448.73,
+     11451.172
+    ],
+    [
+     "«ŭ&{ŚĐĸ",
+     4687.012,
+     4689.453
+    ],
+    [
+     "ĤŪ§­FŒíčĒ…ŭÈ",
+     7726.562,
+     7729.004
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+016D",
+     630.371,
+     632.812
+    ],
+    [
+     "U+0564",
+     632.812,
+     656.25
+    ],
+    [
+     "U+0580",
+     632.812,
+     636.719
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Glade",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Bold",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "bba4571a7cc83c0ccc8b96035e2b165526946b1d45baf73d1b402c65ed48de62"
+   },
+   "open_face": {
+    "family": "Glade",
+    "style": "Bold",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "2678c9632af77479868489b1b23656b29f70439ffb27b9c0f3ab392cb3364c0d"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 773,
+   "chars_equal": 772,
+   "chars_exact": 772,
+   "max_diff": 42.969,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0564",
+     712.402,
+     755.371
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Glade",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Italic",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "ff503224a9c81914bfedbafe4d79246bd133ebcfad5b0ffc0cd9ebe18e96f9fb"
+   },
+   "open_face": {
+    "family": "Glade",
+    "style": "Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "026cb2b4beb7de5486cb119d05c6e2f1e4f723222dcf089e1d136968ba233db2"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 977,
+   "chars_compared": 773,
+   "chars_equal": 769,
+   "chars_exact": 769,
+   "max_diff": 23.438,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "ŮYS­ĂÞ2=Ũx$łVŭ¡Ŗïń¢",
+     11405.762,
+     11408.203
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13590.332,
+     13592.773
+    ],
+    [
+     "ąh-Aĺ˚©UĦõz<Ŭſŭ*Ŷªĩ",
+     11447.754,
+     11450.195
+    ],
+    [
+     "«ŭ&{ŚĐĸ",
+     4672.363,
+     4674.805
+    ],
+    [
+     "ĤŪ§­FŒíčĒ…ŭÈ",
+     7726.562,
+     7729.004
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+016D",
+     630.371,
+     632.812
+    ],
+    [
+     "U+0441",
+     530.762,
+     520.996
+    ],
+    [
+     "U+0564",
+     632.812,
+     656.25
+    ],
+    [
+     "U+0580",
+     632.812,
+     636.719
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Glade",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Bold Italic",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "51644512b8e60d007c5c9fd17b9114364722124433bd3c6bb6166916aa9f863b"
+   },
+   "open_face": {
+    "family": "Glade",
+    "style": "Bold Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "4a0325724c39f836b81ca1e946d8d4056ef1aa3c8b705b50beb9259e4861115b"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 773,
+   "chars_equal": 771,
+   "chars_exact": 771,
+   "max_diff": 28.32,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0564",
+     740.723,
+     755.371
+    ],
+    [
+     "U+0580",
+     740.723,
+     712.402
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Varda CF",
+   "style": "Regular",
+   "version": "5.33.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Regular",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "aef25c78eaf9cb243f62508ed5a373bb98918fe880a63b3e17ea0b123270175c"
+   },
+   "open_face": {
+    "family": "Varda CF",
+    "style": "Regular",
+    "version": "Version 5.33.1",
+    "licence": "http://dejavu.sourceforge.net/wiki/index.php/License",
+    "sha256": "22923f284dd67842af71c2951f58f92f4454e550390fd450cb8fec8769fcab65"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 977,
+   "chars_compared": 773,
+   "chars_equal": 770,
+   "chars_exact": 770,
+   "max_diff": 23.438,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "ŮYS­ĂÞ2=Ũx$łVŭ¡Ŗïń¢",
+     11417.48,
+     11419.922
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13594.727,
+     13597.168
+    ],
+    [
+     "ąh-Aĺ˚©UĦõz<Ŭſŭ*Ŷªĩ",
+     11448.73,
+     11451.172
+    ],
+    [
+     "«ŭ&{ŚĐĸ",
+     4687.012,
+     4689.453
+    ],
+    [
+     "ĤŪ§­FŒíčĒ…ŭÈ",
+     7726.562,
+     7729.004
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+016D",
+     630.371,
+     632.812
+    ],
+    [
+     "U+0564",
+     632.812,
+     656.25
+    ],
+    [
+     "U+0580",
+     632.812,
+     636.719
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Varda CF",
+   "style": "Bold",
+   "version": "5.33.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Bold",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "bba4571a7cc83c0ccc8b96035e2b165526946b1d45baf73d1b402c65ed48de62"
+   },
+   "open_face": {
+    "family": "Varda CF",
+    "style": "Bold",
+    "version": "Version 5.33.1",
+    "licence": "http://dejavu.sourceforge.net/wiki/index.php/License",
+    "sha256": "82d84b06928f7f1065e72a3708c24bdb77fe86418ca5a26bb36a240315b5928c"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 773,
+   "chars_equal": 772,
+   "chars_exact": 772,
+   "max_diff": 42.969,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0564",
+     712.402,
+     755.371
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Varda CF",
+   "style": "Italic",
+   "version": "5.33.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Italic",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "ff503224a9c81914bfedbafe4d79246bd133ebcfad5b0ffc0cd9ebe18e96f9fb"
+   },
+   "open_face": {
+    "family": "Varda CF",
+    "style": "Italic",
+    "version": "Version 5.33.1",
+    "licence": "http://dejavu.sourceforge.net/wiki/index.php/License",
+    "sha256": "04bcd489dbf894a3ac34554bb74ca0686ff1582961bf43cfa9059b957f700947"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 977,
+   "chars_compared": 773,
+   "chars_equal": 769,
+   "chars_exact": 769,
+   "max_diff": 23.438,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "ŮYS­ĂÞ2=Ũx$łVŭ¡Ŗïń¢",
+     11405.762,
+     11408.203
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13590.332,
+     13592.773
+    ],
+    [
+     "ąh-Aĺ˚©UĦõz<Ŭſŭ*Ŷªĩ",
+     11447.754,
+     11450.195
+    ],
+    [
+     "«ŭ&{ŚĐĸ",
+     4672.363,
+     4674.805
+    ],
+    [
+     "ĤŪ§­FŒíčĒ…ŭÈ",
+     7726.562,
+     7729.004
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+016D",
+     630.371,
+     632.812
+    ],
+    [
+     "U+0441",
+     530.762,
+     520.996
+    ],
+    [
+     "U+0564",
+     632.812,
+     656.25
+    ],
+    [
+     "U+0580",
+     632.812,
+     636.719
+    ]
+   ]
+  },
+  {
+   "office": "Verdana",
+   "open": "Varda CF",
+   "style": "Bold Italic",
+   "version": "5.33.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Verdana",
+    "style": "Bold Italic",
+    "version": "Version 5.02",
+    "licence": "http://www.microsoft.com/typography/fonts/",
+    "sha256": "51644512b8e60d007c5c9fd17b9114364722124433bd3c6bb6166916aa9f863b"
+   },
+   "open_face": {
+    "family": "Varda CF",
+    "style": "Bold Italic",
+    "version": "Version 5.33.1",
+    "licence": "http://dejavu.sourceforge.net/wiki/index.php/License",
+    "sha256": "ec9deab86477c0fde40eeb87efce82f03b76a3aa66807f250751f114e604f359"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 773,
+   "chars_equal": 771,
+   "chars_exact": 771,
+   "max_diff": 28.32,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0564",
+     740.723,
+     755.371
+    ],
+    [
+     "U+0580",
+     740.723,
+     712.402
+    ]
+   ]
+  },
+  {
+   "office": "Century Gothic",
+   "open": "Compass",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Century Gothic",
+    "style": "Regular",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "3a9cbb5d75b2a2b0d22dc94571608e4e9dc7b88e825374985880c5722c1c9e5f"
+   },
+   "open_face": {
+    "family": "Compass",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "e027b64000650eaba2214d426068b1e0c90e77c5b83f6c735a1709156ee98ee0"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 668,
+   "chars_equal": 668,
+   "chars_exact": 668,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Century Gothic",
+   "open": "Compass",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Century Gothic",
+    "style": "Bold",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "90cb613b492874a560c0ff18a3402b1d24fb7e846dff11295d5c4644d6c75e83"
+   },
+   "open_face": {
+    "family": "Compass",
+    "style": "Bold",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "ef4085e47298c3aaaf782951ec28634e8a4e3b94bcf95cd3ef43ba7a6d00f7f2"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 668,
+   "chars_equal": 668,
+   "chars_exact": 668,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Century Gothic",
+   "open": "Compass",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Century Gothic",
+    "style": "Italic",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "6cf57be6f9d0bd60bd5dc6eee7c11e87e5b19df210156495a524b974185b9fb9"
+   },
+   "open_face": {
+    "family": "Compass",
+    "style": "Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "a9277aea10238c995b6d2a7c18cb4c7b89fa84bde2a4c53a5a7e20972e2b55ee"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 668,
+   "chars_equal": 668,
+   "chars_exact": 668,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Century Gothic",
+   "open": "Compass",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Century Gothic",
+    "style": "Bold Italic",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "2dc5949d57d2e172601fb6f5093c1fbf15a463e29ed47c4c8ff2434baf1c2b19"
+   },
+   "open_face": {
+    "family": "Compass",
+    "style": "Bold Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "fb5b53835bda0d5f31d234c866f3e8345ea8a1303af8a3d50f7913233b4a08e8"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 668,
+   "chars_equal": 668,
+   "chars_exact": 668,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Consolas",
+   "open": "Balm Mono",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Consolas",
+    "style": "Regular",
+    "version": "Version 5.32i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "b1dc8633f1cca6a74b84a26e04d61dad05cb8151ee094964fdd30d4852386a6b"
+   },
+   "open_face": {
+    "family": "Balm Mono",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "9c2e165e91bace6d7833fe71753e91867f9ae9afc37197bea481a16f25de029f"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2219,
+   "chars_equal": 2219,
+   "chars_exact": 2219,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Consolas",
+   "open": "Balm Mono",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Consolas",
+    "style": "Bold",
+    "version": "Version 5.32i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "ee7e1ee08ad5cc2e292f77aebb7fdd8b11ddb58d3968707e850d94168554d67e"
+   },
+   "open_face": {
+    "family": "Balm Mono",
+    "style": "Bold",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "3bd9290a38f57a8cce812dd1782ba1ae82c1dc3b91ef0eb69796dc35a6c945dd"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2219,
+   "chars_equal": 2219,
+   "chars_exact": 2219,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Consolas",
+   "open": "Balm Mono",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Consolas",
+    "style": "Italic",
+    "version": "Version 5.32i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "ad1158c5608b2f0f03a7e78e0181626ddebb6c49bd2385141027e2e827ca8f6a"
+   },
+   "open_face": {
+    "family": "Balm Mono",
+    "style": "Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "051bf378da92ddd4e2b9f81bde8249eb455c9b7e030c53b85fab4d86bceddfc6"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2219,
+   "chars_equal": 2219,
+   "chars_exact": 2219,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Consolas",
+   "open": "Balm Mono",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Consolas",
+    "style": "Bold Italic",
+    "version": "Version 5.32i",
+    "licence": "http://www.microsoft.com/typography/fonts/default.aspx",
+    "sha256": "fddcbcd483d3f60781b68fa74f763e20c0858570e81090ac8af62b460aa8f838"
+   },
+   "open_face": {
+    "family": "Balm Mono",
+    "style": "Bold Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "9e1973c2d82147065a8e6f5d5bfede87f98554156ca73231e69fe14661e26a10"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2219,
+   "chars_equal": 2219,
+   "chars_exact": 2219,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Book Antiqua",
+   "open": "Vellum",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Book Antiqua",
+    "style": "Regular",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "c019f155a0004760f32079c22c29ef0ddd223d0c2c79e2487122e66d38a53b32"
+   },
+   "open_face": {
+    "family": "Vellum",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "b392c75a10ed9100815f1661da8f808ec85fc20652aa6d41fdf195fd8c18af6f"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 671,
+   "chars_equal": 671,
+   "chars_exact": 671,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Book Antiqua",
+   "open": "Vellum",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Book Antiqua",
+    "style": "Bold",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "134a9f8ecf618660305d7d34b6905375c1d5d7838ea15cdb2789ba94317f4117"
+   },
+   "open_face": {
+    "family": "Vellum",
+    "style": "Bold",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "dd061b10615afe84ab2486e58f1c9f710fe12239c803eed201e8e954813b1fa2"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 671,
+   "chars_equal": 671,
+   "chars_exact": 671,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Book Antiqua",
+   "open": "Vellum",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Book Antiqua",
+    "style": "Italic",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "6b00590bd7a52a94e9e90e35a28c1d2fa03f83f458d2f2dfbced70a9c1ea0c80"
+   },
+   "open_face": {
+    "family": "Vellum",
+    "style": "Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "14b0e8736d0405fa2dffea4b07cb76d592098c493c83cabb984fd5f088dd4981"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 671,
+   "chars_equal": 671,
+   "chars_exact": 671,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Book Antiqua",
+   "open": "Vellum",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Book Antiqua",
+    "style": "Bold Italic",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "bc546e3e96f8cdd9e6cf02eb5c8ac5551ef20ef4639ff701c338ea281f56fbd0"
+   },
+   "open_face": {
+    "family": "Vellum",
+    "style": "Bold Italic",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "34fc3fbb8bbb97633ed1642e39bcf3f24db85102595cc64fa6fb2fc3900aad4f"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 671,
+   "chars_equal": 671,
+   "chars_exact": 671,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Arial Narrow",
+   "open": "Arimo Narrow CF",
+   "style": "Regular",
+   "version": "2.40.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Arial Narrow",
+    "style": "Regular",
+    "version": "Version 2.38.1x",
+    "licence": "You may use this font to display and print content as permitted by the license terms for the product in which this font ",
+    "sha256": "9e1d881c4e43b51868f5e235ea5a12c838e23cc8df6277df1a3c94e158999826"
+   },
+   "open_face": {
+    "family": "Arimo Narrow CF",
+    "style": "Regular",
+    "version": "Version 2.40.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "36f83da3d43d3f37930bd7e3b63352ba66823e94b78e66d9cfd1068e4b559245"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 656,
+   "chars_equal": 656,
+   "chars_exact": 656,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Arial Narrow",
+   "open": "Arimo Narrow CF",
+   "style": "Bold",
+   "version": "2.40.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Arial Narrow",
+    "style": "Bold",
+    "version": "Version 2.38.1x",
+    "licence": "You may use this font to display and print content as permitted by the license terms for the product in which this font ",
+    "sha256": "fcf34b330033e26c06e9bd466bea5a3e4b2f39272972275369beb7d8b257ed57"
+   },
+   "open_face": {
+    "family": "Arimo Narrow CF",
+    "style": "Bold",
+    "version": "Version 2.40.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "29a54be77147fc2abd07bc38a403964910d399b379afacba21806e548ce1f173"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 656,
+   "chars_equal": 656,
+   "chars_exact": 656,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Arial Narrow",
+   "open": "Arimo Narrow CF",
+   "style": "Italic",
+   "version": "2.40.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Arial Narrow",
+    "style": "Italic",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "feb7de668c74954df3f838777d84ad381d2e23b8573f6718ae64fc3ea03ef03b"
+   },
+   "open_face": {
+    "family": "Arimo Narrow CF",
+    "style": "Italic",
+    "version": "Version 2.40.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "07c4de27e8204a6ba149daf62a17f75f609c9676e011296e7ff2b1dae4dfd899"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 241,
+   "chars_equal": 241,
+   "chars_exact": 241,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Arial Narrow",
+   "open": "Arimo Narrow CF",
+   "style": "Bold Italic",
+   "version": "2.40.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Arial Narrow",
+    "style": "Bold Italic",
+    "version": "Version 2.35",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "8b142c65431f07f89222a0a7c86573564e6cc91250f0fd50e57c60108b92b1cb"
+   },
+   "open_face": {
+    "family": "Arimo Narrow CF",
+    "style": "Bold Italic",
+    "version": "Version 2.40.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "722f0b585f4681839663a7b20ffb757b15cd5c900ecc5895876ad7de8ff5aebb"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 241,
+   "chars_equal": 241,
+   "chars_exact": 241,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Symbol",
+   "open": "Countersign",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Symbol",
+    "style": "Regular",
+    "version": "Version 5.00i",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "08253a10a93a80f978d88087000e6a6f4952aeffc2e972e81f6f84bbfa679fe4"
+   },
+   "open_face": {
+    "family": "Countersign",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "aa4eaa80cecd88ab1d49617d0fdb16a5b497b2034b41422f6661a75045928204"
+   },
+   "line_error_mean": null,
+   "line_error_max": null,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 188,
+   "chars_equal": 188,
+   "chars_exact": 188,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [
+    "U+0020",
+    "U+0021",
+    "U+0022",
+    "U+0023",
+    "U+0024",
+    "U+0025",
+    "U+0026",
+    "U+0027",
+    "U+0028",
+    "U+0029",
+    "U+002A",
+    "U+002B",
+    "U+002C",
+    "U+002D",
+    "U+002E",
+    "U+002F",
+    "U+0030",
+    "U+0031",
+    "U+0032",
+    "U+0033",
+    "U+0034",
+    "U+0035",
+    "U+0036",
+    "U+0037",
+    "U+0038",
+    "U+0039",
+    "U+003A",
+    "U+003B",
+    "U+003C",
+    "U+003D",
+    "U+003E",
+    "U+003F",
+    "U+0040",
+    "U+0041",
+    "U+0042",
+    "U+0043",
+    "U+0044",
+    "U+0045",
+    "U+0046",
+    "U+0047",
+    "U+0048",
+    "U+0049",
+    "U+004A",
+    "U+004B",
+    "U+004C",
+    "U+004D",
+    "U+004E",
+    "U+004F",
+    "U+0050",
+    "U+0051",
+    "U+0052",
+    "U+0053",
+    "U+0054",
+    "U+0055",
+    "U+0056",
+    "U+0057",
+    "U+0058",
+    "U+0059",
+    "U+005A",
+    "U+005B",
+    "U+005C",
+    "U+005D",
+    "U+005E",
+    "U+005F",
+    "U+0060",
+    "U+0061",
+    "U+0062",
+    "U+0063",
+    "U+0064",
+    "U+0065",
+    "U+0066",
+    "U+0067",
+    "U+0068",
+    "U+0069",
+    "U+006A",
+    "U+006B",
+    "U+006C",
+    "U+006D",
+    "U+006E",
+    "U+006F",
+    "U+0070",
+    "U+0071",
+    "U+0072",
+    "U+0073",
+    "U+0074",
+    "U+0075",
+    "U+0076",
+    "U+0077",
+    "U+0078",
+    "U+0079",
+    "U+007A",
+    "U+007B",
+    "U+007C",
+    "U+007D",
+    "U+007E",
+    "U+00A1",
+    "U+00A2",
+    "U+00A3",
+    "U+00A4",
+    "U+00A5",
+    "U+00A6",
+    "U+00A7",
+    "U+00A8",
+    "U+00A9",
+    "U+00AA",
+    "U+00AB",
+    "U+00AC",
+    "U+00AD",
+    "U+00AE",
+    "U+00AF",
+    "U+00B0",
+    "U+00B1",
+    "U+00B2",
+    "U+00B3",
+    "U+00B4",
+    "U+00B5",
+    "U+00B6",
+    "U+00B7",
+    "U+00B8",
+    "U+00B9",
+    "U+00BA",
+    "U+00BB",
+    "U+00BC",
+    "U+00BD",
+    "U+00BE",
+    "U+00BF",
+    "U+00C0",
+    "U+00C1",
+    "U+00C2",
+    "U+00C3",
+    "U+00C4",
+    "U+00C5",
+    "U+00C6",
+    "U+00C7",
+    "U+00C8",
+    "U+00C9",
+    "U+00CA",
+    "U+00CB",
+    "U+00CC",
+    "U+00CD",
+    "U+00CE",
+    "U+00CF",
+    "U+00D0",
+    "U+00D1",
+    "U+00D2",
+    "U+00D3",
+    "U+00D4",
+    "U+00D5",
+    "U+00D6",
+    "U+00D7",
+    "U+00D8",
+    "U+00D9",
+    "U+00DA",
+    "U+00DB",
+    "U+00DC",
+    "U+00DD",
+    "U+00DE",
+    "U+00DF",
+    "U+00E0",
+    "U+00E1",
+    "U+00E2",
+    "U+00E3",
+    "U+00E4",
+    "U+00E5",
+    "U+00E6",
+    "U+00E7",
+    "U+00E8",
+    "U+00E9",
+    "U+00EA",
+    "U+00EB",
+    "U+00EC",
+    "U+00ED",
+    "U+00EE",
+    "U+00EF",
+    "U+00F1",
+    "U+00F2",
+    "U+00F3",
+    "U+00F4",
+    "U+00F5",
+    "U+00F6",
+    "U+00F7",
+    "U+00F8",
+    "U+00F9",
+    "U+00FA",
+    "U+00FB",
+    "U+00FC",
+    "U+00FD",
+    "U+00FE"
+   ],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Symbol",
+   "open": "Countersign",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Symbol Bold in the searched folders"
+  },
+  {
+   "office": "Symbol",
+   "open": "Countersign",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Symbol Italic in the searched folders"
+  },
+  {
+   "office": "Symbol",
+   "open": "Countersign",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Symbol Bold Italic in the searched folders"
+  },
+  {
+   "office": "Symbol",
+   "open": "Noto Symbols CF",
+   "style": "Regular",
+   "version": "1.00.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "measured",
+   "reference": {
+    "family": "Symbol",
+    "style": "Regular",
+    "version": "Version 5.00i",
+    "licence": "http://www.monotype.com/html/type/license.html",
+    "sha256": "08253a10a93a80f978d88087000e6a6f4952aeffc2e972e81f6f84bbfa679fe4"
+   },
+   "open_face": {
+    "family": "Noto Symbols CF",
+    "style": "Regular",
+    "version": "Version 1.00.1",
+    "licence": "https://openfontlicense.org",
+    "sha256": "991574542352b074d60df6aa973468405bf3eeff50f5e1d779ed8bc2d16c176a"
+   },
+   "line_error_mean": null,
+   "line_error_max": null,
+   "strings_compared": 1000,
+   "strings_equal": 0,
+   "chars_compared": 42,
+   "chars_equal": 0,
+   "chars_exact": 0,
+   "max_diff": 414.816,
+   "pool_missing_in_open": [
+    "U+0022",
+    "U+0024",
+    "U+0027",
+    "U+002D",
+    "U+0040",
+    "U+0041",
+    "U+0042",
+    "U+0043",
+    "U+0044",
+    "U+0045",
+    "U+0046",
+    "U+0047",
+    "U+0048",
+    "U+0049",
+    "U+004A",
+    "U+004B",
+    "U+004C",
+    "U+004D",
+    "U+004E",
+    "U+004F",
+    "U+0050",
+    "U+0051",
+    "U+0052",
+    "U+0053",
+    "U+0054",
+    "U+0055",
+    "U+0056",
+    "U+0057",
+    "U+0058",
+    "U+0059",
+    "U+005A",
+    "U+005C",
+    "U+005E",
+    "U+0060",
+    "U+0061",
+    "U+0062",
+    "U+0063",
+    "U+0064",
+    "U+0065",
+    "U+0066",
+    "U+0067",
+    "U+0068",
+    "U+0069",
+    "U+006A",
+    "U+006B",
+    "U+006C",
+    "U+006D",
+    "U+006E",
+    "U+006F",
+    "U+0070",
+    "U+0071",
+    "U+0072",
+    "U+0073",
+    "U+0074",
+    "U+0075",
+    "U+0076",
+    "U+0077",
+    "U+0078",
+    "U+0079",
+    "U+007A",
+    "U+00A1",
+    "U+00A2",
+    "U+00A3",
+    "U+00A4",
+    "U+00A5",
+    "U+00A6",
+    "U+00A7",
+    "U+00A8",
+    "U+00AA",
+    "U+00AB",
+    "U+00AD",
+    "U+00AF",
+    "U+00B2",
+    "U+00B3",
+    "U+00B4",
+    "U+00B5",
+    "U+00B6",
+    "U+00B7",
+    "U+00B8",
+    "U+00B9",
+    "U+00BA",
+    "U+00BB",
+    "U+00BC",
+    "U+00BD",
+    "U+00BE",
+    "U+00BF",
+    "U+00C0",
+    "U+00C1",
+    "U+00C2",
+    "U+00C3",
+    "U+00C4",
+    "U+00C5",
+    "U+00C6",
+    "U+00C7",
+    "U+00C8",
+    "U+00C9",
+    "U+00CA",
+    "U+00CB",
+    "U+00CC",
+    "U+00CD",
+    "U+00CE",
+    "U+00CF",
+    "U+00D0",
+    "U+00D1",
+    "U+00D2",
+    "U+00D3",
+    "U+00D4",
+    "U+00D5",
+    "U+00D6",
+    "U+00D8",
+    "U+00D9",
+    "U+00DA",
+    "U+00DB",
+    "U+00DC",
+    "U+00DD",
+    "U+00DE",
+    "U+00DF",
+    "U+00E0",
+    "U+00E1",
+    "U+00E2",
+    "U+00E3",
+    "U+00E4",
+    "U+00E5",
+    "U+00E6",
+    "U+00E7",
+    "U+00E8",
+    "U+00E9",
+    "U+00EA",
+    "U+00EB",
+    "U+00EC",
+    "U+00ED",
+    "U+00EE",
+    "U+00EF",
+    "U+00F1",
+    "U+00F2",
+    "U+00F3",
+    "U+00F4",
+    "U+00F5",
+    "U+00F6",
+    "U+00F8",
+    "U+00F9",
+    "U+00FA",
+    "U+00FB",
+    "U+00FC",
+    "U+00FD",
+    "U+00FE"
+   ],
+   "differing_strings": [
+    [
+     "1234567890",
+     5000.0,
+     5720.0
+    ],
+    [
+     "©2026",
+     2752.93,
+     3120.0
+    ],
+    [
+     ";>~5××±9!3",
+     4257.324,
+     5114.0
+    ],
+    [
+     "0023.4/?×#5¬=?4>53?×,[¬¬",
+     12000.488,
+     12421.0
+    ],
+    [
+     "*)1<7#%¬/ |)®0~9|0;",
+     9276.367,
+     9943.0
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Symbol",
+   "open": "Noto Symbols CF",
+   "style": "Bold",
+   "version": "1.00.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Symbol Bold in the searched folders"
+  },
+  {
+   "office": "Symbol",
+   "open": "Noto Symbols CF",
+   "style": "Italic",
+   "version": "1.00.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Symbol Italic in the searched folders"
+  },
+  {
+   "office": "Symbol",
+   "open": "Noto Symbols CF",
+   "style": "Bold Italic",
+   "version": "1.00.1",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/osolmaz/compatifont",
+   "status": "no reference font",
+   "reason": "no Symbol Bold Italic in the searched folders"
+  },
+  {
+   "office": "Wingdings",
+   "open": "Shearwater",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Wingdings",
+    "style": "Regular",
+    "version": "Version 5.03",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "472858c86b3af58a8d46d96ac423f861717c8164a8104432eb92278bbf921a73"
+   },
+   "open_face": {
+    "family": "Shearwater",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "c03392a070cf122ab056c1e0e27125599bca3d630e98a2d32843f809ed42da24"
+   },
+   "line_error_mean": null,
+   "line_error_max": null,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 223,
+   "chars_equal": 223,
+   "chars_exact": 223,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [
+    "U+0020",
+    "U+0021",
+    "U+0022",
+    "U+0023",
+    "U+0024",
+    "U+0025",
+    "U+0026",
+    "U+0027",
+    "U+0028",
+    "U+0029",
+    "U+002A",
+    "U+002B",
+    "U+002C",
+    "U+002D",
+    "U+002E",
+    "U+002F",
+    "U+0030",
+    "U+0031",
+    "U+0032",
+    "U+0033",
+    "U+0034",
+    "U+0035",
+    "U+0036",
+    "U+0037",
+    "U+0038",
+    "U+0039",
+    "U+003A",
+    "U+003B",
+    "U+003C",
+    "U+003D",
+    "U+003E",
+    "U+003F",
+    "U+0040",
+    "U+0041",
+    "U+0042",
+    "U+0043",
+    "U+0044",
+    "U+0045",
+    "U+0046",
+    "U+0047",
+    "U+0048",
+    "U+0049",
+    "U+004A",
+    "U+004B",
+    "U+004C",
+    "U+004D",
+    "U+004E",
+    "U+004F",
+    "U+0050",
+    "U+0051",
+    "U+0052",
+    "U+0053",
+    "U+0054",
+    "U+0055",
+    "U+0056",
+    "U+0057",
+    "U+0058",
+    "U+0059",
+    "U+005A",
+    "U+005B",
+    "U+005C",
+    "U+005D",
+    "U+005E",
+    "U+005F",
+    "U+0060",
+    "U+0061",
+    "U+0062",
+    "U+0063",
+    "U+0064",
+    "U+0065",
+    "U+0066",
+    "U+0067",
+    "U+0068",
+    "U+0069",
+    "U+006A",
+    "U+006B",
+    "U+006C",
+    "U+006D",
+    "U+006E",
+    "U+006F",
+    "U+0070",
+    "U+0071",
+    "U+0072",
+    "U+0073",
+    "U+0074",
+    "U+0075",
+    "U+0076",
+    "U+0077",
+    "U+0078",
+    "U+0079",
+    "U+007A",
+    "U+007B",
+    "U+007C",
+    "U+007D",
+    "U+007E",
+    "U+00A0",
+    "U+00A1",
+    "U+00A2",
+    "U+00A3",
+    "U+00A4",
+    "U+00A5",
+    "U+00A6",
+    "U+00A7",
+    "U+00A8",
+    "U+00A9",
+    "U+00AA",
+    "U+00AB",
+    "U+00AC",
+    "U+00AD",
+    "U+00AE",
+    "U+00AF",
+    "U+00B0",
+    "U+00B1",
+    "U+00B2",
+    "U+00B3",
+    "U+00B4",
+    "U+00B5",
+    "U+00B6",
+    "U+00B7",
+    "U+00B8",
+    "U+00B9",
+    "U+00BA",
+    "U+00BB",
+    "U+00BC",
+    "U+00BD",
+    "U+00BE",
+    "U+00BF",
+    "U+00C0",
+    "U+00C1",
+    "U+00C2",
+    "U+00C3",
+    "U+00C4",
+    "U+00C5",
+    "U+00C6",
+    "U+00C7",
+    "U+00C8",
+    "U+00C9",
+    "U+00CA",
+    "U+00CB",
+    "U+00CC",
+    "U+00CD",
+    "U+00CE",
+    "U+00CF",
+    "U+00D0",
+    "U+00D1",
+    "U+00D2",
+    "U+00D3",
+    "U+00D4",
+    "U+00D5",
+    "U+00D6",
+    "U+00D7",
+    "U+00D8",
+    "U+00D9",
+    "U+00DA",
+    "U+00DB",
+    "U+00DC",
+    "U+00DD",
+    "U+00DE",
+    "U+00DF",
+    "U+00E0",
+    "U+00E1",
+    "U+00E2",
+    "U+00E3",
+    "U+00E4",
+    "U+00E5",
+    "U+00E6",
+    "U+00E7",
+    "U+00E8",
+    "U+00E9",
+    "U+00EA",
+    "U+00EB",
+    "U+00EC",
+    "U+00ED",
+    "U+00EE",
+    "U+00EF",
+    "U+00F0",
+    "U+00F1",
+    "U+00F2",
+    "U+00F3",
+    "U+00F4",
+    "U+00F5",
+    "U+00F6",
+    "U+00F7",
+    "U+00F8",
+    "U+00F9",
+    "U+00FA",
+    "U+00FB",
+    "U+00FC",
+    "U+00FD",
+    "U+00FE",
+    "U+00FF"
+   ],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Wingdings",
+   "open": "Shearwater",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Wingdings Bold in the searched folders"
+  },
+  {
+   "office": "Wingdings",
+   "open": "Shearwater",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Wingdings Italic in the searched folders"
+  },
+  {
+   "office": "Wingdings",
+   "open": "Shearwater",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Wingdings Bold Italic in the searched folders"
+  },
+  {
+   "office": "Wingdings 2",
+   "open": "Shearwater 2",
+   "style": "Regular",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Wingdings 2",
+    "style": "Regular",
+    "version": "Version 5.03",
+    "licence": "",
+    "sha256": "e79883cf908a14a4103dd98632316527f21c7ccf02554962f7f60e5e097204f4"
+   },
+   "open_face": {
+    "family": "Shearwater 2",
+    "style": "Regular",
+    "version": "Version 1.200",
+    "licence": "https://openfontlicense.org",
+    "sha256": "cb888762f02f9be9891b448b18b089fb8b6cc9e1a9ae3c77e94ad2bdced41b55"
+   },
+   "line_error_mean": null,
+   "line_error_max": null,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 217,
+   "chars_equal": 217,
+   "chars_exact": 217,
+   "max_diff": 0.0,
+   "pool_missing_in_open": [
+    "U+0020",
+    "U+0021",
+    "U+0022",
+    "U+0023",
+    "U+0024",
+    "U+0025",
+    "U+0026",
+    "U+0027",
+    "U+0028",
+    "U+0029",
+    "U+002A",
+    "U+002B",
+    "U+002C",
+    "U+002D",
+    "U+002E",
+    "U+002F",
+    "U+0030",
+    "U+0031",
+    "U+0032",
+    "U+0033",
+    "U+0034",
+    "U+0035",
+    "U+0036",
+    "U+0037",
+    "U+0038",
+    "U+0039",
+    "U+003A",
+    "U+003B",
+    "U+003C",
+    "U+003D",
+    "U+003E",
+    "U+003F",
+    "U+0040",
+    "U+0041",
+    "U+0042",
+    "U+0043",
+    "U+0044",
+    "U+0045",
+    "U+0046",
+    "U+0047",
+    "U+0048",
+    "U+0049",
+    "U+004A",
+    "U+004B",
+    "U+004C",
+    "U+004D",
+    "U+004E",
+    "U+004F",
+    "U+0050",
+    "U+0051",
+    "U+0052",
+    "U+0053",
+    "U+0054",
+    "U+0055",
+    "U+0056",
+    "U+0057",
+    "U+0058",
+    "U+0059",
+    "U+005A",
+    "U+005B",
+    "U+005C",
+    "U+005D",
+    "U+005E",
+    "U+005F",
+    "U+0060",
+    "U+0061",
+    "U+0062",
+    "U+0063",
+    "U+0064",
+    "U+0065",
+    "U+0066",
+    "U+0067",
+    "U+0068",
+    "U+0069",
+    "U+006A",
+    "U+006B",
+    "U+006C",
+    "U+006D",
+    "U+006E",
+    "U+006F",
+    "U+0070",
+    "U+0071",
+    "U+0072",
+    "U+0073",
+    "U+0074",
+    "U+0075",
+    "U+0076",
+    "U+0077",
+    "U+0078",
+    "U+0079",
+    "U+007A",
+    "U+007B",
+    "U+007C",
+    "U+007D",
+    "U+007E",
+    "U+00A0",
+    "U+00A1",
+    "U+00A2",
+    "U+00A3",
+    "U+00A4",
+    "U+00A5",
+    "U+00A6",
+    "U+00A7",
+    "U+00A8",
+    "U+00A9",
+    "U+00AA",
+    "U+00AB",
+    "U+00AC",
+    "U+00AD",
+    "U+00AE",
+    "U+00AF",
+    "U+00B0",
+    "U+00B1",
+    "U+00B2",
+    "U+00B3",
+    "U+00B4",
+    "U+00B5",
+    "U+00B6",
+    "U+00B7",
+    "U+00B8",
+    "U+00B9",
+    "U+00BA",
+    "U+00BB",
+    "U+00BC",
+    "U+00BD",
+    "U+00BE",
+    "U+00BF",
+    "U+00C0",
+    "U+00C1",
+    "U+00C2",
+    "U+00C3",
+    "U+00C4",
+    "U+00C5",
+    "U+00C6",
+    "U+00C7",
+    "U+00C8",
+    "U+00C9",
+    "U+00CA",
+    "U+00CB",
+    "U+00CC",
+    "U+00CD",
+    "U+00CE",
+    "U+00CF",
+    "U+00D0",
+    "U+00D1",
+    "U+00D2",
+    "U+00D3",
+    "U+00D4",
+    "U+00D5",
+    "U+00D6",
+    "U+00D7",
+    "U+00D8",
+    "U+00D9",
+    "U+00DA",
+    "U+00DB",
+    "U+00DC",
+    "U+00DD",
+    "U+00DE",
+    "U+00DF",
+    "U+00E0",
+    "U+00E1",
+    "U+00E2",
+    "U+00E3",
+    "U+00E4",
+    "U+00E5",
+    "U+00E6",
+    "U+00E7",
+    "U+00E8",
+    "U+00E9",
+    "U+00EA",
+    "U+00EB",
+    "U+00EC",
+    "U+00ED",
+    "U+00EE",
+    "U+00EF",
+    "U+00F0",
+    "U+00F1",
+    "U+00F2",
+    "U+00F3",
+    "U+00F4",
+    "U+00F5",
+    "U+00F6",
+    "U+00F7",
+    "U+00F8",
+    "U+00F9"
+   ],
+   "differing_strings": [],
+   "differing_chars": []
+  },
+  {
+   "office": "Wingdings 2",
+   "open": "Shearwater 2",
+   "style": "Bold",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Wingdings 2 Bold in the searched folders"
+  },
+  {
+   "office": "Wingdings 2",
+   "open": "Shearwater 2",
+   "style": "Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Wingdings 2 Italic in the searched folders"
+  },
+  {
+   "office": "Wingdings 2",
+   "open": "Shearwater 2",
+   "style": "Bold Italic",
+   "version": "1.200",
+   "licence": "OFL-1.1",
+   "usable": false,
+   "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+   "status": "no reference font",
+   "reason": "no Wingdings 2 Bold Italic in the searched folders"
+  },
+  {
+   "office": "Arial",
+   "open": "Arial (macOS)",
+   "style": "Regular",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Arial",
+    "style": "Regular",
+    "version": "Version 6.80i",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "15663c7e8495594c6136eb51b11983eb8f5bbcdd07bb2c327e0d1e83415b0f06"
+   },
+   "open_face": {
+    "family": "Arial",
+    "style": "Regular",
+    "version": "Version 5.01.2x",
+    "licence": "You may use this font to display and print content as permitted by the license terms for the product in which this font ",
+    "sha256": "525979822591a3447cfc49d943d6f7683508e25543407871c0ed8fed05fd2bd9"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2792,
+   "chars_equal": 2786,
+   "chars_exact": 2785,
+   "max_diff": 456.055,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+026A",
+     355.957,
+     222.168
+    ],
+    [
+     "U+0478",
+     1074.219,
+     1375.488
+    ],
+    [
+     "U+0479",
+     896.484,
+     1138.672
+    ],
+    [
+     "U+0600",
+     936.035,
+     740.723
+    ],
+    [
+     "U+0602",
+     438.965,
+     759.277
+    ],
+    [
+     "U+0603",
+     1272.949,
+     816.895
+    ]
+   ]
+  },
+  {
+   "office": "Arial",
+   "open": "Arial (macOS)",
+   "style": "Bold",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Arial",
+    "style": "Bold",
+    "version": "Version 6.80i",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "b018b20bd6392de9ad3c5f0a1dcd23ad1fdf94227652fd92541521c32d8e5fc1"
+   },
+   "open_face": {
+    "family": "Arial",
+    "style": "Bold",
+    "version": "Version 5.01.2x",
+    "licence": "You may use this font to display and print content as permitted by the license terms for the product in which this font ",
+    "sha256": "d72db21f9242aedd6b917d8549ad5921766b24d5f8d0becfda2ff4c620b3c2e0"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2792,
+   "chars_equal": 2781,
+   "chars_exact": 2781,
+   "max_diff": 491.699,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+026A",
+     405.273,
+     277.832
+    ],
+    [
+     "U+03AD",
+     474.609,
+     451.172
+    ],
+    [
+     "U+0401",
+     666.992,
+     668.945
+    ],
+    [
+     "U+0403",
+     601.074,
+     566.895
+    ],
+    [
+     "U+0407",
+     277.832,
+     275.879
+    ],
+    [
+     "U+0457",
+     277.832,
+     281.25
+    ],
+    [
+     "U+0478",
+     1120.117,
+     1403.32
+    ],
+    [
+     "U+0479",
+     974.121,
+     1217.285
+    ],
+    [
+     "U+0600",
+     936.035,
+     740.723
+    ],
+    [
+     "U+0602",
+     331.543,
+     759.277
+    ],
+    [
+     "U+0603",
+     1308.594,
+     816.895
+    ]
+   ]
+  },
+  {
+   "office": "Arial",
+   "open": "Arial (macOS)",
+   "style": "Italic",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Arial",
+    "style": "Italic",
+    "version": "Version 6.80i",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "541466c87057d2f665fe190ec1e8011c82326ef9aaae0c318244db88b1ee63f5"
+   },
+   "open_face": {
+    "family": "Arial",
+    "style": "Italic",
+    "version": "Version 5.00.2x",
+    "licence": "You may use this font to display and print content as permitted by the license terms for the product in which this font ",
+    "sha256": "ce1d2f1ab89db45f9796100eee960f5702a40e84c225c2b48c3ec3e81d153f98"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2268,
+   "chars_equal": 2262,
+   "chars_exact": 2262,
+   "max_diff": 252.93,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+026A",
+     355.957,
+     222.168
+    ],
+    [
+     "U+0463",
+     778.809,
+     525.879
+    ],
+    [
+     "U+0478",
+     1108.398,
+     1296.875
+    ],
+    [
+     "U+0479",
+     918.457,
+     1067.383
+    ],
+    [
+     "U+04B5",
+     571.777,
+     645.02
+    ],
+    [
+     "U+04F7",
+     500.0,
+     377.93
+    ]
+   ]
+  },
+  {
+   "office": "Arial",
+   "open": "Arial (macOS)",
+   "style": "Bold Italic",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Arial",
+    "style": "Bold Italic",
+    "version": "Version 6.80i",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "399f00fe9cca7136639df72e976914c3713cbb321374e52def9ab5a10815904e"
+   },
+   "open_face": {
+    "family": "Arial",
+    "style": "Bold Italic",
+    "version": "Version 5.00.2x",
+    "licence": "You may use this font to display and print content as permitted by the license terms for the product in which this font ",
+    "sha256": "374b0190a9844343110d8f8ed1818117a4591803d022bbb2bd189d63a681e731"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2268,
+   "chars_equal": 2262,
+   "chars_exact": 2262,
+   "max_diff": 263.672,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+026A",
+     405.273,
+     277.832
+    ],
+    [
+     "U+0463",
+     847.168,
+     662.109
+    ],
+    [
+     "U+0478",
+     1136.23,
+     1399.902
+    ],
+    [
+     "U+0479",
+     981.445,
+     1201.172
+    ],
+    [
+     "U+04B5",
+     645.996,
+     710.449
+    ],
+    [
+     "U+04F7",
+     556.152,
+     469.238
+    ]
+   ]
+  },
+  {
+   "office": "Times New Roman",
+   "open": "Times New Roman (macOS)",
+   "style": "Regular",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Times New Roman",
+    "style": "Regular",
+    "version": "Version 7.00",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "e77f429f5cde743c30216c2d5917706d09ddd938990f4f5ae98bfd4b5c7d0495"
+   },
+   "open_face": {
+    "family": "Times New Roman",
+    "style": "Regular",
+    "version": "Version 5.01.4x",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "f3b4ffff71c2a0c7227d37497683b2498fb2d0a4e8beae26f022e3ccfcaabfa3"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2790,
+   "chars_equal": 2785,
+   "chars_exact": 2785,
+   "max_diff": 353.516,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0478",
+     1095.215,
+     1325.684
+    ],
+    [
+     "U+0479",
+     879.883,
+     1077.148
+    ],
+    [
+     "U+0600",
+     936.035,
+     740.723
+    ],
+    [
+     "U+0602",
+     438.965,
+     759.277
+    ],
+    [
+     "U+0603",
+     1272.949,
+     919.434
+    ]
+   ]
+  },
+  {
+   "office": "Times New Roman",
+   "open": "Times New Roman (macOS)",
+   "style": "Bold",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Times New Roman",
+    "style": "Bold",
+    "version": "Version 7.00",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "3750f5d563d062ed8c4e2a0516da3374b8fbcdedee0608e107efd97ded80bcae"
+   },
+   "open_face": {
+    "family": "Times New Roman",
+    "style": "Bold",
+    "version": "Version 5.01.4x",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "50f5b1f27b7d34621090e437e8b1dd4510a22d2823fc876b3286bed327b64bbb"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2790,
+   "chars_equal": 2785,
+   "chars_exact": 2785,
+   "max_diff": 427.734,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0478",
+     1139.648,
+     1366.699
+    ],
+    [
+     "U+0479",
+     919.922,
+     1070.801
+    ],
+    [
+     "U+0600",
+     936.035,
+     740.723
+    ],
+    [
+     "U+0602",
+     331.543,
+     759.277
+    ],
+    [
+     "U+0603",
+     1308.594,
+     919.434
+    ]
+   ]
+  },
+  {
+   "office": "Times New Roman",
+   "open": "Times New Roman (macOS)",
+   "style": "Italic",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Times New Roman",
+    "style": "Italic",
+    "version": "Version 7.00",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "f957cbaf4af5b52260462b486dd10a01507184dc39cdbbb3364e428b800b37e6"
+   },
+   "open_face": {
+    "family": "Times New Roman",
+    "style": "Italic",
+    "version": "Version 5.00.3x",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "7bb99c3a67697fbce15ab66d806d9a2151432ce1dab2eaba4156e1251da486c0"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2257,
+   "chars_equal": 2252,
+   "chars_exact": 2252,
+   "max_diff": 203.613,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0463",
+     666.992,
+     493.164
+    ],
+    [
+     "U+0478",
+     1107.91,
+     1311.523
+    ],
+    [
+     "U+0479",
+     888.184,
+     1050.293
+    ],
+    [
+     "U+04B5",
+     500.0,
+     529.785
+    ],
+    [
+     "U+FB48",
+     447.754,
+     444.336
+    ]
+   ]
+  },
+  {
+   "office": "Times New Roman",
+   "open": "Times New Roman (macOS)",
+   "style": "Bold Italic",
+   "version": "macOS 27",
+   "licence": "Microsoft",
+   "usable": false,
+   "home": "/System/Library/Fonts/Supplemental",
+   "status": "measured",
+   "reference": {
+    "family": "Times New Roman",
+    "style": "Bold Italic",
+    "version": "Version 7.00",
+    "licence": "Microsoft supplied font. You may use this font to create, display, and print content as permitted by the license terms o",
+    "sha256": "baad72fc175225bd00e60ce280841131ba8a170be3646901d38a9855ff1bdabc"
+   },
+   "open_face": {
+    "family": "Times New Roman",
+    "style": "Bold Italic",
+    "version": "Version 5.00.3x",
+    "licence": "You may use this font as permitted by the EULA for the product in which this font is included to display and print conte",
+    "sha256": "906157e8294fdf168d83002eaabde01c2d30fc3f44977be89e33fa22f262002a"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 1000,
+   "chars_compared": 2257,
+   "chars_equal": 2253,
+   "chars_exact": 2253,
+   "max_diff": 209.961,
+   "pool_missing_in_open": [],
+   "differing_strings": [],
+   "differing_chars": [
+    [
+     "U+0463",
+     666.992,
+     457.031
+    ],
+    [
+     "U+0478",
+     1111.328,
+     1277.832
+    ],
+    [
+     "U+0479",
+     885.254,
+     1022.461
+    ],
+    [
+     "U+FB48",
+     468.75,
+     453.613
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Liberation Mono",
+   "style": "Regular",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Regular",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Liberation Mono",
+    "style": "Regular",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1088,
+   "chars_equal": 1069,
+   "chars_exact": 1069,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Liberation Mono",
+   "style": "Bold",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Bold",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Liberation Mono",
+    "style": "Bold",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1088,
+   "chars_equal": 1069,
+   "chars_exact": 1069,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Liberation Mono",
+   "style": "Italic",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Liberation Mono",
+    "style": "Italic",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1088,
+   "chars_equal": 1069,
+   "chars_exact": 1069,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Liberation Mono",
+   "style": "Bold Italic",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Bold Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Liberation Mono",
+    "style": "Bold Italic",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1088,
+   "chars_equal": 1069,
+   "chars_exact": 1069,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Cousine",
+   "style": "Regular",
+   "version": "1.241",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Cousine",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Regular",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Cousine",
+    "style": "Regular",
+    "version": "Version 1.241",
+    "licence": "https://openfontlicense.org",
+    "sha256": "5a57f0184000371cb22fe3fcea4c500354cab1a69efaf7beaf3e6eca6ecfefea"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1073,
+   "chars_equal": 1054,
+   "chars_exact": 1054,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Cousine",
+   "style": "Bold",
+   "version": "1.241",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Cousine",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Bold",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Cousine",
+    "style": "Bold",
+    "version": "Version 1.241",
+    "licence": "https://openfontlicense.org",
+    "sha256": "331215ec6445f41e98d8971251bb6237e722907f4101faae990583accfe79545"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1073,
+   "chars_equal": 1054,
+   "chars_exact": 1054,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Cousine",
+   "style": "Italic",
+   "version": "1.241",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Cousine",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Cousine",
+    "style": "Italic",
+    "version": "Version 1.241",
+    "licence": "https://openfontlicense.org",
+    "sha256": "afb869eee8643d09915c3286edb61dad66278ceb1511c79b474ce21548421bcd"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1073,
+   "chars_equal": 1054,
+   "chars_exact": 1054,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Courier",
+   "open": "Cousine",
+   "style": "Bold Italic",
+   "version": "1.241",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Cousine",
+   "status": "measured",
+   "reference": {
+    "family": "Courier",
+    "style": "Bold Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "76cdad2ba4e8774223ed6184f530570261f9f7fb9beb5c68368e09234c0273ec"
+   },
+   "open_face": {
+    "family": "Cousine",
+    "style": "Bold Italic",
+    "version": "Version 1.241",
+    "licence": "https://openfontlicense.org",
+    "sha256": "7f804549c941ceaac0a9635389ed09c4bbc86e4bfe37589191dacd1b5b0e26a5"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 884,
+   "chars_compared": 1073,
+   "chars_equal": 1054,
+   "chars_exact": 1054,
+   "max_diff": 326.172,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "IË±îǻă/",
+     4149.414,
+     4200.684
+    ],
+    [
+     "°ň›Êŝ¦‹N№¬",
+     5800.781,
+     6000.977
+    ],
+    [
+     "«+cŰˇxàſôľ÷Wč·ÿ^à",
+     10150.391,
+     10201.66
+    ],
+    [
+     "ĹdmD?ívĀĥ#Ĭ °ČèŻeÝßűò",
+     12401.855,
+     12602.051
+    ],
+    [
+     "Ţ»Z˜-6ŪĥµăiċĥŶæāū#^",
+     11377.93,
+     11401.855
+    ]
+   ],
+   "differing_chars": [
+    [
+     "U+00B0",
+     399.902,
+     600.098
+    ],
+    [
+     "U+00B1",
+     548.828,
+     600.098
+    ],
+    [
+     "U+00B5",
+     576.172,
+     600.098
+    ],
+    [
+     "U+00F7",
+     548.828,
+     600.098
+    ],
+    [
+     "U+03A9",
+     768.066,
+     600.098
+    ],
+    [
+     "U+03C0",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2126",
+     768.066,
+     600.098
+    ],
+    [
+     "U+2202",
+     494.141,
+     600.098
+    ],
+    [
+     "U+2206",
+     611.816,
+     600.098
+    ],
+    [
+     "U+220F",
+     823.242,
+     600.098
+    ],
+    [
+     "U+2211",
+     712.891,
+     600.098
+    ],
+    [
+     "U+221A",
+     548.828,
+     600.098
+    ],
+    [
+     "U+221E",
+     712.891,
+     600.098
+    ],
+    [
+     "U+222B",
+     273.926,
+     600.098
+    ],
+    [
+     "U+2248",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2260",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2264",
+     548.828,
+     600.098
+    ],
+    [
+     "U+2265",
+     548.828,
+     600.098
+    ],
+    [
+     "U+25CA",
+     494.141,
+     600.098
+    ]
+   ]
+  },
+  {
+   "office": "Helvetica",
+   "open": "Liberation Sans",
+   "style": "Regular",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Regular",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Liberation Sans",
+    "style": "Regular",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 523,
+   "chars_compared": 1770,
+   "chars_equal": 963,
+   "chars_exact": 958,
+   "max_diff": 722.168,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14042.969,
+     14262.207
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     11840.82,
+     11671.875
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9258.789,
+     9146.484
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     12163.574,
+     12144.531
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Liberation Sans",
+   "style": "Bold",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Bold",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Liberation Sans",
+    "style": "Bold",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 513,
+   "chars_compared": 1770,
+   "chars_equal": 987,
+   "chars_exact": 982,
+   "max_diff": 722.168,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14449.219,
+     14668.457
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     12316.406,
+     12185.059
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9617.676,
+     9475.586
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13117.188,
+     13173.828
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Liberation Sans",
+   "style": "Italic",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Liberation Sans",
+    "style": "Italic",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 510,
+   "chars_compared": 1769,
+   "chars_equal": 965,
+   "chars_exact": 957,
+   "max_diff": 722.168,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14042.969,
+     14262.207
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     11840.82,
+     11671.875
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9258.789,
+     9090.82
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     12163.574,
+     12210.449
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Liberation Sans",
+   "style": "Bold Italic",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Bold Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Liberation Sans",
+    "style": "Bold Italic",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 513,
+   "chars_compared": 1769,
+   "chars_equal": 989,
+   "chars_exact": 985,
+   "max_diff": 722.168,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14449.219,
+     14668.457
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     12316.406,
+     12185.059
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9617.676,
+     9475.586
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13117.188,
+     13173.828
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Arimo",
+   "style": "Regular",
+   "version": "1.33",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Arimo",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Regular",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Arimo",
+    "style": "Regular",
+    "version": "Version 1.33",
+    "licence": "https://openfontlicense.org",
+    "sha256": "41b22bc8f0b51f932825d37bc55b5eb6ba67dfe599a626e4aff2b43b624f9f8c"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 518,
+   "chars_compared": 1886,
+   "chars_equal": 991,
+   "chars_exact": 985,
+   "max_diff": 897.461,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14042.969,
+     14262.207
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     11840.82,
+     11671.875
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9258.789,
+     9146.484
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     12163.574,
+     12144.531
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Arimo",
+   "style": "Bold",
+   "version": "1.33",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Arimo",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Bold",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Arimo",
+    "style": "Bold",
+    "version": "Version 1.33",
+    "licence": "https://openfontlicense.org",
+    "sha256": "d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 499,
+   "chars_compared": 1886,
+   "chars_equal": 1017,
+   "chars_exact": 1012,
+   "max_diff": 897.461,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14449.219,
+     14668.457
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     12316.406,
+     12185.059
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9617.676,
+     9475.586
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13117.188,
+     13173.828
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Arimo",
+   "style": "Italic",
+   "version": "1.33",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Arimo",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Arimo",
+    "style": "Italic",
+    "version": "Version 1.33",
+    "licence": "https://openfontlicense.org",
+    "sha256": "ffdf690e4357a392e4edcc3df0b3adb0302920f75e54f2e6eec355afbe7edcba"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 505,
+   "chars_compared": 1884,
+   "chars_equal": 994,
+   "chars_exact": 986,
+   "max_diff": 897.461,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14042.969,
+     14262.207
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     11840.82,
+     11671.875
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9258.789,
+     9090.82
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     12163.574,
+     12210.449
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Helvetica",
+   "open": "Arimo",
+   "style": "Bold Italic",
+   "version": "1.33",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Arimo",
+   "status": "measured",
+   "reference": {
+    "family": "Helvetica",
+    "style": "Bold Oblique",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "658718d77497145281cb0ec45ff2fe7c6e18062b2a38f837d0d792d9be3a9ba3"
+   },
+   "open_face": {
+    "family": "Arimo",
+    "style": "Bold Italic",
+    "version": "Version 1.33",
+    "licence": "https://openfontlicense.org",
+    "sha256": "77c967d49d4ef4a63c39fbcd1e27892102e503e35a20983cb058430c4f268b34"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 508,
+   "chars_compared": 1884,
+   "chars_equal": 1018,
+   "chars_exact": 1014,
+   "max_diff": 897.461,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3802.734,
+     3614.746
+    ],
+    [
+     "££¶¿pÇ}Ĝǻ6Í‗ŢċĠÁēË»ęǺmĥŨ",
+     14449.219,
+     14668.457
+    ],
+    [
+     "śãé;ÉAÂ]Ǻr»²ªĬU¨″ęC—ąĈ",
+     12316.406,
+     12185.059
+    ],
+    [
+     "‾ĀÆĒīĹŏº8ųůǽĖ[˝ìT",
+     9617.676,
+     9475.586
+    ],
+    [
+     "ŭŅ¬Ǻ&ŜğŢYĬ!ś?4”XĺŀÄúţÄ¡‘",
+     13117.188,
+     13173.828
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Liberation Serif",
+   "style": "Regular",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Regular",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Liberation Serif",
+    "style": "Regular",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 674,
+   "chars_compared": 1240,
+   "chars_equal": 741,
+   "chars_exact": 740,
+   "max_diff": 518.066,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5270.02,
+     5025.879
+    ],
+    [
+     "!ś?4•XĺŀÄúţÄ¡“Ő",
+     7092.285,
+     7081.055
+    ],
+    [
+     "Ś#þĖàYĉŴſÀċ»ĪǼ<WąÃĶĢ",
+     12060.059,
+     12004.883
+    ],
+    [
+     "Ťŀê",
+     1409.668,
+     1398.438
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Liberation Serif",
+   "style": "Bold",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Bold",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Liberation Serif",
+    "style": "Bold",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 687,
+   "chars_compared": 1240,
+   "chars_equal": 741,
+   "chars_exact": 741,
+   "max_diff": 480.957,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5493.164,
+     5249.023
+    ],
+    [
+     "!ś?4•XĺŀÄúţÄ¡“Ő",
+     7421.387,
+     7412.109
+    ],
+    [
+     "Ś#þĖàYĉŴſÀċ»ĪǼ<WąÃĶĢ",
+     12681.152,
+     12625.977
+    ],
+    [
+     "Ťŀê",
+     1515.625,
+     1506.348
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Liberation Serif",
+   "style": "Italic",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Italic",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Liberation Serif",
+    "style": "Italic",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 578,
+   "chars_compared": 1240,
+   "chars_equal": 760,
+   "chars_exact": 759,
+   "max_diff": 504.883,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5047.852,
+     4803.711
+    ],
+    [
+     "ĀÆĒīĹŏº8ųůǽĖ[–ìT˚˚ĥāőŎň",
+     11701.172,
+     11644.043
+    ],
+    [
+     "!ś?4•XĺŀÄúţÄ¡“Ő",
+     6987.793,
+     6950.684
+    ],
+    [
+     "MĒŽüłŦ•ÿňřĠ!Aŕ`",
+     7420.898,
+     7405.273
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Liberation Serif",
+   "style": "Bold Italic",
+   "version": "2.1.5",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/liberationfonts/liberation-fonts",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Bold Italic",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Liberation Serif",
+    "style": "Bold Italic",
+    "version": "Version 2.1.5",
+    "licence": "http://scripts.sil.org/OFL",
+    "sha256": "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 585,
+   "chars_compared": 1240,
+   "chars_equal": 751,
+   "chars_exact": 751,
+   "max_diff": 567.383,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "naïve",
+     2338.867,
+     2221.68
+    ],
+    [
+     "Ünïcödé",
+     3561.035,
+     3443.848
+    ],
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5270.996,
+     5026.855
+    ],
+    [
+     "$łVŭ¡Ŗ",
+     3124.512,
+     3057.129
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Tinos",
+   "style": "Regular",
+   "version": "1.340",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Tinos",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Regular",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Tinos",
+    "style": "Regular",
+    "version": "Version 1.340",
+    "licence": "https://openfontlicense.org",
+    "sha256": "60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 674,
+   "chars_compared": 1246,
+   "chars_equal": 745,
+   "chars_exact": 744,
+   "max_diff": 518.066,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5270.02,
+     5025.879
+    ],
+    [
+     "!ś?4•XĺŀÄúţÄ¡“Ő",
+     7092.285,
+     7081.055
+    ],
+    [
+     "Ś#þĖàYĉŴſÀċ»ĪǼ<WąÃĶĢ",
+     12060.059,
+     12004.883
+    ],
+    [
+     "Ťŀê",
+     1409.668,
+     1398.438
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Tinos",
+   "style": "Bold",
+   "version": "1.340",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Tinos",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Bold",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Tinos",
+    "style": "Bold",
+    "version": "Version 1.340",
+    "licence": "https://openfontlicense.org",
+    "sha256": "393269dbab8899f938db19783eca5eac92eb431f7ae0ab45b8349ca895f1a06b"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 687,
+   "chars_compared": 1246,
+   "chars_equal": 745,
+   "chars_exact": 745,
+   "max_diff": 480.957,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5493.164,
+     5249.023
+    ],
+    [
+     "!ś?4•XĺŀÄúţÄ¡“Ő",
+     7421.387,
+     7412.109
+    ],
+    [
+     "Ś#þĖàYĉŴſÀċ»ĪǼ<WąÃĶĢ",
+     12681.152,
+     12625.977
+    ],
+    [
+     "Ťŀê",
+     1515.625,
+     1506.348
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Tinos",
+   "style": "Italic",
+   "version": "1.340",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Tinos",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Italic",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Tinos",
+    "style": "Italic",
+    "version": "Version 1.340",
+    "licence": "https://openfontlicense.org",
+    "sha256": "5942266ed398b155d7dc23e36833e7ec6be988f2439bdbeb8ef1bede808eaa91"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 578,
+   "chars_compared": 1246,
+   "chars_equal": 764,
+   "chars_exact": 763,
+   "max_diff": 504.883,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5047.852,
+     4803.711
+    ],
+    [
+     "ĀÆĒīĹŏº8ųůǽĖ[–ìT˚˚ĥāőŎň",
+     11701.172,
+     11644.043
+    ],
+    [
+     "!ś?4•XĺŀÄúţÄ¡“Ő",
+     6987.793,
+     6950.684
+    ],
+    [
+     "MĒŽüłŦ•ÿňřĠ!Aŕ`",
+     7420.898,
+     7405.273
+    ]
+   ],
+   "differing_chars": null
+  },
+  {
+   "office": "Times",
+   "open": "Tinos",
+   "style": "Bold Italic",
+   "version": "1.340",
+   "licence": "OFL-1.1",
+   "usable": true,
+   "home": "https://github.com/googlefonts/Tinos",
+   "status": "measured",
+   "reference": {
+    "family": "Times",
+    "style": "Bold Italic",
+    "version": "22.0d2e1",
+    "licence": "",
+    "sha256": "79d8f1b02824796dda7234574826455c6cc62e898b2728c834859baad3332727"
+   },
+   "open_face": {
+    "family": "Tinos",
+    "style": "Bold Italic",
+    "version": "Version 1.340",
+    "licence": "https://openfontlicense.org",
+    "sha256": "a5de79f0fe863ea0954757acb3d47b3ccd0a930ce3dd5b97230cd3866790a06e"
+   },
+   "line_error_mean": 0.0,
+   "line_error_max": 0.0,
+   "strings_compared": 1000,
+   "strings_equal": 585,
+   "chars_compared": 1246,
+   "chars_equal": 755,
+   "chars_exact": 755,
+   "max_diff": 567.383,
+   "pool_missing_in_open": [],
+   "differing_strings": [
+    [
+     "naïve",
+     2338.867,
+     2221.68
+    ],
+    [
+     "Ünïcödé",
+     3561.035,
+     3443.848
+    ],
+    [
+     "€100.00",
+     3494.141,
+     3250.0
+    ],
+    [
+     "ĀėŖÎˆǾŻê€,",
+     5270.996,
+     5026.855
+    ],
+    [
+     "$łVŭ¡Ŗ",
+     3124.512,
+     3057.129
+    ]
+   ],
+   "differing_chars": null
+  }
+ ]
+}

@@ -2671,7 +2671,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-math/src/parse.rs",
+      "path": "crates/weavon-math/src/parse/failure.rs",
       "text": "/// macro expansion, and its description. Boxed to 8 bytes so `Parsed<T>` stays",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -4610,13 +4610,13 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-MATH-01 | `weavon-math` (scope gap) | Constructs that the crate does not convert. For each one both functions return `MathError::Parse` with a message, so the caller writes the TeX source with a warning (no text is lost); Pandoc converts the formula. `tests/known-differences.txt` lists each formula. The classes, with their smallest inputs: (1) `\\operatorname{...}` and `\\mathop{...}` with content that is not text and not one construct (`\\operatorname{a_b}`, `\\operatorname{\\mathrm{a b}}`, `\\mathop{\\sqrt{x}}`, `a \\mathop{\\frac{a}{b}} b`); (2) `\\mathbin`, `\\mathrel`, `\\mathord`, `\\mathpunct`, `\\mathopen` and `\\mathclose` with an argument that is a script, an accent, a root or a fraction (`\\mathbin{x_1}`, `\\mathbin{\\hat{x}}`, `\\mathord{\\sqrt{x}}`, `\\mathpunct{\\bar{x}}`, `a \\mathbin{\\frac{a}{b}} b`); (3) `\\genfrac` with a thickness other than empty, `0pt`, `1pt` or `2pt` (`\\genfrac{}{}{3pt}{}{a}{b}`, `0.4pt`, `0em`), with delimiters other than `( ) [ ] \\| .`, or with delimiters that have no braces (`\\genfrac(){0pt}{0}{a}{b}`); (4) control sequences that the crate does not know: `\\hspace{...}`, `\\hyperref`, `\\iddots`, `\\underbar`, `\\newenvironment`, `\\nolimits` after the scripts (`\\sum_i\\nolimits + b`), the text accents and text symbols in math (`\\c`, `\\u`, `\\v`, `\\'`, `\\=`, `` \\` ``, `\\~`, `\\\"`, `\\.`, `\\l`, `\\L`, `\\euro`, `\\cent`), and `\\\\` before a newline; (5) text-mode commands in text (`\\text{\\quad}`, `\\text{a\\quad b}`, `\\text{\\textbackslash}`, `\\text{\\ldots}`, `\\mbox{\\ldots}`, `\\textbf{\\ldots}`, `\\text{\\o}`, `\\text{\\u{a}}`, `\\char`), and `---` and `%` in text; (6) `\\not` before a group, before a Greek character (not a command), or before a symbol that is not a relation, a letter or a digit (`\\not{x}`, `\\not\\|`, `\\notΓ` fails in Pandoc too); (6a) a `\\left` that a closing brace ends with no `\\right` (`{\\left(}`); (7) the environments `flaligned` and `multlined`, and an `array` column description with `*{n}{...}`; (8) a Unicode character that no command of the table stands for (`°`, `√`, `∗`, a letter with U+0301). Replay of `tests/oracle.tsv` (46,954 formulas): MathML equal 45,272 and inline list equal 45,549; each other difference is a Weavon error of these classes, or a row of I-MATH-03 (a) or I-MATH-06. Further matrices (11,050 new rows: `\\mathop`, `\\operatorname`, class commands, `\\substack`, escaped text characters, math in text, macro definitions, warnings, character references) have 0 wrong conversions. The differential run of `crates/weavon-math/tools/diffrun.py record` (37,126 formulas: 531 symbol commands and 74 constructs, 605 atoms, in 31 argument places, inline and display) has 0 differences after commit `5e71ed3`. The pair run of `crates/weavon-math/tools/diffrun.py pairs` (44 atom classes with 664 atoms, each ordered pair of two classes with 3 atoms of each class, at the top level and in 6 containers, inline and display: 237,006 formulas) has 0 wrong conversions after unit c; its Weavon errors are class (8) (U+0085, U+200B) and formulas where Pandoc fails too. | Open. Continue with `crates/weavon-math/tools/probe.py` and `crates/weavon-math/tools/diffrun.py`. |",
+      "text": "| I-MATH-01 | `weavon-math` (scope gap) | Constructs that the crate does not convert. For each one both functions return `MathError::Parse` with a message, so the caller writes the TeX source with a warning (no text is lost); Pandoc converts the formula. `tests/known-differences.txt` lists each formula. The classes, with their smallest inputs: (1) `\\operatorname{...}` and `\\mathop{...}` with content that is not text and not one construct (`\\operatorname{a_b}`, `\\operatorname{\\mathrm{a b}}`, `\\mathop{\\sqrt{x}}`, `a \\mathop{\\frac{a}{b}} b`); (2) `\\mathbin`, `\\mathrel`, `\\mathord`, `\\mathpunct`, `\\mathopen` and `\\mathclose` with an argument that is a script, an accent, a root or a fraction (`\\mathbin{x_1}`, `\\mathbin{\\hat{x}}`, `\\mathord{\\sqrt{x}}`, `\\mathpunct{\\bar{x}}`, `a \\mathbin{\\frac{a}{b}} b`); (3) `\\genfrac` with a thickness other than empty, `0pt`, `1pt` or `2pt` (`\\genfrac{}{}{3pt}{}{a}{b}`, `0.4pt`, `0em`), with delimiters other than `( ) [ ] \\| .`, or with delimiters that have no braces (`\\genfrac(){0pt}{0}{a}{b}`); (4) control sequences that the crate does not know: `\\hspace{...}`, `\\hyperref`, `\\iddots`, `\\underbar`, `\\newenvironment`, `\\nolimits` after the scripts (`\\sum_i\\nolimits + b`), and `\\\\` before a newline; (5) `\\not` before a group, before a Greek character (not a command), or before a symbol that is not a relation, a letter or a digit (`\\not{x}`, `\\not\\|`, `\\notΓ` fails in Pandoc too); (5a) a `\\left` that a closing brace ends with no `\\right` (`{\\left(}`); (6) the environments `flaligned` and `multlined`, and an `array` column description with `*{n}{...}`; (7) a Unicode character that no command of the table stands for (`°`, `√`, `∗`, a letter with U+0301). The text accents and text symbols in math and in text (`\\'e`, `\\text{caf\\'e}`, `\\ss`, `\\euro`, `\\text{a\\quad b}`, `\\char`), and `---` and `%` in text, convert. `tools/math-parity/writer_diff.py` on the 5,278 formulas of `tools/math-parity/text_mode.txt` has 0 differences in 28 targets. Replay of `tests/oracle.tsv` (52,170 formulas): MathML equal 51,248 and inline list equal 51,451; each other difference is a Weavon error of these classes, or a row of I-MATH-03 (a) or I-MATH-06. Further matrices (11,050 new rows: `\\mathop`, `\\operatorname`, class commands, `\\substack`, escaped text characters, math in text, macro definitions, warnings, character references) have 0 wrong conversions. The differential run of `crates/weavon-math/tools/diffrun.py record` (37,126 formulas: 531 symbol commands and 74 constructs, 605 atoms, in 31 argument places, inline and display) has 0 differences after commit `5e71ed3`. The pair run of `crates/weavon-math/tools/diffrun.py pairs` (44 atom classes with 664 atoms, each ordered pair of two classes with 3 atoms of each class, at the top level and in 6 containers, inline and display: 237,006 formulas) has 0 wrong conversions after unit c; its Weavon errors are class (7) (U+0085, U+200B) and formulas where Pandoc fails too. | Open. Continue with `crates/weavon-math/tools/probe.py` and `crates/weavon-math/tools/diffrun.py`. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-MATH-02 | `weavon-math` | The text of the warning of a parse error is equal for 29,162 of 31,961 warnings of the replay set (`tests/known-differences.txt` lists each one). The detail shows the line of the problem; the column counts from the first character that is not white space, with a tab to the next multiple of 8; the `expecting` line of Parsec is there for the end of the input in a group, in brackets, in a cell, in text, after a script character, after a command that needs an argument and after a style command, and for `}`, `&`, `#` at the top level and in math in text. Open classes: other `expecting` lists (`\\genfrac{a}{b} + y`, `x^` before two line feeds, `\\displaystyle` before white space); the message `expecting text` (`\\text{\\left(x\\right)}`). The warning is also different for each formula of I-MATH-01, where Pandoc gives no warning. A caller rule (not in this crate): the writers of `plain` and `markdown_strict` give inline math with no white space at its ends to the conversion and to the warning (display math keeps it; the HTML writer keeps it for both); `gfm` writes TeX math with no conversion and no warning. Level low (text of a warning for broken input). | Open. |",
+      "text": "| I-MATH-02 | `weavon-math` | The text of the warning of a parse error is equal for 34,731 of 37,140 warnings of the replay set (`tests/known-differences.txt` lists each one). The detail shows the line of the problem; the column counts from the first character that is not white space, with a tab to the next multiple of 8; the `expecting` line of Parsec is there for the end of the input in a group, in brackets, in a cell, in text, after a script character, after a command that needs an argument and after a style command, and for `}`, `&`, `#` at the top level and in math in text. Open classes: other `expecting` lists (`\\genfrac{a}{b} + y`, `x^` before two line feeds, `\\displaystyle` before white space); the message `expecting text` (`\\text{\\left(x\\right)}`). The warning is also different for each formula of I-MATH-01, where Pandoc gives no warning. A caller rule (not in this crate): the writers of `plain` and `markdown_strict` give inline math with no white space at its ends to the conversion and to the warning (display math keeps it; the HTML writer keeps it for both); `gfm` writes TeX math with no conversion and no warning. Level low (text of a warning for broken input). | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -6869,6 +6869,54 @@
       "text": "self.assertIn(\"the sleeper ran longer than 1 s\", str(stop.exception))",
       "class": "not-a-fact",
       "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Characters.** Each code point that both `cmap` tables map. `sfnt.py` reads the advance width from `hmtx`, and the tool scales it to 1,000 units per em. On the 803 faces of this Mac that `sfnt.py` can read, it gives the same widths as fontTools 4.60.1. A width is equal when the difference is less than 0.5 units. `exact` counts the widths with no difference.",
+      "class": "not-a-fact",
+      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
+    },
+    {
+      "path": "tools/fonts/tests/test_metric_widths.py",
+      "text": "self.assertIn(\"equal 1000 of 1000\", result.stdout)",
+      "class": "not-a-fact",
+      "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
+    },
+    {
+      "path": "tools/fonts/tests/test_metric_widths.py",
+      "text": "self.assertNotIn(\"equal 1000 of 1000\", result.stdout)",
+      "class": "not-a-fact",
+      "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Strings.** 1,000 strings: the 50 words in `WORDS` that both fonts map, and random strings with the fixed seed 20261209. The characters of the random strings come from a set of 361 code points: ASCII, Latin-1, Latin Extended-A, and the WGL4 Latin and punctuation characters in `WGL4_LATIN_AND_PUNCTUATION`. A string is equal when the sums of the widths differ by less than 0.5 units. The string check finds small differences that add up along a line. When the two fonts share no character of the set, for example two symbol fonts that map U+F020 to U+F0FF, the random strings use the shared characters.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Calibri and Carlito.** Carlito differs in two characters: U+0192 `ƒ` (305 units in Calibri 6.20, 498 in Carlito) and U+026A `ɪ`.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Cambria and Caladea.** Caladea 1.002 (2013) has the widths of Cambria rounded to whole units of a 1,000-unit em. `C`, `Ç`, and `&` differ by 0.5 units, so a string with one of them counts as not equal. U+0192 `ƒ`, the primes, the fractions, the arrows, and some math signs differ by more. Caladea 1.001 (2020, OFL) has other widths, for example `e` with 441 units against 488 in Cambria.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Georgia.** Gelasio differs from Georgia 5.00 in 52 to 69 characters, none of them a printable ASCII character, for example U+00AF `¯` (500 against 643 units) and U+00B8 `¸`. Gelasio CF follows Georgia 5.59 of Windows. Against Georgia 5.00 it differs in 4 to 6 characters, for example U+00B5 `µ` and U+00AF `¯`. No measured open font is equal to Georgia 5.00 in each face.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/metric_widths.py",
+      "text": "    \"$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new \"",
+      "class": "not-a-fact",
+      "reason": "invented sample text of the line error in tools/fonts/metric_widths.py"
     }
   ],
   "classes": [

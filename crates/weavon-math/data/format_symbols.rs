@@ -1,6 +1,7 @@
 //! Raw symbol tables compressed into `symbols.zlib` by `build.rs`.
 
 pub(crate) const TYPST: &[(&str, &str)] = &[
+    ("¢", "cent"),
     ("£", "pound"),
     ("¥", "yuan"),
     ("¬", "not"),
@@ -73,6 +74,7 @@ pub(crate) const TYPST: &[(&str, &str)] = &[
     ("′", "'"),
     ("‵", "prime.rev"),
     (" ", "space.med"),
+    ("€", "euro"),
     ("ℂ", "CC"),
     ("ℍ", "HH"),
     ("ℑ", "Im"),

@@ -1141,6 +1141,7 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-layout",
+ "weavon-math",
  "weavon-native",
  "weavon-templates",
 ]

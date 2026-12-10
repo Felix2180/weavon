@@ -65,7 +65,7 @@ SYMBOLS = ("pm mp times div cdot ast star circ bullet cap cup uplus sqcap sqcup 
            "lbrace rbrace langle rangle lfloor rfloor lceil rceil vert Vert lvert rvert lVert "
            "rVert land lor coloneqq lessgtr leqslant geqslant nleq ngeq subsetneq supsetneq "
            "therefore because square blacksquare checkmark circledast complement mho eth "
-           "lll ggg ldotp cdotp vartriangle intercal lt gt less greater").split()
+           "lll ggg ldotp cdotp vartriangle intercal lt gt less greater euro cent").split()
 BIGOPS = ("sum prod coprod int fint iint iiint oint bigcap bigcup bigsqcup bigvee bigwedge bigodot "
           "bigotimes bigoplus biguplus").split()
 FUNCS = ("arccos arcsin arctan arg cos cosh cot coth csc deg det dim exp gcd hom inf ker lg lim "

@@ -285,7 +285,13 @@ impl Write<'_> {
             return Ok(tagged("code", "", self.esc(value)));
         }
         if self.dialect == Dialect::Tei {
-            let formula = tagged("formula", " notation=\"TeX\"", self.esc(value));
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the TeX without escapes.
+            let tex = if self.context.compat_mode().is_compat() {
+                literal(value)
+            } else {
+                self.esc(value)
+            };
+            let formula = tagged("formula", " notation=\"TeX\"", tex);
             return Ok(if display {
                 container("figure", " type=\"math\"", formula)
             } else {
@@ -298,52 +304,62 @@ impl Write<'_> {
         } else {
             MathMlFlavor::Jats
         };
-        let math = if docbook && !matches!(self.opts.html_math_method, HtmlMathMethod::MathMl) {
-            None
-        } else {
-            to_mathml_flavor(kind, value, self.depth, flavor).ok()
-        };
-        let Some(math) = math else {
-            return match to_inlines(kind, value, self.depth) {
-                Ok(fallback) => self.inlines(&fallback),
-                Err(_) => Ok(self.esc(value)),
-            };
-        };
-        let math = literal(math);
-        Ok(if docbook {
-            tagged(
-                if display {
-                    "informalequation"
-                } else {
-                    "inlineequation"
-                },
-                "",
-                math,
-            )
-        } else {
-            let tag = if display {
-                "disp-formula"
-            } else {
-                "inline-formula"
-            };
-            if self.dialect == Dialect::ArticleAuthoring {
-                tagged(tag, "", math)
-            } else {
-                let tex = weavon_data::concat3(
-                    "<tex-math><![CDATA[",
-                    &(value.replace("]]>", "]]]]><![CDATA[>")),
-                    "]]></tex-math>",
-                );
-                tagged(
-                    tag,
-                    "",
-                    literal("<alternatives>\n")
-                        + literal(tex)
-                        + literal("\n")
-                        + math
-                        + literal("</alternatives>"),
-                )
+        let converted = if docbook && !matches!(self.opts.html_math_method, HtmlMathMethod::MathMl)
+        {
+            match to_inlines(kind, value, self.depth) {
+                Ok(inlines) => return self.inlines(&inlines),
+                Err(error) => Err(error),
             }
+        } else {
+            to_mathml_flavor(kind, value, self.depth, flavor)
+        };
+        let math = match converted {
+            Ok(math) => Some(literal(math)),
+            Err(error) => {
+                self.context.report(LogMessage::CouldNotConvertTexMath(
+                    value.into(),
+                    error.detail(value).into(),
+                ));
+                None
+            }
+        };
+        if docbook {
+            let Some(math) = math else {
+                let delimiter = if display { "$$" } else { "$" };
+                let tex = weavon_data::concat3(delimiter, value, delimiter);
+                return self.inlines(&[Inline::Str(tex.into())]);
+            };
+            let tag = if display {
+                "informalequation"
+            } else {
+                "inlineequation"
+            };
+            return Ok(tagged(tag, "", math));
+        }
+        let tag = if display {
+            "disp-formula"
+        } else {
+            "inline-formula"
+        };
+        let cdata = weavon_data::concat3(
+            "<![CDATA[",
+            &(value.replace("]]>", "]]]]><![CDATA[>")),
+            "]]>",
+        );
+        let tex_math = || literal(weavon_data::concat3("<tex-math>", &cdata, "</tex-math>"));
+        Ok(match (self.dialect == Dialect::ArticleAuthoring, math) {
+            (true, Some(math)) => tagged(tag, "", math),
+            (true, None) => tagged(tag, "", literal(cdata)),
+            (false, None) => tagged(tag, "", tex_math()),
+            (false, Some(math)) => tagged(
+                tag,
+                "",
+                literal("<alternatives>\n")
+                    + tex_math()
+                    + literal("\n")
+                    + math
+                    + literal("</alternatives>"),
+            ),
         })
     }
 

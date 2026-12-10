@@ -1,0 +1,316 @@
+from = "org"
+to = []
+
+[[case]]
+id = "000-drawer-name-foo"
+input = ":FOO:\nx\n:END:\n"
+
+[[case]]
+id = "001-drawer-name-foo"
+input = ":foo:\nx\n:END:\n"
+
+[[case]]
+id = "002-drawer-name-foo"
+input = ":Foo:\nx\n:END:\n"
+
+[[case]]
+id = "003-drawer-name-foo1"
+input = ":foo1:\nx\n:END:\n"
+
+[[case]]
+id = "004-drawer-name-a-b"
+input = ":a-b:\nx\n:END:\n"
+
+[[case]]
+id = "005-drawer-name-a-b"
+input = ":a_b:\nx\n:END:\n"
+
+[[case]]
+id = "006-drawer-name"
+input = "::\nx\n:END:\n"
+
+[[case]]
+id = "007-drawer-name-end"
+input = ":END:\nx\n:END:\n"
+
+[[case]]
+id = "008-drawer-name-end"
+input = ":end:\nx\n:END:\n"
+
+[[case]]
+id = "009-drawer-name-logbook"
+input = ":LOGBOOK:\nx\n:END:\n"
+
+[[case]]
+id = "010-drawer-name-logbook"
+input = ":logbook:\nx\n:END:\n"
+
+[[case]]
+id = "011-drawer-name-properties"
+input = ":PROPERTIES:\nx\n:END:\n"
+
+[[case]]
+id = "012-drawer-name-properties"
+input = ":properties:\nx\n:END:\n"
+
+[[case]]
+id = "013-drawer-name-notes"
+input = ":NOTES:\nx\n:END:\n"
+
+[[case]]
+id = "014-drawer-name-a-b"
+input = ":a b:\nx\n:END:\n"
+
+[[case]]
+id = "015-drawer-name-a-b"
+input = ":a.b:\nx\n:END:\n"
+
+[[case]]
+id = "016-drawer-name"
+input = ":é:\nx\n:END:\n"
+
+[[case]]
+id = "017-drawer-end-end"
+input = ":foo:\nx\n:end:\n"
+
+[[case]]
+id = "018-drawer-end-end"
+input = ":foo:\nx\n:End:\n"
+
+[[case]]
+id = "019-drawer-end-end-x"
+input = ":foo:\nx\n:END: x\n"
+
+[[case]]
+id = "020-drawer-end-end"
+input = ":foo:\nx\n  :END:\n"
+
+[[case]]
+id = "021-drawer-end-end"
+input = ":foo:\nx\n\t:END:\n"
+
+[[case]]
+id = "022-drawer-end-end"
+input = ":foo:\nx\n:END:  \n"
+
+[[case]]
+id = "023-drawer-no-end"
+input = ":foo:\nx\n"
+
+[[case]]
+id = "024-drawer-no-end-then-heading"
+input = ":foo:\nx\n* H\n:END:\n"
+
+[[case]]
+id = "025-drawer-end-alone"
+input = ":END:\nx\n"
+
+[[case]]
+id = "026-drawer-end-twice"
+input = ":END:\nx\n:END:\n"
+
+[[case]]
+id = "027-drawer-end-three"
+input = ":END:\nx\n:END:\ny\n:END:\n"
+
+[[case]]
+id = "028-drawer-end-then-para"
+input = "a\n:END:\nb\n"
+
+[[case]]
+id = "029-drawer-end-after-drawer"
+input = ":foo:\nx\n:END:\n:END:\n"
+
+[[case]]
+id = "030-drawer-end-empty-drawer"
+input = ":END:\n:END:\n"
+
+[[case]]
+id = "031-drawer-empty-drawer"
+input = ":foo:\n:END:\n"
+
+[[case]]
+id = "032-drawer-blank-in-drawer"
+input = ":foo:\nx\n\ny\n:END:\n"
+
+[[case]]
+id = "033-drawer-text-after"
+input = ":foo: bar\nx\n:END:\n"
+
+[[case]]
+id = "034-drawer-leading-spaces"
+input = "  :foo:\nx\n  :END:\n"
+
+[[case]]
+id = "035-drawer-leading-tab"
+input = "\t:foo:\nx\n\t:END:\n"
+
+[[case]]
+id = "036-drawer-crlf"
+input = ":foo:\r\nx\r\n:END:\r\n"
+
+[[case]]
+id = "037-drawer-crlf-end-name"
+input = ":END:\r\nx\r\n:END:\r\n"
+
+[[case]]
+id = "038-drawer-eof-inside"
+input = ":foo:\nx"
+
+[[case]]
+id = "039-drawer-eof-on-end"
+input = ":foo:\nx\n:END:"
+
+[[case]]
+id = "040-drawer-eof-on-open"
+input = ":foo:"
+
+[[case]]
+id = "041-drawer-nested"
+input = ":foo:\nx\n:bar:\ny\n:END:\nz\n:END:\n"
+
+[[case]]
+id = "042-drawer-nested-end-name"
+input = ":foo:\n:END:\nx\n:END:\n"
+
+[[case]]
+id = "043-drawer-para-before"
+input = "a\n:foo:\nx\n:END:\n"
+
+[[case]]
+id = "044-drawer-para-before-end-name"
+input = "a\n:END:\nx\n:END:\n"
+
+[[case]]
+id = "045-drawer-list-item"
+input = "- a\n  :foo:\n  x\n  :END:\n"
+
+[[case]]
+id = "046-drawer-list-item-end-name"
+input = "- a\n  :END:\n  x\n  :END:\n"
+
+[[case]]
+id = "047-drawer-list-item-unindented-end"
+input = "- a\n  :foo:\n  x\n:END:\n"
+
+[[case]]
+id = "048-drawer-list-marker-line"
+input = "- :foo:\n  x\n  :END:\n"
+
+[[case]]
+id = "049-drawer-quote"
+input = "#+begin_quote\n:foo:\nx\n:END:\n#+end_quote\n"
+
+[[case]]
+id = "050-drawer-quote-end-name"
+input = "#+begin_quote\n:END:\nx\n:END:\n#+end_quote\n"
+
+[[case]]
+id = "051-drawer-quote-no-end"
+input = "#+begin_quote\n:foo:\nx\n#+end_quote\n:END:\n"
+
+[[case]]
+id = "052-drawer-table-cell"
+input = "| :foo: |\n| x |\n| :END: |\n"
+
+[[case]]
+id = "053-drawer-footnote"
+input = "a[fn:1]\n\n[fn:1] :foo:\nx\n:END:\n"
+
+[[case]]
+id = "054-drawer-footnote-next-line"
+input = "a[fn:1]\n\n[fn:1] b\n:foo:\nx\n:END:\n"
+
+[[case]]
+id = "055-drawer-footnote-end-name"
+input = "a[fn:1]\n\n[fn:1] :END:\nx\n:END:\n"
+
+[[case]]
+id = "056-drawer-heading-properties"
+input = "* H\n:PROPERTIES:\n:a: b\n:END:\n"
+
+[[case]]
+id = "057-drawer-heading-properties-lower"
+input = "* H\n:properties:\n:a: b\n:end:\n"
+
+[[case]]
+id = "058-drawer-heading-properties-far"
+input = "* H\ntext\n\n:PROPERTIES:\n:a: b\n:END:\n"
+
+[[case]]
+id = "059-drawer-top-properties"
+input = ":PROPERTIES:\n:a: b\n:END:\n"
+
+[[case]]
+id = "060-drawer-heading-logbook"
+input = "* H\n:LOGBOOK:\nx\n:END:\n"
+
+[[case]]
+id = "061-drawer-heading-drawer"
+input = "* H\n:foo:\nx\n:END:\n"
+
+[[case]]
+id = "062-drawer-heading-between"
+input = ":foo:\nx\n* H\ny\n:END:\n"
+
+[[case]]
+id = "063-drawer-heading-end-name"
+input = "* H\n:END:\nx\n:END:\n"
+
+[[case]]
+id = "064-drawer-drawers-off"
+input = "#+options: d:nil\n:foo:\nx\n:END:\n"
+
+[[case]]
+id = "065-drawer-drawers-list"
+input = "#+options: d:(\"FOO\")\n:foo:\nx\n:END:\n:bar:\ny\n:END:\n"
+
+[[case]]
+id = "066-drawer-drawers-not"
+input = "#+options: d:(not \"FOO\")\n:foo:\nx\n:END:\n:bar:\ny\n:END:\n"
+
+[[case]]
+id = "067-drawer-drawers-end-off"
+input = "#+options: d:nil\n:END:\nx\n:END:\n"
+
+[[case]]
+id = "068-drawer-drawers-end-list"
+input = "#+options: d:(\"END\")\n:END:\nx\n:END:\n"
+
+[[case]]
+id = "069-drawer-include-end"
+input = "#+include: \"f.org\"\n"
+files = { "f.org" = ":END:\nx\n:END:\n" }
+
+[[case]]
+id = "070-drawer-include-open"
+input = "#+include: \"f.org\"\n:END:\n"
+files = { "f.org" = ":foo:\nx\n" }
+
+[[case]]
+id = "071-drawer-example-inside"
+input = ":foo:\n#+begin_example\n:END:\n#+end_example\n:END:\n"
+
+[[case]]
+id = "072-drawer-src-around"
+input = "#+begin_src\n:foo:\n#+end_src\n:END:\n"
+
+[[case]]
+id = "073-drawer-para-cut-by-dotted-name"
+input = "a\n:x.y:\nb\n"
+
+[[case]]
+id = "074-drawer-para-cut-by-dotted-drawer"
+input = "a\n:x.y:\nb\n:END:\n"
+
+[[case]]
+id = "075-drawer-heading-properties-dotted"
+input = "* H\n:PROPERTIES:\n:a.b: c\n:END:\n"
+
+[[case]]
+id = "076-drawer-heading-in-list-drawer"
+input = "- a\n  :foo:\n  x\n* H\n  :END:\n"
+
+[[case]]
+id = "077-drawer-end-name-lower-twice"
+input = ":end:\nx\n:end:\n"

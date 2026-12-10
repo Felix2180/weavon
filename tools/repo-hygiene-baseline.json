@@ -126,7 +126,7 @@
       "weavon-server": 1,
       "weavon-tagsoup-core": 1,
       "weavon-tail-writers": 2,
-      "weavon-typst": 4,
+      "weavon-typst": 3,
       "weavon-vector": 3,
       "weavon-wasm": 2,
       "weavon-wasm-filter": 1,

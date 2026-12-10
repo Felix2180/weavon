@@ -1,3 +1,4 @@
+mod div;
 mod highlight;
 mod table;
 
@@ -226,10 +227,19 @@ impl Renderer<'_> {
         check_depth(depth)?;
         let mut docs = Vec::new();
         let mut previous: Option<&Block> = None;
+        // Like Pandoc, an empty paragraph keeps its blank line before the next block.
+        let mut gap = false;
         for block in blocks {
             let rendered = self.block(block, depth - 1)?;
             if rendered.is_empty() {
+                if matches!(block, Block::Para(_)) {
+                    gap = true;
+                    previous = previous.or(Some(block));
+                }
                 continue;
+            }
+            if std::mem::take(&mut gap) {
+                docs.push(blankline());
             }
             if let Some(prior) = previous {
                 docs.push(
@@ -392,52 +402,7 @@ impl Renderer<'_> {
                 }
                 hcat(docs)
             }
-            Block::Div(b) => {
-                let (attr, blocks) = &**b;
-                if attr.id == "refs"
-                    && (attr.has_class("hanging-indent") || attr.get("entry-spacing").is_some())
-                {
-                    self.csl = attr.clone();
-                }
-                let (params, settings) = properties(attr, attr.get("lang"), self.native);
-                let head = if params.is_empty() {
-                    "#block[\n".into()
-                } else {
-                    weavon_data::concat3("#block(", &(params.join(", ")), ")[\n")
-                };
-                let tail = block_label(attr);
-                let body = self.blocks(blocks, depth)?;
-                let separator = if blocks.is_empty() {
-                    ""
-                } else if !body.is_empty()
-                    && !matches!(
-                        blocks.last(),
-                        Some(
-                            Block::Plain(_)
-                                | Block::Header(..)
-                                | Block::RawBlock(..)
-                                | Block::Div(..)
-                        )
-                    )
-                {
-                    "\n\n"
-                } else {
-                    "\n"
-                };
-                surround(
-                    if settings.is_empty() {
-                        head
-                    } else {
-                        weavon_data::concat3(&head, &settings, "\n")
-                    },
-                    body,
-                    if tail.is_empty() {
-                        weavon_data::concat2(separator, "]")
-                    } else {
-                        weavon_data::concat3(separator, "] ", &tail)
-                    },
-                )
-            }
+            Block::Div(b) => self.div(&b.0, &b.1, depth)?,
             Block::Figure(b) => {
                 let (attr, caption, blocks) = &**b;
                 let content = match blocks.as_slice() {

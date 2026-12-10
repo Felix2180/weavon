@@ -20,6 +20,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import check_notices  # noqa: E402
+import hygiene_paths  # noqa: E402
 import hygiene_weakened  # noqa: E402
 import issues_tidy  # noqa: E402
 from hygiene_rust import RUST_RULES, Findings, count_by_crate, evaluate_counts, filter_crates, format_counts  # noqa: E402
@@ -721,6 +722,7 @@ CHECKS = {
     "issues-table": check_issues_table,
     "crate-readme-links": check_crate_readme_links,
     "out-dir-env": check_out_dir_env,
+    "target-paths": lambda root: hygiene_paths.check_target_paths(root, list_tracked_files(root)),
 }
 
 

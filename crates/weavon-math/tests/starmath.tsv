@@ -4907,3 +4907,1215 @@ I	\max_{i} \frac{1}{2}	func max_isize*0.7 {1 over 2}
 D	\max_{i} \frac{1}{2}	{func max} csub {i}{1 over 2}
 I	\int_0^1 \frac{1}{2}	int_0^1 size*0.7 {1 over 2}
 D	\int_0^1 \frac{1}{2}	int_0^1 {1 over 2}
+I	\text{\'{A}}	&quot;Á&quot;
+D	\text{\'{A}}	&quot;Á&quot;
+I	\text{\'{B}}	&quot;B&quot;
+D	\text{\'{B}}	&quot;B&quot;
+I	\text{\'{C}}	&quot;Ć&quot;
+D	\text{\'{C}}	&quot;Ć&quot;
+I	\text{\'{D}}	&quot;D&quot;
+D	\text{\'{D}}	&quot;D&quot;
+I	\text{\'{E}}	&quot;É&quot;
+D	\text{\'{E}}	&quot;É&quot;
+I	\text{\'{F}}	&quot;F&quot;
+D	\text{\'{F}}	&quot;F&quot;
+I	\text{\'{G}}	&quot;G&quot;
+D	\text{\'{G}}	&quot;G&quot;
+I	\text{\'{H}}	&quot;H&quot;
+D	\text{\'{H}}	&quot;H&quot;
+I	\text{\'{I}}	&quot;Í&quot;
+D	\text{\'{I}}	&quot;Í&quot;
+I	\text{\'{J}}	&quot;J&quot;
+D	\text{\'{J}}	&quot;J&quot;
+I	\text{\'{K}}	&quot;K&quot;
+D	\text{\'{K}}	&quot;K&quot;
+I	\text{\'{L}}	&quot;Ĺ&quot;
+D	\text{\'{L}}	&quot;Ĺ&quot;
+I	\text{\'{M}}	&quot;M&quot;
+D	\text{\'{M}}	&quot;M&quot;
+I	\text{\'{N}}	&quot;Ń&quot;
+D	\text{\'{N}}	&quot;Ń&quot;
+I	\text{\'{O}}	&quot;Ó&quot;
+D	\text{\'{O}}	&quot;Ó&quot;
+I	\text{\'{P}}	&quot;P&quot;
+D	\text{\'{P}}	&quot;P&quot;
+I	\text{\'{Q}}	&quot;Q&quot;
+D	\text{\'{Q}}	&quot;Q&quot;
+I	\text{\'{R}}	&quot;Ŕ&quot;
+D	\text{\'{R}}	&quot;Ŕ&quot;
+I	\text{\'{S}}	&quot;Ś&quot;
+D	\text{\'{S}}	&quot;Ś&quot;
+I	\text{\'{T}}	&quot;T&quot;
+D	\text{\'{T}}	&quot;T&quot;
+I	\text{\'{U}}	&quot;Ú&quot;
+D	\text{\'{U}}	&quot;Ú&quot;
+I	\text{\'{V}}	&quot;V&quot;
+D	\text{\'{V}}	&quot;V&quot;
+I	\text{\'{W}}	&quot;W&quot;
+D	\text{\'{W}}	&quot;W&quot;
+I	\text{\'{X}}	&quot;X&quot;
+D	\text{\'{X}}	&quot;X&quot;
+I	\text{\'{Y}}	&quot;Ý&quot;
+D	\text{\'{Y}}	&quot;Ý&quot;
+I	\text{\'{Z}}	&quot;Ź&quot;
+D	\text{\'{Z}}	&quot;Ź&quot;
+I	\text{\'{a}}	&quot;á&quot;
+D	\text{\'{a}}	&quot;á&quot;
+I	\text{\'{b}}	&quot;b&quot;
+D	\text{\'{b}}	&quot;b&quot;
+I	\text{\'{c}}	&quot;ć&quot;
+D	\text{\'{c}}	&quot;ć&quot;
+I	\text{\'{d}}	&quot;d&quot;
+D	\text{\'{d}}	&quot;d&quot;
+I	\text{\'{e}}	&quot;é&quot;
+D	\text{\'{e}}	&quot;é&quot;
+I	\text{\'{f}}	&quot;f&quot;
+D	\text{\'{f}}	&quot;f&quot;
+I	\text{\'{g}}	&quot;g&quot;
+D	\text{\'{g}}	&quot;g&quot;
+I	\text{\'{h}}	&quot;h&quot;
+D	\text{\'{h}}	&quot;h&quot;
+I	\text{\'{i}}	&quot;í&quot;
+D	\text{\'{i}}	&quot;í&quot;
+I	\text{\'{j}}	&quot;j&quot;
+D	\text{\'{j}}	&quot;j&quot;
+I	\text{\'{k}}	&quot;k&quot;
+D	\text{\'{k}}	&quot;k&quot;
+I	\text{\'{l}}	&quot;ĺ&quot;
+D	\text{\'{l}}	&quot;ĺ&quot;
+I	\text{\'{m}}	&quot;m&quot;
+D	\text{\'{m}}	&quot;m&quot;
+I	\text{\'{n}}	&quot;ń&quot;
+D	\text{\'{n}}	&quot;ń&quot;
+I	\text{\'{o}}	&quot;ó&quot;
+D	\text{\'{o}}	&quot;ó&quot;
+I	\text{\'{p}}	&quot;p&quot;
+D	\text{\'{p}}	&quot;p&quot;
+I	\text{\'{q}}	&quot;q&quot;
+D	\text{\'{q}}	&quot;q&quot;
+I	\text{\'{r}}	&quot;ŕ&quot;
+D	\text{\'{r}}	&quot;ŕ&quot;
+I	\text{\'{s}}	&quot;ś&quot;
+D	\text{\'{s}}	&quot;ś&quot;
+I	\text{\'{t}}	&quot;t&quot;
+D	\text{\'{t}}	&quot;t&quot;
+I	\text{\'{u}}	&quot;ú&quot;
+D	\text{\'{u}}	&quot;ú&quot;
+I	\text{\'{v}}	&quot;v&quot;
+D	\text{\'{v}}	&quot;v&quot;
+I	\text{\'{w}}	&quot;w&quot;
+D	\text{\'{w}}	&quot;w&quot;
+I	\text{\'{x}}	&quot;x&quot;
+D	\text{\'{x}}	&quot;x&quot;
+I	\text{\'{y}}	&quot;ý&quot;
+D	\text{\'{y}}	&quot;ý&quot;
+I	\text{\'{z}}	&quot;ź&quot;
+D	\text{\'{z}}	&quot;ź&quot;
+I	\'{A}	&quot;Á&quot;
+D	\'{A}	&quot;Á&quot;
+I	\'{B}	&quot;B&quot;
+D	\'{B}	&quot;B&quot;
+I	\'{C}	&quot;Ć&quot;
+D	\'{C}	&quot;Ć&quot;
+I	\'{D}	&quot;D&quot;
+D	\'{D}	&quot;D&quot;
+I	\'{E}	&quot;É&quot;
+D	\'{E}	&quot;É&quot;
+I	\'{F}	&quot;F&quot;
+D	\'{F}	&quot;F&quot;
+I	\'{G}	&quot;G&quot;
+D	\'{G}	&quot;G&quot;
+I	\'{H}	&quot;H&quot;
+D	\'{H}	&quot;H&quot;
+I	\'{I}	&quot;Í&quot;
+D	\'{I}	&quot;Í&quot;
+I	\'{J}	&quot;J&quot;
+D	\'{J}	&quot;J&quot;
+I	\'{K}	&quot;K&quot;
+D	\'{K}	&quot;K&quot;
+I	\'{L}	&quot;Ĺ&quot;
+D	\'{L}	&quot;Ĺ&quot;
+I	\'{M}	&quot;M&quot;
+D	\'{M}	&quot;M&quot;
+I	\'{N}	&quot;Ń&quot;
+D	\'{N}	&quot;Ń&quot;
+I	\'{O}	&quot;Ó&quot;
+D	\'{O}	&quot;Ó&quot;
+I	\'{P}	&quot;P&quot;
+D	\'{P}	&quot;P&quot;
+I	\'{Q}	&quot;Q&quot;
+D	\'{Q}	&quot;Q&quot;
+I	\'{R}	&quot;Ŕ&quot;
+D	\'{R}	&quot;Ŕ&quot;
+I	\'{S}	&quot;Ś&quot;
+D	\'{S}	&quot;Ś&quot;
+I	\'{T}	&quot;T&quot;
+D	\'{T}	&quot;T&quot;
+I	\'{U}	&quot;Ú&quot;
+D	\'{U}	&quot;Ú&quot;
+I	\'{V}	&quot;V&quot;
+D	\'{V}	&quot;V&quot;
+I	\'{W}	&quot;W&quot;
+D	\'{W}	&quot;W&quot;
+I	\'{X}	&quot;X&quot;
+D	\'{X}	&quot;X&quot;
+I	\'{Y}	&quot;Ý&quot;
+D	\'{Y}	&quot;Ý&quot;
+I	\'{Z}	&quot;Ź&quot;
+D	\'{Z}	&quot;Ź&quot;
+I	\'{a}	&quot;á&quot;
+D	\'{a}	&quot;á&quot;
+I	\'{b}	&quot;b&quot;
+D	\'{b}	&quot;b&quot;
+I	\'{c}	&quot;ć&quot;
+D	\'{c}	&quot;ć&quot;
+I	\'{d}	&quot;d&quot;
+D	\'{d}	&quot;d&quot;
+I	\'{e}	&quot;é&quot;
+D	\'{e}	&quot;é&quot;
+I	\'{f}	&quot;f&quot;
+D	\'{f}	&quot;f&quot;
+I	\'{g}	&quot;g&quot;
+D	\'{g}	&quot;g&quot;
+I	\'{h}	&quot;h&quot;
+D	\'{h}	&quot;h&quot;
+I	\'{i}	&quot;í&quot;
+D	\'{i}	&quot;í&quot;
+I	\'{j}	&quot;j&quot;
+D	\'{j}	&quot;j&quot;
+I	\'{k}	&quot;k&quot;
+D	\'{k}	&quot;k&quot;
+I	\'{l}	&quot;ĺ&quot;
+D	\'{l}	&quot;ĺ&quot;
+I	\'{m}	&quot;m&quot;
+D	\'{m}	&quot;m&quot;
+I	\'{n}	&quot;ń&quot;
+D	\'{n}	&quot;ń&quot;
+I	\'{o}	&quot;ó&quot;
+D	\'{o}	&quot;ó&quot;
+I	\'{p}	&quot;p&quot;
+D	\'{p}	&quot;p&quot;
+I	\'{q}	&quot;q&quot;
+D	\'{q}	&quot;q&quot;
+I	\'{r}	&quot;ŕ&quot;
+D	\'{r}	&quot;ŕ&quot;
+I	\'{s}	&quot;ś&quot;
+D	\'{s}	&quot;ś&quot;
+I	\'{t}	&quot;t&quot;
+D	\'{t}	&quot;t&quot;
+I	\'{u}	&quot;ú&quot;
+D	\'{u}	&quot;ú&quot;
+I	\'{v}	&quot;v&quot;
+D	\'{v}	&quot;v&quot;
+I	\'{w}	&quot;w&quot;
+D	\'{w}	&quot;w&quot;
+I	\'{x}	&quot;x&quot;
+D	\'{x}	&quot;x&quot;
+I	\'{y}	&quot;ý&quot;
+D	\'{y}	&quot;ý&quot;
+I	\'{z}	&quot;ź&quot;
+D	\'{z}	&quot;ź&quot;
+I	\text{\'e}	&quot;é&quot;
+D	\text{\'e}	&quot;é&quot;
+I	\text{caf\'es}	&quot;cafés&quot;
+D	\text{caf\'es}	&quot;cafés&quot;
+I	\'e	&quot;é&quot;
+D	\'e	&quot;é&quot;
+I	{\'e}x	&quot;é&quot;x
+D	{\'e}x	&quot;é&quot;x
+I	\text{caf\'{e}s}	&quot;cafés&quot;
+D	\text{caf\'{e}s}	&quot;cafés&quot;
+I	{\'{e}}x	&quot;é&quot;x
+D	{\'{e}}x	&quot;é&quot;x
+I	\text{\'a}	&quot;á&quot;
+D	\text{\'a}	&quot;á&quot;
+I	\text{caf\'as}	&quot;cafás&quot;
+D	\text{caf\'as}	&quot;cafás&quot;
+I	\'a	&quot;á&quot;
+D	\'a	&quot;á&quot;
+I	{\'a}x	&quot;á&quot;x
+D	{\'a}x	&quot;á&quot;x
+I	\text{caf\'{A}s}	&quot;cafÁs&quot;
+D	\text{caf\'{A}s}	&quot;cafÁs&quot;
+I	{\'{A}}x	&quot;Á&quot;x
+D	{\'{A}}x	&quot;Á&quot;x
+I	\text{\'o}	&quot;ó&quot;
+D	\text{\'o}	&quot;ó&quot;
+I	\text{caf\'os}	&quot;cafós&quot;
+D	\text{caf\'os}	&quot;cafós&quot;
+I	\'o	&quot;ó&quot;
+D	\'o	&quot;ó&quot;
+I	{\'o}x	&quot;ó&quot;x
+D	{\'o}x	&quot;ó&quot;x
+I	\text{\'u}	&quot;ú&quot;
+D	\text{\'u}	&quot;ú&quot;
+I	\text{caf\'us}	&quot;cafús&quot;
+D	\text{caf\'us}	&quot;cafús&quot;
+I	\'u	&quot;ú&quot;
+D	\'u	&quot;ú&quot;
+I	{\'u}x	&quot;ú&quot;x
+D	{\'u}x	&quot;ú&quot;x
+I	\text{\'c}	&quot;ć&quot;
+D	\text{\'c}	&quot;ć&quot;
+I	\text{caf\'cs}	&quot;cafćs&quot;
+D	\text{caf\'cs}	&quot;cafćs&quot;
+I	\'c	&quot;ć&quot;
+D	\'c	&quot;ć&quot;
+I	{\'c}x	&quot;ć&quot;x
+D	{\'c}x	&quot;ć&quot;x
+I	\text{\'g}	&quot;g&quot;
+D	\text{\'g}	&quot;g&quot;
+I	\text{caf\'gs}	&quot;cafgs&quot;
+D	\text{caf\'gs}	&quot;cafgs&quot;
+I	\'g	&quot;g&quot;
+D	\'g	&quot;g&quot;
+I	{\'g}x	&quot;g&quot;x
+D	{\'g}x	&quot;g&quot;x
+I	\text{\'n}	&quot;ń&quot;
+D	\text{\'n}	&quot;ń&quot;
+I	\text{caf\'ns}	&quot;cafńs&quot;
+D	\text{caf\'ns}	&quot;cafńs&quot;
+I	\'n	&quot;ń&quot;
+D	\'n	&quot;ń&quot;
+I	{\'n}x	&quot;ń&quot;x
+D	{\'n}x	&quot;ń&quot;x
+I	\text{\'s}	&quot;ś&quot;
+D	\text{\'s}	&quot;ś&quot;
+I	\text{caf\'ss}	&quot;cafśs&quot;
+D	\text{caf\'ss}	&quot;cafśs&quot;
+I	\'s	&quot;ś&quot;
+D	\'s	&quot;ś&quot;
+I	{\'s}x	&quot;ś&quot;x
+D	{\'s}x	&quot;ś&quot;x
+I	\text{\'z}	&quot;ź&quot;
+D	\text{\'z}	&quot;ź&quot;
+I	\text{caf\'zs}	&quot;cafźs&quot;
+D	\text{caf\'zs}	&quot;cafźs&quot;
+I	\'z	&quot;ź&quot;
+D	\'z	&quot;ź&quot;
+I	{\'z}x	&quot;ź&quot;x
+D	{\'z}x	&quot;ź&quot;x
+I	\text{\'x}	&quot;x&quot;
+D	\text{\'x}	&quot;x&quot;
+I	\text{caf\'xs}	&quot;cafxs&quot;
+D	\text{caf\'xs}	&quot;cafxs&quot;
+I	\'x	&quot;x&quot;
+D	\'x	&quot;x&quot;
+I	{\'x}x	&quot;x&quot;x
+D	{\'x}x	&quot;x&quot;x
+I	\text{caf\'{x}s}	&quot;cafxs&quot;
+D	\text{caf\'{x}s}	&quot;cafxs&quot;
+I	{\'{x}}x	&quot;x&quot;x
+D	{\'{x}}x	&quot;x&quot;x
+I	\text{\'1}	&quot;1&quot;
+D	\text{\'1}	&quot;1&quot;
+I	\text{caf\'1s}	&quot;caf1s&quot;
+D	\text{caf\'1s}	&quot;caf1s&quot;
+I	\'1	&quot;1&quot;
+D	\'1	&quot;1&quot;
+I	{\'1}x	&quot;1&quot;x
+D	{\'1}x	&quot;1&quot;x
+I	\text{\'\i}	&quot;\i&quot;
+D	\text{\'\i}	&quot;\i&quot;
+I	\text{caf\'\is}	&quot;caf\is&quot;
+D	\text{caf\'\is}	&quot;caf\is&quot;
+I	\'\i	&quot;\&quot;i
+D	\'\i	&quot;\&quot;i
+I	{\'\i}x	{&quot;\&quot;i}x
+D	{\'\i}x	{&quot;\&quot;i}x
+I	\text{\'\j}	&quot;\j&quot;
+D	\text{\'\j}	&quot;\j&quot;
+I	\text{caf\'\js}	&quot;caf\js&quot;
+D	\text{caf\'\js}	&quot;caf\js&quot;
+I	\'\j	&quot;\&quot;j
+D	\'\j	&quot;\&quot;j
+I	{\'\j}x	{&quot;\&quot;j}x
+D	{\'\j}x	{&quot;\&quot;j}x
+I	\text{caf\'{}s}	&quot;cafś&quot;
+D	\text{caf\'{}s}	&quot;cafś&quot;
+I	\'{}	&quot;&#39;&quot;
+D	\'{}	&quot;&#39;&quot;
+I	\text{caf\'s}	&quot;cafś&quot;
+D	\text{caf\'s}	&quot;cafś&quot;
+I	\'	&quot;&#39;&quot;
+D	\'	&quot;&#39;&quot;
+I	\text{\' e}	&quot;é&quot;
+D	\text{\' e}	&quot;é&quot;
+I	\text{caf\' es}	&quot;cafés&quot;
+D	\text{caf\' es}	&quot;cafés&quot;
+I	\' e	&quot;é&quot;
+D	\' e	&quot;é&quot;
+I	{\' e}x	&quot;é&quot;x
+D	{\' e}x	&quot;é&quot;x
+I	\text{\'é}	&quot;é&quot;
+D	\text{\'é}	&quot;é&quot;
+I	\text{caf\'és}	&quot;cafés&quot;
+D	\text{caf\'és}	&quot;cafés&quot;
+I	\'é	&quot;é&quot;
+D	\'é	&quot;é&quot;
+I	{\'é}x	&quot;é&quot;x
+D	{\'é}x	&quot;é&quot;x
+I	\text{\'{}x}	&quot;x&quot;
+D	\text{\'{}x}	&quot;x&quot;
+I	\text{caf\'{}xs}	&quot;cafxs&quot;
+D	\text{caf\'{}xs}	&quot;cafxs&quot;
+I	\'{}x	&quot;x&quot;
+D	\'{}x	&quot;x&quot;
+I	{\'{}x}x	&quot;x&quot;x
+D	{\'{}x}x	&quot;x&quot;x
+I	\text{caf\'{ }s}	&quot;cafś&quot;
+D	\text{caf\'{ }s}	&quot;cafś&quot;
+I	\'{ }	&quot;&#39;&quot;
+D	\'{ }	&quot;&#39;&quot;
+I	\text{\'{}}}	&quot;}&quot;
+D	\text{\'{}}}	&quot;}&quot;
+I	\text{caf\'{}}s}	&quot;caf}s&quot;
+D	\text{caf\'{}}s}	&quot;caf}s&quot;
+I	\'{}}	&quot;}&quot;
+D	\'{}}	&quot;}&quot;
+I	{\'{}}}x	&quot;}&quot;x
+D	{\'{}}}x	&quot;}&quot;x
+I	\text{\'{e}y}	&quot;éy&quot;
+D	\text{\'{e}y}	&quot;éy&quot;
+I	\text{caf\'{e}ys}	&quot;caféys&quot;
+D	\text{caf\'{e}ys}	&quot;caféys&quot;
+I	\'{e}y	&quot;é&quot;y
+D	\'{e}y	&quot;é&quot;y
+I	{\'{e}y}x	{&quot;é&quot;y}x
+D	{\'{e}y}x	{&quot;é&quot;y}x
+I	\text{\'{ e }}	&quot;é&quot;
+D	\text{\'{ e }}	&quot;é&quot;
+I	\text{caf\'{ e }s}	&quot;cafés&quot;
+D	\text{caf\'{ e }s}	&quot;cafés&quot;
+I	\'{ e }	&quot;é&quot;
+D	\'{ e }	&quot;é&quot;
+I	{\'{ e }}x	&quot;é&quot;x
+D	{\'{ e }}x	&quot;é&quot;x
+I	\text{\' {} x}	&quot; x&quot;
+D	\text{\' {} x}	&quot; x&quot;
+I	\text{caf\' {} xs}	&quot;caf xs&quot;
+D	\text{caf\' {} xs}	&quot;caf xs&quot;
+I	\' {} x	&quot; &quot;x
+D	\' {} x	&quot; &quot;x
+I	{\' {} x}x	{&quot; &quot;x}x
+D	{\' {} x}x	{&quot; &quot;x}x
+I	{\`{}}}x	&quot;}&quot;x
+D	{\`{}}}x	&quot;}&quot;x
+I	\text{\`{e}y}	&quot;èy&quot;
+D	\text{\`{e}y}	&quot;èy&quot;
+I	\text{caf\`{e}ys}	&quot;cafèys&quot;
+D	\text{caf\`{e}ys}	&quot;cafèys&quot;
+I	\`{e}y	&quot;è&quot;y
+D	\`{e}y	&quot;è&quot;y
+I	{\`{e}y}x	{&quot;è&quot;y}x
+D	{\`{e}y}x	{&quot;è&quot;y}x
+I	\text{\`{ e }}	&quot;è&quot;
+D	\text{\`{ e }}	&quot;è&quot;
+I	\text{caf\`{ e }s}	&quot;cafès&quot;
+D	\text{caf\`{ e }s}	&quot;cafès&quot;
+I	\`{ e }	&quot;è&quot;
+D	\`{ e }	&quot;è&quot;
+I	{\`{ e }}x	&quot;è&quot;x
+D	{\`{ e }}x	&quot;è&quot;x
+I	\text{\` {} x}	&quot; x&quot;
+D	\text{\` {} x}	&quot; x&quot;
+I	\text{caf\` {} xs}	&quot;caf xs&quot;
+D	\text{caf\` {} xs}	&quot;caf xs&quot;
+I	\` {} x	&quot; &quot;x
+D	\` {} x	&quot; &quot;x
+I	{\` {} x}x	{&quot; &quot;x}x
+D	{\` {} x}x	{&quot; &quot;x}x
+I	\text{\^{e}y}	&quot;êy&quot;
+D	\text{\^{e}y}	&quot;êy&quot;
+I	\text{caf\^{e}ys}	&quot;cafêys&quot;
+D	\text{caf\^{e}ys}	&quot;cafêys&quot;
+I	\^{e}y	^ey
+D	\^{e}y	^ey
+I	{\^{e}y}x	{^ey}x
+D	{\^{e}y}x	{^ey}x
+I	\text{\^{ e }}	&quot;ê&quot;
+D	\text{\^{ e }}	&quot;ê&quot;
+I	\text{caf\^{ e }s}	&quot;cafês&quot;
+D	\text{caf\^{ e }s}	&quot;cafês&quot;
+I	\^{ e }	^e
+D	\^{ e }	^e
+I	{\^{ e }}x	{^e}x
+D	{\^{ e }}x	{^e}x
+I	\text{\^ {} x}	&quot; x&quot;
+D	\text{\^ {} x}	&quot; x&quot;
+I	\text{caf\^ {} xs}	&quot;caf xs&quot;
+D	\text{caf\^ {} xs}	&quot;caf xs&quot;
+I	\^ {} x	^{}x
+D	\^ {} x	^{}x
+I	{\^ {} x}x	{^{}x}x
+D	{\^ {} x}x	{^{}x}x
+I	\^{}{}x	^{}{}x
+D	\^{}{}x	^{}{}x
+I	{\^{}{}x}x	{^{}{}x}x
+D	{\^{}{}x}x	{^{}{}x}x
+I	\^{\ss}	^&quot;ß&quot;
+D	\^{\ss}	^&quot;ß&quot;
+I	{\^{\ss}}x	{^&quot;ß&quot;}x
+D	{\^{\ss}}x	{^&quot;ß&quot;}x
+I	{\"{}}}x	&quot;}&quot;x
+D	{\"{}}}x	&quot;}&quot;x
+I	\text{\"{e}y}	&quot;ëy&quot;
+D	\text{\"{e}y}	&quot;ëy&quot;
+I	\text{caf\"{e}ys}	&quot;cafëys&quot;
+D	\text{caf\"{e}ys}	&quot;cafëys&quot;
+I	\"{e}y	&quot;ë&quot;y
+D	\"{e}y	&quot;ë&quot;y
+I	{\"{e}y}x	{&quot;ë&quot;y}x
+D	{\"{e}y}x	{&quot;ë&quot;y}x
+I	\text{\"{ e }}	&quot;ë&quot;
+D	\text{\"{ e }}	&quot;ë&quot;
+I	\text{caf\"{ e }s}	&quot;cafës&quot;
+D	\text{caf\"{ e }s}	&quot;cafës&quot;
+I	\"{ e }	&quot;ë&quot;
+D	\"{ e }	&quot;ë&quot;
+I	{\"{ e }}x	&quot;ë&quot;x
+D	{\"{ e }}x	&quot;ë&quot;x
+I	\text{\" {} x}	&quot; x&quot;
+D	\text{\" {} x}	&quot; x&quot;
+I	\text{caf\" {} xs}	&quot;caf xs&quot;
+D	\text{caf\" {} xs}	&quot;caf xs&quot;
+I	\" {} x	&quot; &quot;x
+D	\" {} x	&quot; &quot;x
+I	{\" {} x}x	{&quot; &quot;x}x
+D	{\" {} x}x	{&quot; &quot;x}x
+I	{\~{}}}x	&quot;}&quot;x
+D	{\~{}}}x	&quot;}&quot;x
+I	\text{\~{e}y}	&quot;ey&quot;
+D	\text{\~{e}y}	&quot;ey&quot;
+I	\text{caf\~{e}ys}	&quot;cafeys&quot;
+D	\text{caf\~{e}ys}	&quot;cafeys&quot;
+I	\~{e}y	&quot;e&quot;y
+D	\~{e}y	&quot;e&quot;y
+I	{\~{e}y}x	{&quot;e&quot;y}x
+D	{\~{e}y}x	{&quot;e&quot;y}x
+I	\text{\~{ e }}	&quot;e&quot;
+D	\text{\~{ e }}	&quot;e&quot;
+I	\text{caf\~{ e }s}	&quot;cafes&quot;
+D	\text{caf\~{ e }s}	&quot;cafes&quot;
+I	\~{ e }	&quot;e&quot;
+D	\~{ e }	&quot;e&quot;
+I	{\~{ e }}x	&quot;e&quot;x
+D	{\~{ e }}x	&quot;e&quot;x
+I	\text{\~ {} x}	&quot; x&quot;
+D	\text{\~ {} x}	&quot; x&quot;
+I	\text{caf\~ {} xs}	&quot;caf xs&quot;
+D	\text{caf\~ {} xs}	&quot;caf xs&quot;
+I	\~ {} x	&quot; &quot;x
+D	\~ {} x	&quot; &quot;x
+I	{\~ {} x}x	{&quot; &quot;x}x
+D	{\~ {} x}x	{&quot; &quot;x}x
+I	{\={}}}x	&quot;}&quot;x
+D	{\={}}}x	&quot;}&quot;x
+I	\text{\={e}y}	&quot;ēy&quot;
+D	\text{\={e}y}	&quot;ēy&quot;
+I	\text{caf\={e}ys}	&quot;cafēys&quot;
+D	\text{caf\={e}ys}	&quot;cafēys&quot;
+I	\={e}y	&quot;ē&quot;y
+D	\={e}y	&quot;ē&quot;y
+I	{\={e}y}x	{&quot;ē&quot;y}x
+D	{\={e}y}x	{&quot;ē&quot;y}x
+I	\text{\={ e }}	&quot;ē&quot;
+D	\text{\={ e }}	&quot;ē&quot;
+I	\text{caf\={ e }s}	&quot;cafēs&quot;
+D	\text{caf\={ e }s}	&quot;cafēs&quot;
+I	\={ e }	&quot;ē&quot;
+D	\={ e }	&quot;ē&quot;
+I	{\={ e }}x	&quot;ē&quot;x
+D	{\={ e }}x	&quot;ē&quot;x
+I	\text{\= {} x}	&quot; x&quot;
+D	\text{\= {} x}	&quot; x&quot;
+I	\text{caf\= {} xs}	&quot;caf xs&quot;
+D	\text{caf\= {} xs}	&quot;caf xs&quot;
+I	\= {} x	&quot; &quot;x
+D	\= {} x	&quot; &quot;x
+I	{\= {} x}x	{&quot; &quot;x}x
+D	{\= {} x}x	{&quot; &quot;x}x
+I	{\.{}}}x	&quot;}&quot;x
+D	{\.{}}}x	&quot;}&quot;x
+I	\text{\.{e}y}	&quot;ėy&quot;
+D	\text{\.{e}y}	&quot;ėy&quot;
+I	\text{caf\.{e}ys}	&quot;cafėys&quot;
+D	\text{caf\.{e}ys}	&quot;cafėys&quot;
+I	\.{e}y	&quot;ė&quot;y
+D	\.{e}y	&quot;ė&quot;y
+I	{\.{e}y}x	{&quot;ė&quot;y}x
+D	{\.{e}y}x	{&quot;ė&quot;y}x
+I	\text{\.{ e }}	&quot;ė&quot;
+D	\text{\.{ e }}	&quot;ė&quot;
+I	\text{caf\.{ e }s}	&quot;cafės&quot;
+D	\text{caf\.{ e }s}	&quot;cafės&quot;
+I	\.{ e }	&quot;ė&quot;
+D	\.{ e }	&quot;ė&quot;
+I	{\.{ e }}x	&quot;ė&quot;x
+D	{\.{ e }}x	&quot;ė&quot;x
+I	\text{\. {} x}	&quot; x&quot;
+D	\text{\. {} x}	&quot; x&quot;
+I	\text{caf\. {} xs}	&quot;caf xs&quot;
+D	\text{caf\. {} xs}	&quot;caf xs&quot;
+I	\. {} x	&quot; &quot;x
+D	\. {} x	&quot; &quot;x
+I	{\. {} x}x	{&quot; &quot;x}x
+D	{\. {} x}x	{&quot; &quot;x}x
+I	{\c{}}}x	&quot;}&quot;x
+D	{\c{}}}x	&quot;}&quot;x
+I	\text{\c{e}y}	&quot;ȩy&quot;
+D	\text{\c{e}y}	&quot;ȩy&quot;
+I	\text{caf\c{e}ys}	&quot;cafȩys&quot;
+D	\text{caf\c{e}ys}	&quot;cafȩys&quot;
+I	\c{e}y	&quot;ȩ&quot;y
+D	\c{e}y	&quot;ȩ&quot;y
+I	{\c{e}y}x	{&quot;ȩ&quot;y}x
+D	{\c{e}y}x	{&quot;ȩ&quot;y}x
+I	\text{\c{ e }}	&quot;ȩ&quot;
+D	\text{\c{ e }}	&quot;ȩ&quot;
+I	\text{caf\c{ e }s}	&quot;cafȩs&quot;
+D	\text{caf\c{ e }s}	&quot;cafȩs&quot;
+I	\c{ e }	&quot;ȩ&quot;
+D	\c{ e }	&quot;ȩ&quot;
+I	{\c{ e }}x	&quot;ȩ&quot;x
+D	{\c{ e }}x	&quot;ȩ&quot;x
+I	\text{\c {} x}	&quot; x&quot;
+D	\text{\c {} x}	&quot; x&quot;
+I	\text{caf\c {} xs}	&quot;caf xs&quot;
+D	\text{caf\c {} xs}	&quot;caf xs&quot;
+I	\c {} x	&quot; &quot;x
+D	\c {} x	&quot; &quot;x
+I	{\c {} x}x	{&quot; &quot;x}x
+D	{\c {} x}x	{&quot; &quot;x}x
+I	{\u{}}}x	&quot;}&quot;x
+D	{\u{}}}x	&quot;}&quot;x
+I	\text{\u{e}y}	&quot;ĕy&quot;
+D	\text{\u{e}y}	&quot;ĕy&quot;
+I	\text{caf\u{e}ys}	&quot;cafĕys&quot;
+D	\text{caf\u{e}ys}	&quot;cafĕys&quot;
+I	\u{e}y	&quot;ĕ&quot;y
+D	\u{e}y	&quot;ĕ&quot;y
+I	{\u{e}y}x	{&quot;ĕ&quot;y}x
+D	{\u{e}y}x	{&quot;ĕ&quot;y}x
+I	\text{\u{ e }}	&quot;ĕ&quot;
+D	\text{\u{ e }}	&quot;ĕ&quot;
+I	\text{caf\u{ e }s}	&quot;cafĕs&quot;
+D	\text{caf\u{ e }s}	&quot;cafĕs&quot;
+I	\u{ e }	&quot;ĕ&quot;
+D	\u{ e }	&quot;ĕ&quot;
+I	{\u{ e }}x	&quot;ĕ&quot;x
+D	{\u{ e }}x	&quot;ĕ&quot;x
+I	\text{\u {} x}	&quot; x&quot;
+D	\text{\u {} x}	&quot; x&quot;
+I	\text{caf\u {} xs}	&quot;caf xs&quot;
+D	\text{caf\u {} xs}	&quot;caf xs&quot;
+I	\u {} x	&quot; &quot;x
+D	\u {} x	&quot; &quot;x
+I	{\u {} x}x	{&quot; &quot;x}x
+D	{\u {} x}x	{&quot; &quot;x}x
+I	{\v{}}}x	&quot;}&quot;x
+D	{\v{}}}x	&quot;}&quot;x
+I	\text{\v{e}y}	&quot;ěy&quot;
+D	\text{\v{e}y}	&quot;ěy&quot;
+I	\text{caf\v{e}ys}	&quot;cafěys&quot;
+D	\text{caf\v{e}ys}	&quot;cafěys&quot;
+I	\v{e}y	&quot;ě&quot;y
+D	\v{e}y	&quot;ě&quot;y
+I	{\v{e}y}x	{&quot;ě&quot;y}x
+D	{\v{e}y}x	{&quot;ě&quot;y}x
+I	\text{\v{ e }}	&quot;ě&quot;
+D	\text{\v{ e }}	&quot;ě&quot;
+I	\text{caf\v{ e }s}	&quot;cafěs&quot;
+D	\text{caf\v{ e }s}	&quot;cafěs&quot;
+I	\v{ e }	&quot;ě&quot;
+D	\v{ e }	&quot;ě&quot;
+I	{\v{ e }}x	&quot;ě&quot;x
+D	{\v{ e }}x	&quot;ě&quot;x
+I	\text{\v {} x}	&quot; x&quot;
+D	\text{\v {} x}	&quot; x&quot;
+I	\text{caf\v {} xs}	&quot;caf xs&quot;
+D	\text{caf\v {} xs}	&quot;caf xs&quot;
+I	\v {} x	&quot; &quot;x
+D	\v {} x	&quot; &quot;x
+I	{\v {} x}x	{&quot; &quot;x}x
+D	{\v {} x}x	{&quot; &quot;x}x
+I	\text{\ss}	&quot;ß&quot;
+D	\text{\ss}	&quot;ß&quot;
+I	\text{a\ss b}	&quot;aßb&quot;
+D	\text{a\ss b}	&quot;aßb&quot;
+I	\text{\ss{}x}	&quot;ßx&quot;
+D	\text{\ss{}x}	&quot;ßx&quot;
+I	\ss	&quot;ß&quot;
+D	\ss	&quot;ß&quot;
+I	\text{\ae}	&quot;æ&quot;
+D	\text{\ae}	&quot;æ&quot;
+I	\text{a\ae b}	&quot;aæb&quot;
+D	\text{a\ae b}	&quot;aæb&quot;
+I	\text{\ae{}x}	&quot;æx&quot;
+D	\text{\ae{}x}	&quot;æx&quot;
+I	\ae	&quot;æ&quot;
+D	\ae	&quot;æ&quot;
+I	\text{\AE}	&quot;Æ&quot;
+D	\text{\AE}	&quot;Æ&quot;
+I	\text{a\AE b}	&quot;aÆb&quot;
+D	\text{a\AE b}	&quot;aÆb&quot;
+I	\text{\AE{}x}	&quot;Æx&quot;
+D	\text{\AE{}x}	&quot;Æx&quot;
+I	\AE	&quot;Æ&quot;
+D	\AE	&quot;Æ&quot;
+I	\text{\oe}	&quot;œ&quot;
+D	\text{\oe}	&quot;œ&quot;
+I	\text{a\oe b}	&quot;aœb&quot;
+D	\text{a\oe b}	&quot;aœb&quot;
+I	\text{\oe{}x}	&quot;œx&quot;
+D	\text{\oe{}x}	&quot;œx&quot;
+I	\oe	&quot;œ&quot;
+D	\oe	&quot;œ&quot;
+I	\text{\OE}	&quot;Œ&quot;
+D	\text{\OE}	&quot;Œ&quot;
+I	\text{a\OE b}	&quot;aŒb&quot;
+D	\text{a\OE b}	&quot;aŒb&quot;
+I	\text{\OE{}x}	&quot;Œx&quot;
+D	\text{\OE{}x}	&quot;Œx&quot;
+I	\OE	&quot;Œ&quot;
+D	\OE	&quot;Œ&quot;
+I	\text{\o}	&quot;ø&quot;
+D	\text{\o}	&quot;ø&quot;
+I	\text{a\o b}	&quot;aøb&quot;
+D	\text{a\o b}	&quot;aøb&quot;
+I	\text{\o{}x}	&quot;øx&quot;
+D	\text{\o{}x}	&quot;øx&quot;
+I	\o	&quot;ø&quot;
+D	\o	&quot;ø&quot;
+I	\text{\O}	&quot;Ø&quot;
+D	\text{\O}	&quot;Ø&quot;
+I	\text{a\O b}	&quot;aØb&quot;
+D	\text{a\O b}	&quot;aØb&quot;
+I	\text{\O{}x}	&quot;Øx&quot;
+D	\text{\O{}x}	&quot;Øx&quot;
+I	\O	&quot;Ø&quot;
+D	\O	&quot;Ø&quot;
+I	\text{\aa}	&quot;å&quot;
+D	\text{\aa}	&quot;å&quot;
+I	\text{a\aa b}	&quot;aåb&quot;
+D	\text{a\aa b}	&quot;aåb&quot;
+I	\text{\aa{}x}	&quot;åx&quot;
+D	\text{\aa{}x}	&quot;åx&quot;
+I	\aa	&quot;å&quot;
+D	\aa	&quot;å&quot;
+I	\text{\AA}	&quot;Å&quot;
+D	\text{\AA}	&quot;Å&quot;
+I	\text{a\AA b}	&quot;aÅb&quot;
+D	\text{a\AA b}	&quot;aÅb&quot;
+I	\text{\AA{}x}	&quot;Åx&quot;
+D	\text{\AA{}x}	&quot;Åx&quot;
+I	\AA	&quot;Å&quot;
+D	\AA	&quot;Å&quot;
+I	\text{\l}	&quot;ł&quot;
+D	\text{\l}	&quot;ł&quot;
+I	\text{a\l b}	&quot;ałb&quot;
+D	\text{a\l b}	&quot;ałb&quot;
+I	\text{\l{}x}	&quot;łx&quot;
+D	\text{\l{}x}	&quot;łx&quot;
+I	\l	&quot;ł&quot;
+D	\l	&quot;ł&quot;
+I	\text{\L}	&quot;Ł&quot;
+D	\text{\L}	&quot;Ł&quot;
+I	\text{a\L b}	&quot;aŁb&quot;
+D	\text{a\L b}	&quot;aŁb&quot;
+I	\text{\L{}x}	&quot;Łx&quot;
+D	\text{\L{}x}	&quot;Łx&quot;
+I	\L	&quot;Ł&quot;
+D	\L	&quot;Ł&quot;
+I	\dots	dotslow
+D	\dots	dotslow
+I	\text{\ldots}	&quot;…&quot;
+D	\text{\ldots}	&quot;…&quot;
+I	\text{a\ldots b}	&quot;a…b&quot;
+D	\text{a\ldots b}	&quot;a…b&quot;
+I	\text{\ldots{}x}	&quot;…x&quot;
+D	\text{\ldots{}x}	&quot;…x&quot;
+I	\text{\textbackslash}	&quot;\&quot;
+D	\text{\textbackslash}	&quot;\&quot;
+I	\text{a\textbackslash b}	&quot;a\b&quot;
+D	\text{a\textbackslash b}	&quot;a\b&quot;
+I	\text{\textbackslash{}x}	&quot;\x&quot;
+D	\text{\textbackslash{}x}	&quot;\x&quot;
+I	\textbackslash	&quot;\&quot;
+D	\textbackslash	&quot;\&quot;
+I	\text{\textasciitilde}	&quot;~&quot;
+D	\text{\textasciitilde}	&quot;~&quot;
+I	\text{a\textasciitilde b}	&quot;a~b&quot;
+D	\text{a\textasciitilde b}	&quot;a~b&quot;
+I	\text{\textasciitilde{}x}	&quot;~x&quot;
+D	\text{\textasciitilde{}x}	&quot;~x&quot;
+I	\textasciitilde	&quot;~&quot;
+D	\textasciitilde	&quot;~&quot;
+I	\text{\textasciicircum}	&quot;^&quot;
+D	\text{\textasciicircum}	&quot;^&quot;
+I	\text{a\textasciicircum b}	&quot;a^b&quot;
+D	\text{a\textasciicircum b}	&quot;a^b&quot;
+I	\text{\textasciicircum{}x}	&quot;^x&quot;
+D	\text{\textasciicircum{}x}	&quot;^x&quot;
+I	\textasciicircum	&quot;^&quot;
+D	\textasciicircum	&quot;^&quot;
+I	\pounds	£
+D	\pounds	£
+I	\dag	†
+D	\dag	†
+I	\ddag	‡
+D	\ddag	‡
+I	\euro	€
+D	\euro	€
+I	\cent	¢
+D	\cent	¢
+I	\text{\quad}	&quot; &quot;
+D	\text{\quad}	&quot; &quot;
+I	\text{a\quad b}	&quot;a b&quot;
+D	\text{a\quad b}	&quot;a b&quot;
+I	\text{\quad{}x}	&quot; x&quot;
+D	\text{\quad{}x}	&quot; x&quot;
+I	\qquad	~~
+D	\qquad	~~
+I	\text{\{}	&quot;{&quot;
+D	\text{\{}	&quot;{&quot;
+I	\text{a\{ b}	&quot;a{b&quot;
+D	\text{a\{ b}	&quot;a{b&quot;
+I	\text{\}}	&quot;}&quot;
+D	\text{\}}	&quot;}&quot;
+I	\text{a\} b}	&quot;a}b&quot;
+D	\text{a\} b}	&quot;a}b&quot;
+I	\text{\%}	&quot;%&quot;
+D	\text{\%}	&quot;%&quot;
+I	\text{a\% b}	&quot;a%b&quot;
+D	\text{a\% b}	&quot;a%b&quot;
+I	\text{\&}	&quot;&amp;&quot;
+D	\text{\&}	&quot;&amp;&quot;
+I	\text{a\& b}	&quot;a&amp;b&quot;
+D	\text{a\& b}	&quot;a&amp;b&quot;
+I	\text{\#}	&quot;#&quot;
+D	\text{\#}	&quot;#&quot;
+I	\text{a\# b}	&quot;a#b&quot;
+D	\text{a\# b}	&quot;a#b&quot;
+I	\text{\_}	&quot;_&quot;
+D	\text{\_}	&quot;_&quot;
+I	\text{a\_ b}	&quot;a_b&quot;
+D	\text{a\_ b}	&quot;a_b&quot;
+I	\text{\ }	&quot; &quot;
+D	\text{\ }	&quot; &quot;
+I	\text{a\  b}	&quot;a b&quot;
+D	\text{a\  b}	&quot;a b&quot;
+I	\text{a\, b}	&quot;a&quot; &quot; b&quot;
+D	\text{a\, b}	&quot;a&quot; &quot; b&quot;
+I	\text{a\; b}	&quot;a&quot; &quot; b&quot;
+D	\text{a\; b}	&quot;a&quot; &quot; b&quot;
+I	\text{a\: b}	&quot;a&quot; &quot; b&quot;
+D	\text{a\: b}	&quot;a&quot; &quot; b&quot;
+I	\text{a\! b}	&quot;a&quot;&quot; b&quot;
+D	\text{a\! b}	&quot;a&quot;&quot; b&quot;
+I	\text{a\> b}	&quot;a&quot; &quot; b&quot;
+D	\text{a\> b}	&quot;a&quot; &quot; b&quot;
+I	\text{~}	&quot; &quot;
+D	\text{~}	&quot; &quot;
+I	\text{a~b}	&quot;a b&quot;
+D	\text{a~b}	&quot;a b&quot;
+I	\text{`a'}	&quot;‘a’&quot;
+D	\text{`a'}	&quot;‘a’&quot;
+I	\text{``a''}	&quot;“a”&quot;
+D	\text{``a''}	&quot;“a”&quot;
+I	\text{a'b}	&quot;a’b&quot;
+D	\text{a'b}	&quot;a’b&quot;
+I	\text{a-b}	&quot;a-b&quot;
+D	\text{a-b}	&quot;a-b&quot;
+I	\text{a--b}	&quot;a–b&quot;
+D	\text{a--b}	&quot;a–b&quot;
+I	\text{a---b}	&quot;a—b&quot;
+D	\text{a---b}	&quot;a—b&quot;
+I	\text{!`}	&quot;!‘&quot;
+D	\text{!`}	&quot;!‘&quot;
+I	\text{?`}	&quot;?‘&quot;
+D	\text{?`}	&quot;?‘&quot;
+I	\text{<<a>>}	&quot;&lt;&lt;a&gt;&gt;&quot;
+D	\text{<<a>>}	&quot;&lt;&lt;a&gt;&gt;&quot;
+I	\text{,,a}	&quot;,,a&quot;
+D	\text{,,a}	&quot;,,a&quot;
+I	\text{"a"}	&quot;\&quot;a\&quot;&quot;
+D	\text{"a"}	&quot;\&quot;a\&quot;&quot;
+I	\text{caf\'e}	&quot;café&quot;
+D	\text{caf\'e}	&quot;café&quot;
+I	\text{\"o\ss}	&quot;öß&quot;
+D	\text{\"o\ss}	&quot;öß&quot;
+I	\text{\ae\o}	&quot;æø&quot;
+D	\text{\ae\o}	&quot;æø&quot;
+I	\text\'e	&quot;é&quot;
+D	\text\'e	&quot;é&quot;
+I	\textrm{caf\'e}	&quot;café&quot;
+D	\textrm{caf\'e}	&quot;café&quot;
+I	\textrm{\"o\ss}	&quot;öß&quot;
+D	\textrm{\"o\ss}	&quot;öß&quot;
+I	\textrm{\ae\o}	&quot;æø&quot;
+D	\textrm{\ae\o}	&quot;æø&quot;
+I	\textrm\'e	&quot;é&quot;
+D	\textrm\'e	&quot;é&quot;
+I	\textit{caf\'e}	ital {café}
+D	\textit{caf\'e}	ital {café}
+I	\textit{\"o\ss}	ital {öß}
+D	\textit{\"o\ss}	ital {öß}
+I	\textit{\ae\o}	ital {æø}
+D	\textit{\ae\o}	ital {æø}
+I	\textit\'e	ital é
+D	\textit\'e	ital é
+I	\textbf{caf\'e}	bold {&quot;café&quot;}
+D	\textbf{caf\'e}	bold {&quot;café&quot;}
+I	\textbf{\"o\ss}	bold {&quot;öß&quot;}
+D	\textbf{\"o\ss}	bold {&quot;öß&quot;}
+I	\textbf{\ae\o}	bold {&quot;æø&quot;}
+D	\textbf{\ae\o}	bold {&quot;æø&quot;}
+I	\textbf\'e	bold {&quot;é&quot;}
+D	\textbf\'e	bold {&quot;é&quot;}
+I	\texttt{caf\'e}	font fixed &quot;café&quot;
+D	\texttt{caf\'e}	font fixed &quot;café&quot;
+I	\texttt{\"o\ss}	font fixed &quot;öß&quot;
+D	\texttt{\"o\ss}	font fixed &quot;öß&quot;
+I	\texttt{\ae\o}	font fixed &quot;æø&quot;
+D	\texttt{\ae\o}	font fixed &quot;æø&quot;
+I	\texttt\'e	font fixed &quot;é&quot;
+D	\texttt\'e	font fixed &quot;é&quot;
+I	\textsf{caf\'e}	font sans &quot;café&quot;
+D	\textsf{caf\'e}	font sans &quot;café&quot;
+I	\textsf{\"o\ss}	font sans &quot;öß&quot;
+D	\textsf{\"o\ss}	font sans &quot;öß&quot;
+I	\textsf{\ae\o}	font sans &quot;æø&quot;
+D	\textsf{\ae\o}	font sans &quot;æø&quot;
+I	\textsf\'e	font sans &quot;é&quot;
+D	\textsf\'e	font sans &quot;é&quot;
+I	\mbox{caf\'e}	&quot;café&quot;
+D	\mbox{caf\'e}	&quot;café&quot;
+I	\mbox{\"o\ss}	&quot;öß&quot;
+D	\mbox{\"o\ss}	&quot;öß&quot;
+I	\mbox{\ae\o}	&quot;æø&quot;
+D	\mbox{\ae\o}	&quot;æø&quot;
+I	\mbox\'e	&quot;é&quot;
+D	\mbox\'e	&quot;é&quot;
+I	\mathrm{caf\'e}	&quot;café&quot;
+D	\mathrm{caf\'e}	&quot;café&quot;
+I	\mathrm{\"o\ss}	&quot;öß&quot;
+D	\mathrm{\"o\ss}	&quot;öß&quot;
+I	\mathrm{\c{c} \dots}	&quot;ç&quot;dotslow
+D	\mathrm{\c{c} \dots}	&quot;ç&quot;dotslow
+I	\mathrm{\ae\o}	&quot;æø&quot;
+D	\mathrm{\ae\o}	&quot;æø&quot;
+I	\mathit{caf\'e}	ital {caf&quot;é&quot;}
+D	\mathit{caf\'e}	ital {caf&quot;é&quot;}
+I	\mathit{\"o\ss}	ital {&quot;ö&quot;&quot;ß&quot;}
+D	\mathit{\"o\ss}	ital {&quot;ö&quot;&quot;ß&quot;}
+I	\mathit{\c{c} \dots}	ital {&quot;ç&quot; dotslow }
+D	\mathit{\c{c} \dots}	ital {&quot;ç&quot; dotslow }
+I	\mathit{\ae\o}	ital {&quot;æ&quot;&quot;ø&quot;}
+D	\mathit{\ae\o}	ital {&quot;æ&quot;&quot;ø&quot;}
+I	\mathbf{caf\'e}	bold nitalic {caf&quot;é&quot;}
+D	\mathbf{caf\'e}	bold nitalic {caf&quot;é&quot;}
+I	\mathbf{\"o\ss}	bold nitalic {&quot;ö&quot;&quot;ß&quot;}
+D	\mathbf{\"o\ss}	bold nitalic {&quot;ö&quot;&quot;ß&quot;}
+I	\mathbf{\c{c} \dots}	bold nitalic {&quot;ç&quot; dotslow }
+D	\mathbf{\c{c} \dots}	bold nitalic {&quot;ç&quot; dotslow }
+I	\mathbf{\ae\o}	bold nitalic {&quot;æ&quot;&quot;ø&quot;}
+D	\mathbf{\ae\o}	bold nitalic {&quot;æ&quot;&quot;ø&quot;}
+I	\operatorname{caf\'e}	func café
+D	\operatorname{caf\'e}	func café
+I	\operatorname{\"o\ss}	func öß
+D	\operatorname{\"o\ss}	func öß
+I	\operatorname{\c{c} \dots}	func &quot;ç…&quot;
+D	\operatorname{\c{c} \dots}	func &quot;ç…&quot;
+I	\operatorname{\ae\o}	func æø
+D	\operatorname{\ae\o}	func æø
+I	\mathop{caf\'e}	func café
+D	\mathop{caf\'e}	func café
+I	\mathop{\"o\ss}	func öß
+D	\mathop{\"o\ss}	func öß
+I	\mathop{\c{c} \dots}	func &quot;ç…&quot;
+D	\mathop{\c{c} \dots}	func &quot;ç…&quot;
+I	\mathop{\ae\o}	func æø
+D	\mathop{\ae\o}	func æø
+I	\mathop\'e	é
+D	\mathop\'e	é
+I	\char`a	&quot;a&quot;
+D	\char`a	&quot;a&quot;
+I	\text{\char`a}	&quot;a&quot;
+D	\text{\char`a}	&quot;a&quot;
+I	\char `a	&quot;a&quot;
+D	\char `a	&quot;a&quot;
+I	\text{\char `a}	&quot;a&quot;
+D	\text{\char `a}	&quot;a&quot;
+I	\char{}`a	&quot;a&quot;
+D	\char{}`a	&quot;a&quot;
+I	\text{\char{}`a}	&quot;a&quot;
+D	\text{\char{}`a}	&quot;a&quot;
+I	\char`\x	&quot;\&quot;x
+D	\char`\x	&quot;\&quot;x
+I	\text{\char`\x}	&quot;\x&quot;
+D	\text{\char`\x}	&quot;\x&quot;
+I	\char`ab	&quot;a&quot;b
+D	\char`ab	&quot;a&quot;b
+I	\text{\char`ab}	&quot;ab&quot;
+D	\text{\char`ab}	&quot;ab&quot;
+I	\text{a----b}	&quot;a—-b&quot;
+D	\text{a----b}	&quot;a—-b&quot;
+I	\text{a-b--c}	&quot;a-b–c&quot;
+D	\text{a-b--c}	&quot;a-b–c&quot;
+I	\text{50\%}	&quot;50%&quot;
+D	\text{50\%}	&quot;50%&quot;
+I	\text{a \(x\) b}	&quot;a &quot;x&quot; b&quot;
+D	\text{a \(x\) b}	&quot;a &quot;x&quot; b&quot;
+I	\text{\'\"e}	&quot;\\&quot;e&quot;
+D	\text{\'\"e}	&quot;\\&quot;e&quot;
+I	\text{{\'e}}	&quot;é&quot;
+D	\text{{\'e}}	&quot;é&quot;
+I	\text{\'{e}\'{e}}	&quot;éé&quot;
+D	\text{\'{e}\'{e}}	&quot;éé&quot;
+I	\text{na\"\i ve}	&quot;na\i ve&quot;
+D	\text{na\"\i ve}	&quot;na\i ve&quot;
+I	\text{\'E\`A\^O}	&quot;ÉÀÔ&quot;
+D	\text{\'E\`A\^O}	&quot;ÉÀÔ&quot;
+I	\text{\v{s}\v{c}\v{z}}	&quot;ščž&quot;
+D	\text{\v{s}\v{c}\v{z}}	&quot;ščž&quot;
+I	\text{\=a\.z\u{g}}	&quot;āżğ&quot;
+D	\text{\=a\.z\u{g}}	&quot;āżğ&quot;
+I	x\textit{ b}	x ital { b}
+D	x\textit{ b}	x ital { b}
+I	x\textbf{ b}	x bold {&quot; b&quot;}
+D	x\textbf{ b}	x bold {&quot; b&quot;}
+I	\operatorname{a1}	func &quot;a1&quot;
+D	\operatorname{a1}	func &quot;a1&quot;
+I	\operatorname{a-b}	func &quot;a-b&quot;
+D	\operatorname{a-b}	func &quot;a-b&quot;
+I	\operatorname{a.b}	func &quot;a.b&quot;
+D	\operatorname{a.b}	func &quot;a.b&quot;
+I	\mathrm{\ae}	&quot;æ&quot;
+D	\mathrm{\ae}	&quot;æ&quot;
+I	\mathrm{\ss}	&quot;ß&quot;
+D	\mathrm{\ss}	&quot;ß&quot;
+I	\mathrm{\o}	&quot;ø&quot;
+D	\mathrm{\o}	&quot;ø&quot;
+I	\mathrm{\AA}	&quot;Å&quot;
+D	\mathrm{\AA}	&quot;Å&quot;
+I	\mathrm{\textbackslash}	&quot;\&quot;
+D	\mathrm{\textbackslash}	&quot;\&quot;
+I	\mathrm{\c{c}}	&quot;ç&quot;
+D	\mathrm{\c{c}}	&quot;ç&quot;
+I	\mathrm{\'e}	&quot;é&quot;
+D	\mathrm{\'e}	&quot;é&quot;
+I	\mathrm{\ae b}	&quot;æb&quot;
+D	\mathrm{\ae b}	&quot;æb&quot;
+I	x\mathrm{\ae}y	x&quot;æ&quot;y
+D	x\mathrm{\ae}y	x&quot;æ&quot;y
+I	\mathrm{\ae}^2	{&quot;æ&quot;}^2
+D	\mathrm{\ae}^2	{&quot;æ&quot;}^2
+I	\mathit{\ae}	ital {&quot;æ&quot;}
+D	\mathit{\ae}	ital {&quot;æ&quot;}
+I	\mathit{\ss}	ital {&quot;ß&quot;}
+D	\mathit{\ss}	ital {&quot;ß&quot;}
+I	\mathit{\o}	ital {&quot;ø&quot;}
+D	\mathit{\o}	ital {&quot;ø&quot;}
+I	\mathit{\AA}	ital {&quot;Å&quot;}
+D	\mathit{\AA}	ital {&quot;Å&quot;}
+I	\mathit{\textbackslash}	ital {&quot;\&quot;}
+D	\mathit{\textbackslash}	ital {&quot;\&quot;}
+I	\mathit{\c{c}}	ital {&quot;ç&quot;}
+D	\mathit{\c{c}}	ital {&quot;ç&quot;}
+I	\mathit{\'e}	ital {&quot;é&quot;}
+D	\mathit{\'e}	ital {&quot;é&quot;}
+I	\mathit{\ae b}	ital {&quot;æ&quot;b}
+D	\mathit{\ae b}	ital {&quot;æ&quot;b}
+I	x\mathit{\ae}y	x ital {&quot;æ&quot;} y
+D	x\mathit{\ae}y	x ital {&quot;æ&quot;} y
+I	\mathit{\ae}^2	{ital {&quot;æ&quot;}}^2
+D	\mathit{\ae}^2	{ital {&quot;æ&quot;}}^2
+I	\mathbf{\ae}	bold nitalic {&quot;æ&quot;}
+D	\mathbf{\ae}	bold nitalic {&quot;æ&quot;}
+I	\mathbf{\ss}	bold nitalic {&quot;ß&quot;}
+D	\mathbf{\ss}	bold nitalic {&quot;ß&quot;}
+I	\mathbf{\o}	bold nitalic {&quot;ø&quot;}
+D	\mathbf{\o}	bold nitalic {&quot;ø&quot;}
+I	\mathbf{\AA}	bold nitalic {&quot;Å&quot;}
+D	\mathbf{\AA}	bold nitalic {&quot;Å&quot;}
+I	\mathbf{\textbackslash}	bold nitalic {&quot;\&quot;}
+D	\mathbf{\textbackslash}	bold nitalic {&quot;\&quot;}
+I	\mathbf{\c{c}}	bold nitalic {&quot;ç&quot;}
+D	\mathbf{\c{c}}	bold nitalic {&quot;ç&quot;}
+I	\mathbf{\'e}	bold nitalic {&quot;é&quot;}
+D	\mathbf{\'e}	bold nitalic {&quot;é&quot;}
+I	\mathbf{\ae b}	bold nitalic {&quot;æ&quot;b}
+D	\mathbf{\ae b}	bold nitalic {&quot;æ&quot;b}
+I	x\mathbf{\ae}y	x bold nitalic {&quot;æ&quot;} y
+D	x\mathbf{\ae}y	x bold nitalic {&quot;æ&quot;} y
+I	\mathbf{\ae}^2	{bold nitalic {&quot;æ&quot;}}^2
+D	\mathbf{\ae}^2	{bold nitalic {&quot;æ&quot;}}^2
+I	\mathsf{\ae}	font sans nitalic {&quot;æ&quot;}
+D	\mathsf{\ae}	font sans nitalic {&quot;æ&quot;}
+I	\mathsf{\ss}	font sans nitalic {&quot;ß&quot;}
+D	\mathsf{\ss}	font sans nitalic {&quot;ß&quot;}
+I	\mathsf{\o}	font sans nitalic {&quot;ø&quot;}
+D	\mathsf{\o}	font sans nitalic {&quot;ø&quot;}
+I	\mathsf{\AA}	font sans nitalic {&quot;Å&quot;}
+D	\mathsf{\AA}	font sans nitalic {&quot;Å&quot;}
+I	\mathsf{\textbackslash}	font sans nitalic {&quot;\&quot;}
+D	\mathsf{\textbackslash}	font sans nitalic {&quot;\&quot;}
+I	\mathsf{\c{c}}	font sans nitalic {&quot;ç&quot;}
+D	\mathsf{\c{c}}	font sans nitalic {&quot;ç&quot;}
+I	\mathsf{\'e}	font sans nitalic {&quot;é&quot;}
+D	\mathsf{\'e}	font sans nitalic {&quot;é&quot;}
+I	\mathsf{\ae b}	font sans nitalic {&quot;æ&quot;b}
+D	\mathsf{\ae b}	font sans nitalic {&quot;æ&quot;b}
+I	x\mathsf{\ae}y	xfont sans nitalic {&quot;æ&quot;}y
+D	x\mathsf{\ae}y	xfont sans nitalic {&quot;æ&quot;}y
+I	\mathsf{\ae}^2	{font sans nitalic {&quot;æ&quot;}}^2
+D	\mathsf{\ae}^2	{font sans nitalic {&quot;æ&quot;}}^2
+I	\mathtt{\ae}	font fixed nitalic {&quot;æ&quot;}
+D	\mathtt{\ae}	font fixed nitalic {&quot;æ&quot;}
+I	\mathtt{\ss}	font fixed nitalic {&quot;ß&quot;}
+D	\mathtt{\ss}	font fixed nitalic {&quot;ß&quot;}
+I	\mathtt{\o}	font fixed nitalic {&quot;ø&quot;}
+D	\mathtt{\o}	font fixed nitalic {&quot;ø&quot;}
+I	\mathtt{\AA}	font fixed nitalic {&quot;Å&quot;}
+D	\mathtt{\AA}	font fixed nitalic {&quot;Å&quot;}
+I	\mathtt{\textbackslash}	font fixed nitalic {&quot;\&quot;}
+D	\mathtt{\textbackslash}	font fixed nitalic {&quot;\&quot;}
+I	\mathtt{\c{c}}	font fixed nitalic {&quot;ç&quot;}
+D	\mathtt{\c{c}}	font fixed nitalic {&quot;ç&quot;}
+I	\mathtt{\'e}	font fixed nitalic {&quot;é&quot;}
+D	\mathtt{\'e}	font fixed nitalic {&quot;é&quot;}
+I	\mathtt{\ae b}	font fixed nitalic {&quot;æ&quot;b}
+D	\mathtt{\ae b}	font fixed nitalic {&quot;æ&quot;b}
+I	x\mathtt{\ae}y	xfont fixed nitalic {&quot;æ&quot;}y
+D	x\mathtt{\ae}y	xfont fixed nitalic {&quot;æ&quot;}y
+I	\mathtt{\ae}^2	{font fixed nitalic {&quot;æ&quot;}}^2
+D	\mathtt{\ae}^2	{font fixed nitalic {&quot;æ&quot;}}^2
+I	\mathbb{\ae}	bold nitalic {&quot;æ&quot;}
+D	\mathbb{\ae}	bold nitalic {&quot;æ&quot;}
+I	\mathbb{\ss}	bold nitalic {&quot;ß&quot;}
+D	\mathbb{\ss}	bold nitalic {&quot;ß&quot;}
+I	\mathbb{\o}	bold nitalic {&quot;ø&quot;}
+D	\mathbb{\o}	bold nitalic {&quot;ø&quot;}
+I	\mathbb{\AA}	bold nitalic {&quot;Å&quot;}
+D	\mathbb{\AA}	bold nitalic {&quot;Å&quot;}
+I	\mathbb{\textbackslash}	bold nitalic {&quot;\&quot;}
+D	\mathbb{\textbackslash}	bold nitalic {&quot;\&quot;}
+I	\mathbb{\c{c}}	bold nitalic {&quot;ç&quot;}
+D	\mathbb{\c{c}}	bold nitalic {&quot;ç&quot;}
+I	\mathbb{\'e}	bold nitalic {&quot;é&quot;}
+D	\mathbb{\'e}	bold nitalic {&quot;é&quot;}
+I	\mathbb{\ae b}	bold nitalic {&quot;æ&quot;b}
+D	\mathbb{\ae b}	bold nitalic {&quot;æ&quot;b}
+I	x\mathbb{\ae}y	x bold nitalic {&quot;æ&quot;} y
+D	x\mathbb{\ae}y	x bold nitalic {&quot;æ&quot;} y
+I	\mathbb{\ae}^2	{bold nitalic {&quot;æ&quot;}}^2
+D	\mathbb{\ae}^2	{bold nitalic {&quot;æ&quot;}}^2
+I	\mathcal{\ae}	ital {&quot;æ&quot;}
+D	\mathcal{\ae}	ital {&quot;æ&quot;}
+I	\mathcal{\ss}	ital {&quot;ß&quot;}
+D	\mathcal{\ss}	ital {&quot;ß&quot;}
+I	\mathcal{\o}	ital {&quot;ø&quot;}
+D	\mathcal{\o}	ital {&quot;ø&quot;}
+I	\mathcal{\AA}	ital {&quot;Å&quot;}
+D	\mathcal{\AA}	ital {&quot;Å&quot;}
+I	\mathcal{\textbackslash}	ital {&quot;\&quot;}
+D	\mathcal{\textbackslash}	ital {&quot;\&quot;}
+I	\mathcal{\c{c}}	ital {&quot;ç&quot;}
+D	\mathcal{\c{c}}	ital {&quot;ç&quot;}
+I	\mathcal{\'e}	ital {&quot;é&quot;}
+D	\mathcal{\'e}	ital {&quot;é&quot;}
+I	\mathcal{\ae b}	ital {&quot;æ&quot;b}
+D	\mathcal{\ae b}	ital {&quot;æ&quot;b}
+I	x\mathcal{\ae}y	x ital {&quot;æ&quot;} y
+D	x\mathcal{\ae}y	x ital {&quot;æ&quot;} y
+I	\mathcal{\ae}^2	{ital {&quot;æ&quot;}}^2
+D	\mathcal{\ae}^2	{ital {&quot;æ&quot;}}^2
+I	\mathfrak{\ae}	bold {&quot;æ&quot;}
+D	\mathfrak{\ae}	bold {&quot;æ&quot;}
+I	\mathfrak{\ss}	bold {&quot;ß&quot;}
+D	\mathfrak{\ss}	bold {&quot;ß&quot;}
+I	\mathfrak{\o}	bold {&quot;ø&quot;}
+D	\mathfrak{\o}	bold {&quot;ø&quot;}
+I	\mathfrak{\AA}	bold {&quot;Å&quot;}
+D	\mathfrak{\AA}	bold {&quot;Å&quot;}
+I	\mathfrak{\textbackslash}	bold {&quot;\&quot;}
+D	\mathfrak{\textbackslash}	bold {&quot;\&quot;}
+I	\mathfrak{\c{c}}	bold {&quot;ç&quot;}
+D	\mathfrak{\c{c}}	bold {&quot;ç&quot;}
+I	\mathfrak{\'e}	bold {&quot;é&quot;}
+D	\mathfrak{\'e}	bold {&quot;é&quot;}
+I	\mathfrak{\ae b}	bold {&quot;æ&quot;b}
+D	\mathfrak{\ae b}	bold {&quot;æ&quot;b}
+I	x\mathfrak{\ae}y	x bold {&quot;æ&quot;} y
+D	x\mathfrak{\ae}y	x bold {&quot;æ&quot;} y
+I	\mathfrak{\ae}^2	{bold {&quot;æ&quot;}}^2
+D	\mathfrak{\ae}^2	{bold {&quot;æ&quot;}}^2
+I	\mathscr{\ae}	ital {&quot;æ&quot;}
+D	\mathscr{\ae}	ital {&quot;æ&quot;}
+I	\mathscr{\ss}	ital {&quot;ß&quot;}
+D	\mathscr{\ss}	ital {&quot;ß&quot;}
+I	\mathscr{\o}	ital {&quot;ø&quot;}
+D	\mathscr{\o}	ital {&quot;ø&quot;}
+I	\mathscr{\AA}	ital {&quot;Å&quot;}
+D	\mathscr{\AA}	ital {&quot;Å&quot;}
+I	\mathscr{\textbackslash}	ital {&quot;\&quot;}
+D	\mathscr{\textbackslash}	ital {&quot;\&quot;}
+I	\mathscr{\c{c}}	ital {&quot;ç&quot;}
+D	\mathscr{\c{c}}	ital {&quot;ç&quot;}
+I	\mathscr{\'e}	ital {&quot;é&quot;}
+D	\mathscr{\'e}	ital {&quot;é&quot;}
+I	\mathscr{\ae b}	ital {&quot;æ&quot;b}
+D	\mathscr{\ae b}	ital {&quot;æ&quot;b}
+I	x\mathscr{\ae}y	x ital {&quot;æ&quot;} y
+D	x\mathscr{\ae}y	x ital {&quot;æ&quot;} y
+I	\mathscr{\ae}^2	{ital {&quot;æ&quot;}}^2
+D	\mathscr{\ae}^2	{ital {&quot;æ&quot;}}^2
+I	\boldsymbol{\ae}	bold nitalic {&quot;æ&quot;}
+D	\boldsymbol{\ae}	bold nitalic {&quot;æ&quot;}
+I	\boldsymbol{\ss}	bold nitalic {&quot;ß&quot;}
+D	\boldsymbol{\ss}	bold nitalic {&quot;ß&quot;}
+I	\boldsymbol{\o}	bold nitalic {&quot;ø&quot;}
+D	\boldsymbol{\o}	bold nitalic {&quot;ø&quot;}
+I	\boldsymbol{\AA}	bold nitalic {&quot;Å&quot;}
+D	\boldsymbol{\AA}	bold nitalic {&quot;Å&quot;}
+I	\boldsymbol{\textbackslash}	bold nitalic {&quot;\&quot;}
+D	\boldsymbol{\textbackslash}	bold nitalic {&quot;\&quot;}
+I	\boldsymbol{\c{c}}	bold nitalic {&quot;ç&quot;}
+D	\boldsymbol{\c{c}}	bold nitalic {&quot;ç&quot;}
+I	\boldsymbol{\'e}	bold nitalic {&quot;é&quot;}
+D	\boldsymbol{\'e}	bold nitalic {&quot;é&quot;}
+I	\boldsymbol{\ae b}	bold nitalic {&quot;æ&quot;b}
+D	\boldsymbol{\ae b}	bold nitalic {&quot;æ&quot;b}
+I	x\boldsymbol{\ae}y	x bold nitalic {&quot;æ&quot;} y
+D	x\boldsymbol{\ae}y	x bold nitalic {&quot;æ&quot;} y
+I	\boldsymbol{\ae}^2	{bold nitalic {&quot;æ&quot;}}^2
+D	\boldsymbol{\ae}^2	{bold nitalic {&quot;æ&quot;}}^2
+I	\mathit{a\dots}	ital {a dotslow }
+D	\mathit{a\dots}	ital {a dotslow }
+I	\mathbf{\ae\dots}	bold nitalic {&quot;æ&quot; dotslow }
+D	\mathbf{\ae\dots}	bold nitalic {&quot;æ&quot; dotslow }
+I	\mathrm{a\dots}	adotslow
+D	\mathrm{a\dots}	adotslow
+I	\mathrm{a\infty}	ainfinity
+D	\mathrm{a\infty}	ainfinity
+I	\mathrm{a+\dots}	a+dotslow
+D	\mathrm{a+\dots}	a+dotslow
+I	\mathrm{\ae\infty}	&quot;æ&quot;infinity
+D	\mathrm{\ae\infty}	&quot;æ&quot;infinity
+I	\mathrm{1\leq}	1&lt;=
+D	\mathrm{1\leq}	1&lt;=
+I	x\mathrm{1\dots}y	x1dotslowy
+D	x\mathrm{1\dots}y	x1dotslowy
+I	\mathrm{\alpha\dots}	%ialphadotslow
+D	\mathrm{\alpha\dots}	%ialphadotslow
+I	\texttt{cafe}	font fixed &quot;cafe&quot;
+D	\texttt{cafe}	font fixed &quot;cafe&quot;
+I	\textsf{ab}	font sans &quot;ab&quot;
+D	\textsf{ab}	font sans &quot;ab&quot;
+I	x\texttt{ab}y	x font fixed &quot;ab&quot;y
+D	x\texttt{ab}y	x font fixed &quot;ab&quot;y
+I	\texttt{ab}^2	font fixed &quot;ab&quot;^2
+D	\texttt{ab}^2	font fixed &quot;ab&quot;^2
+I	\textsf{}	font sans &quot;&quot;
+D	\textsf{}	font sans &quot;&quot;

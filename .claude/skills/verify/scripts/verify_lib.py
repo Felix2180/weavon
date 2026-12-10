@@ -10,6 +10,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -18,6 +19,8 @@ from typing import Any
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+from paths import cargo_binary, cargo_target_dir  # noqa: E402
 
 SAMPLE_MD = """---
 title: Verification Sample
@@ -124,9 +127,9 @@ def resolve_paths(bin_arg: str | None, lib_arg: str | None, wasm_arg: str | None
         bin_candidates.append(Path(os.environ["WEAVON_BIN"]))
     else:
         bin_candidates.extend([
-            REPO_ROOT / "target" / "dist" / "weavon",
-            REPO_ROOT / "target" / "release" / "weavon",
-            REPO_ROOT / "target" / "debug" / "weavon",
+            cargo_binary("weavon", "dist", root=REPO_ROOT),
+            cargo_binary("weavon", "release", root=REPO_ROOT),
+            cargo_binary("weavon", "debug", root=REPO_ROOT),
         ])
         which_bin = shutil.which("weavon")
         if which_bin:
@@ -142,9 +145,9 @@ def resolve_paths(bin_arg: str | None, lib_arg: str | None, wasm_arg: str | None
         lib_candidates.append(p / lib_name if p.is_dir() else p)
     else:
         lib_candidates.extend([
-            REPO_ROOT / "target" / "dist-lib" / lib_name,
-            REPO_ROOT / "target" / "release" / lib_name,
-            REPO_ROOT / "target" / "debug" / lib_name,
+            cargo_target_dir(REPO_ROOT) / "dist-lib" / lib_name,
+            cargo_target_dir(REPO_ROOT) / "release" / lib_name,
+            cargo_target_dir(REPO_ROOT) / "debug" / lib_name,
         ])
     lib_path = next((p for p in lib_candidates if p.is_file()), lib_candidates[0] if lib_candidates else None)
 
@@ -155,8 +158,8 @@ def resolve_paths(bin_arg: str | None, lib_arg: str | None, wasm_arg: str | None
         wasm_candidates.append(Path(os.environ["WEAVON_WASM_PATH"]))
     else:
         wasm_candidates.extend([
-            REPO_ROOT / "target" / "wasm32-unknown-unknown" / "dist" / "weavon_wasm.wasm",
-            REPO_ROOT / "target" / "wasm32-unknown-unknown" / "release" / "weavon_wasm.wasm",
+            cargo_target_dir(REPO_ROOT) / "wasm32-unknown-unknown" / "dist" / "weavon_wasm.wasm",
+            cargo_target_dir(REPO_ROOT) / "wasm32-unknown-unknown" / "release" / "weavon_wasm.wasm",
             REPO_ROOT / "bindings" / "node" / "weavon_wasm.wasm",
         ])
     wasm_path = next((p for p in wasm_candidates if p.is_file()), wasm_candidates[0] if wasm_candidates else None)

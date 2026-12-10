@@ -430,8 +430,8 @@
     "raw_tex": {
       "status": "passing",
       "units": {
-        "passing": 1507,
-        "total": 1507
+        "passing": 1536,
+        "total": 1536
       }
     },
     "rebase_relative_paths": {
@@ -810,9 +810,13 @@
       "status": "partial"
     },
     "latex": {
+      "end_to_end": {
+        "passing": 11,
+        "total": 11
+      },
       "read": {
-        "passing": 7232,
-        "total": 7232
+        "passing": 7701,
+        "total": 7701
       },
       "status": "passing"
     },
@@ -910,8 +914,8 @@
     },
     "org": {
       "read": {
-        "passing": 24,
-        "total": 24
+        "passing": 286,
+        "total": 286
       },
       "status": "passing"
     },
@@ -2114,13 +2118,13 @@
     },
     "gfm": {
       "end_to_end": {
-        "passing": 1780,
-        "total": 1780
+        "passing": 1786,
+        "total": 1786
       },
       "status": "passing",
       "write": {
-        "passing": 1780,
-        "total": 1780
+        "passing": 1786,
+        "total": 1786
       }
     },
     "haddock": {
@@ -2136,13 +2140,13 @@
     },
     "html": {
       "end_to_end": {
-        "passing": 974,
-        "total": 974
+        "passing": 977,
+        "total": 977
       },
       "status": "passing",
       "write": {
-        "passing": 974,
-        "total": 974
+        "passing": 977,
+        "total": 977
       }
     },
     "html4": {
@@ -2437,13 +2441,13 @@
     },
     "plain": {
       "end_to_end": {
-        "passing": 1772,
-        "total": 1772
+        "passing": 1774,
+        "total": 1774
       },
       "status": "passing",
       "write": {
-        "passing": 1772,
-        "total": 1772
+        "passing": 1774,
+        "total": 1774
       }
     },
     "pptx": {
@@ -2649,8 +2653,8 @@
       "passing": 75
     },
     "units": {
-      "passing": 66073,
-      "total": 66119
+      "passing": 66826,
+      "total": 66872
     }
   }
 }

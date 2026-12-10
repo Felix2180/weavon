@@ -2,9 +2,8 @@ use weavon_ast::SortCold as _;
 use weavon_ast::Text;
 
 use super::commands::{delimiter_command, lookup_size, sym};
-use super::{
-    Expect, ParseFailure, Parsed, Parser, Stop, char_text, expecting, is_tex_space, quoted, single,
-};
+use super::failure::{Expect, ParseFailure, Parsed, expecting};
+use super::{Parser, Stop, char_text, is_tex_space, quoted, single};
 use crate::symbols::{is_delimiter, is_sized_delimiter};
 use crate::tree::{Aligns, Exp, Row};
 
@@ -61,7 +60,7 @@ pub(super) fn word_at(chars: &[char], at: usize, name: &str) -> bool {
         }
         i += 1;
     }
-    !chars.get(i).is_some_and(char::is_ascii_alphabetic)
+    !chars.get(i).is_some_and(|c| c.is_alphabetic())
 }
 
 /// The place of each `\lVert` that has its `\rVert` in the same group.

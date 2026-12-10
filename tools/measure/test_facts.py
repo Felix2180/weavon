@@ -829,9 +829,14 @@ class TestSingleSourceFacts(unittest.TestCase):
                     for k in list(u.keys())[-500:]:
                         del u[k]
                 return json.dumps(b) + "\n"
+            def mut_caps(s: str) -> str:
+                c = json.loads(s)
+                units = c["summary"]["units"]
+                units["passing"] -= 500
+                units["total"] += 880
+                return json.dumps(c, indent=2) + "\n"
             return [
-                mut_text("spec/capabilities.json", lambda s: s.replace('"passing": 66073', '"passing": 65573').replace('"total": 66119', '"total": 66999')),
-                mut_text("spec/conformance-summary.json", lambda s: s.replace("66073", "65573").replace("66119", "66999").replace("66041", "65541")),
+                mut_text("spec/capabilities.json", mut_caps),
                 mut_text("spec/baseline.json", mut_base),
             ]
 

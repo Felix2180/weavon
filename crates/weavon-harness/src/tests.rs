@@ -1155,7 +1155,7 @@ fn a_unix_only_unit_on_windows_is_neither_a_regression_nor_skipped() {
     use super::run::{RunOutcome, UnitResult, baseline_check, unix_only_on};
     let fixture = Fixture::new("unix-only");
     fixture.cases(
-        "from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"devnull\"\ncmd = [\"-o\", \"/dev/null\"]\n[[case]]\nid = \"plain\"\ninput = \"abc\\n\"\n",
+        "from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"devnull\"\ncmd = [\"-o\", \"/dev/null\"]\n[[case]]\nid = \"colon\"\ncmd = [\"--resource-path=.:sub\"]\n[[case]]\nid = \"semicolon\"\ncmd = [\"--resource-path=.;sub\"]\n[[case]]\nid = \"plain\"\ninput = \"abc\\n\"\n",
     );
     let program = fixture.echo("echo");
     let session = fixture.open("run", &[], &program, &program);
@@ -1165,6 +1165,11 @@ fn a_unix_only_unit_on_windows_is_neither_a_regression_nor_skipped() {
     assert!(unix_only_on(false, devnull).is_none());
     assert!(unix_only_on(true, plain).is_none());
     let reason = unix_only_on(true, devnull).unwrap();
+    for (id, unix_only) in [("colon", true), ("semicolon", false)] {
+        let unit = unit(&format!("s/f/{id}#cmd"));
+        assert!(unix_only_on(false, unit).is_none(), "{id}");
+        assert_eq!(unix_only_on(true, unit).is_some(), unix_only, "{id}");
+    }
 
     let results = [
         UnitResult {
