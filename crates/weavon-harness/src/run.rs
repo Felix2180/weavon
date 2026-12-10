@@ -541,6 +541,12 @@ pub struct BaselineCheck {
 ///
 /// A test calls this function, so that `cargo test`, coverage and mutation
 /// tests see the conformance suite.
+impl BaselineCheck {
+    pub fn passes(&self) -> bool {
+        self.regressions.is_empty() && self.skipped.is_empty()
+    }
+}
+
 pub fn check_baseline(
     root: &Path,
     weavon: &Path,

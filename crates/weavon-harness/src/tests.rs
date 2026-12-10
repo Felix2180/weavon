@@ -611,6 +611,74 @@ fn a_changed_input_of_a_failing_unit_fails_the_baseline_run() {
     let check = ["--baseline", baseline.to_str().unwrap()];
     assert!(!run(fixture.session("run", &check, &oracle, &changed)).unwrap());
     assert_eq!(fixture.report_statuses()["s/f/a#read"], "not_recorded");
+
+    let mut config = parse_config(&args(&[
+        "run",
+        "--root",
+        fixture.root.to_str().unwrap(),
+        "--weavon",
+        changed.to_str().unwrap(),
+    ]))
+    .unwrap();
+    config.oracle = Some(oracle.clone());
+    let check = super::run::check_config(config).unwrap();
+    assert!(!check.passes(), "{check:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_unit_without_a_result_fails_the_baseline_run_and_writes_no_matrix() {
+    let fixture = Fixture::new("crash-matrix");
+    let oracle = fixture.echo("oracle");
+    let crash = fixture.program(
+        "crash",
+        "if [ \"$1\" = --version ]; then echo 'fake 1'; exit 0; fi\nkill -9 $$",
+    );
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let baseline = fixture.baseline();
+    write_json(
+        &baseline,
+        &BaselineFile {
+            passing: Vec::new(),
+        },
+    )
+    .unwrap();
+    let matrix = fixture.root.join("spec/capabilities.json");
+    let extra = [
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--matrix",
+        matrix.to_str().unwrap(),
+    ];
+    assert!(!run(fixture.session("run", &extra, &oracle, &crash)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/a#read"], "no_result");
+    assert!(!matrix.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stored_unit_with_another_fingerprint_is_a_stale_record() {
+    let fixture = Fixture::new("stale-key");
+    let oracle = fixture.echo("oracle");
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    assert_eq!(
+        super::records::stale_units(&fixture.root).unwrap(),
+        Vec::<String>::new()
+    );
+    let path = fixture.root.join("conformance/expected/s/f.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    value["units"]["a#read"]["key"] = "0000000000003130".into();
+    value["units"]["a#read"]["stdout"] = "STALE PANDOC 3.13 OUTPUT".into();
+    value["units"]["z#read"] = value["units"]["b#read"].clone();
+    fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    assert_eq!(
+        super::records::stale_units(&fixture.root).unwrap(),
+        [
+            "s/f/a#read (the stored fingerprint is not the fingerprint of the case)",
+            "s/f/z#read (no case has this unit)",
+        ]
+    );
 }
 
 #[cfg(unix)]
@@ -1257,6 +1325,36 @@ fn a_unit_that_needs_oracle_data_compares_with_the_data_files_of_the_oracle() {
     assert!(run(fixture.session("run", &extra, &oracle, &weavon)).unwrap());
     assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "pass");
     assert_eq!(load_baseline(&baseline).unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn another_build_of_the_declared_version_gives_the_data_files_when_their_hashes_match() {
+    let (fixture, _oracle, weavon) = oracle_data_fixture("oracle-data-build");
+    let declared = fs::read_to_string(fixture.root.join("spec/inventory/oracle.json")).unwrap();
+    assert!(
+        declared.contains(&weavon_core::shared::sha256_hex(b"DATA")),
+        "{declared}"
+    );
+    let build = |name: &str, data: &str| {
+        fixture.program(
+            name,
+            &format!("# {name}\ncase \"$1\" in --version) echo 'fake 1'; exit 0;; --print-default-data-file) printf {data}; exit 0;; esac\nprintf DATA"),
+        )
+    };
+    let other = build("other-build", "DATA");
+    let baseline = fixture.baseline();
+    let extra = [
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--update-baseline",
+    ];
+    assert!(run(fixture.session("run", &extra, &other, &weavon)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "pass");
+
+    let changed = build("changed-data", "OTHER");
+    let error = run(fixture.session("run", &[], &changed, &weavon)).unwrap_err();
+    assert!(error.contains("ref.txt"), "{error}");
 }
 
 #[cfg(unix)]

@@ -115,6 +115,10 @@ pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, 
     Ok(stale)
 }
 
+pub(crate) fn stale_units(_root: &Path) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
 /// Returns the path of each `.json` file under `dir`, relative to `dir`, in order.
 fn json_files(dir: &Path, prefix: &str) -> Result<Vec<String>, String> {
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -247,14 +251,74 @@ mod tests {
             "conformance/expected/s/f.json",
             r#"{"oracle":"pandoc 9.9","units":{}}"#,
         );
-        write("spec/no-oracle.json", r#"{"passing":[]}"#);
+        write("spec/baseline.json", r#"{"passing":[]}"#);
         write(
             "spec/new-summary.json",
             r#"{"schema":1,"oracle":"Pandoc 3.13"}"#,
         );
         assert_eq!(
             stale_records(&root, "pandoc 9.9").unwrap(),
-            ["spec/new-summary.json (Pandoc 3.13)"]
+            ["spec/new-summary.json (not a listed record or input)"]
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_unlisted_file_a_nested_label_or_a_hidden_label_line_is_stale() {
+        let root = std::env::temp_dir().join(format!(
+            "weavon-harness-records-planted-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        for (relative, stamp) in RECORDS {
+            let text = match stamp {
+                Stamp::JsonKey | Stamp::JsonLinesKey => r#"{"oracle":"pandoc 9.9"}"#,
+                Stamp::MarkdownLine => "Oracle: pandoc 9.9\n",
+                Stamp::TsvColumn => "id\toracle_version\na\tpandoc 9.9\n",
+            };
+            write(relative, text);
+        }
+        write(
+            "conformance/expected/s/f.json",
+            r#"{"oracle":"pandoc 9.9","units":{}}"#,
+        );
+        write("spec/unstable.json", "{}");
+        assert_eq!(
+            stale_records(&root, "pandoc 9.9").unwrap(),
+            Vec::<String>::new()
+        );
+
+        write(
+            "crates/weavon-lua/MODULES.md",
+            "# Oracle: pandoc 9.9\n\nActual run:\nOracle: pandoc 3.13\n",
+        );
+        write(
+            "docs/csl/author-date-behaviour.md",
+            "<!-- Oracle: pandoc 9.9 -->\n",
+        );
+        write(
+            "spec/corpus.json",
+            r#"{"oracle":"pandoc 9.9","runs":[{"oracle":"pandoc 3.13"}]}"#,
+        );
+        write("spec/unstable.json", r#"{"meta":{"oracle":"pandoc 3.13"}}"#);
+        write(
+            "spec/unlabelled-record.json",
+            r#"{"pandoc_version":"3.13","passing":65000}"#,
+        );
+        assert_eq!(
+            stale_records(&root, "pandoc 9.9").unwrap(),
+            [
+                "spec/corpus.json (pandoc 3.13)",
+                "crates/weavon-lua/MODULES.md (pandoc 3.13)",
+                "docs/csl/author-date-behaviour.md ()",
+                "spec/unlabelled-record.json (not a listed record or input)",
+                "spec/unstable.json (pandoc 3.13)",
+            ]
         );
         fs::remove_dir_all(&root).unwrap();
     }
