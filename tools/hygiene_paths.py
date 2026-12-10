@@ -1,14 +1,22 @@
-"""Find tools that name a built program by a literal `target/<profile>` path.
+"""Find tools that spell a path that `tools/paths.py` owns.
 
-The Cargo build folder is not part of the checkout. `CARGO_TARGET_DIR` can
-move it, and Windows adds `.exe`. A Python tool gets the path from
-`cargo_binary()` in `tools/paths.py`. A shell tool starts the path with
-`${CARGO_TARGET_DIR:-target}`. Only `tools/paths.py` may spell the path.
-The tests of the helper and of this rule spell it as expected values and
-planted hits.
+Rule `target-paths` finds a literal `target/<profile>` program path. The
+Cargo build folder is not part of the checkout. `CARGO_TARGET_DIR` can move
+it, and Windows adds `.exe`. A Python tool gets the path from `cargo_binary()`
+in `tools/paths.py`. A shell tool starts the path with
+`${CARGO_TARGET_DIR:-target}`.
+
+Rule `data-folder` finds a read of `WEAVON_ENV`, `WEAVON_DATA_DIR` or
+`WEAVON_CACHE`, and a literal `env` folder beside the checkout. A Python tool
+gets the data pack, the cache and the `env` folder from `datapack_dir()`,
+`cache_dir()` and `env_dir()` in `tools/paths.py`. A copy of the lookup fails
+in a linked worktree, where the `env` folder is not beside the checkout.
+
+Only `tools/paths.py` may spell these paths. The tests of the helper and of
+these rules spell them as expected values and planted hits.
 
 Comments and Python docstrings do not count, because they only tell a
-reader how to build the program.
+reader how to build the program or set a variable.
 """
 
 from __future__ import annotations
@@ -26,6 +34,14 @@ PYTHON_PATH_RE = re.compile(
     (?:"|')target/(?:debug|release|dist)/(?:weavon|weavon-harness|examples/[a-zA-Z0-9_-]+)(?:"|')
     | (?:"|')target(?:"|')\s*[/,]\s*(?:"|')(?:debug|release|dist)(?:"|')\s*[/,]\s*(?:"|')(?:weavon|weavon-harness|examples)(?:"|')
     | os\.environ\.get\(\s*(?:"|')CARGO_TARGET_DIR(?:"|')
+    """
+)
+
+# A read of a data folder variable, or a literal `env` folder beside the checkout.
+DATA_FOLDER_RE = re.compile(
+    r"""(?x)
+    os\.(?:environ(?:\.get)?|getenv)\s*[(\[]\s*(?:"|')WEAVON_(?:ENV|CACHE|DATA_DIR)(?:"|')
+    | \.(?:parent|parents\[\d+\])\s*/\s*(?:"|')env(?:"|')
     """
 )
 
@@ -52,14 +68,14 @@ def docstring_lines(source: str) -> set[int]:
     return lines
 
 
-def python_hits(source: str) -> list[tuple[int, str]]:
+def python_hits(source: str, pattern: re.Pattern[str] = PYTHON_PATH_RE) -> list[tuple[int, str]]:
     skip = docstring_lines(source)
     hits = []
     for lineno, line in enumerate(source.splitlines(), 1):
         stripped = line.strip()
         if lineno in skip or stripped.startswith("#"):
             continue
-        if PYTHON_PATH_RE.search(line):
+        if pattern.search(line):
             hits.append((lineno, stripped))
     return hits
 
@@ -95,4 +111,21 @@ def check_target_paths(root: Path, tracked: list[str]) -> list[str]:
             continue
         for lineno, line in scan(source):
             findings.append(f"{rel}:{lineno}: literal program path, {hint}: {line}")
+    return findings
+
+
+def check_data_folder(root: Path, tracked: list[str]) -> list[str]:
+    """Returns one finding for each read of a data folder variable in a tracked Python tool."""
+    findings: list[str] = []
+    for rel in tracked:
+        if rel in ALLOWED or not rel.endswith(".py") or Path(rel).name.startswith("._"):
+            continue
+        try:
+            source = (root / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for lineno, line in python_hits(source, DATA_FOLDER_RE):
+            findings.append(
+                f"{rel}:{lineno}: data folder lookup, use datapack_dir(), cache_dir() or env_dir() from tools/paths.py: {line}"
+            )
     return findings
