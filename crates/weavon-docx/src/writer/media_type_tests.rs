@@ -145,3 +145,50 @@ fn compat_mode_finds_the_type_from_the_extension_as_pandoc_does() {
     }
 }
 
+#[test]
+fn media_parts_follow_the_order_of_their_sources() {
+    let sources = ["media/a.png", "media/c.png", "media/b.png"];
+    let doc = Pandoc {
+        blocks: vec![Block::Para(
+            sources
+                .iter()
+                .map(|source| Inline::image(Attr::default(), vec![], Target::new(*source, "")))
+                .collect(),
+        )],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    for source in sources {
+        context.media.insert(
+            source,
+            MediaItem {
+                mime_type: "image/png".into(),
+                contents: PNG.to_vec(),
+            },
+        );
+    }
+    let out = super::DocxWriter
+        .write(&doc, &WriterOptions::default(), &mut context)
+        .unwrap();
+    let mut archive = Archive::open(&out, ArchiveLimits::default()).unwrap();
+    let document = String::from_utf8(archive.read("word/document.xml").unwrap().unwrap()).unwrap();
+    let embedded: Vec<&str> = document
+        .split("r:embed=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let [a, c, b] = embedded.as_slice() else {
+        panic!("{embedded:?}");
+    };
+    let parts: Vec<String> = archive
+        .entry_names()
+        .into_iter()
+        .filter_map(|name| {
+            name.strip_prefix("word/media/")?
+                .split('.')
+                .next()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(parts, [*a, *b, *c], "{embedded:?}");
+}
