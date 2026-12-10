@@ -322,27 +322,31 @@ impl Renderer<'_> {
         if native && is_svg(source, &bytes, &mime) {
             mime = SVG.to_owned();
             copy = SvgCopy::Missing;
-            if let Ok((png, width, height, unsupported)) =
-                weavon_vector::svg_to_png(&bytes, SVG_RASTER_SCALE, &SvgLimits::default())
-            {
-                if !unsupported.is_empty() {
-                    let mut features = Vec::new();
-                    for feat in &unsupported {
-                        if !features.contains(&feat.feature.as_str()) {
-                            features.push(feat.feature.as_str());
+            match weavon_vector::svg_to_png(&bytes, SVG_RASTER_SCALE, &SvgLimits::default()) {
+                Err(error) => self.context.report(LogMessage::CouldNotConvertImage(
+                    source.into(),
+                    error.to_string().into(),
+                )),
+                Ok((png, width, height, unsupported)) => {
+                    if !unsupported.is_empty() {
+                        let mut features = Vec::new();
+                        for feat in &unsupported {
+                            if !features.contains(&feat.feature.as_str()) {
+                                features.push(feat.feature.as_str());
+                            }
                         }
-                    }
-                    self.context.emit_diagnostic(Diagnostic::warning(
+                        self.context.emit_diagnostic(Diagnostic::warning(
                         "W_SVG_FEATURE_UNSUPPORTED",
                         format!(
                             "SVG '{source}' uses unsupported feature(s) skipped during rasterization: {}",
                             features.join(", ")
                         ),
                     ));
+                    }
+                    pixels = Some((width, height));
+                    raster_scale = Some(SVG_RASTER_SCALE);
+                    copy = SvgCopy::Png(png);
                 }
-                pixels = Some((width, height));
-                raster_scale = Some(SVG_RASTER_SCALE);
-                copy = SvgCopy::Png(png);
             }
         } else if mime == SVG {
             copy = match self.svg_copies.remove(source).flatten() {
