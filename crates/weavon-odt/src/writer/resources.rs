@@ -9,8 +9,8 @@ use weavon_archive::media::{
 use weavon_archive::xml::{self, XmlLimits, XmlOptions};
 use weavon_ast::json::show_double;
 use weavon_ast::{Attr, Inline, MathType, Target};
+use weavon_core::shared::{Dimension, Unit, show_fixed};
 use weavon_core::{Context, LogMessage};
-use weavon_html::shared::{Dimension, Unit, show_fixed};
 use weavon_layout::{Doc, text};
 
 use super::document_parts::{OOO, XLINK, XML};
