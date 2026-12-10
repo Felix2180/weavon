@@ -297,8 +297,6 @@ impl Writer<'_> {
             Block::Header(b) => {
                 let (level, attr, items) = &**b;
                 let body = self.inlines(items, depth)?;
-                // Pandoc writes one MediaWiki mark for each level and 7 minus
-                // the level DokuWiki marks, with no clamp.
                 let count = match self.wiki {
                     Wiki::Doku => 7i64.saturating_sub(*level),
                     _ => *level,
