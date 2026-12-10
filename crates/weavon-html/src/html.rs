@@ -874,6 +874,8 @@ fn tag_start_escaped(out: &mut Sink, name: &str, attrs: &[(String, String)]) {
 }
 
 #[cfg(test)]
+mod media_element_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
