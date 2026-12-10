@@ -100,3 +100,15 @@ load = function(chunk, chunkname, mode, ...)
   end
   return load_any_mode(chunk, chunkname, text_mode, ...)
 end
+
+-- `print` of Lua writes to the standard output of the process. In these
+-- modes it gives its line to the function that the returned function sets,
+-- which a filter sets to the host of the conversion. With no such function
+-- the line goes nowhere.
+local concat, output = table.concat, nil
+print = function(...)
+  local parts = {}
+  for index = 1, select('#', ...) do parts[index] = tostring((select(index, ...))) end
+  if output then output(concat(parts, '\t') .. '\n') end
+end
+return function(write) output = write end

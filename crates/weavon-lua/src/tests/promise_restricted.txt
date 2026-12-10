@@ -311,7 +311,7 @@ _G.pandoc.zip.Entry  # the time of PureHost when modtime is missing
 _G.pandoc.zip.read_entry  # refused by require_full in host.rs
 _G.pandoc.zip.zip  # refused by require_full in host.rs
 _G.pcall
-_G.print  # no check, writes the standard output of the process, as Pandoc does with --sandbox
+_G.print  # Host::write_standard_stream of the conversion; nowhere outside a conversion
 _G.rawequal
 _G.rawget
 _G.rawlen
@@ -354,5 +354,5 @@ _G.utf8.codepoint
 _G.utf8.codes
 _G.utf8.len
 _G.utf8.offset
-_G.warn  # no check after warn("@on"), writes the standard error of the process; the log goes to Host::show_log_message
+_G.warn  # Host::write_standard_stream for the text after warn("@on"), Host::show_log_message for the log
 _G.xpcall

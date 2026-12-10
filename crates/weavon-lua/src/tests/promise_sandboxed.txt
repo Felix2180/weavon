@@ -31,7 +31,7 @@ _G.io.popen  # refused (sandbox.lua)
 _G.io.read  # the default input is an empty file in memory, never the standard input
 _G.io.tmpfile  # a file in memory with no path
 _G.io.type
-_G.io.write  # no check while the default output is io.stdout, writes the standard output of the process
+_G.io.write  # Host::write_standard_stream of the conversion for io.stdout
 _G.ipairs
 _G.load  # text chunks only (restrict.lua)
 _G.loadfile  # Host::read_file of the conversion (sandbox.lua, vfs.rs)
@@ -335,7 +335,7 @@ _G.pandoc.zip.Entry  # Host::current_time of the conversion when modtime is miss
 _G.pandoc.zip.read_entry  # refused by require_full in host.rs
 _G.pandoc.zip.zip  # refused by require_full in host.rs
 _G.pcall
-_G.print  # no check, writes the standard output of the process, as Pandoc does with --sandbox
+_G.print  # Host::write_standard_stream of the conversion; nowhere outside a conversion
 _G.rawequal
 _G.rawget
 _G.rawlen
@@ -379,5 +379,5 @@ _G.utf8.codepoint
 _G.utf8.codes
 _G.utf8.len
 _G.utf8.offset
-_G.warn  # no check after warn("@on"), writes the standard error of the process; the log goes to Host::show_log_message
+_G.warn  # Host::write_standard_stream for the text after warn("@on"), Host::show_log_message for the log
 _G.xpcall

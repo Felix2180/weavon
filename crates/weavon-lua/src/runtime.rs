@@ -299,6 +299,11 @@ fn use_environment_locale() {
     });
 }
 
+/// The registry key of the function that `restrict.lua` returns. A filter
+/// of a restricted mode calls it with the function that gives the line of
+/// `print` to the host of the conversion.
+pub(crate) const PRINT_OUTPUT: &str = "weavon.print_output";
+
 /// One Lua 5.4.8 state.
 ///
 /// The first state of full mode in a process sets the character locale of
@@ -352,9 +357,12 @@ impl LuaRuntime {
             }
         };
         if mode != Mode::Full {
-            lua.load(crate::chunks::restrict())
+            let set_output: mlua::Function = lua
+                .load(crate::chunks::restrict())
                 .set_name("=weavon setup")
-                .call::<()>(PATTERN_LIMIT_MESSAGE)
+                .call(PATTERN_LIMIT_MESSAGE)
+                .map_err(|e| to_error(&e))?;
+            lua.set_named_registry_value(PRINT_OUTPUT, set_output)
                 .map_err(|e| to_error(&e))?;
         }
         let file_metatable = if mode == Mode::Sandboxed {

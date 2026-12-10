@@ -3,7 +3,7 @@
 use mlua::{Function, Lua, MultiValue, Table, Value, Variadic};
 use weavon_ast::{Pandoc, Text};
 use weavon_core::{
-    CompatMode, Context, Error, LogMessage, ReaderOptions, SourcePos, WriterOptions,
+    CompatMode, Context, Error, LogMessage, ReaderOptions, SourcePos, StandardStream, WriterOptions,
 };
 
 use std::cell::RefCell;
@@ -344,6 +344,7 @@ enum ScopedOp {
     CompileTemplate,
     Host,
     Warn,
+    Print,
     Vfs,
     System,
 }
@@ -359,19 +360,35 @@ fn run_scoped_op(
     arguments: Variadic<Value>,
 ) -> mlua::Result<MultiValue> {
     if matches!(op, ScopedOp::Warn) {
-        if let Some(Value::String(message)) = arguments.first() {
+        if let Some(Value::String(message)) = arguments.first()
+            && let Ok(mut context) = context.try_borrow_mut()
+        {
             if matches!(arguments.get(1), Some(Value::Boolean(true))) {
                 let mut line = b"Lua warning: ".to_vec();
                 line.extend_from_slice(&message.as_bytes());
                 line.push(b'\n');
-                let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
+                if environment.mode == Mode::Full {
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
+                } else {
+                    context
+                        .host()
+                        .write_standard_stream(StandardStream::Error, &line);
+                }
             }
-            if let Ok(mut context) = context.try_borrow_mut() {
-                context.report(LogMessage::ScriptingWarning(
-                    message.text(),
-                    caller_position(lua),
-                ));
-            }
+            context.report(LogMessage::ScriptingWarning(
+                message.text(),
+                caller_position(lua),
+            ));
+        }
+        return Ok(MultiValue::new());
+    }
+    if matches!(op, ScopedOp::Print) {
+        if let Some(Value::String(line)) = arguments.first()
+            && let Ok(mut context) = context.try_borrow_mut()
+        {
+            context
+                .host()
+                .write_standard_stream(StandardStream::Output, &line.as_bytes());
         }
         return Ok(MultiValue::new());
     }
@@ -478,7 +495,7 @@ fn run_scoped_op(
                 .map_err(|_| PeekError::throw(BUSY.into()))?;
             system::call(&cx, &mut weavon_core::NativeHost, &mut os, &name, rest)
         })(),
-        ScopedOp::Warn | ScopedOp::Vfs => Ok(Vec::new()),
+        ScopedOp::Warn | ScopedOp::Print | ScopedOp::Vfs => Ok(Vec::new()),
     };
     system_result(lua, result)
 }
@@ -541,6 +558,10 @@ fn in_scope_dyn(
         };
         let report = make_op(ScopedOp::Warn)?;
         push::call_void(&native, "install_warn", vec![Value::Function(report)])?;
+        if environment.mode != Mode::Full {
+            let set_output: Function = lua.named_registry_value(crate::runtime::PRINT_OUTPUT)?;
+            set_output.call::<()>(make_op(ScopedOp::Print)?)?;
+        }
         let read = make_op(ScopedOp::Read)?;
         let write = make_op(ScopedOp::Write)?;
         push::call_void(

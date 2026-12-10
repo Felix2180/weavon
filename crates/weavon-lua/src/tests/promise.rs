@@ -4,10 +4,11 @@
 //! earlier document.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use mlua::{Function, Table};
 use weavon_ast::{Block, Inline, Pandoc, Text};
-use weavon_core::Context;
+use weavon_core::{Context, Host, LogMessage, StandardStream};
 
 use super::{binary_chunk, environment, eval};
 use crate::filter::{Globals, new_state};
@@ -284,4 +285,59 @@ fn a_document_of_a_restricted_mode_never_sees_a_change_of_an_earlier_document() 
         assert_eq!(first_str(&second), "nil nil nil nil nil nil", "{mode:?}");
     }
     assert_eq!(pool_stats(), crate::PoolStats::default());
+}
+
+type StreamWrites = Arc<Mutex<Vec<(StandardStream, Vec<u8>)>>>;
+
+/// A host that keeps each write to a standard stream.
+struct StreamHost(StreamWrites);
+
+impl Host for StreamHost {
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        if let Ok(mut writes) = self.0.lock() {
+            writes.push((stream, bytes.to_vec()));
+        }
+    }
+}
+
+/// `print`, `io.write`, `io.stderr:write` and the text of `warn('@on')`
+/// reach only the host of the conversion. With `PureHost`, the host of
+/// `weavon server`, the bytes go nowhere and the warning stays in the log.
+#[test]
+fn a_script_of_a_restricted_mode_writes_only_to_the_host() {
+    let filter = LuaFilter {
+        path: "streams.lua",
+        source: br"
+        function Pandoc(doc)
+          print('a', 1, nil)
+          if io then io.write('w') io.stderr:write('e') end
+          warn('@on')
+          warn('note')
+          return doc
+        end",
+    };
+    let has_warning = |context: &Context| {
+        context.log().iter().any(
+            |message| matches!(message, LogMessage::ScriptingWarning(text, _) if text == "note"),
+        )
+    };
+    for mode in PROMISE_MODES {
+        let mut environment = environment();
+        environment.mode = mode;
+        let writes = StreamWrites::default();
+        let mut context = Context::new(Box::new(StreamHost(Arc::clone(&writes))));
+        apply_filter(&mut Pandoc::default(), &filter, &environment, &mut context).unwrap();
+        let mut expected = vec![(StandardStream::Output, b"a\t1\tnil\n".to_vec())];
+        if mode == Mode::Sandboxed {
+            expected.push((StandardStream::Output, b"w".to_vec()));
+            expected.push((StandardStream::Error, b"e".to_vec()));
+        }
+        expected.push((StandardStream::Error, b"Lua warning: note\n".to_vec()));
+        assert_eq!(*writes.lock().unwrap(), expected, "{mode:?}");
+        assert!(has_warning(&context), "{mode:?}");
+
+        let mut server = Context::pure();
+        apply_filter(&mut Pandoc::default(), &filter, &environment, &mut server).unwrap();
+        assert!(has_warning(&server), "{mode:?}");
+    }
 }
