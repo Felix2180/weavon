@@ -2060,7 +2060,6 @@ def check_trust_second_user(ctx: GateContext) -> Result:
 
 
 def check_trust_check_cost(ctx: GateContext) -> Result:
-    """Print the cost of the owner check of weavon trust on Windows."""
     weavon = repo_paths.cargo_binary("weavon", "debug", root=ctx.root)
     code, _ = run_cmd([PYTHON, "-B", "tools/measure/trust_check_cost.py", str(weavon)], ctx)
     return PASSED if code == 0 else failed(f"trust_check_cost.py failed (exit {code})")

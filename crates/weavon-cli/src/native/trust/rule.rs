@@ -90,10 +90,9 @@ type UnixRow = fn(&UnixEntry, &UnixAccounts) -> Option<Cause>;
 /// visits to open the program, and the first cause stops the check.
 const UNIX_RULE: [UnixRow; 4] = [owner, other_users, group, acl];
 
-/// The rule for an entry on a volume that ignores owners. Such a volume
-/// shows each entry as an entry of the user who looks at it, so the owner
-/// and the mode tell nothing, and the volume is safe only when no other
-/// account can log in.
+/// A volume that ignores owners shows each entry as an entry of the user
+/// who looks at it, so the owner and the mode tell nothing. Such a volume
+/// is safe only when no other account can log in.
 const IGNORED_OWNERS_RULE: [UnixRow; 1] = [sole_account];
 
 fn sole_account(_entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {

@@ -472,12 +472,9 @@ mod windows {
 
     use super::{Accounts, EntryAccess, WindowsAccounts};
 
-    /// The PowerShell script of a session. It prints `U` and the SID of the
-    /// user, then reads one line for each query: the paths in UTF-8 and
-    /// base64, with a comma between two paths, so no path character can end
-    /// a string of the script. For each path it prints one `E` line and one
-    /// `A` line for each rule, then `.` after the query, or `X` and the
-    /// error. The script has no double quote, so the command line keeps it
+    /// Each query line holds the paths in UTF-8 and base64, with a comma
+    /// between two paths, so no path character can end a string of the
+    /// script. The script has no double quote, so the command line keeps it
     /// as one argument.
     const SCRIPT: &str = "$ErrorActionPreference='Stop';\
         [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
@@ -568,9 +565,6 @@ mod windows {
         Ok(line.trim_end_matches(['\r', '\n']).to_owned())
     }
 
-    /// Runs `work` on the session, and starts the session first when no
-    /// session runs. A failed session stops, so the next call starts a new
-    /// one.
     fn with_session<T>(work: impl FnOnce(&mut Session) -> io::Result<T>) -> io::Result<T> {
         let mut slot = SESSION
             .lock()
