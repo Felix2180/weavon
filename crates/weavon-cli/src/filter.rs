@@ -724,6 +724,74 @@ fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -
 mod tests {
     use super::*;
 
+    /// A host where `./filt.pl` is not executable and `./filt` has no `#!`
+    /// line. It keeps each program that starts.
+    struct Scripts(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl weavon::Host for Scripts {
+        fn environment_variable(&mut self, name: &str) -> Option<Text> {
+            (name == "PATH").then(|| "/bin".into())
+        }
+
+        fn file_exists(&mut self, path: &str) -> bool {
+            path == "/bin/perl"
+        }
+
+        fn run_process_with(
+            &mut self,
+            request: &weavon::ProcessRequest<'_>,
+        ) -> std::io::Result<weavon::ProcessOutput> {
+            match request.program {
+                "./filt.pl" => Err(std::io::ErrorKind::PermissionDenied.into()),
+                "./filt" => Err(std::io::Error::from_raw_os_error(NOT_EXECUTABLE_FORMAT)),
+                program => {
+                    self.0.lock().unwrap().push(program.to_owned());
+                    Ok(weavon::ProcessOutput {
+                        exit_code: 0,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    })
+                }
+            }
+        }
+    }
+
+    /// A guard that accepts the script at its first check and refuses it
+    /// after that, as for a script that changes between two checks.
+    struct ChangedAfterFirstCheck(std::sync::atomic::AtomicUsize);
+
+    impl weavon::StartGuard for ChangedAfterFirstCheck {
+        fn program(&self, request: &weavon::ProcessRequest<'_>) -> std::io::Result<Text> {
+            let script = request.program.starts_with("./filt");
+            if script && self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                return Err(std::io::Error::other(format!(
+                    "{} changed",
+                    request.program
+                )));
+            }
+            Ok(request.program.into())
+        }
+    }
+
+    #[test]
+    fn the_guard_checks_the_script_of_an_interpreter_and_of_the_shell() {
+        for program in ["./filt.pl", "./filt"] {
+            let started = std::sync::Arc::default();
+            let mut context = Context::new(Box::new(Scripts(std::sync::Arc::clone(&started))));
+            context.set_start_guard(std::sync::Arc::new(ChangedAfterFirstCheck(
+                std::sync::atomic::AtomicUsize::new(0),
+            )));
+            let found = Found {
+                label: program.to_owned(),
+                program: program.to_owned(),
+                file: program.to_owned(),
+            };
+            let error = start(&found, &[], b"", &mut context).unwrap_err();
+            assert!(error.to_string().contains("changed"), "{program}: {error}");
+            assert!(started.lock().unwrap().is_empty(), "{program}");
+        }
+    }
+
     #[test]
     fn the_search_checks_the_path_the_data_folder_and_the_path_variable() {
         assert_eq!(

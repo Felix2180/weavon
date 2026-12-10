@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 mod programs;
+mod refused;
 
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 
