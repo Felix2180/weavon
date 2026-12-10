@@ -1050,3 +1050,37 @@ fn muse_white_space_is_a_space_or_a_tab() {
         assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
     }
 }
+
+/// Each case is from `pandoc -f muse -t native -s` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+#[test]
+fn muse_directive_values_keep_wide_spaces() {
+    let b = || vec![Block::Para(vec![s("b")])];
+    let cases = [
+        ("#title \u{3000}x\n\nb\n", vec![s("\u{3000}x")], b()),
+        ("#title x\u{3000}\n\nb\n", vec![s("x\u{3000}")], b()),
+        (
+            "#title x\n \u{3000}y\n\nb\n",
+            vec![s("x"), Inline::SoftBreak, s("\u{3000}y")],
+            b(),
+        ),
+        (
+            "#title x\n\u{3000}\nb\n",
+            vec![
+                s("x"),
+                Inline::SoftBreak,
+                s("\u{3000}"),
+                Inline::SoftBreak,
+                s("b"),
+            ],
+            vec![],
+        ),
+    ];
+    for (input, title, blocks) in cases {
+        assert_eq!(
+            muse_native(input),
+            muse_expected(&[("title", title)], blocks),
+            "{input:?}"
+        );
+    }
+}
