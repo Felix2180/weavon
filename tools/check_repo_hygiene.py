@@ -20,9 +20,12 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import check_notices  # noqa: E402
+import hygiene_anchors  # noqa: E402
 import hygiene_paths  # noqa: E402
 import hygiene_weakened  # noqa: E402
 import issues_tidy  # noqa: E402
+import tool_missing  # noqa: E402
+from source_anchor import AnchorMissing  # noqa: E402
 from hygiene_rust import RUST_RULES, Findings, count_by_crate, evaluate_counts, filter_crates, format_counts  # noqa: E402
 import hygiene_rust  # noqa: E402
 
@@ -220,7 +223,7 @@ HTML_LINK_RE = re.compile(r"""(?:href|src|srcset)=["']([^"']+)["']""", re.IGNORE
 def list_tracked_files(root: Path) -> list[str]:
     """Return tracked file paths (POSIX relative to root), falling back to walking root."""
     if (root / ".git").exists():
-        proc = subprocess.run(
+        proc = tool_missing.run(
             ["git", "ls-files", "-z"],
             cwd=root,
             capture_output=True,
@@ -723,12 +726,14 @@ CHECKS = {
     "crate-readme-links": check_crate_readme_links,
     "out-dir-env": check_out_dir_env,
     "target-paths": lambda root: hygiene_paths.check_target_paths(root, list_tracked_files(root)),
+    "data-folder": lambda root: hygiene_paths.check_data_folder(root, list_tracked_files(root)),
+    "tool-anchors": lambda root: hygiene_anchors.check_tool_anchors(root, list_tracked_files(root)),
 }
 
 
 def run_checks(root: Path, only: list[str] | None = None) -> dict[str, list[str]]:
     selected = only if only else list(CHECKS)
-    return {name: CHECKS[name](root) for name in selected}
+    return {name: tool_missing.run_rule(name, CHECKS[name], root) for name in selected}
 
 
 def _match_group(path: str, groups: dict[str, dict]) -> str | None:
@@ -804,7 +809,8 @@ def evaluate_with_baseline(
 
 
 def collect_findings(root: Path, rules: list[str]) -> Findings:
-    return hygiene_rust.collect_findings(root, rules, list_tracked_files(root))
+    tracked = tool_missing.run_rule(", ".join(rules), list_tracked_files, root)
+    return hygiene_rust.collect_findings(root, rules, tracked)
 
 
 def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: dict) -> list[str]:
@@ -840,6 +846,17 @@ def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: di
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except tool_missing.ToolMissing as error:
+        print(f"repo-hygiene: {error}", file=sys.stderr)
+        return tool_missing.EXIT_TOOL_MISSING
+    except AnchorMissing as error:
+        print(f"repo-hygiene: {error}", file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
     parser.add_argument(
@@ -884,7 +901,7 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     if args.weakened:
         try:
-            weakened = hygiene_weakened.check_weakened(root, args.weakened)
+            weakened = tool_missing.run_rule("weakened-checks", hygiene_weakened.check_weakened, root, args.weakened)
         except ValueError as error:
             print(f"weakened-checks: {error}", file=sys.stderr)
             return 2

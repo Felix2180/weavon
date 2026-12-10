@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write tests/show_matrix.tsv: strings and their Haskell `show` from the oracle.
 
-Usage: tools/show_matrix.py  (from crates/weavon-ast, after sourcing env.sh)
+Usage: tools/show_matrix.py  (from crates/weavon-ast, with `WEAVON_ORACLE_PANDOC` set)
 
 Each line has the UTF-8 bytes of one string in hexadecimal and the text that
 `pandoc -f json -t native` shows for `Str` with that string. One oracle

@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ sys.path[:0] = [str(ROOT / "tools/pivot"), str(ROOT / "tools/readers")]
 from inputs import corpuslib, document_data
 from observe import LAUNCH, LIMIT_RUN, MAX_OUTPUT_BYTES, NoResult, snapshot
 from writers import file_hash, prepare
+import paths
 
 REPORT = "errors-report.json"
 TARGETS = ("html", "latex", "markdown")
@@ -68,8 +68,7 @@ def capture(binary, command, *, oracle=False):
             "TZ": "UTC",
             "SOURCE_DATE_EPOCH": "1700000000",
             "GHCRTS": "-M3g",
-            "WEAVON_DATA_DIR": os.environ.get("WEAVON_DATA_DIR")
-            or str(Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "datapack"),
+            "WEAVON_DATA_DIR": str(paths.datapack_dir()),
         }
         if temp is not None:
             env["TMPDIR"] = temp

@@ -704,6 +704,18 @@ class FactsAndOracleStampsTests(GateTestCase):
             reason = self.assertFails(reason)
             self.assertIn("failed", reason)
 
+    @planted_fault("record-labels")
+    def test_record_labels_fails_when_a_record_check_fails_or_does_not_run(self) -> None:
+        ctx = gate.GateContext(root=gate.ROOT, profile="quick")
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "spec/x.json has an old label\nFAILED\n")):
+            self.assertIn("failed", self.assertFails(gate.check_record_labels(ctx)))
+        fewer = f"test result: ok. {gate.RECORD_TEST_COUNT - 1} passed; 0 failed\n"
+        with mock.patch.object(gate, "run_cmd", return_value=(0, fewer)):
+            self.assertIn("did not all run", self.assertFails(gate.check_record_labels(ctx)))
+        every = f"test result: ok. {gate.RECORD_TEST_COUNT} passed; 0 failed\n"
+        with mock.patch.object(gate, "run_cmd", return_value=(0, every)):
+            self.assertEqual(gate.check_record_labels(ctx), gate.PASSED)
+
     @planted_fault("oracle-stamps")
     def test_oracle_stamps_fails_when_test_missing_or_failing(self) -> None:
         ctx = gate.GateContext(root=gate.ROOT, profile="release")
@@ -969,6 +981,17 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci")))
             self.assertIn("exit code 1", reason)
 
+    @planted_fault("adr-records", "adr-crates")
+    def test_adr_checks_fail_when_the_script_fails(self) -> None:
+        for name, rel in (("adr-records", "tools/check_adrs.py"), ("adr-crates", "tools/adr/check_crates.py")):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="weavon-adr-") as tmp:
+                root = Path(tmp)
+                script = root / rel
+                script.parent.mkdir(parents=True)
+                script.write_text("import sys\nprint('row missing', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+                reason = self.assertFails(gate.CHECKS_BY_NAME[name].run(gate.GateContext(root=root, profile="ci")))
+                self.assertIn(f"exit code 1 of {gate.PYTHON} -B {rel}", reason)
+
     @planted_fault("weakened-checks")
     def test_weakened_checks_fails_on_a_new_ignore_with_no_id(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-weakened-") as tmp:
@@ -1145,6 +1168,13 @@ class MockedCommandPlantedFaultTests(GateTestCase):
             self.assertIn("exit code 1", self.assertFails(check.run(gate.GateContext(profile="local"))))
         with mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
             self.assertIn("missing tool", self.assertSkips(check.run(gate.GateContext(profile="local"))))
+
+    @planted_fault("repo-hygiene", "weakened-checks", "adr-crates")
+    def test_hygiene_and_crate_checks_skip_when_the_script_reports_a_missing_tool(self) -> None:
+        for name in ("repo-hygiene", "weakened-checks", "adr-crates"):
+            with self.subTest(name), mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
+                reason = self.assertSkips(gate.CHECKS_BY_NAME[name].run(gate.GateContext(profile="local")))
+                self.assertIn("missing tool", reason)
 
     @planted_fault("cargo-audit")
     def test_planted_fault_cargo_audit_reports_an_advisory(self) -> None:
@@ -1503,6 +1533,20 @@ class RepositoryPlantedFaultTests(GateTestCase):
             )
             reason = self.assertFails(gate.check_tool_tests(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
         self.assertIn("tools/demo", reason)
+
+    @planted_fault("tool-tests")
+    def test_planted_fault_failing_crate_tool_test(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-tools-") as tmp:
+            root = Path(tmp)
+            for rel in ("crates/demo/tools", "crates/other/tools/tests"):
+                (root / rel).mkdir(parents=True)
+                (root / rel / "test_demo.py").write_text(
+                    "import unittest\nclass T(unittest.TestCase):\n    def test_planted(self):\n        self.fail('planted')\n",
+                    encoding="utf-8",
+                )
+            reason = self.assertFails(gate.check_tool_tests(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
+        self.assertIn("crates/demo/tools", reason)
+        self.assertIn("crates/other/tools/tests", reason)
 
 
 @unittest.skipIf(os.name == "nt", "the probe is for POSIX temporary folders")

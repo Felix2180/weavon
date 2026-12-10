@@ -5,7 +5,9 @@ what was decided and why. Write one before you reuse open-source material
 (see [`PRIOR_ART.md`](PRIOR_ART.md)) and for each decision that changes a
 shared contract.
 
-All records are in this one file, newest last. Give each record the next
+The short records are in this file, newest last. The records about module
+borders and the promises of public output are in [`adr/`](adr/README.md),
+one file each. Give each record the next
 number. Use this form:
 
 - **Context.** The need, in one or two sentences.

@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import os
 import re
 import sys
 import tempfile
@@ -19,6 +18,7 @@ from normalize import notebook_output, notebook_positions, notebook_rule
 from observe import NoResult, Observation, differences, run
 from reference import cache_key, classify, open_cache, read_reference, write_references
 from writers import Unit, references
+import paths
 
 
 def measure_tree(value):
@@ -105,8 +105,7 @@ class ObservationTests(unittest.TestCase):
         expected = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8",
             "TZ": "UTC", "SOURCE_DATE_EPOCH": "1700000000", "GHCRTS": "-M3g",
-            "WEAVON_DATA_DIR": os.environ.get("WEAVON_DATA_DIR")
-            or str(Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "datapack"),
+            "WEAVON_DATA_DIR": str(paths.datapack_dir()),
         }
         for oracle in (False, True):
             result = run("/usr/bin/env", [], b"", oracle=oracle)

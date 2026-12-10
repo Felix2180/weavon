@@ -35,6 +35,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 import paths as repo_paths  # noqa: E402
 from changelog import join as changelog_join  # noqa: E402
+from tool_missing import EXIT_TOOL_MISSING  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
@@ -291,11 +292,6 @@ def run_cmd(
     return proc.returncode, ""
 
 
-# The exit code of a check script that could not run because a tool is missing
-# (the automake convention for a skipped test). The gate reports it as SKIP.
-EXIT_TOOL_MISSING = 77
-
-
 def cmd_check(
     argv: list[str],
     *,
@@ -506,7 +502,7 @@ def check_no_oracle_call(ctx: GateContext) -> Result:
 
 def check_licence_scan(ctx: GateContext) -> Result:
     try:
-        licence_scan.load_index(licence_scan.env_dir(ctx.root) / "licence-index")
+        licence_scan.load_index(repo_paths.env_dir(ctx.root) / "licence-index")
     except licence_scan.ToolError as error:
         if ctx.require_licence_index or ctx.profile in {"maintainer", "measure"}:
             return failed(f"licence scan index missing: {error}")
@@ -919,6 +915,27 @@ def check_facts(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"tools/site/check_facts.py failed (exit {code})")
 
 
+RECORD_TESTS = (
+    "records::",
+    "tests::a_skipped_unit_fails_the_gate_and_names_its_cause",
+    "tests::without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_run",
+    "tests::a_stored_unit_with_another_fingerprint_is_a_stale_record",
+)
+RECORD_TEST_COUNT = 8
+
+
+def check_record_labels(ctx: GateContext) -> Result:
+    argv = ["cargo", "test", "--locked", "-p", "weavon-harness", "--lib", "--", *RECORD_TESTS]
+    code, out = run_cmd(argv, ctx, capture=True)
+    if ctx.log_path is None and out:
+        sys.stdout.write(out)
+    if code != 0:
+        return failed(f"a record check of weavon-harness failed (exit {code})")
+    if f"test result: ok. {RECORD_TEST_COUNT} passed" not in out:
+        return failed(f"the {RECORD_TEST_COUNT} record checks of weavon-harness did not all run")
+    return PASSED
+
+
 def check_oracle_stamps(ctx: GateContext) -> Result:
     # Calls the entry points built on branch fix/pandoc-3.14-proof:
     # 1. `tests::the_declared_oracle_is_the_pandoc_version_that_weavon_emulates` in weavon-harness
@@ -1259,6 +1276,8 @@ def check_tool_tests(ctx: GateContext) -> Result:
     tool_dirs = sorted(
         {p.parent for p in ctx.root.glob("tools/*/test_*.py") if p.parent.name != "measure"}
         | {p.parent for p in ctx.root.glob("tools/*/tests/test_*.py")}
+        | {p.parent for p in ctx.root.glob("crates/*/tools/test_*.py")}
+        | {p.parent for p in ctx.root.glob("crates/*/tools/tests/test_*.py")}
     )
     folders.extend(tool_dirs)
     failures: list[str] = []
@@ -2006,6 +2025,8 @@ CHECKS: list[Check] = [
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
+    Check("adr-records", cmd_check([PYTHON, "-B", "tools/check_adrs.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/adr/ index, record status and required record sections"),
+    Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("weakened-checks", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py", "--weakened"], tool_from_checkout=True), ("local", "quick", "ci"), "No ignore mark, skip, exclusion or baseline number gets weaker without a register or issue id"),
@@ -2017,6 +2038,7 @@ CHECKS: list[Check] = [
     Check("changelog-fragments", check_changelog_fragments, ("local", "quick", "ci"), "Changelog fragments parse, and a pull request does not edit [Unreleased] in CHANGELOG.md"),
     Check("changelog-released", check_changelog_released, ("release", "publish"), "No changelog fragment and no [Unreleased] line at a release tag"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
+    Check("record-labels", check_record_labels, ("local", "quick", "ci"), "Each stored oracle record names the declared oracle, and a skipped unit fails the run", hosts=("linux", "macos")),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
     Check("rust-clippy-changed", check_rust_clippy_changed, ("quick",), "Clippy lints of the crates that changed since --base (origin/main)"),
     Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "measure"), "Clippy lints across workspace"),
