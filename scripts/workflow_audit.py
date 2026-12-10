@@ -54,7 +54,7 @@ _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (FUZZ, "fuzz", "Install the pinned nightly toolchain"): "setup: installs the nightly toolchain that cargo-fuzz needs",
     (FUZZ, "fuzz", "Install cargo-fuzz"): "setup: installs the pinned cargo-fuzz",
-    (FUZZ, "fuzz", "Run ${{ matrix.target }} for 10 minutes"): "build: builds and runs one fuzz target; a crash fails the job and keeps its input",
+    (FUZZ, "fuzz", "Fuzz ${{ matrix.target }}"): "build: builds and runs one fuzz target; a crash fails the job and keeps its input",
     (TIMING, "timing", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (TIMING, "timing", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the timing-tests check",
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",

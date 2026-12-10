@@ -1,8 +1,8 @@
 name: Fuzz
 
-# Runs each decoder fuzz target for 10 minutes. A crash input is kept as an
-# artifact. The workflow has no pull_request trigger, so code from a fork
-# never runs here.
+# Runs each decoder fuzz target for the time that -max_total_time sets. A
+# crash input is kept as an artifact. The workflow has no pull_request
+# trigger, so code from a fork never runs here.
 on:
   schedule:
     - cron: "41 2 * * *"
@@ -63,7 +63,7 @@ jobs:
         run: cargo install --locked "$CARGO_FUZZ"
       # The flags are the flags of scripts/fuzz.sh. That script calls the
       # toolchain `nightly`, and rustup cannot give a dated nightly that name.
-      - name: Run ${{ matrix.target }} for 10 minutes
+      - name: Fuzz ${{ matrix.target }}
         working-directory: crates/${{ matrix.crate }}
         run: >-
           cargo +"$NIGHTLY" fuzz run "${{ matrix.target }}" "fuzz/seeds/${{ matrix.target }}" --
