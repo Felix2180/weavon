@@ -737,8 +737,8 @@
     },
     "epub": {
       "read": {
-        "passing": 7,
-        "total": 7
+        "passing": 8,
+        "total": 8
       },
       "status": "passing"
     },
@@ -882,19 +882,19 @@
     },
     "muse": {
       "read": {
-        "passing": 24,
-        "total": 24
+        "passing": 38,
+        "total": 38
       },
       "status": "passing"
     },
     "native": {
       "end_to_end": {
-        "passing": 1355,
-        "total": 1355
+        "passing": 1358,
+        "total": 1358
       },
       "read": {
-        "passing": 796,
-        "total": 796
+        "passing": 799,
+        "total": 799
       },
       "status": "passing"
     },
@@ -1562,8 +1562,8 @@
     "reference-doc": {
       "status": "partial",
       "units": {
-        "passing": 105,
-        "total": 106
+        "passing": 114,
+        "total": 115
       }
     },
     "reference-links": {
@@ -2452,13 +2452,13 @@
     },
     "pptx": {
       "end_to_end": {
-        "passing": 8,
-        "total": 8
+        "passing": 11,
+        "total": 11
       },
       "status": "passing",
       "write": {
-        "passing": 8,
-        "total": 8
+        "passing": 11,
+        "total": 11
       }
     },
     "revealjs": {
@@ -2653,11 +2653,11 @@
       "passing": 75
     },
     "units": {
-      "byte_identical": 66768,
-      "passing": 66895,
+      "byte_identical": 66801,
+      "passing": 66934,
       "regressions": 0,
       "skipped": 0,
-      "total": 66920
+      "total": 66959
     }
   }
 }
