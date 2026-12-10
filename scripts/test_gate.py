@@ -1443,6 +1443,21 @@ class RepositoryPlantedFaultTests(GateTestCase):
             reason = self.assertFails(gate.CHECKS_BY_NAME["issues-tidy"].run(gate.GateContext(root=root, profile="ci", log_path=root / "log")))
         self.assertIn("issues_tidy.py --check", reason)
 
+    @planted_fault("generated-files")
+    def test_planted_fault_hand_edit_of_a_generated_table(self) -> None:
+        stored = ("crates/weavon-core/src/shared/html_attributes.rs", "crates/weavon-html/src/attributes.rs", "crates/weavon-data/data/srgb_v2.icc")
+        with tempfile.TemporaryDirectory(prefix="weavon-generated-") as tmp:
+            root = Path(tmp)
+            for rel in (*gate.GENERATOR_CHECKS, *stored):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(gate.ROOT / rel, root / rel)
+            ctx = gate.GateContext(root=root, profile="ci", log_path=root / "log")
+            self.assertPasses(gate.CHECKS_BY_NAME["generated-files"].run(ctx))
+            table = root / "crates/weavon-html/src/attributes.rs"
+            table.write_text(table.read_text(encoding="utf-8").replace('    "title",\n', ""), encoding="utf-8")
+            reason = self.assertFails(gate.CHECKS_BY_NAME["generated-files"].run(ctx))
+        self.assertEqual(reason, "a stored file differs from the output of crates/weavon-html/tools/attributes.py")
+
     @planted_fault("wallclock-tests")
     def test_planted_fault_new_wall_clock_assertion(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-wallclock-") as tmp:

@@ -8,7 +8,7 @@ use weavon_core::{Context, Extension, Result, WrapOption};
 use weavon_layout::{Doc, literal, space};
 
 use crate::W;
-use weavon_core::shared::{Quotes, escape_html};
+use weavon_core::shared::{Quotes, escape_html, is_html5_attribute};
 
 impl W<'_> {
     /// Renders blocks with the HTML writer, for example a table that no
@@ -196,7 +196,7 @@ fn html_attr_parts_with_class(attr: &Attr, mdx_safe: bool) -> Vec<String> {
         ));
     }
     for (key, value) in &attr.attributes {
-        let name = if is_html_attribute(key) || key.starts_with("data-") {
+        let name = if is_html5_attribute(key) {
             key.to_string()
         } else {
             format!("data-{key}")
@@ -204,13 +204,6 @@ fn html_attr_parts_with_class(attr: &Attr, mdx_safe: bool) -> Vec<String> {
         out.push(format!("{name}=\"{}\"", escape_html(value, Quotes::Double)));
     }
     out
-}
-
-/// Returns `true` for the name of a common HTML attribute.
-fn is_html_attribute(key: &str) -> bool {
-    weavon_html::shared::is_html5_attribute_name(key)
-        || key.starts_with("aria-")
-        || key.contains(':')
 }
 
 /// Adds `markdown="1"` to the last tag of raw HTML when that tag is an

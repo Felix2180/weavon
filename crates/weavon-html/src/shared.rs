@@ -1,13 +1,11 @@
-//! Utilities that other writers can also use: HTML escaping and image
-//! dimensions.
+//! Text layout, HTML escaping, image dimensions and the HTML5 attribute test,
+//! which other writers can also use.
 
 use std::borrow::Cow;
 
 use weavon_layout::{Doc, Sink, literal, literal_static, space};
 
-pub use weavon_core::shared::{
-    Dimension, Unit, is_html5_attribute, is_html5_attribute_name, show_fixed,
-};
+pub use weavon_core::shared::{Dimension, Unit, is_html5_attribute, show_fixed};
 
 /// Makes a document from text. Each newline in the text is a forced line break.
 pub fn lit(text: &str) -> Doc {
