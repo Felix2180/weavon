@@ -137,7 +137,39 @@ pub trait Parts {
             self.push(blankline() + doc);
         }
     }
+
+    /// Adds a copy of `doc` in parts of a few thousand items, as
+    /// [`Parts::push`] adds `doc`. A [`Stream`] frees each copy when it is
+    /// laid out, so a large document needs no layout of all of it at once.
+    fn push_items(&mut self, doc: &Doc)
+    where
+        Self: Sized,
+    {
+        let mut part = Vec::new();
+        let mut part_items = 0;
+        let mut docs = vec![doc];
+        while let Some(doc) = docs.pop() {
+            match &doc.0 {
+                Node::Concat(items, summary) if summary.items > PART_ITEMS => {
+                    docs.extend(items.iter().rev());
+                }
+                _ => {
+                    part_items += item_count(doc);
+                    part.push(doc.clone());
+                    if part_items >= PART_ITEMS {
+                        self.push(operations::hcat(std::mem::take(&mut part)));
+                        part_items = 0;
+                    }
+                }
+            }
+        }
+        self.push(operations::hcat(part));
+    }
 }
+
+/// The number of items in a part of [`Parts::push_items`]. A layout of a
+/// part has a fixed cost, so a part of a few items is slow.
+const PART_ITEMS: usize = 4096;
 
 impl Parts for Doc {
     fn push(&mut self, doc: Doc) {
@@ -360,6 +392,19 @@ fn children(node: &Node) -> &[Doc] {
     }
 }
 
+/// Whether `doc` is the text leaf `text` or a concatenation that holds it.
+fn holds_text(doc: &Doc, text: &str) -> bool {
+    let mut docs = vec![doc];
+    while let Some(doc) = docs.pop() {
+        match &doc.0 {
+            Node::Text(_, leaf) if leaf.as_str() == text => return true,
+            Node::Concat(items, _) => docs.extend(items),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Returns the items of `doc` in order: `doc` itself, or the nodes below a
 /// concatenation that are not concatenations.
 fn items(doc: &Doc) -> Vec<&Doc> {
@@ -377,6 +422,9 @@ fn items(doc: &Doc) -> Vec<&Doc> {
 
 impl Clone for Doc {
     fn clone(&self) -> Doc {
+        if children(&self.0).is_empty() {
+            return Doc(self.0.clone());
+        }
         rebuild(self, &Node::clone)
     }
 }
@@ -603,6 +651,32 @@ impl Doc {
 
     fn into_node(mut self) -> Node {
         self.take_node()
+    }
+
+    /// Splits the document at a text leaf that is `text` and that only
+    /// concatenations hold. Returns the parts before and after the leaf, or
+    /// `None` when there is no such leaf. The parts joined around a
+    /// document `d` lay out as the document with `d` in place of the leaf.
+    pub fn split_at_text(self, text: &str) -> Option<(Doc, Doc)> {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let mut doc = self;
+        loop {
+            match doc.into_node() {
+                Node::Text(_, leaf) if leaf.as_str() == text => break,
+                Node::Concat(mut items, _) => {
+                    let index = items.iter().position(|item| holds_text(item, text))?;
+                    after.push(items.split_off(index + 1));
+                    doc = items.pop()?;
+                    before.extend(items);
+                }
+                _ => return None,
+            }
+        }
+        Some((
+            operations::hcat(before),
+            operations::hcat(after.into_iter().rev().flatten()),
+        ))
     }
 
     /// Makes a document from static text, as [`Doc::literal`] does, without

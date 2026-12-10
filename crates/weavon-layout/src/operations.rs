@@ -39,13 +39,22 @@ impl Stream {
         self
     }
 
-    /// Lays out the parts that wait and returns the text.
+    /// Makes the layout stop at `deadline`, as the byte limit stops it.
+    #[must_use]
+    pub fn until(mut self, deadline: Option<std::time::Instant>) -> Stream {
+        self.layout.set_deadline(deadline);
+        self
+    }
+
+    /// Lays out the parts that wait and returns the text. The text is empty
+    /// when the layout passed the byte limit or the deadline.
     pub fn finish(self) -> String {
         self.finish_limited().unwrap_or_default()
     }
 
     /// Lays out the parts that wait and returns the text, or `None` when
-    /// the text is longer than the limit of [`Stream::limited`].
+    /// the text is longer than the limit of [`Stream::limited`] or the
+    /// layout passed the deadline of [`Stream::until`].
     pub fn finish_limited(self) -> Option<String> {
         Some(
             self.layout

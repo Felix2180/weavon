@@ -907,6 +907,10 @@ impl Stream {
         self.chomp = true;
     }
 
+    pub(crate) fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
+        self.deadline = deadline;
+    }
+
     pub(crate) fn push(&mut self, doc: Doc) {
         if self.limit_exceeded {
             return;
