@@ -774,7 +774,7 @@ fn image_element(url: &str) -> &'static str {
         .rsplit('/')
         .next()
         .and_then(|name| name.rsplit_once('.'))
-        .and_then(|(_, ext)| weavon_archive::mime::known_type(ext));
+        .and_then(|(_, ext)| weavon_archive::mime::by_extension(ext));
     match kind {
         Some(mime) if mime.starts_with("image/") => "img",
         Some(mime) if mime.starts_with("video/") => "video",

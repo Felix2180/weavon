@@ -180,7 +180,7 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<Fetched> {
         // Pandoc 3.14 names the type of a local file from its extension.
         declared.or_else(|| {
             let (_, ext) = path::basename(source).rsplit_once('.')?;
-            mime::known_type(ext).map(str::to_owned)
+            mime::by_extension(ext).map(str::to_owned)
         })
     };
     Ok(Fetched { contents, mime })

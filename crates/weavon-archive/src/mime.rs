@@ -1,13 +1,14 @@
-//! MIME types observed with Pandoc 3.13 `--embed-resources`.
+//! The MIME type of each file extension that Pandoc knows.
 //!
-//! The table comes from the black-box probe results in `embed-mime.tsv`.
+//! `tools/mime-table/probe.py` writes the table, `data/mime.tsv`, from the
+//! declared Pandoc oracle.
 
 use std::sync::OnceLock;
 
 /// Returns the MIME type for an extension without its leading dot.
 ///
 /// Matches ASCII letters without regard to case. Returns `None` for an
-/// extension outside the table. For `gz`, remove that suffix and use the
+/// extension that Pandoc does not know. For `gz`, remove that suffix and use the
 /// extension of the remaining file name. Decompress `gz` and `svgz` in the
 /// fetch layer.
 pub fn by_extension(ext: &str) -> Option<&'static str> {
@@ -23,88 +24,6 @@ pub fn by_extension(ext: &str) -> Option<&'static str> {
         .ok()?;
     table.rows.get(index).map(|&(_, mime)| table.text(mime))
 }
-
-/// Returns the MIME type that Pandoc knows for an extension.
-///
-/// The table gives `application/octet-stream` to each extension that
-/// Pandoc does not know, because `--embed-resources` writes that type for
-/// them. This function returns `None` for those extensions.
-pub fn known_type(ext: &str) -> Option<&'static str> {
-    let ext = ext.to_ascii_lowercase();
-    if UNKNOWN_TO_PANDOC.binary_search(&ext.as_str()).is_ok() {
-        return None;
-    }
-    by_extension(&ext)
-}
-
-/// The extensions of the table that Pandoc 3.14 does not know, sorted.
-const UNKNOWN_TO_PANDOC: [&str; 65] = [
-    "3gpp2",
-    "a",
-    "adoc",
-    "adts",
-    "asciidoc",
-    "ass",
-    "cjs",
-    "csl",
-    "fb2",
-    "fits",
-    "ggs",
-    "glb",
-    "gltf",
-    "go",
-    "h5",
-    "heic",
-    "heics",
-    "heif",
-    "heifs",
-    "ipynb",
-    "jp2",
-    "jpx",
-    "jsonld",
-    "jsx",
-    "ksh",
-    "kt",
-    "loas",
-    "lua",
-    "m2t",
-    "m2ts",
-    "m4p",
-    "mac",
-    "mht",
-    "mhtml",
-    "mpa",
-    "nq",
-    "nt",
-    "nws",
-    "pict",
-    "pnt",
-    "pntg",
-    "ppa",
-    "pwz",
-    "qti",
-    "qtif",
-    "rb",
-    "rst",
-    "sfnt",
-    "sqlite",
-    "sqlite3",
-    "svelte",
-    "swift",
-    "t38",
-    "tfx",
-    "toml",
-    "trig",
-    "tsx",
-    "typ",
-    "typst",
-    "vue",
-    "webmanifest",
-    "wiz",
-    "xpdl",
-    "yaml",
-    "yml",
-];
 
 /// Returns the MIME type for the extension of a file path.
 pub fn by_path(path: &str) -> Option<&'static str> {
@@ -185,33 +104,15 @@ mod tests {
             .map(move |&(extension, mime)| (table.text(extension), table.text(mime)))
     }
 
-    /// FNV-1a 64 over each field of each row, with 0xFF after each field.
-    fn fingerprint() -> u64 {
-        let mut value: u64 = 0xcbf2_9ce4_8422_2325;
-        for field in entries().flat_map(|(extension, mime)| [extension, mime]) {
-            for byte in field.bytes().chain([0xFF]) {
-                value = (value ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        value
-    }
-
-    // The fingerprint of the `[(&str, &str)]` table before it was packed.
     #[test]
-    fn table_is_the_unpacked_table() {
-        let table = table();
-        for &(extension, mime) in &table.rows {
-            for (start, end) in [extension, mime] {
-                assert!(
-                    table
-                        .text
-                        .get(usize::from(start)..usize::from(end))
-                        .is_some()
-                );
-            }
-        }
-        assert_eq!(table.rows.len(), 1077);
-        assert_eq!(fingerprint(), 0xE99B_85E3_5BC2_D9A5);
+    fn the_cold_table_is_the_data_file() {
+        let rows: Vec<(&str, &str)> = include_str!("../data/mime.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once('\t'))
+            .collect();
+        assert!(rows.len() > 1000);
+        assert!(entries().eq(rows));
     }
 
     #[test]
