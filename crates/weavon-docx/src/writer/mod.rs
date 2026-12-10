@@ -174,6 +174,8 @@ impl BinaryWriter for DocxWriter {
             comment_ids: Vec::new(),
             used_comment_ids: Vec::new(),
             media: Vec::new(),
+            fetched: HashMap::new(),
+            svg_copies: HashMap::new(),
             inherited_parts: reference.part_names(),
             source_bookmarks: reference.source_bookmarks(),
             source_comments: reference.source_comments(),
@@ -203,6 +205,8 @@ impl BinaryWriter for DocxWriter {
         };
         if native {
             renderer.plan_bookmarks(&doc.blocks);
+        } else {
+            renderer.prepare_media(doc);
         }
         let document = renderer.document(doc, &reference.section)?;
         renderer.finish(reference, document, &doc.meta, clock)
@@ -251,6 +255,10 @@ struct Renderer<'a> {
     comment_ids: Vec<(String, u64)>,
     used_comment_ids: Vec<u64>,
     media: Vec<(String, media::Image)>,
+    /// The images that compat mode fetched before it rendered.
+    fetched: HashMap<String, media::Fetched>,
+    /// The PNG copy of each SVG image that compat mode converted.
+    svg_copies: HashMap<String, Option<Vec<u8>>>,
     inherited_parts: HashSet<String>,
     source_bookmarks: HashSet<String>,
     source_comments: Vec<(u64, String)>,

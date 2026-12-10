@@ -372,6 +372,10 @@ pub trait Host: Send {
     /// for a message that the verbosity level permits.
     fn show_log_message(&mut self, _message: &LogMessage) {}
 
+    /// Shows the standard error output of a child process to the user, as
+    /// Pandoc passes it through.
+    fn show_process_stderr(&mut self, _bytes: &[u8]) {}
+
     /// Returns the names of the entries of a directory, without `.` and `..`,
     /// in the order of the system.
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {

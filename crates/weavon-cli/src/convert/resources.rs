@@ -886,6 +886,10 @@ impl weavon::Host for SandboxHost {
         weavon::Host::show_log_message(&mut weavon::NativeHost, message);
     }
 
+    fn show_process_stderr(&mut self, bytes: &[u8]) {
+        weavon::Host::show_process_stderr(&mut weavon::NativeHost, bytes);
+    }
+
     /// Gives the filter search and the filter runner their variables, as
     /// without `--sandbox`: Pandoc runs filters outside the sandbox. The
     /// readers and writers see no environment (oracle: `SOURCE_DATE_EPOCH`

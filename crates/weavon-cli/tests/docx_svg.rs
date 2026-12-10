@@ -53,7 +53,7 @@ fn run(label: &str, mode: &str, with_rsvg: bool, markdown: &str) -> Run {
     let out = Command::new(WEAVON)
         .args([mode, "in.md", "-o", "out.docx"])
         .current_dir(&dir)
-        .env("PATH", &tools)
+        .env("PATH", format!("{}:/bin:/usr/bin", tools.display()))
         .env("ARGS", dir.join("args.txt"))
         .stdin(Stdio::null())
         .output()

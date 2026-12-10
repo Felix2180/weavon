@@ -1375,6 +1375,10 @@ impl weavon::Host for SlotHost {
         self.inner.show_log_message(message);
     }
 
+    fn show_process_stderr(&mut self, bytes: &[u8]) {
+        self.inner.show_process_stderr(bytes);
+    }
+
     fn list_directory(&mut self, path: &str) -> std::io::Result<Vec<weavon::ast::Text>> {
         self.untrackable
             .store(true, std::sync::atomic::Ordering::Relaxed);

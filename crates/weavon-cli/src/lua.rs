@@ -268,6 +268,10 @@ impl weavon::Host for LuaSandboxHost {
         weavon::Host::show_log_message(&mut NativeHost, message);
     }
 
+    fn show_process_stderr(&mut self, bytes: &[u8]) {
+        weavon::Host::show_process_stderr(&mut NativeHost, bytes);
+    }
+
     fn environment_variable(&mut self, _name: &str) -> Option<weavon::ast::Text> {
         None
     }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -7,9 +8,10 @@ use weavon_archive::media::{
     mime_from_extension,
 };
 use weavon_archive::mime;
-use weavon_ast::{Attr, Inline, Target};
+use weavon_ast::walk::query_inlines;
+use weavon_ast::{Attr, Inline, Pandoc, Target, Text};
 use weavon_core::shared::{is_haskell_space, stringify};
-use weavon_core::{Context, Diagnostic, Error, LogMessage, PathKind, Result};
+use weavon_core::{Context, Diagnostic, Error, LogMessage, PathKind, ProcessRequest, Result};
 use weavon_vector::SvgLimits;
 
 use super::Renderer;
@@ -40,7 +42,27 @@ pub(super) struct Image {
     size: (f64, f64),
     /// The size in pixels and the resolution that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads.
     pandoc: ImageSize,
+    copy: SvgCopy,
 }
+
+/// The PNG copy of an SVG image, for a reader that cannot draw SVG.
+pub(super) enum SvgCopy {
+    /// The image is not an SVG.
+    NotSvg,
+    /// The conversion to PNG failed.
+    Missing,
+    /// The PNG bytes. Compat mode writes a new PNG part for each use of the
+    /// image, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does.
+    Png(Vec<u8>),
+    /// The relationship id of the one PNG part that native mode writes.
+    Written(u64),
+}
+
+const SVG: &str = "image/svg+xml";
+
+/// The bytes and the declared type of a fetched image. `None` is a failed
+/// fetch.
+pub(super) type Fetched = Option<(Vec<u8>, Option<Text>)>;
 
 impl Renderer<'_> {
     pub(super) fn image(
@@ -58,15 +80,29 @@ impl Renderer<'_> {
         let first = self.id();
         let second = self.id();
         let bookmark = self.bookmark(out, &attr.id);
-        if let Some((_, image)) = self.media.iter().find(|(k, _)| k == target.url.as_str()) {
+        if let Some(index) = self
+            .media
+            .iter()
+            .position(|(k, _)| k == target.url.as_str())
+        {
+            let image = &self.media[index].1;
             let (cx, cy) = if self.native {
                 dimensions(image.size, attr, self.options.dpi, self.width)
             } else {
                 let (width, height) = pandoc_dimensions(attr, &self.figure_scales);
                 pandoc_extent(image, width, height, self.options.dpi, self.page_points)
             };
-            let alt = stringify(alt);
             let id = image.id;
+            let copy = match &image.copy {
+                SvgCopy::NotSvg => None,
+                SvgCopy::Missing => Some(None),
+                SvgCopy::Written(png) => Some(Some(*png)),
+                SvgCopy::Png(png) => {
+                    let png = png.clone();
+                    Some(Some(self.add_png(index, png)?))
+                }
+            };
+            let alt = stringify(alt);
             let _ = write!(
                 out,
                 "<w:r><w:drawing><wp:inline><wp:extent cx=\"{cx}\" cy=\"{cy}\" /><wp:effectExtent b=\"0\" l=\"0\" r=\"0\" t=\"0\" /><wp:docPr descr=\""
@@ -81,7 +117,26 @@ impl Renderer<'_> {
             out.escaped(&target.url);
             let _ = write!(
                 out,
-                r#"" id="{second}" name="Picture" /><pic:cNvPicPr><a:picLocks noChangeArrowheads="1" noChangeAspect="1" /></pic:cNvPicPr></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId{id}" /><a:stretch><a:fillRect /></a:stretch></pic:blipFill><pic:spPr bwMode="auto"><a:xfrm><a:off x="0" y="0" /><a:ext cx="{cx}" cy="{cy}" /></a:xfrm><a:prstGeom prst="rect"><a:avLst /></a:prstGeom><a:noFill /><a:ln w="9525"><a:noFill /><a:headEnd /><a:tailEnd /></a:ln></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+                r#"" id="{second}" name="Picture" /><pic:cNvPicPr><a:picLocks noChangeArrowheads="1" noChangeAspect="1" /></pic:cNvPicPr></pic:nvPicPr><pic:blipFill>"#
+            );
+            match copy {
+                None => {
+                    let _ = write!(out, r#"<a:blip r:embed="rId{id}" />"#);
+                }
+                Some(png) => {
+                    out.raw("<a:blip");
+                    if let Some(png) = png {
+                        let _ = write!(out, r#" r:embed="rId{png}""#);
+                    }
+                    let _ = write!(
+                        out,
+                        r#"><a:extLst><a:ext uri="{{28A0092B-C50C-407E-A947-70E740481C1C}}"><a14:useLocalDpi xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" val="0" /></a:ext><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId{id}" /></a:ext></a:extLst></a:blip>"#
+                    );
+                }
+            }
+            let _ = write!(
+                out,
+                r#"<a:stretch><a:fillRect /></a:stretch></pic:blipFill><pic:spPr bwMode="auto"><a:xfrm><a:off x="0" y="0" /><a:ext cx="{cx}" cy="{cy}" /></a:xfrm><a:prstGeom prst="rect"><a:avLst /></a:prstGeom><a:noFill /><a:ln w="9525"><a:noFill /><a:headEnd /><a:tailEnd /></a:ln></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
             );
         }
         bookmark_end(out, bookmark);
@@ -96,11 +151,139 @@ impl Renderer<'_> {
         run: Run<'_>,
         depth: usize,
     ) -> Result<()> {
-        self.context.report(LogMessage::CouldNotFetchResource(
-            target.url.clone(),
-            "replacing image with description".into(),
-        ));
+        // Compat mode reported a failed fetch before it rendered.
+        if self.native || !matches!(self.fetched.get(target.url.as_str()), Some(None)) {
+            self.context.report(LogMessage::CouldNotFetchResource(
+                target.url.clone(),
+                "replacing image with description".into(),
+            ));
+        }
         self.inlines(out, alt, run, depth)
+    }
+
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> fetches the images of the whole document before
+    /// it writes. It reports each image that it cannot fetch, in document
+    /// order, and then makes a PNG copy of each SVG image, in path order.
+    pub(super) fn prepare_media(&mut self, doc: &Pandoc) {
+        let mut sources = Vec::new();
+        query_inlines(doc, |inline| {
+            if let Inline::Image(image) = inline {
+                sources.push(image.2.url.clone());
+            }
+        });
+        let limit = self
+            .context
+            .limits
+            .max_resource_size
+            .min(self.budget.remaining() as u64);
+        let mut svgs = BTreeMap::new();
+        for source in sources {
+            if !self.fetched.contains_key(source.as_str()) {
+                let fetched = fetch(self.context, &source, limit);
+                if let Some((bytes, declared)) = &fetched
+                    && compat_type(&source, declared.as_deref()) == SVG
+                {
+                    svgs.insert(source.to_string(), bytes.clone());
+                }
+                self.fetched.insert(source.to_string(), fetched);
+            }
+            if matches!(self.fetched.get(source.as_str()), Some(None)) {
+                self.context.report(LogMessage::CouldNotFetchResource(
+                    source,
+                    "replacing image with description".into(),
+                ));
+            }
+        }
+        for (source, svg) in svgs {
+            let png = self.rsvg(&source, &svg);
+            self.svg_copies.insert(source, png);
+        }
+    }
+
+    /// Converts an SVG image to PNG with `rsvg-convert`, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
+    /// does, and passes its standard error through.
+    fn rsvg(&mut self, source: &str, svg: &[u8]) -> Option<Vec<u8>> {
+        let dpi = Text::from(self.options.dpi.to_string());
+        let arguments = [
+            "-f".into(),
+            "png".into(),
+            "-a".into(),
+            "--dpi-x".into(),
+            dpi.clone(),
+            "--dpi-y".into(),
+            dpi,
+        ];
+        let limit = self.context.limits.max_resource_size;
+        let request = ProcessRequest {
+            program: "rsvg-convert",
+            arguments: &arguments,
+            input: svg,
+            working_directory: None,
+            environment: &[],
+            max_stdout_bytes: Some(limit),
+            max_stderr_bytes: Some(limit),
+        };
+        let detail = match self.context.host().run_process_with(&request) {
+            Ok(output) => {
+                self.context.host().show_process_stderr(&output.stderr);
+                if output.exit_code == 0 {
+                    return Some(output.stdout);
+                }
+                "\"conversion from SVG failed\"".to_owned()
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => concat!(
+                "\"check that rsvg-convert is in path.\\nrsvg-convert: createProcess: ",
+                "posix_spawnp: does not exist (No such file or directory)\""
+            )
+            .to_owned(),
+            Err(error) => {
+                format!("\"check that rsvg-convert is in path.\\nrsvg-convert: {error}\"")
+            }
+        };
+        self.context.report(LogMessage::CouldNotConvertImage(
+            source.into(),
+            detail.into(),
+        ));
+        None
+    }
+
+    /// Writes a new PNG part for the SVG image at `index` and returns its
+    /// relationship id.
+    fn add_png(&mut self, index: usize, png: Vec<u8>) -> Result<u64> {
+        self.budget.charge(png.len())?;
+        let id = self.id();
+        let target = self.media_target(id, "png");
+        self.relation(id, "image", &target, false)?;
+        if self.native {
+            self.media[index].1.copy = SvgCopy::Written(id);
+        }
+        self.media.push((
+            target.clone(),
+            Image {
+                pandoc: pandoc_size(&png, self.options.dpi),
+                target,
+                mime: "image/png".to_owned(),
+                bytes: png,
+                id,
+                size: (0.0, 0.0),
+                copy: SvgCopy::NotSvg,
+            },
+        ));
+        Ok(id)
+    }
+
+    /// Returns the part name of a new media file. A name that the reference
+    /// document already uses takes the next id.
+    fn media_target(&mut self, id: u64, extension: &str) -> String {
+        let mut target = format!("media/rId{id}.{extension}");
+        while self
+            .inherited_parts
+            .contains(&weavon_data::concat2("word/", &target))
+        {
+            let suffix = self.id();
+            target = format!("media/rId{suffix}.{extension}");
+        }
+        target
     }
 
     pub(super) fn ensure_image(&mut self, source: &str) -> Result<bool> {
@@ -112,7 +295,11 @@ impl Renderer<'_> {
             .limits
             .max_resource_size
             .min(self.budget.remaining() as u64);
-        let Some((mut bytes, declared)) = fetch(self.context, source, limit) else {
+        let fetched = match self.fetched.get_mut(source) {
+            Some(cached) => cached.take(),
+            None => fetch(self.context, source, limit),
+        };
+        let Some((bytes, declared)) = fetched else {
             return Ok(false);
         };
         let native = self.context.compat_mode().is_native();
@@ -125,43 +312,43 @@ impl Renderer<'_> {
                 .or(declared.as_deref().filter(is_image))
                 .or(mime_from_extension(source).filter(is_image))
         } else {
-            // Pandoc 3.14 takes the stored type of a media item, a data URI
-            // or a web response, and the extension of a local file.
-            Some(
-                declared
-                    .as_deref()
-                    .or(mime::by_path(source))
-                    .unwrap_or(OCTET_STREAM),
-            )
+            Some(compat_type(source, declared.as_deref()))
         };
         let Some(mut mime) = mime.map(str::to_owned) else {
             return Ok(false);
         };
         let mut raster_scale: Option<f64> = None;
-        if self.context.compat_mode().is_native()
-            && is_svg(source, &bytes, &mime)
-            && let Ok((png_bytes, width, height, unsupported)) =
+        let mut copy = SvgCopy::NotSvg;
+        if native && is_svg(source, &bytes, &mime) {
+            mime = SVG.to_owned();
+            copy = SvgCopy::Missing;
+            if let Ok((png, width, height, unsupported)) =
                 weavon_vector::svg_to_png(&bytes, SVG_RASTER_SCALE, &SvgLimits::default())
-        {
-            if !unsupported.is_empty() {
-                let mut features = Vec::new();
-                for feat in &unsupported {
-                    if !features.contains(&feat.feature.as_str()) {
-                        features.push(feat.feature.as_str());
+            {
+                if !unsupported.is_empty() {
+                    let mut features = Vec::new();
+                    for feat in &unsupported {
+                        if !features.contains(&feat.feature.as_str()) {
+                            features.push(feat.feature.as_str());
+                        }
                     }
+                    self.context.emit_diagnostic(Diagnostic::warning(
+                        "W_SVG_FEATURE_UNSUPPORTED",
+                        format!(
+                            "SVG '{source}' uses unsupported feature(s) skipped during rasterization: {}",
+                            features.join(", ")
+                        ),
+                    ));
                 }
-                self.context.emit_diagnostic(Diagnostic::warning(
-                    "W_SVG_FEATURE_UNSUPPORTED",
-                    format!(
-                        "SVG '{source}' uses unsupported feature(s) skipped during rasterization: {}",
-                        features.join(", ")
-                    ),
-                ));
+                pixels = Some((width, height));
+                raster_scale = Some(SVG_RASTER_SCALE);
+                copy = SvgCopy::Png(png);
             }
-            bytes = png_bytes;
-            pixels = Some((width, height));
-            mime = "image/png".to_owned();
-            raster_scale = Some(SVG_RASTER_SCALE);
+        } else if mime == SVG {
+            copy = match self.svg_copies.remove(source).flatten() {
+                Some(png) => SvgCopy::Png(png),
+                None => SvgCopy::Missing,
+            };
         }
         let extension = if native {
             extension_for_mime(&mime)
@@ -174,14 +361,7 @@ impl Renderer<'_> {
         self.budget
             .charge(bytes.len().saturating_add(source.len()))?;
         let id = self.id();
-        let mut target = format!("media/rId{id}.{extension}");
-        while self
-            .inherited_parts
-            .contains(&weavon_data::concat2("word/", &target))
-        {
-            let suffix = self.id();
-            target = format!("media/rId{suffix}.{extension}");
-        }
+        let target = self.media_target(id, extension);
         self.relation(id, "image", &target, false)?;
         let size = match (raster_scale, pixels) {
             (Some(scale), Some((w, h))) => {
@@ -202,10 +382,17 @@ impl Renderer<'_> {
                 bytes,
                 id,
                 size,
+                copy,
             },
         ));
         Ok(true)
     }
+}
+
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the stored type of a media item, a data URI
+/// or a web response, and the extension of a local file.
+fn compat_type<'a>(source: &str, declared: Option<&'a str>) -> &'a str {
+    declared.or(mime::by_path(source)).unwrap_or(OCTET_STREAM)
 }
 
 fn is_svg(source: &str, bytes: &[u8], mime: &str) -> bool {
