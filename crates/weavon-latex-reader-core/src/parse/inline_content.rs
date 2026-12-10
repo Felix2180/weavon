@@ -1026,7 +1026,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     }
                     continue;
                 }
-                if let Some(base) = sectioning_level_fast(&word) {
+                if let Some(base) = sectioning_level(&word) {
                     self.bump();
                     self.skip_overlay(true);
                     self.skip_word_spaces();
@@ -1622,7 +1622,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if numbered.is_none() {
             attr.classes.push("unnumbered".into());
         }
-        let number = numbered.and_then(|unit| self.count_section_fast(unit));
+        let number = numbered.and_then(|unit| self.count_section(unit));
         self.skip_blank();
         if self
             .peek_raw()
@@ -1645,7 +1645,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
-    fn count_section_fast(&mut self, unit: i64) -> Option<Text> {
+    /// Counts a numbered section of LaTeX level `unit` and gives its number,
+    /// as Pandoc prints it for `\ref`: from the chapter when a chapter was
+    /// counted, else from the section (`0.1` for a first `\subsection`).
+    /// A part has no number.
+    pub fn count_section(&mut self, unit: i64) -> Option<Text> {
         let unit = usize::try_from(unit).ok()?.min(self.sections.len() - 1);
         self.sections[unit] = self.sections[unit].saturating_add(1);
         self.sections[unit + 1..].fill(0);
@@ -2771,8 +2775,10 @@ pub fn push_extracting_spaces_from(
     }
 }
 
+/// The heading level of a sectioning command before the shift of `\part`
+/// and `\chapter`.
 #[inline]
-fn sectioning_level_fast(name: &str) -> Option<i64> {
+pub fn sectioning_level(name: &str) -> Option<i64> {
     if !matches!(name.as_bytes().first(), Some(b'p' | b'c' | b's')) {
         return None;
     }

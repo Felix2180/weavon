@@ -10,7 +10,7 @@ pub use arguments::{
     name_in, name_in_cow, parameter_count, skip_option_gap, tokens_text_in, unescape,
     unescape_owned, without_comments,
 };
-pub use inline_content::{letter_symbol, push_extracting_spaces_from};
+pub use inline_content::{letter_symbol, push_extracting_spaces_from, sectioning_level};
 pub use known_words::is_maybe_known_word;
 pub use raw_fast::code_inlines_into;
 pub use stream::{Rounds, after_document, match_environments, match_groups};
