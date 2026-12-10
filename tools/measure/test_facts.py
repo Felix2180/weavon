@@ -205,6 +205,23 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertTrue(skipped, msg="the byte compare of the generated site files skipped in silence")
         self.assertIn("rustToolchain", skipped[0].found)
 
+    def test_each_place_with_the_test_suite_result_states_the_tree_count(self) -> None:
+        tokens = check_facts.build_fact_tokens(D._REPO)
+        result = tokens["pandoc_testsuite_of"].value
+        tree = tokens["pandoc_testsuite_units"].value
+
+        def unscoped() -> list[str]:
+            _, findings = check_facts.check_repo(self.tmp_root)
+            return sorted(f.path for f in findings if f.status == "stale" and f.kind == "scope")
+
+        self.assertEqual(unscoped(), [])
+        for shown in (result, result.replace(" of ", " / ")):
+            with self.subTest(shown=shown):
+                self._mutate_file("docs/SCOPE.md", lambda _: f"{shown} tests pass.\n")
+                self.assertEqual(unscoped(), ["docs/SCOPE.md"])
+                self._mutate_file("docs/SCOPE.md", lambda _: f"{shown} of the {tree} tests pass.\n")
+                self.assertEqual(unscoped(), [])
+
     def test_first_quantity_finds_the_match_of_the_whole_pattern(self) -> None:
         lines = [text for _, text in check_facts.generate_grammar_test_cases(D._REPO)]
         lines += [
