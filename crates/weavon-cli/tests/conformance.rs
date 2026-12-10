@@ -11,17 +11,14 @@ fn each_unit_of_the_baseline_passes() {
     let check = weavon_harness::check_baseline(&root, weavon, Duration::from_secs(600))
         .unwrap_or_else(|error| panic!("the harness did not run: {error}"));
     assert!(
-        check.regressions.is_empty(),
-        "{} of {} units pass. Units of the baseline that do not pass:\n{}",
+        check.passes(),
+        "{} of {} units pass.\nUnits of the baseline that do not pass:\n{}\nSkipped units:\n{}\nUnits whose case changed after the record:\n{}\nUnits without a result:\n{}",
         check.passing,
         check.units,
-        check.regressions.join("\n")
-    );
-    assert!(
-        check.skipped.is_empty(),
-        "{} units were skipped. Each unit must run:\n{}",
-        check.skipped.len(),
-        check.skipped.join("\n")
+        check.regressions.join("\n"),
+        check.skipped.join("\n"),
+        check.not_recorded.join("\n"),
+        check.no_result.join("\n")
     );
     let without_pandoc =
         if std::env::var_os("WEAVON_ORACLE_PANDOC").is_some_and(|path| !path.is_empty()) {

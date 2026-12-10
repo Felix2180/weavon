@@ -418,7 +418,7 @@ fn record_then_run_passes_and_writes_the_baseline_and_the_matrix() {
         serde_json::from_str(&fs::read_to_string(&matrix).unwrap()).unwrap();
     assert_eq!(
         matrix["summary"]["units"],
-        serde_json::json!({"passing": 6, "total": 6, "byte_identical": 6, "skipped": 0})
+        serde_json::json!({"passing": 6, "total": 6, "byte_identical": 6, "skipped": 0, "regressions": 0})
     );
     assert_eq!(matrix["output_formats"]["html"]["status"], "passing");
     assert!(verify_oracle(fixture.session("verify-oracle", &[], &oracle, &oracle)).unwrap());
@@ -1286,7 +1286,8 @@ fn a_unix_only_unit_on_windows_is_neither_a_regression_nor_skipped() {
         },
     ];
     let baseline = [devnull.id.clone(), plain.id.clone()].into_iter().collect();
-    let check = baseline_check(&baseline, &results);
+    let config = parse_config(&args(&["run"])).unwrap();
+    let check = baseline_check(&config, &baseline, &results);
     assert_eq!(
         check.regressions,
         ["s/f/plain#read (skipped: no standard input)"]

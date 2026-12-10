@@ -369,7 +369,7 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
 
     // The matrix is built before the baseline check, so that an error in it
     // stops the run before a file changes. It is written after the check.
-    let matrix = match &config.matrix {
+    let mut matrix = match &config.matrix {
         Some(_) if !config.whole_suite() => {
             return Err("--matrix needs the whole suite. Remove the filter.".to_owned());
         }
@@ -400,10 +400,10 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
         } else {
             load_baseline(baseline_path)?
         };
-        // A unit of the baseline that the suite no longer has is a regression too.
-        let regressions = baseline_regressions(&baseline, &results, |id, present| {
-            config.selects(id) && (!config.files_only || present)
-        });
+        let check = baseline_check(config, &baseline, &results);
+        if let Some((_, matrix)) = &mut matrix {
+            matrix["summary"]["units"]["regressions"] = serde_json::json!(check.regressions.len());
+        }
         let new_passes = passing_ids
             .iter()
             .filter(|id| !baseline.contains(**id))
@@ -411,19 +411,21 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
         println!(
             "harness: baseline {} units: {} regressions, {new_passes} new passes",
             baseline.len(),
-            regressions.len()
+            check.regressions.len()
         );
-        for (id, _) in &regressions {
-            println!("  REGRESSION {id}");
+        for regression in &check.regressions {
+            println!("  REGRESSION {regression}");
         }
-        // A skipped unit is not tested, so the gate fails until each unit runs.
         if skipped > 0 {
             println!("harness: {skipped} units were skipped. Each unit must run.");
         }
         if not_recorded > 0 {
             println!("harness: {not_recorded} units have no current oracle result. Record them.");
         }
-        ok = regressions.is_empty() && skipped == 0 && not_recorded == 0;
+        if no_result > 0 {
+            println!("harness: {no_result} units give no result. Each unit must give a result.");
+        }
+        ok = check.passes() && check.without_oracle_data.is_empty();
         if config.update_baseline {
             if !config.whole_suite() {
                 return Err(
@@ -432,7 +434,7 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
             }
             if !ok {
                 return Err(
-                    "the baseline was not updated because there are regressions, skipped units or units without a record"
+                    "the baseline was not updated because there are regressions, skipped units, units without a record or units without a result"
                         .to_owned(),
                 );
             }
@@ -523,6 +525,11 @@ pub struct BaselineCheck {
     pub regressions: Vec<String>,
     /// Each unit of the suite that cannot run, with the cause.
     pub skipped: Vec<String>,
+    /// Each unit whose case changed after its oracle result was stored.
+    pub not_recorded: Vec<String>,
+    /// Each unit for which Weavon gives no result, for example after a signal
+    /// or at the time limit, also when the unit is not on the baseline.
+    pub no_result: Vec<String>,
     /// Each unit that needs data files of the oracle when no oracle is set.
     /// These units are not regressions, so `cargo test` can pass without Pandoc.
     pub without_oracle_data: Vec<String>,
@@ -541,12 +548,6 @@ pub struct BaselineCheck {
 ///
 /// A test calls this function, so that `cargo test`, coverage and mutation
 /// tests see the conformance suite.
-impl BaselineCheck {
-    pub fn passes(&self) -> bool {
-        self.regressions.is_empty() && self.skipped.is_empty()
-    }
-}
-
 pub fn check_baseline(
     root: &Path,
     weavon: &Path,
@@ -557,6 +558,20 @@ pub fn check_baseline(
     config.weavon = Some(weavon.to_path_buf());
     config.timeout = timeout;
     check_config(config)
+}
+
+impl BaselineCheck {
+    /// The rule of `cargo test` and of `weavon-harness run --baseline`. Each
+    /// unit of the baseline passes, and each unit of the suite runs and gives
+    /// a result against a current oracle record. A unit that needs data files
+    /// of an oracle that is not set does not fail this rule, so `cargo test`
+    /// passes without Pandoc. `run` writes records, so it also needs those units.
+    pub fn passes(&self) -> bool {
+        self.regressions.is_empty()
+            && self.skipped.is_empty()
+            && self.not_recorded.is_empty()
+            && self.no_result.is_empty()
+    }
 }
 
 pub(super) fn check_config(config: Config) -> Result<BaselineCheck, String> {
@@ -572,14 +587,17 @@ pub(super) fn check_config(config: Config) -> Result<BaselineCheck, String> {
     if local.exists() {
         baseline.extend(load_baseline(&local)?);
     }
-    Ok(baseline_check(&baseline, &results))
+    Ok(baseline_check(&session.config, &baseline, &results))
 }
 
 pub(super) fn baseline_check(
+    config: &Config,
     baseline: &BTreeSet<String>,
     results: &[UnitResult<'_>],
 ) -> BaselineCheck {
-    let regressions = baseline_regressions(baseline, results, |_, _| true)
+    // A unit of the baseline that the suite no longer has is a regression too.
+    let selected = |id: &str, present: bool| config.selects(id) && (!config.files_only || present);
+    let regressions = baseline_regressions(baseline, results, selected)
         .into_iter()
         .map(|(id, result)| match result {
             Some(result) => format!("{id} ({})", failure_reason(result)),
@@ -598,6 +616,8 @@ pub(super) fn baseline_check(
             .collect()
     };
     let skipped = listed(|outcome| matches!(outcome, RunOutcome::Skipped(_)));
+    let not_recorded = listed(|outcome| matches!(outcome, RunOutcome::NotRecorded));
+    let no_result = listed(|outcome| matches!(outcome, RunOutcome::NoResult { .. }));
     let without_oracle_data = listed(|outcome| matches!(outcome, RunOutcome::WithoutOracleData(_)));
     let unix_only = results
         .iter()
@@ -608,6 +628,8 @@ pub(super) fn baseline_check(
         passing,
         regressions,
         skipped,
+        not_recorded,
+        no_result,
         without_oracle_data,
         unix_only,
     }
