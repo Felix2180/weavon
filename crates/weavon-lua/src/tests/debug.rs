@@ -99,6 +99,78 @@ fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
     assert_eq!(protected, "false table 1 nil nil");
 }
 
+/// Each function of the `debug` library gives the result of Pandoc 3.14 on
+/// values of the host. The expected text is the output of
+/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua` on the same script.
+#[test]
+fn the_debug_library_gives_the_results_of_pandoc_on_values_of_the_host() {
+    let results = filter_value(
+        r#"
+        local lines = {}
+        local function show(value)
+          local kind = type(value)
+          if kind == 'table' or kind == 'function' or kind == 'userdata' or kind == 'thread' then
+            return kind
+          end
+          return tostring(value)
+        end
+        local function add(label, ...)
+          local t = table.pack(...)
+          for i = 1, t.n do t[i] = show(t[i]) end
+          lines[#lines + 1] = label .. ': ' .. table.concat(t, ' ', 1, t.n)
+        end
+        add('getupvalue of a C function', pcall(debug.getupvalue, math.random, 1))
+        add('getupvalue past the last', pcall(debug.getupvalue, math.random, 2))
+        add('upvalueid of a C function', pcall(debug.upvalueid, math.random, 1))
+        add('upvalueid past the last', pcall(debug.upvalueid, math.random, 2))
+        add('setupvalue past the last', pcall(debug.setupvalue, math.random, 2, 0))
+        local registry = debug.getregistry()
+        add('registry', registry[2] == _G, registry._LOADED.string == string)
+        add('getmetatable of a file', debug.getmetatable(io.stdout) == getmetatable(io.stdout))
+        local file = io.tmpfile()
+        local mt = debug.getmetatable(file)
+        add('setmetatable of a file', debug.setmetatable(file, nil) == file, getmetatable(file))
+        debug.setmetatable(file, mt)
+        file:close()
+        add('setuservalue of a file', debug.setuservalue(io.stdout, {}, 1))
+        add('getuservalue of a file', debug.getuservalue(io.stdout, 1))
+        table.sort({ 2, 1 }, function(a, b)
+          local name, value = debug.getlocal(2, 1)
+          add('setlocal of a C level', name, debug.setlocal(2, 1, value))
+          return a < b
+        end)
+        return table.concat(lines, '\n')
+        "#,
+    );
+    assert_eq!(
+        results,
+        "getupvalue of a C function: true  userdata\n\
+         getupvalue past the last: true\n\
+         upvalueid of a C function: true userdata\n\
+         upvalueid past the last: true nil\n\
+         setupvalue past the last: true\n\
+         registry: true true\n\
+         getmetatable of a file: true\n\
+         setmetatable of a file: true nil\n\
+         setuservalue of a file: nil\n\
+         getuservalue of a file: nil\n\
+         setlocal of a C level: (C temporary) (C temporary)"
+    );
+}
+
+/// A change to an upvalue of a C function gives a Lua error, and the function
+/// works after it. Pandoc 3.14 ends with a segmentation fault (exit 139) on
+/// the same call, so this is the one place where full mode differs.
+#[test]
+fn a_change_to_an_upvalue_of_a_c_function_gives_an_error() {
+    let result = filter_value(
+        "local ok, message = pcall(debug.setupvalue, math.random, 1, 0) \
+         return tostring(ok) .. ' ' .. tostring(message):match('%((.*)%)$') \
+         .. ' ' .. math.type(math.random(3))",
+    );
+    assert_eq!(result, "false Lua function expected integer");
+}
+
 #[test]
 fn a_script_keeps_each_use_of_the_debug_library_on_its_own_values() {
     let uses = filter_value(
