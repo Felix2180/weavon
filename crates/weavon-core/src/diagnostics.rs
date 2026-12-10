@@ -210,6 +210,33 @@ pub fn terminal_text(text: &str) -> Cow<'_, str> {
     )
 }
 
+/// Returns `bytes` with the same pictures as [`terminal_text`] for each
+/// control character, and each other byte kept. A byte in `0x80..=0x9F`
+/// that is not part of a UTF-8 character becomes U+FFFD, because a terminal
+/// in an 8-bit mode reads such a byte as a control character.
+pub fn terminal_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let mut out = Vec::new();
+    let mut changed = false;
+    for chunk in bytes.utf8_chunks() {
+        let valid = terminal_text(chunk.valid());
+        changed |= matches!(valid, Cow::Owned(_));
+        out.extend_from_slice(valid.as_bytes());
+        for &byte in chunk.invalid() {
+            if (0x80..=0x9f).contains(&byte) {
+                changed = true;
+                out.extend_from_slice("\u{fffd}".as_bytes());
+            } else {
+                out.push(byte);
+            }
+        }
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(bytes)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Human form
 
@@ -875,6 +902,27 @@ warning[broken-anchor]: no heading has the id 'nosuch'
 error[io]: cannot read \"a\\b\"\n\u{2401}
 ";
         assert_eq!(render_human(&diagnostics, &map, false), expected);
+    }
+
+    #[test]
+    fn the_bytes_of_a_stream_show_each_control_character_as_a_picture() {
+        let mut controls = Vec::new();
+        let mut pictures = String::new();
+        for c in ('\0'..='\u{9f}').filter(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+            let mut utf8 = [0; 2];
+            controls.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            pictures.push(terminal_char(c).unwrap_or(c));
+        }
+        assert_eq!(&*terminal_bytes(&controls), pictures.as_bytes());
+        assert_eq!(&*terminal_bytes(b"\x9b[2J"), "\u{fffd}[2J".as_bytes());
+        assert_eq!(&*terminal_bytes(b"\xe2\x82"), b"\xe2\xef\xbf\xbd");
+        for kept in [
+            &b"a\tb\nc"[..],
+            "\u{e9}\u{20ac}".as_bytes(),
+            b"caf\xe9 \xff",
+        ] {
+            assert!(matches!(terminal_bytes(kept), Cow::Borrowed(bytes) if bytes == kept));
+        }
     }
 
     #[test]

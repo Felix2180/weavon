@@ -13,7 +13,7 @@ use crate::logging::LogMessage;
 use super::files::{is_plain_file_name, is_windows_device_name};
 use super::{
     Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
-    ProcessRequest, Timestamp,
+    ProcessRequest, StandardStream, Timestamp,
 };
 
 /// The system access that a [`PolicyHost`] permits.
@@ -594,6 +594,10 @@ impl<H: Host> Host for PolicyHost<H> {
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         self.inner.show_process_stderr(bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.inner.write_standard_stream(stream, bytes);
     }
 
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {

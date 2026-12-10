@@ -8,7 +8,7 @@ use crate::logging::LogMessage;
 
 use super::{
     Accounts, Context, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes,
-    ProcessOutput, ProcessRequest, PureHost, Timestamp,
+    ProcessOutput, ProcessRequest, PureHost, StandardStream, Timestamp,
 };
 
 type Slot = Arc<Mutex<Option<Box<dyn Host>>>>;
@@ -140,6 +140,10 @@ impl Host for LentHost {
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         self.inner.show_process_stderr(bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.inner.write_standard_stream(stream, bytes);
     }
 
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {

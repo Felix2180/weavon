@@ -225,6 +225,15 @@ impl FetchResponse {
     }
 }
 
+/// A standard stream of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardStream {
+    /// The standard output.
+    Output,
+    /// The standard error output.
+    Error,
+}
+
 /// The services that a conversion gets from its environment.
 ///
 /// A reader or a writer must not use the file system, the network, the clock
@@ -384,6 +393,11 @@ pub trait Host: Send {
     /// Shows the standard error output of a child process to the user, as
     /// Pandoc passes it through.
     fn show_process_stderr(&mut self, _bytes: &[u8]) {}
+
+    /// Writes the bytes that a script gives to a standard stream of the
+    /// program, through `print`, `io.write`, `io.stdout:write`,
+    /// `io.stderr:write` or `warn`. The default drops the bytes.
+    fn write_standard_stream(&mut self, _stream: StandardStream, _bytes: &[u8]) {}
 
     /// Returns the names of the entries of a directory, without `.` and `..`,
     /// in the order of the system.

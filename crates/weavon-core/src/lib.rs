@@ -37,8 +37,8 @@ pub use context::{
     DependencyLog, EntryAccess, FetchRequest, FetchResponse, Host, LOCAL_SERVER_INPUT, LentHost,
     Limits, MediaBag, MediaItem, NativeHost, NetworkGuard, NetworkPolicy, PathKind, PathTimes,
     PolicyHost, Principal, ProcessOutput, ProcessRequest, PureHost, ReadDigest, RecordingHost,
-    ScopedNativeHost, StartGuard, Term, Timestamp, TranslationLoader, UnixAccounts, UnixEntry,
-    UnixGroup, WindowsAccount, WindowsAccounts, WindowsEntry, WindowsGrant, XmlMemory,
+    ScopedNativeHost, StandardStream, StartGuard, Term, Timestamp, TranslationLoader, UnixAccounts,
+    UnixEntry, UnixGroup, WindowsAccount, WindowsAccounts, WindowsEntry, WindowsGrant, XmlMemory,
     canonicalize_real_path, check_address, effective_address_policy, find_on_absolute_path,
     follow_redirects, is_safe_media_segment, open_regular_nofollow, read_real_file_limited,
     read_regular_nofollow_file, resolve_redirect, resolve_resource_url, write_real_media_file,
@@ -46,7 +46,7 @@ pub use context::{
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
     Diagnostic, DiagnosticFormat, LabeledSpan, Severity, did_you_mean, render_human, render_json,
-    render_sarif, terminal_text,
+    render_sarif, terminal_bytes, terminal_text,
 };
 pub use error::{DEADLINE_MESSAGE, Error, Result};
 pub use extensions::{

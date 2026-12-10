@@ -21,7 +21,7 @@ use super::net::{
 };
 use super::{
     Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
-    ProcessRequest, Timestamp,
+    ProcessRequest, StandardStream, Timestamp,
 };
 
 fn timestamp(time: std::time::SystemTime) -> Timestamp {
@@ -307,6 +307,17 @@ impl Host for NativeHost {
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         use std::io::Write;
         let _ = io::stderr().write_all(bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        use std::io::Write;
+        let _ = match stream {
+            StandardStream::Output => {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(bytes).and_then(|()| stdout.flush())
+            }
+            StandardStream::Error => io::stderr().write_all(&crate::terminal_bytes(bytes)),
+        };
     }
 
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
@@ -822,6 +833,10 @@ impl Host for ConfiguredNativeHost {
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         NativeHost.show_process_stderr(bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        NativeHost.write_standard_stream(stream, bytes);
     }
 
     native_methods! {

@@ -8,7 +8,7 @@ use crate::logging::LogMessage;
 
 use super::{
     Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
-    ProcessRequest, Timestamp,
+    ProcessRequest, StandardStream, Timestamp,
 };
 
 /// Decides which file a program request of a [`Context`] starts.
@@ -167,6 +167,10 @@ impl Host for GuardedHost {
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         self.host.show_process_stderr(bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.host.write_standard_stream(stream, bytes);
     }
 
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
