@@ -218,3 +218,47 @@ fn idle_half_open_connections_do_not_starve_healthz() {
     drop(idle);
     server.shutdown().unwrap();
 }
+
+#[test]
+fn a_request_that_comes_after_the_connect_gets_its_response() {
+    let server = server();
+    let mut stream = connect(&server);
+    std::thread::sleep(Duration::from_millis(50));
+    stream
+        .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let reply = Reply::read(BufReader::new(stream));
+    assert_eq!((reply.status, reply.body()), (200, "3.14"));
+}
+
+#[test]
+fn a_silent_connection_gets_504_at_the_first_byte_time() {
+    let server = bind_server(&config(1)).unwrap();
+    let started = std::time::Instant::now();
+    let reply = Reply::read(BufReader::new(connect(&server)));
+    assert_eq!(reply.status, 504);
+    assert!(started.elapsed() >= Duration::from_millis(900));
+}
+
+#[test]
+fn a_new_connection_for_each_request_has_no_poll_wait() {
+    const REQUESTS: u32 = 200;
+    let server = server();
+    let started = std::time::Instant::now();
+    for _ in 0..REQUESTS {
+        let reply = request(
+            &server,
+            "GET /version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(reply.status, 200);
+    }
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        // A poll wait of 2 ms or more for each connection gives 400 ms or more.
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "{REQUESTS} requests took {:?}",
+            started.elapsed()
+        );
+    }
+    server.shutdown().unwrap();
+}
