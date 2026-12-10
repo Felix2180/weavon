@@ -90,6 +90,7 @@ exclude = [
     "crates/weavon-latex-reader/fuzz",
     "crates/weavon-font/fuzz",
     "crates/weavon-vector/fuzz",
+    "crates/weavon-pdf/fuzz",
 ]
 
 [workspace.package]
