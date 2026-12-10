@@ -661,7 +661,7 @@ replaced `quick-xml` (matching ADR 10).
   (`lpeg_errors_cross_the_c_boundary_as_lua_errors`). The backtrack limit
   of LPeg is the default 400 (`MAXBACK`), changeable with
   `lpeg.setmaxstack`. A WebAssembly build has no Lua and so no LPeg.
-  `build.rs` changes copies of the LPeg files in the build folder, and
+  `build/lpeg.rs` changes copies of the LPeg files in the build folder, and
   `NOTICE.md` of the crate lists each change. The Lua garbage collector
   owns the compiled code of a pattern (ADR 40).
 

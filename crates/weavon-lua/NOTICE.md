@@ -32,7 +32,7 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
 ## Changes to LPeg 1.1.0
 
-`build.rs` writes a copy of each LPeg file to the build folder and changes
+`build/lpeg.rs` writes a copy of each LPeg file to the build folder and changes
 the copy. The files in `lpeg-1.1.0/` stay unchanged.
 
 - `lpvm.c` and `lpcap.c` check the limits of the state in their loops.
