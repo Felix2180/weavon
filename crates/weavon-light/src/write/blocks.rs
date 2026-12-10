@@ -296,6 +296,11 @@ impl<'a, 'd> State<'a, 'd> {
 
     fn header(&mut self, level: i64, attr: &Attr, xs: &'d [Inline]) -> Result<Doc> {
         let marker_count = usize::try_from(level.clamp(1, 6)).unwrap_or(1);
+        // Pandoc repeats the Muse and Haddock markers for any level.
+        let markers = usize::try_from(level.max(0)).unwrap_or(usize::MAX);
+        if matches!(self.format, Format::Haddock | Format::Muse) {
+            self.charge_generated(markers)?;
+        }
         let prev = std::mem::replace(&mut self.muse_single_line, self.format == Format::Muse);
         let doc = self.inlines(xs)?;
         self.muse_single_line = prev;
@@ -324,7 +329,7 @@ impl<'a, 'd> State<'a, 'd> {
             ),
             Format::Muse => {
                 let default = weavon_core::shared::auto_identifier(xs, self.options.extensions);
-                let mut title = weavon_data::concat3(&("*".repeat(marker_count)), " ", &title);
+                let mut title = weavon_data::concat3(&("*".repeat(markers)), " ", &title);
                 if !id.is_empty() && *id != default {
                     title.insert_str(0, &weavon_data::concat3("#", id, "\n"));
                 }
@@ -335,7 +340,7 @@ impl<'a, 'd> State<'a, 'd> {
                 weavon_data::concat5(&markers, " ", &(stringify(xs)), " ", &markers)
             }
             Format::Haddock => {
-                let mut title = weavon_data::concat3(&("=".repeat(marker_count)), " ", &title);
+                let mut title = weavon_data::concat3(&("=".repeat(markers)), " ", &title);
                 if !id.is_empty() {
                     title.push_str(&weavon_data::concat3("\n#", id, "#"));
                 }
