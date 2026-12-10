@@ -7,6 +7,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
@@ -28,9 +29,12 @@ use weavon::{
 use weavon_archive::media::{base64_decode, base64_encode};
 
 use crate::rpc::{self, Call, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
-use crate::worker::{Decoder, Encoder};
+use crate::worker::Isolation;
+mod child;
 mod transport;
 
+pub(crate) use child::ChildJob;
+pub use child::MAX_CHILDREN;
 pub use transport::{bind_mcp_http, run_mcp_stdio, serve_stream};
 
 /// The MCP protocol version of the server.
@@ -62,6 +66,8 @@ pub struct McpConfig {
     /// The largest input file in bytes. [`Limits::local_server`] sets the
     /// other limits of a call from this value.
     pub max_input: u64,
+    /// Where a tool call runs.
+    pub isolation: Isolation,
 }
 
 const MIB: u64 = 1 << 20;
@@ -168,6 +174,7 @@ impl Default for McpConfig {
             token: None,
             timeout: Duration::from_secs(30),
             max_input: LOCAL_SERVER_INPUT,
+            isolation: Isolation::InProcess,
         }
     }
 }
@@ -177,6 +184,8 @@ impl Default for McpConfig {
 pub struct McpServer {
     config: McpConfig,
     root: Option<String>,
+    /// The child processes that run now.
+    children: AtomicUsize,
 }
 
 type Fail = (i64, String);
@@ -244,7 +253,11 @@ impl McpServer {
             Some(root) => Some(std::fs::canonicalize(root)?.to_string_lossy().into_owned()),
             None => None,
         };
-        Ok(McpServer { config, root })
+        Ok(McpServer {
+            config,
+            root,
+            children: AtomicUsize::new(0),
+        })
     }
 
     /// Returns the settings.
@@ -312,7 +325,12 @@ impl McpServer {
     }
 
     fn tools_call(&self, call: Call<'_>, deadline: Option<Instant>) -> Result<String, Fail> {
-        self.call_tool(call.params, deadline)
+        match &self.config.isolation {
+            Isolation::InProcess => self.call_tool(call.params, deadline),
+            Isolation::Children { program, limit } => {
+                self.call_in_child(program, *limit, call.params, deadline)
+            }
+        }
     }
 
     /// Runs the tool call with the parameters `params`.
@@ -588,50 +606,6 @@ impl McpServer {
             list(&mut missing.iter().copied()),
             list(&mut cited.iter().filter(persistent))
         )))
-    }
-}
-
-/// The tool calls of `weavon mcp` in a child process. The settings frame
-/// holds the [`McpConfig`] without its token. Each job holds the time left
-/// of the call and its parameters as JSON.
-pub(crate) struct ChildJob(McpServer);
-
-impl ChildJob {
-    pub(crate) fn new(settings: &[u8]) -> io::Result<Self> {
-        let mut settings = Decoder(settings);
-        let has_root = settings.flag()?;
-        let root = settings.str()?;
-        let config = McpConfig {
-            root: has_root.then(|| root.into()),
-            allow_write: settings.flag()?,
-            allow_network: settings.flag()?,
-            token: None,
-            timeout: Duration::from_millis(settings.u64()?),
-            max_input: settings.u64()?,
-        };
-        McpServer::new(config).map(Self)
-    }
-}
-
-impl crate::worker::Job for ChildJob {
-    fn run(&mut self, payload: &[u8]) -> Vec<u8> {
-        let result = (|| {
-            let mut job = Decoder(payload);
-            let deadline = Instant::now().checked_add(Duration::from_millis(job.u64().ok()?));
-            let tape = rpc::parse(job.bytes().ok()?).ok()?;
-            Some(self.0.call_tool(Some(tape.root()), deadline))
-        })()
-        .unwrap_or_else(|| Err((INVALID_PARAMS, "a bad job frame".to_owned())));
-        let mut reply = Encoder::default();
-        reply.flag(result.is_ok());
-        match result {
-            Ok(text) => reply.str(&text),
-            Err((code, message)) => {
-                reply.u64(code.cast_unsigned());
-                reply.str(&message);
-            }
-        }
-        reply.0
     }
 }
 
