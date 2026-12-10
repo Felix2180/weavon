@@ -1527,12 +1527,12 @@ class RepositoryPlantedFaultTests(GateTestCase):
             self.assertEqual(gate.stale_copies(root), [])
             source = root / "crates/weavon-wasm/js/weavon.d.ts"
             source.write_text(source.read_text(encoding="utf-8") + "export type Planted = 1;\n", encoding="utf-8")
-            (root / "crates/weavon-epub/src/writer/epub.css").unlink()
+            (root / "crates/weavon-wiki/src/mediawiki-highlight-languages.txt").unlink()
             self.assertEqual(
                 gate.stale_copies(root),
                 [
                     "cp crates/weavon-wasm/js/weavon.d.ts bindings/node/core.d.ts",
-                    "cp crates/weavon-data/data/cold/epub_css.txt crates/weavon-epub/src/writer/epub.css",
+                    "cp crates/weavon-data/data/cold/wiki_highlight_languages.txt crates/weavon-wiki/src/mediawiki-highlight-languages.txt",
                 ],
             )
             with mock.patch.object(gate, "run_cmd", return_value=(0, "")):
