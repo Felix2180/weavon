@@ -17,7 +17,7 @@ use crate::reader::styles::StyleTable;
 pub fn read_odt(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let limits = ArchiveLimits::from_limits(&context.limits);
     let mode = context.compat_mode();
-    let mut archive = Archive::open(bytes, limits).map_err(|err| {
+    let mut archive = Archive::open_in_mode(bytes, limits, mode).map_err(|err| {
         err.native_refusal("ODT", mode)
             .unwrap_or_else(|| crate::parse_err_fmt(format_args!("Could not unzip ODT: {err}")))
     })?;

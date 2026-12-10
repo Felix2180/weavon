@@ -43,7 +43,12 @@ impl<'a> Package<'a> {
         format: &'static str,
         on_error: impl FnOnce(weavon_archive::zip::ArchiveError) -> Error,
     ) -> Result<Self> {
-        let archive = Archive::open(bytes, ArchiveLimits::from_limits(limits)).map_err(on_error)?;
+        let archive = Archive::open_in_mode(
+            bytes,
+            ArchiveLimits::from_limits(limits),
+            context.compat_mode(),
+        )
+        .map_err(on_error)?;
         Ok(Self {
             source: PackageSource::Zip(Box::new(archive)),
             xml_limits: XmlLimits::for_document(context),

@@ -59,11 +59,11 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     }
 
     let mode = context.compat_mode();
-    let mut zip =
-        Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)).map_err(|err| {
-            err.native_refusal("DOCX", mode)
-                .unwrap_or_else(|| map_open_error(err))
-        })?;
+    let mut zip = Archive::open_in_mode(bytes, ArchiveLimits::from_limits(&context.limits), mode)
+        .map_err(|err| {
+        err.native_refusal("DOCX", mode)
+            .unwrap_or_else(|| map_open_error(err))
+    })?;
     let source = if context.preserve_office_shadow() {
         context.office_shadow = None;
         let mut entries = BTreeMap::new();
@@ -550,6 +550,7 @@ fn map_open_error(err: ArchiveError) -> Error {
         | ArchiveError::Truncated
         | ArchiveError::CompoundFile(_)
         | ArchiveError::Corrupt { .. }
+        | ArchiveError::Malformed(_)
         | ArchiveError::Write { .. } => {
             Error::Some(format!("couldn't unpack docx container: {err}").into())
         }

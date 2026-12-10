@@ -81,10 +81,12 @@ fn document(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlElement> 
 fn read(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
     let mode = context.compat_mode();
     let mut archive =
-        Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)).map_err(|err| {
-            err.native_refusal("EPUB", mode)
-                .unwrap_or_else(|| archive_error(err))
-        })?;
+        Archive::open_in_mode(bytes, ArchiveLimits::from_limits(&context.limits), mode).map_err(
+            |err| {
+                err.native_refusal("EPUB", mode)
+                    .unwrap_or_else(|| archive_error(err))
+            },
+        )?;
     let mut xml_limits = XmlLimits::for_document(context);
     xml_limits.max_depth = xml_limits.max_depth.min(tree::STACK_DEPTH);
     let container = document(&entry(&mut archive, CONTAINER)?, CONTAINER, &xml_limits)?;
