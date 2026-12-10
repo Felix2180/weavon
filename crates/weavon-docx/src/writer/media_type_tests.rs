@@ -30,8 +30,9 @@ fn emf() -> Vec<u8> {
     bytes
 }
 
-/// Writes one image from the media bag and returns each media part with its
-/// content type, and the first extent.
+/// Writes one image from the media bag, with the type from its extension as
+/// the compat reader stores it, and returns each media part with its content
+/// type, and the first extent.
 fn media_parts(name: &str, bytes: &[u8], mode: CompatMode) -> (Vec<(String, String)>, String) {
     let doc = Pandoc {
         blocks: vec![Block::Para(vec![Inline::image(
@@ -45,7 +46,9 @@ fn media_parts(name: &str, bytes: &[u8], mode: CompatMode) -> (Vec<(String, Stri
     context.media.insert(
         name,
         MediaItem {
-            mime_type: "application/octet-stream".into(),
+            mime_type: weavon_archive::mime::by_path(name)
+                .unwrap_or(weavon_archive::media::OCTET_STREAM)
+                .into(),
             contents: bytes.to_vec(),
         },
     );
@@ -141,3 +144,4 @@ fn compat_mode_finds_the_type_from_the_extension_as_pandoc_does() {
         assert_eq!(suffix_and_type(&parts), [(suffix, mime)], "{name}");
     }
 }
+

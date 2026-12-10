@@ -3,8 +3,10 @@ use std::path::Path;
 
 use weavon_archive::image::{ImageSize, image_size};
 use weavon_archive::media::{
-    decode_data_uri, decode_percent_bytes, extension_for_mime, image_size_and_mime,
+    OCTET_STREAM, decode_data_uri, decode_percent_bytes, extension_for_mime, image_size_and_mime,
+    mime_from_extension,
 };
+use weavon_archive::mime;
 use weavon_ast::{Attr, Inline, Target};
 use weavon_core::shared::{is_haskell_space, stringify};
 use weavon_core::{Context, Diagnostic, Error, LogMessage, PathKind, Result};
@@ -113,12 +115,26 @@ impl Renderer<'_> {
         let Some((mut bytes, declared)) = fetch(self.context, source, limit) else {
             return Ok(false);
         };
-        let (mut pixels, mime) = image_size_and_mime(&bytes, Some(source));
-        let Some(mut mime) = mime
-            .or(declared.as_deref())
-            .filter(|mime| mime.starts_with("image/"))
-            .map(str::to_owned)
-        else {
+        let native = self.context.compat_mode().is_native();
+        let (mut pixels, sniffed) = image_size_and_mime(&bytes, None);
+        let metafile = metafile(&bytes);
+        let mime = if native {
+            let is_image = |mime: &&str| mime.starts_with("image/");
+            sniffed
+                .or(metafile.map(|(mime, _)| mime))
+                .or(declared.as_deref().filter(is_image))
+                .or(mime_from_extension(source).filter(is_image))
+        } else {
+            // Pandoc 3.14 takes the stored type of a media item, a data URI
+            // or a web response, and the extension of a local file.
+            Some(
+                declared
+                    .as_deref()
+                    .or(mime::by_path(source))
+                    .unwrap_or(OCTET_STREAM),
+            )
+        };
+        let Some(mut mime) = mime.map(str::to_owned) else {
             return Ok(false);
         };
         let mut raster_scale: Option<f64> = None;
@@ -147,7 +163,12 @@ impl Renderer<'_> {
             mime = "image/png".to_owned();
             raster_scale = Some(SVG_RASTER_SCALE);
         }
-        let Some(extension) = extension_for_mime(&mime) else {
+        let extension = if native {
+            extension_for_mime(&mime)
+        } else {
+            mime::preferred_extension(&mime).or_else(|| extension_for_mime(&mime))
+        };
+        let Some(extension) = extension else {
             return Ok(false);
         };
         self.budget
@@ -167,7 +188,10 @@ impl Renderer<'_> {
                 let dpi = 72.0 * scale;
                 (f64::from(w.max(1)) / dpi, f64::from(h.max(1)) / dpi)
             }
-            _ => intrinsic_size(&bytes, pixels),
+            _ => match metafile {
+                Some((_, inches)) => inches,
+                None => intrinsic_size(&bytes, pixels),
+            },
         };
         self.media.push((
             source.to_owned(),
@@ -228,6 +252,42 @@ fn fetch(
         weavon_ast::Text::new(&path),
     ));
     Some((bytes, None))
+}
+
+/// Returns the MIME type and the size in inches of a WMF file with a placeable
+/// header or of an EMF file. The size comes from the bounding box of the WMF
+/// header or from the frame of the EMF header.
+fn metafile(bytes: &[u8]) -> Option<(&'static str, (f64, f64))> {
+    let i16_at = |at: usize| {
+        Some(f64::from(i16::from_le_bytes(
+            bytes.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let i32_at = |at: usize| {
+        Some(f64::from(i32::from_le_bytes(
+            bytes.get(at..at + 4)?.try_into().ok()?,
+        )))
+    };
+    let positive = |(w, h): (f64, f64)| (w > 0.0 && h > 0.0).then_some((w, h));
+    if bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
+        let units = f64::from(u16::from_le_bytes(bytes.get(14..16)?.try_into().ok()?));
+        let width = (i16_at(10)? - i16_at(6)?).abs() / units;
+        let height = (i16_at(12)? - i16_at(8)?).abs() / units;
+        return Some((
+            "image/x-wmf",
+            positive((width, height)).unwrap_or((1.0, 1.0)),
+        ));
+    }
+    if bytes.starts_with(&[1, 0, 0, 0]) && bytes.get(40..44) == Some(b" EMF") {
+        const HUNDREDTHS_OF_MM_PER_INCH: f64 = 2540.0;
+        let width = (i32_at(32)? - i32_at(24)?) / HUNDREDTHS_OF_MM_PER_INCH;
+        let height = (i32_at(36)? - i32_at(28)?) / HUNDREDTHS_OF_MM_PER_INCH;
+        return Some((
+            "image/x-emf",
+            positive((width, height)).unwrap_or((1.0, 1.0)),
+        ));
+    }
+    None
 }
 
 fn intrinsic_size(bytes: &[u8], pixels: Option<(u32, u32)>) -> (f64, f64) {

@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
-use weavon_archive::media::image_size_and_mime;
+use weavon_archive::media::{OCTET_STREAM, image_size_and_mime};
+use weavon_archive::mime;
 use weavon_archive::opc::{Relationship, media_name, rels_part_for, resolve_target};
 use weavon_archive::xml::{XmlError, XmlLimits};
 use weavon_archive::zip::ArchiveError;
@@ -1408,9 +1409,14 @@ impl<'a, 'b> Converter<'a, 'b> {
                 return Err(map_read_error(err));
             }
         };
-        let (_, mime) = image_size_and_mime(&bytes, Some(&resolved));
+        // Pandoc 3.14 names the type from the extension of the part.
+        let mime = if self.context.compat_mode().is_native() {
+            image_size_and_mime(&bytes, Some(&resolved)).1
+        } else {
+            mime::by_path(&resolved)
+        };
         let key = media_name(&resolved, "word/", &bytes);
-        let mime_type = Text::from(mime.unwrap_or("application/octet-stream"));
+        let mime_type = Text::from(mime.unwrap_or(OCTET_STREAM));
         self.context.media.insert(
             key.clone(),
             MediaItem {

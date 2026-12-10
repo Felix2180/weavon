@@ -29,9 +29,11 @@ pub fn by_path(path: &str) -> Option<&'static str> {
     by_extension(std::path::Path::new(path).extension()?.to_str()?)
 }
 
-// Pandoc normally uses the last extension in the table. These exceptions
-// come from the file names that the oracle assigns to data URIs.
-pub(crate) fn preferred_extension(mime: &str) -> Option<&'static str> {
+/// Returns the file extension that Pandoc gives a MIME type: the last
+/// extension of the type in the table, or the exception that the oracle
+/// shows for it, for example `jpg` for `image/jpeg` and `so` for
+/// `application/octet-stream`.
+pub fn preferred_extension(mime: &str) -> Option<&'static str> {
     let mime = mime.split(';').next()?;
     let mut parts = crate::cold_tables::get(crate::cold_tables::MIME_EXCEPTIONS).split('\0');
     while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
