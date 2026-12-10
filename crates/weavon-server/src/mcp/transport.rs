@@ -19,7 +19,8 @@ use crate::sse::{self, ServeHandle};
 /// # Errors
 ///
 /// A read or write error of the streams, or a bad header block. A frame
-/// over [`McpConfig::max_frame`] gets an error reply, and the stream goes on.
+/// over [`McpConfig::max_frame`](super::McpConfig::max_frame) gets an error
+/// reply, and the stream goes on.
 pub fn serve_stream(
     server: &McpServer,
     input: &mut dyn BufRead,
