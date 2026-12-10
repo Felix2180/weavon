@@ -110,6 +110,9 @@ pub(crate) struct VmControl {
     fatal: RefCell<Option<String>>,
     max_memory: Cell<Option<usize>>,
     host_used: RefCell<Option<Rc<Cell<usize>>>>,
+    /// Set by each function that reaches values that the reset of the pool
+    /// cannot see (`weavon_taint` in `src/bridge.c`).
+    tainted: Cell<bool>,
     #[cfg(test)]
     steps_charged: Cell<u64>,
 }
@@ -124,6 +127,7 @@ impl VmControl {
             fatal: RefCell::new(None),
             max_memory: Cell::new(None),
             host_used: RefCell::new(None),
+            tainted: Cell::new(false),
             #[cfg(test)]
             steps_charged: Cell::new(0),
         }
@@ -238,6 +242,14 @@ impl VmControl {
         self.fatal.borrow_mut().take()
     }
 
+    pub(crate) fn taint(&self) {
+        self.tainted.set(true);
+    }
+
+    fn take_taint(&self) -> bool {
+        self.tainted.replace(false)
+    }
+
     pub(crate) fn reset(&self, budget: Option<u64>) {
         self.deadline.set(None);
         *self.cancel.borrow_mut() = None;
@@ -303,6 +315,8 @@ pub struct LuaRuntime {
     /// `true` when the state has the hook that counts instructions and
     /// checks the interrupt.
     hooked: Cell<bool>,
+    /// The hook of the main thread after the state set its own hook.
+    host_hook: Cell<crate::bridge::HookState>,
 }
 
 impl LuaRuntime {
@@ -358,11 +372,13 @@ impl LuaRuntime {
         if limits.max_instructions.is_some() {
             set_instruction_hook(&lua, Rc::clone(&control)).map_err(|e| to_error(&e))?;
         }
+        let host_hook = Cell::new(crate::bridge::hook_state(&lua));
         Ok(LuaRuntime {
             lua,
             mode,
             control,
             hooked: Cell::new(limits.max_instructions.is_some()),
+            host_hook,
         })
     }
 
@@ -389,6 +405,7 @@ impl LuaRuntime {
         if !self.hooked.get() {
             set_instruction_hook(&self.lua, Rc::clone(&self.control)).map_err(|e| to_error(&e))?;
             self.hooked.set(true);
+            self.host_hook.set(crate::bridge::hook_state(&self.lua));
         }
         Ok(())
     }
@@ -406,6 +423,17 @@ impl LuaRuntime {
     /// Returns `true` when this state stopped on a limit, deadline, cancel, or fatal error.
     pub(crate) fn is_stopped(&self) -> bool {
         self.control.is_stopped()
+    }
+
+    /// Returns `true` when a script called a function that reaches values
+    /// that the reset of the pool cannot see, and clears the mark.
+    pub(crate) fn take_taint(&self) -> bool {
+        self.control.take_taint()
+    }
+
+    /// Returns `true` when the main thread has the hook that the state set.
+    pub(crate) fn keeps_host_hook(&self) -> bool {
+        crate::bridge::hook_state(&self.lua) == self.host_hook.get()
     }
 
     /// Resets per-run instruction, deadline, cancel, and memory counters for pool reuse.

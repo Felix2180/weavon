@@ -253,6 +253,8 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         "extern void weavon_charge_work(lua_State *L, unsigned int steps);\n",
         "extern int weavon_is_stopped(lua_State *L);\n",
         "extern int weavon_called_by_gc(lua_State *L);\n",
+        "extern void weavon_taint(lua_State *L);\n",
+        "extern void weavon_track_file(lua_State *L);\n",
         "extern void weavon_throw_stopped(lua_State *L);\n",
         "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
         "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
@@ -574,12 +576,29 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     std::fs::write(out.join("ldo_inst.c"), ldo)?;
 
     // 10. ldblib.c: the functions of `src/debug_guard.c` take the place of
-    //     `gethook`, `sethook` and `setupvalue`.
+    //     each function except `traceback`.
     let mut ldblib = read_utf8_lf(&lua_dir.join("ldblib.c"))?;
     let guards = read_utf8_lf(Path::new("src/debug_guard.c"))?;
     let table = format!("{guards}\n\nstatic const luaL_Reg dblib[] = {{\n");
     let mut patches = Vec::new();
-    for name in ["gethook", "sethook", "setupvalue"] {
+    for name in [
+        "debug",
+        "getuservalue",
+        "gethook",
+        "getinfo",
+        "getlocal",
+        "getregistry",
+        "getmetatable",
+        "getupvalue",
+        "upvaluejoin",
+        "upvalueid",
+        "setuservalue",
+        "sethook",
+        "setlocal",
+        "setmetatable",
+        "setupvalue",
+        "setcstacklimit",
+    ] {
         patches.push((
             format!("  {{\"{name}\", db_{name}}},\n"),
             format!("  {{\"{name}\", weavon_db_{name}}},\n"),
@@ -590,6 +609,26 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ldblib = patch_once(&ldblib, "ldblib.c", needle, replacement)?;
     }
     std::fs::write(out.join("ldblib_inst.c"), ldblib)?;
+
+    // 11. liolib.c: the pool of `pool.rs` closes each file that a script
+    //     opened (`weavon_track_file` in `src/bridge.c`).
+    let liolib = patch_once(
+        &read_utf8_lf(&lua_dir.join("liolib.c"))?,
+        "liolib.c",
+        "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  return p;\n",
+        "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  weavon_track_file(L);\n  return p;\n",
+    )?;
+    std::fs::write(out.join("liolib_inst.c"), liolib)?;
+
+    // 12. loslib.c: a change of the locale of the process marks the state,
+    //     so the pool does not use it again.
+    let loslib = patch_once(
+        &read_utf8_lf(&lua_dir.join("loslib.c"))?,
+        "loslib.c",
+        "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
+        "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
+    )?;
+    std::fs::write(out.join("loslib_inst.c"), loslib)?;
     std::fs::write(
         out.join("weavon_finalizer.c"),
         read_utf8_lf(Path::new("src/weavon_finalizer.c"))?,
@@ -684,7 +723,10 @@ fn lpeg_patches(name: &str) -> &'static [(&'static str, &'static str)] {
             "Instruction *compile (lua_State *L, Pattern *p, int idx, uint size);\nint lp_iscode (lua_State *L, int idx);\n",
         )],
         "lpcode.c" => &[
-            ("#include <limits.h>\n", "#include <limits.h>\n#include <string.h>\n"),
+            (
+                "#include <limits.h>\n",
+                "#include <limits.h>\n#include <string.h>\n",
+            ),
             (
                 "typedef struct CompileState {\n  Pattern *p;  /* pattern being compiled */\n  int ncode;  /* next position in p->code to be filled */\n",
                 "typedef struct CompileState {\n  Instruction *code;  /* code being compiled, after its 'codesize' slot */\n  int slot;  /* stack index of the code block */\n  int ncode;  /* next position in 'code' to be filled */\n",
@@ -1123,10 +1165,10 @@ fn main() -> std::io::Result<()> {
         "#include \"lbaselib_inst.c\"\n",
         "#include \"lcorolib_inst.c\"\n",
         "#include \"ldblib_inst.c\"\n",
-        "#include \"liolib.c\"\n",
+        "#include \"liolib_inst.c\"\n",
         "#include \"lmathlib.c\"\n",
         "#include \"loadlib.c\"\n",
-        "#include \"loslib.c\"\n",
+        "#include \"loslib_inst.c\"\n",
         "#include \"lstrlib_inst.c\"\n",
         "#include \"ltablib_inst.c\"\n",
         "#include \"lutf8lib_inst.c\"\n",

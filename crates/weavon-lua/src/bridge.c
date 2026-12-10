@@ -310,9 +310,11 @@ extern int weavon_is_stopped_rs(void *ctrl);
 extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
 extern int weavon_check_alloc_rs(void *ctrl, size_t lua_used, size_t extra_bytes);
 extern void weavon_ctrl_drop_rs(void *ctrl);
+extern void weavon_taint_rs(void *ctrl);
 
 static int weavon_ctrl_key = 0;
 static int weavon_ctrl_mt_key = 0;
+static int weavon_files_key = 0;
 
 /* Gives a Lua error unless the garbage collector calls the finalizer of an
  * internal userdata at 'idx' that has the metatable at registry[key]. */
@@ -389,6 +391,38 @@ int weavon_is_stopped(lua_State *L) {
     return 0;
   }
   return weavon_is_stopped_rs(ctrl);
+}
+
+/* Marks the state, so the pool of `pool.rs` does not use it again. */
+void weavon_taint(lua_State *L) {
+  void *ctrl = weavon_get_ctrl(L);
+  if (ctrl != NULL) {
+    weavon_taint_rs(ctrl);
+  }
+}
+
+/* Adds the new file handle on the top of the stack to the table of
+ * `weavon_track_files`, when the state has that table. */
+void weavon_track_file(lua_State *L) {
+  if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_files_key) == LUA_TTABLE) {
+    lua_pushvalue(L, -2);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, -3);
+  }
+  lua_pop(L, 1);
+}
+
+/* Returns a table with weak keys that gets each file handle that the state
+ * opens from now on. */
+int weavon_track_files(lua_State *L) {
+  lua_newtable(L);
+  lua_createtable(L, 0, 1);
+  lua_pushliteral(L, "k");
+  lua_setfield(L, -2, "__mode");
+  lua_setmetatable(L, -2);
+  lua_pushvalue(L, -1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_files_key);
+  return 1;
 }
 
 void weavon_throw_stopped(lua_State *L) {

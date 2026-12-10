@@ -31,6 +31,7 @@ mod ffi {
         pub(super) fn weavon_install_ctrl(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
         pub(super) fn weavon_refuse_finalizers(state: *mut mlua::ffi::lua_State)
         -> std::ffi::c_int;
+        pub(super) fn weavon_track_files(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
     }
 
     unsafe extern "C" {
@@ -155,6 +156,24 @@ pub extern "C" fn weavon_check_alloc_rs(
     result.unwrap_or(1)
 }
 
+/// Marks the state of `ctrl`, so the pool does not use it again.
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_taint_rs(ctrl: *mut c_void) {
+    if ctrl.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        control.taint();
+    }));
+}
+
 /// Releases the `Rc<VmControl>` reference owned by Lua's registry userdata on `lua_close`.
 #[allow(
     unsafe_code,
@@ -208,6 +227,43 @@ pub(crate) fn refuse_finalizers(
         Some(metatable) => refuse.call((message, metatable)),
         None => refuse.call(message),
     }
+}
+
+/// Returns a table with weak keys that gets each file handle that `lua`
+/// opens from now on.
+pub(crate) fn track_files(lua: &Lua) -> mlua::Result<Table> {
+    bridge_fn(lua, ffi::weavon_track_files)?.call(())
+}
+
+/// The hook function, the event mask and the count of a thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HookState {
+    function: usize,
+    mask: std::ffi::c_int,
+    count: std::ffi::c_int,
+}
+
+/// Returns the hook of the current thread of `lua`. A failure gives the
+/// state of no hook.
+#[allow(
+    unsafe_code,
+    reason = "reads the hook of a thread with the Lua C API in `exec_raw`"
+)]
+pub(crate) fn hook_state(lua: &Lua) -> HookState {
+    let mut hook = HookState::default();
+    // SAFETY: the closure only reads the hook fields of the thread with
+    // `lua_gethook`, `lua_gethookmask` and `lua_gethookcount`. These calls
+    // change no stack slot and raise no error.
+    let _ = unsafe {
+        lua.exec_raw::<()>((), |state| {
+            hook = HookState {
+                function: mlua::ffi::lua_gethook(state).map_or(0, |f| f as usize),
+                mask: mlua::ffi::lua_gethookmask(state),
+                count: mlua::ffi::lua_gethookcount(state),
+            };
+        })
+    };
+    hook
 }
 
 /// Returns a new table of the functions of the `debug` library, and sets no
