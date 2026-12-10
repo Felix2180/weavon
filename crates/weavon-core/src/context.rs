@@ -43,7 +43,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
-pub use start::{StartGuard, find_on_absolute_path};
+pub use start::{StartGuard, StartRefusal, find_on_absolute_path};
 
 /// A point in time with the local time zone offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1401,6 +1401,17 @@ impl Context {
     /// [`Context::replace_host`] gives later.
     pub fn set_start_guard(&mut self, guard: std::sync::Arc<dyn StartGuard>) {
         self.inner.host.guard = Some(guard);
+    }
+
+    /// Checks the file `path` with the start guard, before a program that
+    /// the guard does not see runs it: the script of an interpreter or of
+    /// the shell, or a WebAssembly module.
+    ///
+    /// # Errors
+    ///
+    /// A file that the guard refuses gives the refusal.
+    pub fn check_program(&mut self, path: &str) -> io::Result<()> {
+        self.inner.host.check_file(path)
     }
 
     /// Returns the guard that [`Context::set_start_guard`] set, for a start

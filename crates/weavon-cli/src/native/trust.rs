@@ -12,9 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use weavon::Host;
 use weavon::config::{ProjectFile, ResolvedConfig, ScriptKind};
 use weavon::shared::sha256_hex;
+use weavon::{Host, StartRefusal};
 
 mod rule;
 mod store;
@@ -356,10 +356,13 @@ fn in_project(file: &str, project: &str, host: &mut dyn Host) -> bool {
 fn start_file(
     request: &weavon::ProcessRequest<'_>,
     host: &mut dyn Host,
-) -> std::io::Result<String> {
+) -> Result<String, StartRefusal> {
     let program = request.program;
     if program.contains(['/', '\\']) {
-        let file = PathStyle::HOST.absolute(program, host.working_directory()?.as_str());
+        let cwd = host
+            .working_directory()
+            .map_err(|error| StartRefusal::Refused(format!("cannot check {program}: {error}")))?;
+        let file = PathStyle::HOST.absolute(program, cwd.as_str());
         let exe = format!("{file}.exe");
         return Ok(
             if cfg!(windows) && !host.file_exists(&file) && host.file_exists(&exe) {
@@ -382,10 +385,9 @@ fn start_file(
             .unwrap_or_default(),
     };
     weavon::find_on_absolute_path(program, &path_variable, host).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("{program} is in no folder of the PATH with an absolute path"),
-        )
+        StartRefusal::NotFound(format!(
+            "{program} is in no folder of the PATH with an absolute path"
+        ))
     })
 }
 
@@ -471,10 +473,14 @@ impl TrustedScripts {
     /// record, and a recorded program that fails the rule or its hash. The
     /// rule runs before the hash, so that the start follows the hash
     /// directly.
-    fn check_program(&self, file: &str, host: &mut dyn Host) -> std::io::Result<()> {
-        let canonical = host.canonical_path(file)?;
-        let refused =
-            |message: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, message);
+    fn check_program(&self, file: &str, host: &mut dyn Host) -> Result<(), StartRefusal> {
+        let canonical = host
+            .canonical_path(file)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => StartRefusal::NotFound(error.to_string()),
+                _ => StartRefusal::Refused(format!("cannot check {file}: {error}")),
+            })?;
+        let refused = StartRefusal::Refused;
         match self.programs.get(canonical.as_str()) {
             Some(digest) => {
                 rule::check(file, host).map_err(|refusal| refused(refusal.to_string()))?;
@@ -498,7 +504,10 @@ impl TrustedScripts {
 }
 
 impl weavon::StartGuard for TrustedScripts {
-    fn program(&self, request: &weavon::ProcessRequest<'_>) -> std::io::Result<weavon::ast::Text> {
+    fn program(
+        &self,
+        request: &weavon::ProcessRequest<'_>,
+    ) -> Result<weavon::ast::Text, StartRefusal> {
         let host = &mut weavon::NativeHost;
         let file = start_file(request, host)?;
         self.check_program(&file, host)?;

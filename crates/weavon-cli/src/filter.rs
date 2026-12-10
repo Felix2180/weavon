@@ -617,20 +617,14 @@ fn start(
     context: &mut Context,
 ) -> Result<weavon::ProcessOutput> {
     let label = found.label.as_str();
-    let script_args = || {
-        std::iter::once(weavon::ast::Text::from(found.program.as_str()))
-            .chain(args.iter().cloned())
-            .collect::<Vec<_>>()
-    };
     match context.host().run_process(&found.program, args, input) {
         // The system does not run a file that is not executable; Pandoc
-        // then starts the interpreter of its extension.
+        // then starts the interpreter of its extension. A refusal of the
+        // start guard has another kind.
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             match interpreter(&found.program) {
                 Some(interpreter) if on_path(interpreter, context) => {
-                    context
-                        .host()
-                        .run_process(interpreter, &script_args(), input)
+                    start_script(found, interpreter, args, input, context)
                 }
                 Some(interpreter) => {
                     return Err(failure(
@@ -643,11 +637,27 @@ fn start(
         }
         // A file without a `#!` line runs in the shell, as `execvp` does.
         Err(error) if error.raw_os_error() == Some(NOT_EXECUTABLE_FORMAT) => {
-            context.host().run_process("/bin/sh", &script_args(), input)
+            start_script(found, "/bin/sh", args, input, context)
         }
         other => other,
     }
     .map_err(|error| failure(label, error.to_string()))
+}
+
+/// Starts `program` with the filter file as its first argument. The start
+/// guard sees only `program`, so it checks the filter file first.
+fn start_script(
+    found: &Found,
+    program: &str,
+    args: &[Text],
+    input: &[u8],
+    context: &mut Context,
+) -> std::io::Result<weavon::ProcessOutput> {
+    context.check_program(&found.program)?;
+    let arguments: Vec<Text> = std::iter::once(Text::from(found.program.as_str()))
+        .chain(args.iter().cloned())
+        .collect();
+    context.host().run_process(program, &arguments, input)
 }
 
 /// Reports the start or the end of a filter. Pandoc makes these records
@@ -761,10 +771,13 @@ mod tests {
     struct ChangedAfterFirstCheck(std::sync::atomic::AtomicUsize);
 
     impl weavon::StartGuard for ChangedAfterFirstCheck {
-        fn program(&self, request: &weavon::ProcessRequest<'_>) -> std::io::Result<Text> {
+        fn program(
+            &self,
+            request: &weavon::ProcessRequest<'_>,
+        ) -> std::result::Result<Text, weavon::StartRefusal> {
             let script = request.program.starts_with("./filt");
             if script && self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
-                return Err(std::io::Error::other(format!(
+                return Err(weavon::StartRefusal::Refused(format!(
                     "{} changed",
                     request.program
                 )));

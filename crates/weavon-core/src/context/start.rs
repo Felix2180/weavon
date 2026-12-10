@@ -11,17 +11,51 @@ use super::{
     ProcessRequest, StandardStream, Timestamp,
 };
 
+/// Why a [`StartGuard`] stops a start.
+///
+/// A host gives [`StartRefusal::Refused`] as an error of the kind
+/// [`io::ErrorKind::Other`] that holds this value. So no caller reads a
+/// refusal as an error of the system, for example as a file that is not
+/// executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartRefusal {
+    /// No folder of the `PATH` with an absolute path holds the program.
+    NotFound(String),
+    /// The guard refuses the file, with the reason.
+    Refused(String),
+}
+
+impl std::fmt::Display for StartRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartRefusal::NotFound(message) | StartRefusal::Refused(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for StartRefusal {}
+
+impl From<StartRefusal> for io::Error {
+    fn from(refusal: StartRefusal) -> io::Error {
+        match refusal {
+            StartRefusal::NotFound(message) => io::Error::new(io::ErrorKind::NotFound, message),
+            refused @ StartRefusal::Refused(_) => io::Error::other(refused),
+        }
+    }
+}
+
 /// Decides which file a program request of a [`Context`] starts.
 ///
 /// [`Context`]: super::Context
 pub trait StartGuard: Send + Sync {
-    /// Returns the file to start for `request`, or the error that stops the
-    /// start.
+    /// Returns the file to start for `request`.
     ///
     /// # Errors
     ///
-    /// A program that the guard refuses gives an error with the reason.
-    fn program(&self, request: &ProcessRequest<'_>) -> io::Result<Text>;
+    /// A program that the guard refuses gives the refusal with the reason.
+    fn program(&self, request: &ProcessRequest<'_>) -> std::result::Result<Text, StartRefusal>;
 }
 
 /// The host of a [`Context`]. Each start of a program goes through its
@@ -36,19 +70,27 @@ pub(super) struct GuardedHost {
 }
 
 impl GuardedHost {
-    fn checked(&mut self, request: &ProcessRequest<'_>) -> io::Result<Option<Text>> {
+    fn checked(&self, request: &ProcessRequest<'_>) -> io::Result<Option<Text>> {
         self.guard
             .as_ref()
             .map(|guard| guard.program(request))
             .transpose()
+            .map_err(io::Error::from)
+    }
+
+    /// Checks the file `path` with the guard, for a file that runs inside a
+    /// program that the guard sees as the program of the start: the script
+    /// of an interpreter or a WebAssembly module.
+    pub(super) fn check_file(&self, path: &str) -> io::Result<()> {
+        self.checked(&plain_request(path)).map(drop)
     }
 
     fn check_fetch(&self, url: &str) -> Result<()> {
         match &self.guard {
             Some(guard) => guard
-                .program(&CURL)
+                .program(&plain_request("curl"))
                 .map(drop)
-                .map_err(|error| super::net::http_error(url, error.to_string())),
+                .map_err(|refusal| super::net::http_error(url, refusal.to_string())),
             None => Ok(()),
         }
     }
@@ -76,15 +118,17 @@ pub fn find_on_absolute_path<H: Host + ?Sized>(
         })
 }
 
-const CURL: ProcessRequest<'static> = ProcessRequest {
-    program: "curl",
-    arguments: &[],
-    input: &[],
-    working_directory: None,
-    environment: &[],
-    max_stdout_bytes: None,
-    max_stderr_bytes: None,
-};
+fn plain_request(program: &str) -> ProcessRequest<'_> {
+    ProcessRequest {
+        program,
+        arguments: &[],
+        input: &[],
+        working_directory: None,
+        environment: &[],
+        max_stdout_bytes: None,
+        max_stderr_bytes: None,
+    }
+}
 
 fn with_program<'a>(request: &ProcessRequest<'a>, program: &'a str) -> ProcessRequest<'a> {
     ProcessRequest {
@@ -334,13 +378,10 @@ mod tests {
     struct OnlyTools;
 
     impl StartGuard for OnlyTools {
-        fn program(&self, request: &ProcessRequest<'_>) -> io::Result<Text> {
+        fn program(&self, request: &ProcessRequest<'_>) -> std::result::Result<Text, StartRefusal> {
             match request.program {
                 "tool" => Ok("/bin/tool".into()),
-                other => Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("{other} is refused"),
-                )),
+                other => Err(StartRefusal::Refused(format!("{other} is refused"))),
             }
         }
     }
@@ -371,7 +412,9 @@ mod tests {
         context.set_start_guard(Arc::new(OnlyTools));
         context.replace_host(Box::new(Recorder(Arc::clone(&seen))));
         for result in starts(&mut context, "./evil") {
-            assert_eq!(result.unwrap_err().to_string(), "./evil is refused");
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Other);
+            assert_eq!(error.to_string(), "./evil is refused");
         }
         assert!(starts(&mut context, "tool").iter().all(io::Result::is_ok));
         context.with_host_layer(
