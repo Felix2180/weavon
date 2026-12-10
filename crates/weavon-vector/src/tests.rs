@@ -266,6 +266,30 @@ fn nested_svg_percentages_use_the_local_viewport() {
 }
 
 #[test]
+fn use_draws_a_referenced_symbol_in_its_own_viewport() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="70" height="20">
+  <symbol id="box" viewBox="0 0 2 2"><rect width="1" height="2" fill="red"/></symbol>
+  <symbol id="bar"><rect width="15" height="10" fill="blue"/></symbol>
+  <use href="#box" width="20" height="20"/>
+  <use xlink:href="#bar" x="40" y="5"/>
+  <use href="#box" x="20" width="0" height="20"/>
+</svg>"##;
+    let limits = SvgLimits::default();
+    let (scene, _) = parse_svg(svg, &limits).unwrap();
+    let img = render(&scene, 1.0, &limits, None).unwrap();
+
+    // The viewBox of the symbol scales its content to the width and height of the use.
+    assert_eq!(img.pixel(5, 10), Some([255, 0, 0, 255]));
+    assert_eq!(img.pixel(15, 10), Some([0, 0, 0, 0]));
+    // A symbol without a viewBox keeps user units and moves with x and y of the use.
+    assert_eq!(img.pixel(47, 10), Some([0, 0, 255, 255]));
+    assert_eq!(img.pixel(47, 2), Some([0, 0, 0, 0]));
+    // A symbol is not drawn where it is defined, and a zero width disables the use.
+    assert_eq!(img.pixel(12, 5), Some([0, 0, 0, 0]));
+    assert_eq!(img.pixel(25, 10), Some([0, 0, 0, 0]));
+}
+
+#[test]
 fn fill_rules_distinguish_nonzero_and_evenodd() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
   <path fill-rule="nonzero" fill="#ff0000"
