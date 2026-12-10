@@ -47,7 +47,7 @@ mod text;
 
 use std::borrow::Cow;
 use std::ops::{Add, AddAssign};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use operations::is_non_blank;
 use weavon_layout_core::width;
@@ -404,18 +404,38 @@ impl std::fmt::Debug for Doc {
     }
 }
 
-/// See [`set_skip_drop_on_exit`].
-static SKIP_DROP: AtomicBool = AtomicBool::new(false);
+/// See [`keep_dropped_documents`].
+static KEEP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets whether a dropped [`Doc`] keeps its memory.
+/// Lets dropped documents keep their memory, up to `bytes` bytes in all as
+/// [`Doc::estimated_size`] counts them.
 ///
-/// A program that ends right after its output is written can set `true`
-/// before its last render: the system then frees the memory of the documents
-/// at exit, which is faster than a walk of each tree. The default is
-/// `false`. A library, a server or a batch run must keep `false`, because
-/// with `true` each dropped document stays in memory until the process ends.
-pub fn set_skip_drop_on_exit(skip: bool) {
-    SKIP_DROP.store(skip, Ordering::Relaxed);
+/// A program that ends right after its output is written can set a budget:
+/// the system then frees that memory at exit, which is faster than a walk
+/// that frees each node. A dropped document that is larger than the rest of
+/// the budget is freed, so the memory of a writer that lays out one block at
+/// a time stays bounded. The default is 0. A library, a server or a batch
+/// run must keep 0.
+pub fn keep_dropped_documents(bytes: usize) {
+    KEEP_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+/// Takes the size of `doc` from the budget of [`keep_dropped_documents`].
+fn keep(doc: &Doc) -> bool {
+    let mut left = KEEP_BYTES.load(Ordering::Relaxed);
+    if left == 0 {
+        return false;
+    }
+    let size = doc.estimated_size();
+    loop {
+        let Some(rest) = left.checked_sub(size) else {
+            return false;
+        };
+        match KEEP_BYTES.compare_exchange_weak(left, rest, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(now) => left = now,
+        }
+    }
 }
 
 impl Drop for Doc {
@@ -423,7 +443,7 @@ impl Drop for Doc {
         if children(&self.0).is_empty() {
             return;
         }
-        if SKIP_DROP.load(Ordering::Relaxed) {
+        if keep(self) {
             std::mem::forget(self.take_node());
             return;
         }

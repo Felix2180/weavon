@@ -54,6 +54,11 @@ use resources::{
     read_sandbox_named_files, read_syntax_definitions,
 };
 
+/// The memory that the dropped layout trees of one conversion keep until the
+/// process ends. The trees of a normal document stay below it and are never
+/// freed. The trees of a larger document are freed after it.
+const KEPT_LAYOUT_BYTES: usize = 32 << 20;
+
 /// Returns the error of Pandoc for a failed write of a file. The system
 /// refuses to open a folder for a write, so GHC gives the system text
 /// `Is a directory`; for a read, GHC gives its own text `is a directory`.
@@ -2155,11 +2160,10 @@ fn convert_with_cache(
         }
         return Ok(Converted::Streamed);
     }
-    // The process ends after this write, so the layout trees of a built-in
-    // writer need not be freed. A Lua writer can make many trees in a loop,
-    // so its trees are freed.
-    if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
-        weavon_layout::set_skip_drop_on_exit(true);
+    // The process ends after this write, so the layout trees of the writer
+    // need not be freed, up to a budget.
+    if process_exits {
+        weavon_layout::keep_dropped_documents(KEPT_LAYOUT_BYTES);
     }
     let mut before_latex_media: std::collections::HashSet<String> =
         std::collections::HashSet::new();
