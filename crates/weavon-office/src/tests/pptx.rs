@@ -363,6 +363,109 @@ fn pptx_reference_lookup_prefers_explicit_resource() {
 }
 
 #[test]
+fn pptx_reference_without_a_presentation_is_joined_with_the_default_deck() {
+    fn entries(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+        let mut archive =
+            Archive::open(bytes, ArchiveLimits::from_limits(&Limits::default())).unwrap();
+        let names: Vec<String> = archive
+            .entry_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        names
+            .into_iter()
+            .filter(|name| name != "docProps/core.xml")
+            .map(|name| {
+                let bytes = archive.read(&name).unwrap().unwrap();
+                (name, bytes)
+            })
+            .collect()
+    }
+    let mut doc = Pandoc::default();
+    doc.meta
+        .insert("title", MetaValue::MetaString("Title".into()));
+    doc.blocks.push(Block::header(
+        1,
+        Attr::default(),
+        vec![Inline::Str("One".into())],
+    ));
+    let options = WriterOptions::default();
+    let deck = write(&doc, &options, &mut Context::pure()).unwrap();
+    let root_rels = format!(
+        r#"<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/officeDocument" Target="ppt/presentation.xml" /></Relationships>"#
+    );
+    let theme =
+        format!(r#"<a:theme xmlns:a="{A}" name="Reference Theme"><a:themeElements /></a:theme>"#);
+    let references = [
+        ("rels.pptx", zipped(&[("_rels/.rels", &root_rels)])),
+        (
+            "theme.pptx",
+            zipped(&[
+                ("_rels/.rels", &root_rels),
+                ("ppt/theme/theme1.xml", &theme),
+            ]),
+        ),
+        ("empty.pptx", zipped(&[])),
+    ];
+    let mut files = BTreeMap::from([("data/reference.pptx".into(), deck)]);
+    files.extend(
+        references
+            .iter()
+            .map(|(name, bytes)| ((*name).into(), bytes.clone())),
+    );
+    let mut context = Context::new(Box::new(PureHost {
+        files,
+        ..PureHost::default()
+    }));
+    context.state.user_data_dir = Some("data".into());
+    let expected = entries(&write(&doc, &options, &mut context).unwrap());
+    for (name, _) in &references {
+        let mut options = options.clone();
+        options.reference_doc = Some((*name).into());
+        let before = context.log().len();
+        let bytes =
+            write(&doc, &options, &mut context).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let warnings: Vec<_> = context.log()[before..]
+            .iter()
+            .filter_map(|message| match message {
+                LogMessage::PowerpointTemplateWarning(text) => Some(text.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(warnings.len(), 7, "{name}: {warnings:?}");
+        assert!(
+            warnings[0].starts_with("Couldn't find layout named \"Title Slide\""),
+            "{warnings:?}"
+        );
+        let mut output = entries(&bytes);
+        if *name == "theme.pptx" {
+            assert_eq!(
+                output.remove("ppt/theme/theme1.xml").unwrap(),
+                theme.as_bytes(),
+                "{name}"
+            );
+            let mut expected = expected.clone();
+            expected.remove("ppt/theme/theme1.xml");
+            assert_eq!(output, expected, "{name}");
+        } else {
+            assert_eq!(output, expected, "{name}");
+        }
+    }
+
+    let mut context = Context::new(Box::new(PureHost {
+        files: references
+            .iter()
+            .map(|(name, bytes)| ((*name).into(), bytes.clone()))
+            .collect(),
+        ..PureHost::default()
+    }));
+    let mut options = options.clone();
+    options.reference_doc = Some("theme.pptx".into());
+    let bytes = write(&doc, &options, &mut context).unwrap();
+    assert_eq!(entries(&bytes)["ppt/theme/theme1.xml"], theme.as_bytes());
+}
+
+#[test]
 fn pptx_reference_skips_unsafe_zip_entries() {
     let mut doc = Pandoc::default();
     doc.blocks.push(para("Slide body"));
