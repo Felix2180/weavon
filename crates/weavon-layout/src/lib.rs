@@ -88,8 +88,8 @@ const _: () = assert!(std::mem::size_of::<Doc>() <= 40);
 
 /// Lays out a document that a writer makes one part at a time. The result
 /// has the bytes that [`Doc::render`] gives for the parts joined with `+`.
-/// Only the parts after the last line break between two parts stay in
-/// memory.
+/// The parts wait until they have a few thousand items and a line break
+/// follows them, so only those parts stay in memory.
 ///
 /// ```
 /// use weavon_layout::{Parts, Stream, blankline, literal};
@@ -556,32 +556,32 @@ impl std::fmt::Debug for Doc {
 /// See [`keep_dropped_documents`].
 static KEEP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// Lets dropped documents keep their memory, up to `bytes` bytes in all as
-/// [`Doc::estimated_size`] counts them.
+/// The output bytes of the last layout, which count at the next layout.
+static LAST_LAYOUT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Lets dropped documents keep their memory until the layouts have made
+/// `bytes` bytes of output.
 ///
 /// A program that ends right after its output is written can set a budget.
 /// The system then frees that memory at exit, which is faster than a walk
-/// that frees each node. A dropped document that is larger than the rest of
-/// the budget is freed, so the memory of a writer that lays out one block at
-/// a time stays bounded. The default is 0. A library, a server or a batch
-/// run must keep 0.
+/// that frees each node. The memory of a document grows with its output, so
+/// the documents of a long output are freed and its memory stays bounded.
+/// The output of a layout counts only when the next layout ends, so the
+/// document of the last layout is never freed. The default is 0. A library,
+/// a server or a batch run must keep 0.
 pub fn keep_dropped_documents(bytes: usize) {
     KEEP_BYTES.store(bytes, Ordering::Relaxed);
 }
 
-/// Takes the size of `doc` from the budget of [`keep_dropped_documents`].
-fn keep(doc: &Doc) -> bool {
+/// Takes the output of the layout before this one from the budget of
+/// [`keep_dropped_documents`]. `bytes` is the output of this layout.
+fn spend_kept(bytes: usize) {
+    let bytes = LAST_LAYOUT_BYTES.swap(bytes, Ordering::Relaxed);
     let mut left = KEEP_BYTES.load(Ordering::Relaxed);
-    if left == 0 {
-        return false;
-    }
-    let size = doc.estimated_size();
-    loop {
-        let Some(rest) = left.checked_sub(size) else {
-            return false;
-        };
+    while left > 0 {
+        let rest = left.saturating_sub(bytes);
         match KEEP_BYTES.compare_exchange_weak(left, rest, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return true,
+            Ok(_) => return,
             Err(now) => left = now,
         }
     }
@@ -592,7 +592,7 @@ impl Drop for Doc {
         if children(&self.0).is_empty() {
             return;
         }
-        if keep(self) {
+        if KEEP_BYTES.load(Ordering::Relaxed) > 0 {
             std::mem::forget(self.take_node());
             return;
         }

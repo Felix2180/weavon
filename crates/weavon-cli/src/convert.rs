@@ -54,10 +54,9 @@ use resources::{
     read_sandbox_named_files, read_syntax_definitions,
 };
 
-/// The memory that the dropped layout trees of one conversion keep until the
-/// process ends. The trees of a normal document stay below it and are never
-/// freed. The trees of a larger document are freed after it.
-const KEPT_LAYOUT_BYTES: usize = 32 << 20;
+/// The output that the writer lays out before its dropped layout trees are
+/// freed. The trees of a normal document are kept until the process ends.
+const KEPT_LAYOUT_BYTES: usize = 1 << 20;
 
 /// Returns the error of Pandoc for a failed write of a file. The system
 /// refuses to open a folder for a write, so GHC gives the system text

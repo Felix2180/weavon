@@ -860,13 +860,14 @@ fn owned_break(item: &Flat<'_>) -> Option<Flat<'static>> {
 /// The layout of a document that arrives in parts, with the state that
 /// crosses the border between two parts.
 ///
-/// A part is laid out when a line break follows it. Up to its last item
+/// The waiting parts are laid out when they have `PART_ITEMS`
+/// items and a line break follows them. Up to the last item
 /// that is not a line break, no later item changes its layout: a space
 /// looks ahead only to the next line break, and `before_non_blank` and
 /// adjacent blocks only to the next printable item. The line breaks at the
 /// end wait in `carry`, because they join the line breaks at the start of
-/// the next part. The parts after the last line break between two parts
-/// wait in `pending`, so that `finish` can remove the trailing line breaks.
+/// the next part. The parts that are not laid out wait in `pending`, so
+/// that `finish` can remove the trailing line breaks.
 pub(crate) struct Stream {
     output: Vec<Attr>,
     remaining_bytes: Option<usize>,
@@ -876,9 +877,12 @@ pub(crate) struct Stream {
     column: isize,
     newlines: usize,
     carry: Vec<Flat<'static>>,
-    /// The parts after the last line break between two parts.
+    /// The parts that are not laid out.
     pending: Doc,
     chomp: bool,
+    /// The count of output items and their bytes that
+    /// [`Stream::output_bytes`] has added up.
+    counted: (usize, usize),
 }
 
 impl Stream {
@@ -898,6 +902,7 @@ impl Stream {
             carry: Vec::new(),
             pending: Doc::default(),
             chomp: false,
+            counted: (0, 0),
         }
     }
 
@@ -915,8 +920,8 @@ impl Stream {
         if self.limit_exceeded {
             return;
         }
-        if !only_breaks(&doc)
-            && !self.pending.is_empty()
+        if crate::item_count(&self.pending) >= crate::PART_ITEMS
+            && !only_breaks(&doc)
             && (edge_is_break(&doc, <[Doc]>::first) || edge_is_break(&self.pending, <[Doc]>::last))
         {
             let part = std::mem::take(&mut self.pending);
@@ -925,7 +930,24 @@ impl Stream {
         self.pending += doc;
     }
 
+    /// The bytes of output so far. The layout appends text to the last
+    /// item, so the items before it keep their count.
+    fn output_bytes(&mut self) -> usize {
+        let done = self.output.len().saturating_sub(1);
+        if let Some(items) = self.output.get(self.counted.0..done) {
+            self.counted.1 += items.iter().map(|attr| attr.text.len()).sum::<usize>();
+            self.counted.0 = done;
+        }
+        self.counted.1 + self.output.last().map_or(0, |attr| attr.text.len())
+    }
+
     fn lay_out(&mut self, doc: &Doc, last: bool) {
+        let before = self.output_bytes();
+        self.lay_out_list(doc, last);
+        crate::spend_kept(self.output_bytes().saturating_sub(before));
+    }
+
+    fn lay_out_list(&mut self, doc: &Doc, last: bool) {
         let carry = std::mem::take(&mut self.carry);
         let joined = carry.len();
         let Some(list) = flatten(carry, doc, self.deadline) else {
