@@ -54,7 +54,7 @@ The tool exits with 1 when a test of the baseline does not pass, and with 0
 in all other cases.
 
 The unit tests include one test that needs `$WEAVON_ORACLE_PANDOC` and
-`$WEAVON_PANDOC_SRC`. Source `env/env.sh` first, or the test is skipped.
+`$WEAVON_PANDOC_SRC`. Set both variables first, or the test is skipped.
 
 ## How the tool runs a test
 
