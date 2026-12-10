@@ -834,11 +834,10 @@ fn run_native_with_origin(
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
-            if let Some(code) = memory::limit_conversion(settings.native.max_memory)? {
-                return Ok(code);
+            match memory::limit_conversion(settings.native.max_memory)? {
+                Some(code) => Ok(code),
+                None => convert::run_once(*settings, positional).map(|()| 0),
             }
-            convert::run_once(*settings, positional)?;
-            Ok(0)
         }
     }
 }
