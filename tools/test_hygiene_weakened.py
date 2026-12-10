@@ -138,6 +138,23 @@ class WeakenedChecksTest(unittest.TestCase):
                    LEDGER.format(size="95", tail='\n    "aarch64-apple-darwin": 90,'))
         self.assertEqual(self.findings(), [])
 
+    def test_a_folder_group_split_into_file_groups_is_weaker_only_when_the_sum_grows(self) -> None:
+        base = '{"checks": {"pandoc-version": {"site/": {"count": 3, "reason": "r"}}}}\n'
+        self.write("tools/repo-hygiene-baseline.json", base)
+        self.commit("hygiene baseline")
+        self.git("checkout", "-q", "-b", "split")
+        split = ('{"checks": {"pandoc-version": {"site/a.html": {"count": 2, "reason": "r"}, '
+                 '"site/b.html": {"count": %d, "reason": "r"}}}}\n')
+        self.write("tools/repo-hygiene-baseline.json", split % 1)
+        self.commit("split")
+        self.assertEqual(hygiene_weakened.check_weakened(self.root, "topic"), [])
+        self.write("tools/repo-hygiene-baseline.json", split % 2)
+        self.assertEqual(
+            hygiene_weakened.check_weakened(self.root, "topic"),
+            ["tools/repo-hygiene-baseline.json:1: 'pandoc-version:site/' got weaker (3 to 4) "
+             "with no register or issue id in its line or entry"],
+        )
+
     def test_a_new_exclusion_needs_an_id_in_its_entry(self) -> None:
         self.write("tools/pandoc-testsuite/exclusions.json",
                    '{"exclusions": [{"id": "a#1", "reason": "oracle fails"},'
