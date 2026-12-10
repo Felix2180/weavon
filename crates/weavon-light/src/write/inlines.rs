@@ -18,7 +18,7 @@ impl<'a, 'd> State<'a, 'd> {
             let start = index;
             index += 1;
             if self.format == Format::Muse {
-                let star_before = if muse_empty(x) {
+                let star_before = if is_empty_str(x) {
                     after_star
                 } else {
                     std::mem::take(&mut after_star)
@@ -35,8 +35,8 @@ impl<'a, 'd> State<'a, 'd> {
                         body += self.inlines(part)?;
                     }
                     self.in_inline = prev_inline;
-                    let previous = xs[..start].iter().rev().find(|x| !muse_empty(x));
-                    let next = xs[end..].iter().find(|x| !muse_empty(x));
+                    let previous = xs[..start].iter().rev().find(|x| !is_empty_str(x));
+                    let next = xs[end..].iter().find(|x| !is_empty_str(x));
                     let tag = star_before || muse_emph_tag(previous, next) || muse_loose(&parts);
                     let (open, close) = match (matches!(x, Inline::Emph(_)), tag) {
                         (true, true) => ("<em>", "</em>"),
@@ -550,9 +550,6 @@ fn muse_emph_tag(previous: Option<&Inline>, next: Option<&Inline>) -> bool {
             || muse_verbatim(text))
 }
 
-/// Returns the contents of the run of emphasis nodes of one kind at `start`,
-/// which Pandoc writes as one Muse emphasis, and the index after the run.
-/// Empty strings between the nodes do not end the run.
 fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
     let emph = matches!(xs.get(start), Some(Inline::Emph(_)));
     let mut parts = Vec::new();
@@ -561,7 +558,7 @@ fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
         match x {
             Inline::Emph(items) if emph => parts.push(items.as_slice()),
             Inline::Strong(items) if !emph => parts.push(items.as_slice()),
-            x if muse_empty(x) => continue,
+            x if is_empty_str(x) => continue,
             _ => break,
         }
         end = i + 1;
@@ -569,9 +566,7 @@ fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
     (parts, end)
 }
 
-/// Tells whether an inline is an empty string, which Pandoc ignores next to
-/// emphasis.
-fn muse_empty(x: &Inline) -> bool {
+fn is_empty_str(x: &Inline) -> bool {
     matches!(x, Inline::Str(text) if text.is_empty())
 }
 
@@ -589,7 +584,7 @@ fn muse_loose(parts: &[&[Inline]]) -> bool {
         parts
             .iter()
             .flat_map(|part| part.iter())
-            .filter(|x| !muse_empty(x))
+            .filter(|x| !is_empty_str(x))
     };
     loose(nodes().next(), |text| text.chars().next())
         || loose(nodes().next_back(), |text| text.chars().next_back())

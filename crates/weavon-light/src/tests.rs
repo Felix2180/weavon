@@ -1401,7 +1401,6 @@ fn muse_writer_chooses_emphasis_tags_like_pandoc() {
             vec![strong(vec![em(vec![s("a")]), Inline::Space])],
             "<strong>*a* </strong>\n",
         ),
-        // Pandoc keeps `*` where the emphasis is tight and stands apart.
         (
             vec![s("x"), Inline::Space, strong(vec![s("a")])],
             "x **a**\n",
