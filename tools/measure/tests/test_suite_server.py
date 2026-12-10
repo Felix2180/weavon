@@ -52,13 +52,13 @@ SERVER_GROUPS = {"deliberateGroups": [
 
 class ServerSummaryTests(unittest.TestCase):
     def test_the_summary_counts_the_units_groups_and_contract_cases_of_the_report(self):
-        got = summary.summarize(server_report(SERVER_UNITS), SERVER_GROUPS, "vN", "Pandoc 9.9", "run")
+        got = summary.summarize(server_report(SERVER_UNITS), SERVER_GROUPS, "vN", "oracle N", "run")
         self.assertEqual((got["matrixEqual"], got["matrixTotal"], got["notComparable"], got["deliberate"]), (5, 8, 1, 3))
         self.assertEqual((got["parityGroups"], got["checks"], got["contractCases"]), (3, 6, 3))
-        self.assertEqual((got["recordedFor"], got["oracle"], got["measured_by"]), ("vN", "Pandoc 9.9", "run"))
+        self.assertEqual((got["recordedFor"], got["oracle"], got["measured_by"]), ("vN", "oracle N", "run"))
 
     def test_a_deliberate_group_keeps_only_the_units_that_still_differ(self):
-        got = summary.summarize(server_report(SERVER_UNITS), SERVER_GROUPS, "vN", "Pandoc 9.9", "run")
+        got = summary.summarize(server_report(SERVER_UNITS), SERVER_GROUPS, "vN", "oracle N", "run")
         self.assertEqual([(group["id"], group["units"]) for group in got["deliberateGroups"]],
                          [("I-JSON-01", 2), ("I-CLI-09", 1)])
         self.assertEqual(sum(group["units"] for group in got["deliberateGroups"]),
@@ -67,11 +67,11 @@ class ServerSummaryTests(unittest.TestCase):
     def test_a_difference_that_no_group_names_stops_the_summary(self):
         units = [*SERVER_UNITS, ("http/e2e/writers/html/b#e2e:html/json", "fail")]
         with self.assertRaisesRegex(summary.SummaryError, "writers/html/b"):
-            summary.summarize(server_report(units), SERVER_GROUPS, "vN", "Pandoc 9.9", "run")
+            summary.summarize(server_report(units), SERVER_GROUPS, "vN", "oracle N", "run")
 
     def test_a_filtered_report_stops_the_summary(self):
         with self.assertRaisesRegex(summary.SummaryError, "filtered"):
-            summary.summarize(server_report(SERVER_UNITS, "http/"), SERVER_GROUPS, "vN", "Pandoc 9.9", "run")
+            summary.summarize(server_report(SERVER_UNITS, "http/"), SERVER_GROUPS, "vN", "oracle N", "run")
 
     def test_the_command_writes_the_release_and_the_declared_oracle(self):
         with tempfile.TemporaryDirectory() as directory:
