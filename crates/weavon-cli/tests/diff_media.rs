@@ -1,4 +1,5 @@
-//! `weavon diff` keeps the images of both inputs in a DOCX redline.
+//! `weavon diff` keeps the images of both inputs in a redline, and a text
+//! diff keeps the image paths of the inputs.
 
 #![allow(
     clippy::expect_used,
@@ -114,7 +115,9 @@ impl Redline {
     }
 }
 
-fn redline(label: &str, old: &[u8], new: &[u8]) -> Redline {
+/// Runs `weavon diff old.docx new.docx` with `options` and returns stdout,
+/// or the file `output` when it is not empty.
+fn diff(label: &str, old: &[u8], new: &[u8], options: &[&str], output: &str) -> Vec<u8> {
     let dir =
         std::env::temp_dir().join(format!("weavon-diff-media-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -122,7 +125,8 @@ fn redline(label: &str, old: &[u8], new: &[u8]) -> Redline {
     fs::write(dir.join("old.docx"), old).unwrap();
     fs::write(dir.join("new.docx"), new).unwrap();
     let out = Command::new(WEAVON)
-        .args(["diff", "old.docx", "new.docx", "-o", "redline.docx"])
+        .args(["diff", "old.docx", "new.docx"])
+        .args(options)
         .current_dir(&dir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -133,8 +137,22 @@ fn redline(label: &str, old: &[u8], new: &[u8]) -> Redline {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(!stderr.contains("Could not fetch resource"), "{stderr}");
-    let bytes = fs::read(dir.join("redline.docx")).unwrap();
+    let bytes = if output.is_empty() {
+        out.stdout
+    } else {
+        fs::read(dir.join(output)).unwrap()
+    };
     let _ = fs::remove_dir_all(&dir);
+    bytes
+}
+
+fn criticmarkup(label: &str, old: &[u8], new: &[u8]) -> String {
+    let bytes = diff(label, old, new, &["-t", "criticmarkup"], "");
+    String::from_utf8(bytes).unwrap()
+}
+
+fn redline(label: &str, old: &[u8], new: &[u8]) -> Redline {
+    let bytes = diff(label, old, new, &["-o", "redline.docx"], "redline.docx");
     let mut archive = Archive::open(&bytes, ArchiveLimits::default()).unwrap();
     let names: Vec<String> = archive
         .entry_names()
@@ -229,4 +247,55 @@ fn each_relationship_and_content_type_of_a_redline_names_a_part() {
         let part = &part[..part.find('"').unwrap()];
         assert!(redline.part(part).is_some(), "content type for {part}");
     }
+}
+
+#[test]
+fn a_text_diff_keeps_the_image_paths_of_the_inputs() {
+    let image = one_pixel_gif([7, 7, 7]);
+    let old = docx("Old text.", &[("photo.gif", &image)]);
+    let new = docx("New text.", &[("photo.gif", &image)]);
+    let text = criticmarkup("paths", &old, &new);
+    assert!(text.contains("![](media/photo.gif)"), "{text}");
+    assert!(!text.contains("{~~![]"), "{text}");
+}
+
+#[test]
+fn equal_image_bytes_under_two_names_are_one_image() {
+    let image = one_pixel_gif([8, 8, 8]);
+    let old = docx("Old text.", &[("a.gif", &image)]);
+    let new = docx("New text.", &[("b.png", &image)]);
+    let text = criticmarkup("equal", &old, &new);
+    assert!(text.contains("![](media/a.gif)"), "{text}");
+    assert!(!text.contains("b.png"), "{text}");
+    assert!(!text.contains("{~~![]"), "{text}");
+
+    let redline = redline("equal", &old, &new);
+    let parts = redline.media_with(&image);
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    let rel = redline.rel_of(parts[0]);
+    assert_eq!(redline.innermost_revision_around(&rel), None);
+}
+
+#[test]
+fn a_text_diff_renames_only_the_second_of_two_images_with_one_name() {
+    let first = one_pixel_gif([3, 3, 3]);
+    let second = one_pixel_gif([4, 4, 4]);
+    let old = docx("Same.", &[("image9.gif", &first)]);
+    let new = docx("Same.", &[("image9.gif", &second)]);
+    let text = criticmarkup("collide", &old, &new);
+    let renamed = format!("![]({}.gif)", weavon_archive::media::sha1_hex(&second));
+    let change = format!("{{~~![](media/image9.gif)~>{renamed}~~}}");
+    assert!(text.contains(&change), "{text}");
+}
+
+#[test]
+fn a_pdf_redline_draws_the_images_of_both_inputs() {
+    let old = docx("Old text.", &[("a.gif", &one_pixel_gif([9, 0, 0]))]);
+    let new = docx("New text.", &[("a.gif", &one_pixel_gif([0, 9, 0]))]);
+    let pdf = diff("pdf", &old, &new, &["-o", "redline.pdf"], "redline.pdf");
+    let images = pdf
+        .windows(b"/Subtype /Image".len())
+        .filter(|window| *window == b"/Subtype /Image")
+        .count();
+    assert_eq!(images, 2);
 }
