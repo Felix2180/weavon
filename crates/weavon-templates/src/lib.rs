@@ -314,6 +314,41 @@ impl Template {
         render::render_with_budget(&self.0.node, context, Some(work_bytes), deadline)
     }
 
+    /// Evaluates the template around the value of `name`, which the caller
+    /// lays out later in parts. Returns the documents before and after the
+    /// value. Returns `None` when `context` holds `name`, or when the
+    /// template puts the value through a pipe, with an indent, or in more
+    /// than one place. The caller's value must not be empty, because a
+    /// condition on `name` is true here.
+    pub fn render_around(
+        &self,
+        context: &mut Context,
+        name: &str,
+        work_bytes: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> Option<(Doc, Doc)> {
+        const MARK: &str = "\u{F8FF}weavon-template-value\u{F8FF}";
+        const WIDE_MARK: &str = "\u{F8FF}weavon-template-value\u{F8FF}-wide";
+        if context.get(name).is_some() {
+            return None;
+        }
+        let mut around = |mark: &'static str| {
+            context.insert(name, Val::Simple(Doc::literal_static(mark)));
+            let doc = self.render_doc_limited(context, work_bytes, deadline);
+            context.0.remove(name);
+            doc
+        };
+        let doc = around(MARK)?;
+        // A column after the value moves an indented part of the template.
+        let wide = around(WIDE_MARK)?;
+        if doc.render(None).matches(MARK).count() != 1 {
+            return None;
+        }
+        let (before, after) = doc.split_at_text(MARK)?;
+        let (wide_before, wide_after) = wide.split_at_text(WIDE_MARK)?;
+        (before == wide_before && after == wide_after).then_some((before, after))
+    }
+
     /// Estimates retained bytes for this compiled template.
     pub fn estimated_size(&self) -> usize {
         self.0
