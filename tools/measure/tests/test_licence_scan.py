@@ -142,6 +142,7 @@ class IndexLocation(unittest.TestCase):
         git(main, "worktree", "add", "-q", "-b", "topic", str(self.worktree))
         (self.worktree / "tools/measure").mkdir(parents=True)
         (self.worktree / "tools/measure/licence_scan.py").write_text(TOOL.read_text(encoding="utf-8"))
+        (self.worktree / "tools/paths.py").write_text((TOOL.parents[1] / "paths.py").read_text(encoding="utf-8"))
         (self.worktree / "copied.txt").write_text(REFERENCE)
         git(self.worktree, "add", "copied.txt")
         git(self.worktree, "commit", "-q", "-m", "c")

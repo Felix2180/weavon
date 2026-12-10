@@ -506,7 +506,7 @@ def check_no_oracle_call(ctx: GateContext) -> Result:
 
 def check_licence_scan(ctx: GateContext) -> Result:
     try:
-        licence_scan.load_index(licence_scan.env_dir(ctx.root) / "licence-index")
+        licence_scan.load_index(repo_paths.env_dir(ctx.root) / "licence-index")
     except licence_scan.ToolError as error:
         if ctx.require_licence_index or ctx.profile in {"maintainer", "measure"}:
             return failed(f"licence scan index missing: {error}")

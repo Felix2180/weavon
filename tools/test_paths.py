@@ -130,7 +130,8 @@ class DataFolderTests(unittest.TestCase):
             second = paths.datapack_dir(lonely)
         self.assertEqual(first, self.top / "env")
         self.assertEqual(second, self.top / "env" / "datapack")
-        self.assertEqual(stderr.getvalue().count("WEAVON_ENV"), 1)
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+        self.assertIn("Set WEAVON_ENV", stderr.getvalue())
         self.assertIn(str(self.top / "env"), stderr.getvalue())
 
     def test_folder_outside_a_clone_uses_the_folder_beside_the_root(self) -> None:
