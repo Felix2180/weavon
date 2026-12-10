@@ -6,7 +6,7 @@
 
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, Target};
-use weavon_core::{CompatMode, Context, ReaderOptions};
+use weavon_core::{CompatMode, Context, ReaderOptions, TrackChanges};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -46,6 +46,15 @@ fn styles(heading: &str) -> String {
 }
 
 fn read(main: &str, parts: &[(&str, String)], mode: CompatMode) -> Vec<Block> {
+    read_with(main, parts, mode, &ReaderOptions::default())
+}
+
+fn read_with(
+    main: &str,
+    parts: &[(&str, String)],
+    mode: CompatMode,
+    options: &ReaderOptions,
+) -> Vec<Block> {
     let mut zip = ArchiveWriter::new();
     let root = rels(&rel("rId1", "officeDocument", main));
     zip.write_deflated("_rels/.rels", root.as_bytes())
@@ -57,7 +66,7 @@ fn read(main: &str, parts: &[(&str, String)], mode: CompatMode) -> Vec<Block> {
     let bytes = zip.finish().expect("finish zip");
     let mut context = Context::pure();
     context.set_compat_mode(mode);
-    crate::convert::read_docx(&bytes, &ReaderOptions::default(), &mut context)
+    crate::convert::read_docx(&bytes, options, &mut context)
         .expect("the package converts")
         .blocks
 }
@@ -211,5 +220,43 @@ fn native_keeps_the_text_of_a_hyperlink_with_no_target() {
             para(vec![str("beforeh4")]),
             para(vec![link("h5", "https://e.example/p#a", "")]),
         ]
+    );
+}
+
+fn comment_end(id: &str, content: Vec<Inline>) -> Inline {
+    Inline::span(
+        Attr::new(
+            "",
+            vec!["comment-end".into()],
+            vec![("comment-id".into(), id.into())],
+        ),
+        content,
+    )
+}
+
+#[test]
+fn compat_keeps_the_end_of_a_comment_that_has_no_definition() {
+    let body = concat!(
+        r#"<w:p><w:commentRangeStart w:id="5"/><w:r><w:t>x</w:t></w:r><w:commentRangeEnd w:id="5"/>"#,
+        r#"<w:r><w:commentReference w:id="5"/></w:r><w:commentRangeEnd w:id="7"/></w:p>"#,
+    );
+    let parts = vec![("word/document.xml", document(body))];
+    let mut options = ReaderOptions::default();
+    options.track_changes = TrackChanges::AllChanges;
+    assert_eq!(
+        read_with(
+            "word/document.xml",
+            &parts,
+            CompatMode::Pandoc3_14,
+            &options
+        ),
+        vec![para(vec![
+            str("x"),
+            comment_end("5", vec![comment_end("7", vec![])])
+        ])]
+    );
+    assert_eq!(
+        read_with("word/document.xml", &parts, CompatMode::Native, &options),
+        vec![para(vec![str("x")])]
     );
 }
