@@ -17,9 +17,20 @@ use std::process::{Command, Stdio};
 use nix::sys::resource::{UsageWho, getrusage};
 
 const PARAGRAPHS: usize = 60_000;
-const WRITERS: &[&str] = &[
-    "plain", "markdown", "rst", "org", "asciidoc", "djot", "typst", "textile", "bbcode", "native",
-    "man",
+const WRITERS: &[&[&str]] = &[
+    &["plain"],
+    &["markdown"],
+    &["rst"],
+    &["org"],
+    &["asciidoc"],
+    &["djot"],
+    &["typst"],
+    &["textile"],
+    &["bbcode"],
+    &["native"],
+    &["man"],
+    &["markdown", "-s"],
+    &["plain", "-s"],
 ];
 
 fn document() -> String {
@@ -45,9 +56,10 @@ fn peak_of_children() -> u64 {
     }
 }
 
-fn convert(input: &str, writer: &str) {
+fn convert(input: &str, writer: &[&str]) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
-        .args(["-f", "markdown", "-t", writer])
+        .args(["-f", "markdown", "-t"])
+        .args(writer)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -62,7 +74,7 @@ fn convert(input: &str, writer: &str) {
     let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
-        "{writer}: {}",
+        "{writer:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -70,14 +82,14 @@ fn convert(input: &str, writer: &str) {
 #[test]
 fn a_document_of_many_short_blocks_needs_no_layout_of_the_whole_document() {
     let input = document();
-    convert(&input, "html");
+    convert(&input, &["html"]);
     let limit = peak_of_children() / 2 * 3;
     for writer in WRITERS {
         convert(&input, writer);
         let peak = peak_of_children();
         assert!(
             peak < limit,
-            "{writer}: peak {} MiB, limit {} MiB",
+            "{writer:?}: peak {} MiB, limit {} MiB",
             peak >> 20,
             limit >> 20
         );
