@@ -205,6 +205,8 @@ pub(crate) fn serve_child(arguments: &[String]) -> i32 {
         .and_then(|watcher| weavon_server::worker::serve_child(kind, &watcher));
     match served {
         Ok(()) => 0,
+        // A frame that the ceiling refuses is a memory stop also.
+        Err(error) if error.kind() == io::ErrorKind::OutOfMemory => MEMORY_EXIT_CODE,
         Err(error) => {
             let _ = writeln!(io::stderr(), "weavon: worker: {error}");
             1

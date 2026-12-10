@@ -221,6 +221,8 @@ pub(crate) struct Child {
     tail: Option<JoinHandle<Vec<u8>>>,
     /// The number of the last job.
     job: u64,
+    /// The memory limit of the child in bytes.
+    limit: u64,
 }
 
 impl Child {
@@ -247,6 +249,7 @@ impl Child {
             replies: None,
             tail: None,
             job: 0,
+            limit: limit.bytes(),
         };
         let stderr =
             stderr.ok_or_else(|| io::Error::other("the conversion process has no pipe"))?;
@@ -295,6 +298,10 @@ impl Child {
         deadline: Option<Instant>,
         stop: &dyn Fn() -> bool,
     ) -> Outcome {
+        // The child cannot hold a job that is larger than its limit.
+        if job.len() as u64 > self.limit {
+            return Outcome::MemoryStop;
+        }
         self.job += 1;
         // A child that stopped early closed its channel, so a write error
         // tells nothing that its exit does not tell.
