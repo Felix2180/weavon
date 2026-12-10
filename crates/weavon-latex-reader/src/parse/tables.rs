@@ -105,9 +105,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(content)
     }
 
-    /// Adds `floats` to the count of `kind` and gives `label` the last
-    /// number. A table environment counts each table in it, so one with no
-    /// table gives its label no number.
     fn number_float(&mut self, kind: FloatKind, label: &str, floats: u64) {
         if !label.is_empty() && floats > 0 {
             let chapter = self.sections.chapter();
