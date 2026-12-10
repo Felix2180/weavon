@@ -537,29 +537,59 @@ impl Reference {
                     .ok_or_else(|| Error::ResourceNotFound(weavon_core::shared::text_from(name)))?,
             )
         } else {
-            let dirs: Vec<String> = context
-                .state
-                .all_data_dirs()
-                .map(ToOwned::to_owned)
-                .collect();
-            dirs.into_iter()
-                .map(|dir| weavon_data::concat2(&dir, "/reference.pptx"))
-                .find(|name| context.host().path_kind(name, true).ok() == Some(PathKind::File))
+            data_dir_reference(context)
         };
         let Some(path) = path else {
             return Self::default_package(context);
         };
-        let max = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
-        let data = context.read_file_limited(&path, max)?;
-        let mut limits = context.limits;
-        limits.max_input_size = limits.max_resource_size;
+        let data = read_reference(&path, context)?;
         let name = options.reference_doc.as_deref().unwrap_or(&path);
-        let mode = context.compat_mode();
-        let mut package =
-            Package::open_with_error(&data, &limits, context, "PPTX reference", |error| {
-                error.reference_doc_error("PPTX", name, mode)
-            })?;
-        Self::import(&mut package, context, false)
+        let mut package = open_reference(&data, name, context)?;
+        if has_main_part(&mut package)? {
+            Self::import(&mut package, context, false)
+        } else {
+            Self::join_with_default(&mut package, context)
+        }
+    }
+
+    /// Pandoc joins a reference that has no presentation part with its
+    /// default deck: a part of the reference replaces the default part with
+    /// the same path. The reference has no layouts, so each layout comes
+    /// from the default deck with a warning.
+    fn join_with_default(reference: &mut Package<'_>, context: &mut Context) -> Result<Self> {
+        let parts = reference.entries()?;
+        let joined = match data_dir_reference(context) {
+            Some(path) => {
+                let data = read_reference(&path, context)?;
+                let mut entries = open_reference(&data, &path, context)?.entries()?;
+                entries.extend(parts);
+                let source = weavon_core::SourcePackage { entries };
+                Self::import(
+                    &mut Package::from_entries(&source, context, "PPTX reference"),
+                    context,
+                    false,
+                )?
+            }
+            None => {
+                let mut deck = Self::default_package(context)?;
+                for (path, bytes) in parts {
+                    if let Some(part) = deck.parts.get_mut(&path) {
+                        *part = bytes;
+                    }
+                }
+                deck
+            }
+        };
+        for layout in Layout::ALL {
+            context.report(LogMessage::PowerpointTemplateWarning(
+                weavon_core::shared::text_owned(weavon_data::wrap_debug_str(
+                    "Couldn't find layout named ",
+                    layout.name(),
+                    " in provided reference doc. Falling back to the default included with pandoc.",
+                )),
+            ));
+        }
+        Ok(joined)
     }
 
     fn layout(&self, layout: Layout) -> &LayoutPart {
@@ -1328,6 +1358,41 @@ impl Reference {
         self.add_xml(theme.into(), "theme", theme_xml(self.native));
         layouts
     }
+}
+
+fn data_dir_reference(context: &mut Context) -> Option<String> {
+    let dirs: Vec<String> = context
+        .state
+        .all_data_dirs()
+        .map(ToOwned::to_owned)
+        .collect();
+    dirs.into_iter()
+        .map(|dir| weavon_data::concat2(&dir, "/reference.pptx"))
+        .find(|name| context.host().path_kind(name, true).ok() == Some(PathKind::File))
+}
+
+fn read_reference(path: &str, context: &mut Context) -> Result<Vec<u8>> {
+    let max = usize::try_from(context.limits.max_resource_size).unwrap_or(usize::MAX);
+    Ok(context.read_file_limited(path, max)?)
+}
+
+fn open_reference<'a>(data: &'a [u8], name: &str, context: &Context) -> Result<Package<'a>> {
+    let mut limits = context.limits;
+    limits.max_input_size = limits.max_resource_size;
+    let mode = context.compat_mode();
+    Package::open_with_error(data, &limits, context, "PPTX reference", |error| {
+        error.reference_doc_error("PPTX", name, mode)
+    })
+}
+
+/// Tests that the officeDocument relationship of the package names an entry.
+fn has_main_part(package: &mut Package<'_>) -> Result<bool> {
+    let main = package
+        .relationships("")?
+        .iter()
+        .find(|rel| rel_kind(rel, "officeDocument"))
+        .and_then(|rel| internal_target("", rel));
+    Ok(main.is_some_and(|path| package.contains(&path)))
 }
 
 fn master_styles() -> &'static str {

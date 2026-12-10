@@ -57,11 +57,29 @@ impl<'a> Package<'a> {
     }
 
     pub(crate) fn from_shadow(source: &'a SourcePackage, context: &Context) -> Self {
+        Self::from_entries(source, context, "PPTX")
+    }
+
+    /// Opens the entries of `source` as a package of `format`.
+    pub(crate) fn from_entries(
+        source: &'a SourcePackage,
+        context: &Context,
+        format: &'static str,
+    ) -> Self {
         Self {
             source: PackageSource::Shadow(source),
             xml_limits: XmlLimits::for_document(context),
-            format: "PPTX",
+            format,
         }
+    }
+
+    /// Reads each entry of the package.
+    pub(crate) fn entries(&mut self) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
+        let names: Vec<String> = self.entry_names().into_iter().map(str::to_owned).collect();
+        names
+            .into_iter()
+            .map(|name| self.read(&name).map(|bytes| (name, bytes)))
+            .collect()
     }
 
     pub(crate) fn entry_names(&self) -> Vec<&str> {
@@ -71,7 +89,7 @@ impl<'a> Package<'a> {
         }
     }
 
-    fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         match &self.source {
             PackageSource::Zip(archive) => archive.contains(name),
             PackageSource::Shadow(package) => package.entries.contains_key(name),
