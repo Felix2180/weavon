@@ -31,12 +31,14 @@ An accepted record that uses a name or a rule of a proposed record says so in it
 Two scripts check that the records and the workspace agree. Each script needs no compile.
 
 - `python3 tools/check_adrs.py` checks the records. It fails in these cases.
-  - This index names a missing file, or a record has no row in the table of this index.
+  - This index is missing, has no record table, or names a missing file. A record has no row in the table of this index.
   - A file in this folder has a name that is not a record name, `README.md` or `review-sheet.md`.
-  - The first line with text under the title of a record is not `Status. Proposed.` or `Status. Accepted.`, with more text after it when necessary.
+  - The first line of a record is not a `# ` title. The first line with text under the title is not `Status. Proposed.` or `Status. Accepted.`, with more text after it when necessary.
   - A record has no `## Context`, `## Decision`, `## Reasons` or `## Rejected options` section.
-  - [0008](0008-storage-modes.md) has no section for one of the three storage modes.
-  - A row of the test vectors of [0002](0002-locators.md) has no result, or two results, or the same input as a different row.
+  - [0008](0008-storage-modes.md) or [0002](0002-locators.md) is missing. 0008 has no section for one of the three storage modes.
+  - A row of the test vectors of 0002 does not have 4 cells, has no result or two results, or has the same input as a different row.
+  - A vector input with no `#` does not have the input as its path, or it has a part or an error.
+  - A vector holds a raw control character, and not the form `\uXXXX`.
 - `python3 tools/adr/check_crates.py` compares the tables of [0006](0006-crates.md) and [0005](0005-four-planes.md) with `cargo metadata --format-version 1 --no-deps`. It fails in these cases.
   - A crate has no row, or a planned crate has no row in the layer table.
   - A dependency goes up a layer. Normal, build and dev dependencies all count.
@@ -46,7 +48,7 @@ Two scripts check that the records and the workspace agree. Each script needs no
   - A crate uses a build-only dependency as a normal or dev dependency.
   - A crate in layers 0, 1 or 2 reaches the model crates of two planes, and it owns no arrow between them. A pair of planes has more than one arrow owner.
   - A crate of the table "Disallowed methods" of 0006 has no `clippy.toml` entry for a method, does not repeat a key of the root `clippy.toml`, or does not deny `clippy::disallowed_methods`.
-  - A table that the check reads has two rows for one key. This is an input error.
+  - A table that the check reads is missing, or has two rows for one key. A row has the wrong count of cells, a crate cell does not name one crate, a layer is unknown, or a model row does not name one plane. Each of these is an input error, with the exit code 2.
 
 The tests of both scripts are in `tools/adr/`. Run them with `python3 -m unittest discover -s tools/adr`.
 
