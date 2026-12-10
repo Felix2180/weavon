@@ -254,7 +254,8 @@
     "unused-dep": {
       "weavon-lua": 1
     },
-    "host-call": {}
+    "host-call": {},
+    "layer-link": {}
   },
   "allow": {
     "helper-copy": [
