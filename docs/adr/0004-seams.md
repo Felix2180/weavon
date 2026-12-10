@@ -22,7 +22,7 @@ Rust code in the workspace crates, compiled into the `weavon` program and the li
 Data files that Weavon reads at run time and does not compile in, for example templates, syntax definitions, fonts and citation styles.
 
 - Licence rule. The manifest of the pack gives an SPDX licence expression and the notice for each file. A file with no known licence grant is refused in each pack. A standard pack accepts the licences of the `deny.toml` list, and `OFL-1.1` and `CC-BY-4.0` for fonts and data. A pack with copyleft files is a separate optional download. It is never on by default, never bundled with a standard pack, and never in the binary.
-- Size rule. The loader applies the archive limits of `Context::limits`, which are the total size and the number of entries. It refuses a file larger than the limit of a font pack today (`MAX_FONT_PACK_BYTES`). The loader checks a pinned SHA-256 before it uses a pack. A pack that Weavon distributes has a row in `tools/measure/size_ledger.py` with the same gate as the binary.
+- Size rule. The loader applies the archive limits of `Context::limits`, which are the total size and the number of entries. It refuses each file larger than the limit of a font pack, `MAX_FONT_PACK_BYTES = 64 << 20` in `crates/weavon-cli/src/subcommands/setup.rs`, a value in bytes. The loader checks a pinned SHA-256 before it uses a pack. Today the font packs of `weavon setup --fonts` have the size limit and the pinned SHA-256. The manifest and the licence rule are the target. A pack that Weavon distributes has a row in `tools/measure/size_ledger.py` with the same gate as the binary.
 
 ### WebAssembly plugin packs
 
@@ -30,7 +30,9 @@ Code compiled to WebAssembly that Weavon runs in its WebAssembly sandbox.
 
 - Signature rule. A pack that Weavon downloads or installs needs a valid signature before it runs. A `.wasm` file that the user names on the command line, for example `--filter f.wasm`, runs in the sandbox with no signature.
 - Licence rule. A third-party pack has the licence that its manifest states. An official pack holds no LGPL code.
-- Size rule. The sandbox applies `WasmFilterLimits`. These limit the module size, the memory, the output size and the fuel (the count of executed instructions). `Context::limits` caps each of these limits. A large table or model goes into a data pack.
+- Size rule. The sandbox applies `WasmFilterLimits`. These limit the module size, the memory, the output size and the fuel (the count of executed instructions). A large table or model goes into a data pack.
+  - Today, `Context::limits` caps only the output size, with `max_output_size`. `Limits` has no field for the module size or the memory. Its field `max_filter_steps` does not set the fuel.
+  - Target. `Context::limits` caps each of the four limits, so `--sandbox` lowers each of them.
 
 ### Typed hooks to outside programs
 
@@ -38,6 +40,8 @@ Weavon starts a different program and exchanges data with it. The `--filter` opt
 
 - Licence rule. None. The program runs in its own process.
 - Size rule. Weavon caps the size of each message from the program. The cap is the smaller of the output limit of the hook and `Context::limits`, so `--sandbox` gives a lower cap.
+  - Today, Weavon starts an external `--filter` program with no cap on its standard output.
+  - Target. The cap of this rule applies to each external `--filter` program.
 - Time rule. A hook has a deadline only when the user or `--sandbox` sets one. A `--filter` in compat mode has no default timeout.
 
 ## Reasons
