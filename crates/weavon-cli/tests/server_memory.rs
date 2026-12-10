@@ -12,7 +12,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+
+use weavon_server::worker::Isolation;
+use weavon_server::{CompatMode, ServerConfig, bind_server};
 
 const MEMORY_ERROR: &str =
     "The conversion needs more than 32 MiB of memory. Raise the limit with --max-memory.";
@@ -50,10 +54,20 @@ fn start(options: &[&str]) -> (Server, String) {
 }
 
 fn post(address: &str, target: &str, content_type: &str, body: &[u8]) -> (u16, String) {
+    post_with_header(address, target, content_type, "", body)
+}
+
+fn post_with_header(
+    address: &str,
+    target: &str,
+    content_type: &str,
+    header: &str,
+    body: &[u8],
+) -> (u16, String) {
     let mut stream = TcpStream::connect(address).expect("the server accepts");
     write!(
         stream,
-        "POST {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {content_type}\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .unwrap();
@@ -135,4 +149,86 @@ fn max_memory_must_be_a_positive_number_of_mebibytes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().enumerate().fold(0_u32, |word, (index, byte)| {
+            word | u32::from(*byte) << (16 - 8 * index)
+        });
+        for index in 0..4 {
+            text.push(if index <= chunk.len() {
+                char::from(DIGITS[(word >> (18 - 6 * index) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
+/// A Lua string literal with each byte as a decimal escape.
+fn lua_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("\\{byte}")).collect()
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn text_that_a_filter_writes_to_standard_output_does_not_reach_a_client() {
+    let mut config = ServerConfig::default().with_compat(CompatMode::Native);
+    config.port = 0;
+    config.bind_addr = "127.0.0.1".into();
+    config.allow_inline_lua_filters = true;
+    config.isolation = Isolation::Children(PathBuf::from(env!("CARGO_BIN_EXE_weavon")));
+    let server = bind_server(&config).expect("the server starts");
+    let address = server.local_addr().to_string();
+
+    // A whole reply frame of a worker: a length, then a peak of 0, a status,
+    // a header count, and a body.
+    let mut reply = Vec::new();
+    for value in [0_u64, 200, 0] {
+        reply.extend_from_slice(&value.to_le_bytes());
+    }
+    reply.extend_from_slice(&7_u64.to_le_bytes());
+    reply.extend_from_slice(b"spoofed");
+    let mut frame = (reply.len() as u64).to_le_bytes().to_vec();
+    frame.extend_from_slice(&reply);
+    let filter = format!(
+        "function Pandoc(doc)\n  print('printed')\n  io.stdout:write('{}')\n  io.stderr:write('{}')\n  return doc\nend\n",
+        lua_bytes(&frame),
+        lua_bytes(&frame),
+    );
+    let header = format!("X-Weavon-Lua-Filter: {}\r\n", base64(filter.as_bytes()));
+
+    for round in 0..3 {
+        let (status, body) = post_with_header(
+            &address,
+            "/v1/convert?from=markdown&to=html",
+            "text/markdown",
+            &header,
+            format!("# Filtered {round}").as_bytes(),
+        );
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                200,
+                format!("<h1 id=\"filtered-{round}\">Filtered {round}</h1>\n").as_str()
+            )
+        );
+        let (status, body) = post(
+            &address,
+            "/v1/convert?from=markdown&to=html",
+            "text/markdown",
+            format!("# Plain {round}").as_bytes(),
+        );
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                200,
+                format!("<h1 id=\"plain-{round}\">Plain {round}</h1>\n").as_str()
+            )
+        );
+    }
 }

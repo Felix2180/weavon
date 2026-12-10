@@ -45,14 +45,25 @@ pub(crate) trait Job {
 ///
 /// An unknown kind, a bad frame, or a read or write error of the streams.
 pub fn serve_child(kind: &str, guard: &dyn Guard) -> io::Result<()> {
+    serve(
+        &mut |settings| -> io::Result<Box<dyn Job>> {
+            match kind {
+                "mcp" => Ok(Box::new(crate::mcp::ChildJob::new(settings)?)),
+                "http" => Ok(Box::new(crate::pool::HttpJob::new(settings)?)),
+                _ => Err(invalid("unknown worker kind")),
+            }
+        },
+        guard,
+    )
+}
+
+type NewJob<'a> = dyn FnMut(&[u8]) -> io::Result<Box<dyn Job>> + 'a;
+
+fn serve(new_job: &mut NewJob<'_>, guard: &dyn Guard) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let settings = read_frame(&mut input)?.ok_or_else(|| invalid("no settings frame"))?;
-    let mut job: Box<dyn Job> = match kind {
-        "mcp" => Box::new(crate::mcp::ChildJob::new(&settings)?),
-        "http" => Box::new(crate::pool::HttpJob::new(&settings)?),
-        _ => return Err(invalid("unknown worker kind")),
-    };
+    let mut job = new_job(&settings)?;
     while let Some(payload) = read_frame(&mut input)? {
         guard.arm();
         let reply = job.run(&payload);
@@ -376,6 +387,61 @@ impl<'a> Decoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name of the test that is the child of
+    /// `bytes_that_a_job_writes_to_its_standard_streams_do_not_reach_the_parent`.
+    /// The parent gives it as the kind, so the test harness of the child
+    /// runs only this test.
+    const NOISY_CHILD: &str = "a_noisy_child_serves_its_jobs";
+
+    struct Noisy;
+
+    impl Job for Noisy {
+        fn run(&mut self, payload: &[u8]) -> Vec<u8> {
+            let mut fake = Encoder::default();
+            fake.u64(0);
+            fake.u64(0);
+            fake.u64(0);
+            fake.bytes(b"a reply that the job wrote");
+            let mut stdout = io::stdout();
+            let _ = write_frame(&mut stdout, &fake.0);
+            let _ = stdout.write_all(b"printed text\n");
+            let _ = stdout.flush();
+            let _ = write_frame(&mut io::stderr(), &fake.0);
+            payload.to_vec()
+        }
+    }
+
+    struct Unwatched;
+
+    impl Guard for Unwatched {
+        fn arm(&self) {}
+        fn finish(&self) -> Option<u64> {
+            Some(0)
+        }
+        fn rest(&self) {}
+    }
+
+    #[test]
+    fn a_noisy_child_serves_its_jobs() {
+        if std::env::args().any(|argument| argument == WORKER_ARGUMENT) {
+            let served = serve(&mut |_| Ok(Box::new(Noisy)), &Unwatched);
+            process::exit(i32::from(served.is_err()));
+        }
+    }
+
+    #[test]
+    fn bytes_that_a_job_writes_to_its_standard_streams_do_not_reach_the_parent() {
+        let program = std::env::current_exe().unwrap();
+        let limit = MemoryLimit::from_bytes(1 << 30);
+        let mut child = Child::start(&program, limit, NOISY_CHILD, b"").unwrap();
+        for job in [b"first job".as_slice(), b"second job", b"third job"] {
+            match child.run(job, None, &|| false) {
+                Outcome::Reply { payload, .. } => assert_eq!(payload, job),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn the_exit_code_and_the_allocation_message_are_memory_stops() {
