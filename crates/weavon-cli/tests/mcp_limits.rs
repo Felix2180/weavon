@@ -258,7 +258,14 @@ fn a_message_over_the_frame_limit_gets_an_error_and_the_session_goes_on() {
         json!({"input": "a", "to": "plain", "pad": "a".repeat(FRAME_LIMIT_OF_MAX_INPUT_1)}),
     );
     let ping = json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string();
-    let session = mcp(&work, &["--max-input", "1"], &[fits, over, ping]);
+    // The frame of 1 MiB of escaped control characters and its conversion
+    // need about the memory limit that --max-input 1 gives, so the session
+    // sets a larger limit of its own.
+    let session = mcp(
+        &work,
+        &["--max-input", "1", "--max-memory", "256"],
+        &[fits, over, ping],
+    );
     assert_eq!(session.code, 0, "{}", session.stderr);
     assert_eq!(session.replies.len(), 3, "{:?}", session.replies);
     assert_eq!(session.replies[0]["result"]["isError"], false);
