@@ -213,16 +213,15 @@ fn read_style_url(context: &mut Context, url: &str) -> Result<String, Error> {
     decode(context, url, bytes)
 }
 
-/// Reads and parses a style from a path or URL. A local path with no
-/// extension gets `.csl`.
+/// Reads and parses a style from a path or URL. A local path with no dot
+/// in any part gets `.csl`.
 pub fn read_style(context: &mut Context, path: &str) -> Result<Style, Error> {
     if path.starts_with("http://") || path.starts_with("https://") {
         let text = read_style_url(context, path)?;
         return parse_style(context, &text);
     }
     let path = file_url_path(path).unwrap_or_else(|| path.to_owned());
-    let file_name = path.rsplit('/').next().unwrap_or(&path);
-    let path = if file_name.contains('.') {
+    let path = if path.contains('.') {
         path
     } else {
         weavon_data::concat2(&path, ".csl")

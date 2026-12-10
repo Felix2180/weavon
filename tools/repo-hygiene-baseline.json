@@ -10,10 +10,6 @@
         "count": 1,
         "reason": "Pandoc 3.14 record of that HTML input; the text is part of the input"
       },
-      "crates/weavon-citeproc/tests/loader.rs": {
-        "count": 1,
-        "reason": "open: 1 of 46 values differs under Pandoc 3.14; the label changes with the corrected value"
-      },
       "crates/weavon-data/NOTICE.md": {
         "count": 2,
         "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
@@ -277,7 +273,8 @@
     "unused-dep": {
       "weavon-lua": 1
     },
-    "host-call": {}
+    "host-call": {},
+    "layer-link": {}
   },
   "allow": {
     "helper-copy": [
