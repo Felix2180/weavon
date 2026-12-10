@@ -1,6 +1,7 @@
 //! Tests of the link: a small builder of source and filtered documents.
 
 mod cases;
+mod docx;
 mod generator;
 mod parts;
 mod scale;

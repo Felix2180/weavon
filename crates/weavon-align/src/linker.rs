@@ -598,7 +598,7 @@ impl<'s, 't, 'c> Linker<'s, 't, 'c> {
             self.inline[t as usize] =
                 Some(link_leaf(self.scene, tokens, leaf, first, &mut self.budget));
         }
-        if node.end > t + 1 {
+        if node.end > t + 1 || matches!(node.node, NodeRef::Block(Block::Table(_))) {
             self.jobs.push(Job::Children {
                 src: source,
                 tree: t,
