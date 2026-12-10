@@ -222,6 +222,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 && p.inlines
                     .iter()
                     .all(|i| matches!(i, Inline::Space | Inline::SoftBreak | Inline::LineBreak))
+                && !(allow_lists && self.para_list_info(p).is_some())
                 && !(self.keep_heading_edges()
                     && (heading_info(&p.style_names).is_some()
                         || (allow_meta
@@ -407,9 +408,12 @@ impl<'a, 'b> Converter<'a, 'b> {
                 None
             };
             let rule = p.rule;
+            let holds_moved_text = p.holds_moved_text;
             blocks.extend(take_extra(merged, idx));
             let mut inlines = take_inlines(merged, idx);
-            trim_para_edges_in_place(&mut inlines);
+            if !holds_moved_text {
+                trim_para_edges_in_place(&mut inlines);
+            }
             let para = if is_compact {
                 Block::Plain(inlines)
             } else {
@@ -698,17 +702,21 @@ impl<'a, 'b> Converter<'a, 'b> {
                         prefixed.extend(inlines);
                         inlines = prefixed;
                     }
-                    trim_para_edges_in_place(&mut inlines);
-                    let block = if is_compact_style(&p.style_names) {
-                        Block::Plain(inlines)
-                    } else {
-                        Block::Para(inlines)
-                    };
-                    let block = match definition_class(&p.style_names) {
-                        Some(class) => definition_div(class, block),
-                        None => block,
-                    };
-                    let mut entry = vec![block];
+                    if !p.holds_moved_text {
+                        trim_para_edges_in_place(&mut inlines);
+                    }
+                    let mut entry = Vec::new();
+                    if !inlines.is_empty() || self.empty_paragraphs() {
+                        let block = if is_compact_style(&p.style_names) {
+                            Block::Plain(inlines)
+                        } else {
+                            Block::Para(inlines)
+                        };
+                        entry.push(match definition_class(&p.style_names) {
+                            Some(class) => definition_div(class, block),
+                            None => block,
+                        });
+                    }
                     if p.rule {
                         entry.push(Block::HorizontalRule);
                     }

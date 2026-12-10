@@ -7,6 +7,7 @@ the tool runs. The repository holds no Pandoc test content.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -218,6 +219,37 @@ class Discovery:
 
     cases: list = field(default_factory=list)
     unsupported: list = field(default_factory=list)
+    title_by_id: dict[str, str] = field(default_factory=dict)
+
+    def selects(self, text: str, ident: str) -> bool:
+        return text in ident or text in self.title_by_id.get(ident, "")
+
+
+def case_id(group: str, title: str) -> str:
+    """A stored file holds no test text of the Pandoc tree, so the id is the group and a hash of the title."""
+    return f"{group}/{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
+
+
+STORED_ID_RE = re.compile(r"(?:command|old|readers/[a-z0-9]+)/[0-9a-f]{16}")
+
+
+def stored_id(text: str) -> str:
+    if STORED_ID_RE.fullmatch(text):
+        return text
+    parts = text.split("/")
+    return case_id("/".join(parts[:2]) if parts[0] == "readers" else parts[0], text)
+
+
+def hash_ids(found: Discovery) -> Discovery:
+    titles = {}
+    cases = []
+    for case in found.cases:
+        ident = case_id(case.group, case.id)
+        if ident in titles:
+            raise ValueError(f"the tests {titles[ident]!r} and {case.id!r} have the same id {ident}")
+        titles[ident] = case.id
+        cases.append(replace(case, id=ident))
+    return Discovery(cases, found.unsupported, titles)
 
 
 def decode(data: bytes) -> str:
@@ -985,4 +1017,4 @@ def discover(suite: str) -> Discovery:
     discover_commands(suite, found)
     discover_old(suite, found)
     discover_modules(suite, found)
-    return found
+    return hash_ids(found)

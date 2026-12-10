@@ -5,10 +5,10 @@ use std::cell::RefCell;
 
 use crate::CrateResult as Result;
 use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table, Text};
+use weavon_core::shared::is_html5_attribute;
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
 use weavon_core::{Context, Extension, LogMessage, WriterOptions};
-use weavon_html::shared::is_html5_attribute;
 use weavon_layout::literal;
 use weavon_templates::Val;
 

@@ -615,7 +615,9 @@ fn pptx_reference_skips_unsafe_zip_entries() {
     for name in unsafe_names {
         reference.write_stored(name, b"unsafe").unwrap();
     }
-    reference.write_stored("ppt/media/image9.txt", b"safe").unwrap();
+    reference
+        .write_stored("ppt/media/image9.txt", b"safe")
+        .unwrap();
     let host = PureHost {
         files: BTreeMap::from([("reference.pptx".into(), reference.finish().unwrap())]),
         ..PureHost::default()
@@ -624,7 +626,10 @@ fn pptx_reference_skips_unsafe_zip_entries() {
     options.reference_doc = Some("reference.pptx".into());
     let output = write(&doc, &options, &mut context).unwrap();
     let mut result = Archive::open(&output, limits).unwrap();
-    assert_eq!(result.read("ppt/media/image9.txt").unwrap().unwrap(), b"safe");
+    assert_eq!(
+        result.read("ppt/media/image9.txt").unwrap().unwrap(),
+        b"safe"
+    );
     for name in unsafe_names {
         assert!(!result.contains(name), "{name}");
     }

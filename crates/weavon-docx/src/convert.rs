@@ -177,6 +177,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         has_tracked_changes: false,
         has_comments: false,
         has_mergeable_para: false,
+        moved_mark_text: Vec::new(),
         has_needs_normalize: false,
         has_meta_divs: false,
         has_headings: false,
@@ -659,6 +660,10 @@ struct ParsedPara {
     /// `true` when lifting edge spaces modified the inline list and could have
     /// exposed newly adjacent mergeable inlines (e.g. after dropping an empty wrapper).
     needs_normalize: bool,
+    /// The inlines start with text moved from a paragraph whose mark is
+    /// removed. Pandoc trims the two texts before it joins them, and does
+    /// not trim the result.
+    holds_moved_text: bool,
 }
 
 impl ParsedPara {
@@ -675,6 +680,7 @@ impl ParsedPara {
             rule: true,
             only_rule: true,
             needs_normalize: false,
+            holds_moved_text: false,
         }
     }
 
@@ -801,6 +807,7 @@ struct Converter<'a, 'b> {
     has_comments: bool,
     /// `true` if any paragraph has a drop-cap or mergeable paragraph-mark change.
     has_mergeable_para: bool,
+    moved_mark_text: Vec<Inline>,
     /// `true` if any paragraph set `needs_normalize`.
     has_needs_normalize: bool,
     /// `true` if any `__docx_meta` wrapper div was emitted.
@@ -1418,6 +1425,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         self.context.check_deadline()?;
         if self.context.limits.max_nesting_depth < 1
             || self.loose_comments.as_ref().is_some_and(|l| !l.is_empty())
+            || !self.moved_mark_text.is_empty()
         {
             return Ok(false);
         }
@@ -1666,6 +1674,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             rule: false,
             only_rule: false,
             needs_normalize: false,
+            holds_moved_text: false,
         }));
         Ok(true)
     }
@@ -1704,13 +1713,13 @@ impl<'a, 'b> Converter<'a, 'b> {
             })
             .unwrap_or(ParaMarkChange::None);
 
-        if props.drop_cap
-            || matches!(
-                (&self.options.track_changes, &mark_change),
-                (TrackChanges::RejectChanges, ParaMarkChange::Inserted(_))
-                    | (TrackChanges::AcceptChanges, ParaMarkChange::Deleted(_))
-            )
-        {
+        let mark_removed = matches!(
+            (&self.options.track_changes, &mark_change),
+            (TrackChanges::RejectChanges, ParaMarkChange::Inserted(_))
+                | (TrackChanges::AcceptChanges, ParaMarkChange::Deleted(_))
+        );
+        let native = self.context.compat_mode().is_native();
+        if props.drop_cap || (mark_removed && native) {
             self.has_mergeable_para = true;
         }
 
@@ -1790,11 +1799,22 @@ impl<'a, 'b> Converter<'a, 'b> {
         self.raw_scratch = resolved;
         self.run_atoms.truncate(atom_start);
         self.run_text_buf.truncate(text_start);
-        if label_end.is_some() && self.context.compat_mode().is_native() {
+        if label_end.is_some() && native {
             strip_caption_separator(&mut inlines);
         }
+        let holds_moved_text = !native
+            && !style_names.is_heading()
+            && self.move_removed_mark_text(mark_removed, &mut inlines);
+        let mark_change = if mark_removed && !native {
+            ParaMarkChange::None
+        } else {
+            mark_change
+        };
 
-        if self.options.track_changes == TrackChanges::AllChanges {
+        // Pandoc gives no paragraph mark span on a heading.
+        if self.options.track_changes == TrackChanges::AllChanges
+            && (native || !style_names.is_heading())
+        {
             match &mark_change {
                 ParaMarkChange::Inserted(info) => {
                     self.has_tracked_changes = true;
@@ -1829,7 +1849,31 @@ impl<'a, 'b> Converter<'a, 'b> {
             rule: p_pr_extras.bottom_border || vml_rule,
             only_rule: vml_rule || el.elements().all(|child| ns.is_w(child, "pPr")),
             needs_normalize,
+            holds_moved_text,
         })
+    }
+
+    /// Pandoc moves the text of a paragraph whose mark is removed to the next
+    /// paragraph that is not a heading, with a space between the two texts.
+    /// The paragraph stays, empty, so a list item stays as an empty item.
+    /// Returns `true` when `inlines` now hold moved text.
+    fn move_removed_mark_text(&mut self, mark_removed: bool, inlines: &mut Vec<Inline>) -> bool {
+        let moved = &mut self.moved_mark_text;
+        if !mark_removed && moved.is_empty() {
+            return false;
+        }
+        trim_para_edges_in_place(inlines);
+        if !moved.is_empty() && !moved.last().is_some_and(formatting::is_space) {
+            moved.push(Inline::Space);
+        }
+        for inline in inlines.drain(..) {
+            formatting::push_normalized_inline(moved, inline);
+        }
+        if mark_removed {
+            return false;
+        }
+        *inlines = std::mem::take(moved);
+        true
     }
 }
 

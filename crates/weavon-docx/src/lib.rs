@@ -17,6 +17,8 @@ mod omml;
 #[cfg(test)]
 mod oracle_dump;
 #[cfg(test)]
+mod paragraph_mark_tests;
+#[cfg(test)]
 mod reader_tests;
 #[cfg(test)]
 mod rule_tests;

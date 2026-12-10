@@ -8,8 +8,12 @@ Weavon.
 
 Pandoc and its tests are GPL. The tool reads the test files from a Pandoc
 source tree when it runs. The repository holds no Pandoc test file, no test
-input, no expected output and no table that copies them. The results name the
-tests by identifier only.
+input, no expected output and no table that copies them. The results name
+each test by its identifier only. The identifier is the group and the first
+16 hexadecimal digits of the SHA-256 of the test title, for example
+`old/69eb4a2573833a86`. The tool computes the title from the local tree when
+it runs. `--filter TEXT` selects each test whose identifier or title contains
+`TEXT`.
 
 ## Usage
 
@@ -85,7 +89,7 @@ ID to LaTeX output, and 10 command and golden tests then fail with the oracle.
 The tool has three kinds of test:
 
 1. **Command tests** (group `command`). Each fenced code block of
-   `test/command/*.md` is one test. The identifier is `command/FILE#N`, where
+   `test/command/*.md` is one test. The title is `command/FILE#N`, where
    `N` counts the code blocks of the file from 1. The tool splits the block as
    `Tests/Command.hs` does: the `%` line (with `\` continuation lines) is a
    shell command, the lines up to `^D` are the input, and the lines after
@@ -100,12 +104,12 @@ The tool has three kinds of test:
    (`testGroup`, lists, `$`, `++`, `<.>`, `</>`, `map` with a lambda,
    `mconcat`) and the helper functions of that file (`test'`,
    `writerTests'`, `extWriterTests'`, `lhsWriterTests'`, `lhsReaderTest'`,
-   `s5WriterTest'`, `fb2WriterTest'`). The identifier is the path of group
-   names and the test name, for example `old/markdown/reader/basic`. A
-   repeated name gets `#2`, `#3` and so on. The program must exit with 0, and
-   its standard output, without carriage returns, must be equal to the
-   expected file. The FB2 tests use the normalization of `fb2WriterTest`
-   (`formatXML`, then a filter that also removes empty lines).
+   `s5WriterTest'`, `fb2WriterTest'`). The title of a test is the path of
+   group names and the test name. A repeated name gets `#2`, `#3` and so on.
+   The program must exit with 0, and its standard output, without carriage
+   returns, must be equal to the expected file. The FB2 tests use the
+   normalization of `fb2WriterTest` (`formatXML`, then a filter that also
+   removes empty lines).
 3. **Reader tests for file formats** (groups `readers/...`). The tool reads
    the `testCompare` entries of `Tests/Readers/Docx.hs`, `Pptx.hs` and
    `Xlsx.hs`, the name lists of `Tests/Readers/ODT.hs`, the `fb2Test` entries
@@ -159,12 +163,12 @@ These tests fail in Weavon:
 
 | Test | Cause |
 | --- | --- |
-| `command/completion.md#1`, `#2`, `#3` | Pandoc's completion scripts are GPL text that Weavon does not copy. |
-| `readers/pptx/text extraction` | The words of a SmartArt list differ from the oracle. |
-| `command/4669.md#2` | Weavon keeps a `<handout>` tag as text. The test is in the baseline, so this is a regression. |
-| `command/latex-opt-arg-state.md#1` | Weavon loses the text after an optional argument. The test is in the baseline, so this is a regression. |
-| `old/ansi/ansi` | Weavon drops a blank line. The test is in the baseline, so this is a regression. |
-| `old/jira/writer/basic` | Weavon escapes `+` and writes one more blank line. The test is in the baseline, so this is a regression. |
+| `command/4321d7b6b73130a9`, `command/19156be4be225979`, `command/4dbf9efcffd49b53` | Pandoc's completion scripts are GPL text that Weavon does not copy. |
+| `readers/pptx/b1ab7aa030ba8cf2` | The words of a SmartArt list differ from the oracle. |
+| `command/e45fa89827dfdb80` | Weavon keeps a `<handout>` tag as text. The test is in the baseline, so this is a regression. |
+| `command/73038adc0eec2861` | Weavon loses the text after an optional argument. The test is in the baseline, so this is a regression. |
+| `old/69eb4a2573833a86` | Weavon drops a blank line. The test is in the baseline, so this is a regression. |
+| `old/83ecaccd7fb54a1b` | Weavon escapes `+` and writes one more blank line. The test is in the baseline, so this is a regression. |
 
 `spec/pandoc-testsuite.json` records the totals and the identifiers of the
 passing, failing and excluded tests. `spec/pandoc-testsuite-baseline.json`
@@ -260,7 +264,8 @@ command test compares the text, a golden test compares the standard output,
 and a reader test compares the JSON of both programs for the same input.
 Without `--oracle`, the run counts these tests as skipped.
 Weavon gives the output of the oracle in each test except
-`readers/pptx/text extraction`, where the words of a SmartArt list differ.
+the PPTX reader test `readers/pptx/b1ab7aa030ba8cf2`, where the words of a
+SmartArt list differ.
 
 ## Limits
 
