@@ -48,6 +48,8 @@ enum Root {
     Relative,
     /// A Windows path from the top of the current drive, such as `\a\b`.
     CurrentDrive,
+    /// A Windows path from the current folder of a drive, such as `C:a\b`.
+    DriveRelative(String),
     Absolute(String),
 }
 
@@ -56,7 +58,7 @@ impl Root {
         match self {
             Root::Relative => "",
             Root::CurrentDrive => r"\",
-            Root::Absolute(root) => root,
+            Root::DriveRelative(drive) | Root::Absolute(drive) => drive,
         }
     }
 }
@@ -127,7 +129,12 @@ impl PathStyle {
                     parts.next().unwrap_or_default().to_owned(),
                 )
             } else if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-                (Root::Absolute(path[..2].to_owned()), path[2..].to_owned())
+                let drive = path[..2].to_owned();
+                if path[2..].starts_with(['\\', '/']) {
+                    (Root::Absolute(drive), path[2..].to_owned())
+                } else {
+                    (Root::DriveRelative(drive), path[2..].to_owned())
+                }
             } else if path.starts_with(['\\', '/']) {
                 (Root::CurrentDrive, path.clone())
             } else {
@@ -153,6 +160,15 @@ impl PathStyle {
         let (root, mut out) = match root {
             Root::Relative => self.split(cwd),
             Root::CurrentDrive => (self.split(cwd).0, Vec::new()),
+            Root::DriveRelative(drive) => {
+                let (cwd_root, cwd_parts) = self.split(cwd);
+                if cwd_root.text().eq_ignore_ascii_case(&drive) {
+                    (cwd_root, cwd_parts)
+                } else {
+                    let parts = self.split(&drive_folder(&drive)).1;
+                    (Root::Absolute(drive), parts)
+                }
+            }
             Root::Absolute(_) => (root, Vec::new()),
         };
         for part in parts {
@@ -185,6 +201,15 @@ impl PathStyle {
                 format!("{cwd}{}{path}", self.separator())
             }
             Root::CurrentDrive => format!("{}{path}", self.split(cwd).0.text()),
+            Root::DriveRelative(drive) => {
+                let cwd_root = self.split(cwd).0;
+                if cwd_root.text().eq_ignore_ascii_case(&drive) {
+                    let cwd = cwd.trim_end_matches(|c: char| self.is_separator(c));
+                    format!("{cwd}{}{}", self.separator(), &path[drive.len()..])
+                } else {
+                    path.to_owned()
+                }
+            }
         }
     }
 
@@ -228,6 +253,23 @@ impl PathStyle {
         }
         self.plain(&absolute)
     }
+}
+
+/// Returns the current folder of `drive`, which Windows keeps for each
+/// drive, for example `D:\work` for `D:`.
+#[cfg(windows)]
+fn drive_folder(drive: &str) -> String {
+    std::path::absolute(drive)
+        .ok()
+        .and_then(|folder| folder.to_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{drive}\\"))
+}
+
+/// Another system has no current folder for a drive, so a drive-relative
+/// path starts at the root of the drive.
+#[cfg(not(windows))]
+fn drive_folder(drive: &str) -> String {
+    format!("{drive}\\")
 }
 
 /// The data folders where the converter looks for a script: the user data
@@ -863,6 +905,14 @@ mod tests {
         assert_eq!(style.absolute(r"lib\u.lua", r"C:\p"), r"C:\p\lib\u.lua");
         assert_eq!(style.absolute("../q/./u.lua", r"C:\p\sub"), r"C:\p\q\u.lua");
         assert_eq!(style.absolute(r"\x.lua", r"D:\p"), r"D:\x.lua");
+        assert_eq!(style.absolute("C:x.lua", r"C:\p"), r"C:\p\x.lua");
+        assert_eq!(style.absolute(r"c:lib\..\x.lua", r"C:\p"), r"C:\p\x.lua");
+        assert_eq!(style.joined(r"c:lib\x.lua", r"C:\p\"), r"C:\p\lib\x.lua");
+        assert!(style.is_inside(&style.absolute(r"C:lib\f.lua", r"C:\p"), r"C:\p"));
+        if !cfg!(windows) {
+            assert_eq!(style.absolute("D:x.lua", r"C:\p"), r"D:\x.lua");
+            assert_eq!(style.joined("D:x.lua", r"C:\p"), "D:x.lua");
+        }
         assert!(style.is_inside(r"c:\P\lib\U.lua", r"\\?\C:\p"));
         assert!(style.is_inside(r"C:/p/lib/u.lua", r"C:\p"));
         assert!(style.is_inside(r"\\server\share\p\u.lua", r"\\?\UNC\server\share\p"));
