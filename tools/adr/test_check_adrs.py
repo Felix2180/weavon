@@ -71,7 +71,9 @@ class CheckAdrsTest(unittest.TestCase):
         self.assertFailsWith("0008-storage-modes.md: no section for WindowedStream")
 
     def test_a_record_with_no_status_line_fails(self) -> None:
-        self.remove_line("0009-scope-guard.md", "Status. Accepted. Recorded on 2026-12-09.")
+        path = self.folder / "0009-scope-guard.md"
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.write_text("".join(line for line in lines if not line.startswith("Status. ")), encoding="utf-8")
         self.assertFailsWith("0009-scope-guard.md: no 'Status.' line")
 
     def test_an_unknown_status_fails(self) -> None:
