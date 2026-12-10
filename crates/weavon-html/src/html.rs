@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::attributes::{is_html4_heading_attribute, is_section_attribute};
+use crate::attributes::{html4_keeps_heading_attribute, moves_to_section};
 use crate::shared::is_html5_attribute;
 use crate::slides::{self, SlideFormat, Slides};
 use crate::standalone::{TocEntry, without_links_and_notes};
