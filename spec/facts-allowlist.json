@@ -7,12 +7,6 @@
       "reason": "the old fixed response limit and the new rule of weavon mcp, code constants (FRAME_BYTES_PER_INPUT_BYTE, FRAME_ROOM)"
     },
     {
-      "path": "CHANGELOG.md",
-      "text": "- The DOCX reader drops an empty paragraph while it reads, when the paragraph changes no output. A `document.xml` of 12 million empty paragraphs now converts with a peak of 76 MiB, not 2,318 MiB.",
-      "class": "record",
-      "reason": "measured peak memory of one input in a release note; empty_paragraph_memory checks the bound"
-    },
-    {
       "path": "tools/check_ooxml_package.py",
       "text": "The tool reads no entry above 64 MiB and no entry above 1 MiB with a",
       "class": "not-a-fact",
