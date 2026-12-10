@@ -13,28 +13,35 @@ impl<'a, 'd> State<'a, 'd> {
     pub(super) fn inlines(&mut self, xs: &'d [Inline]) -> Result<Doc> {
         let mut out = Doc::default();
         let mut index = 0;
+        let mut after_star = false;
         while let Some(x) = xs.get(index) {
             let start = index;
             index += 1;
             if self.format == Format::Muse {
+                let star_before = std::mem::take(&mut after_star);
                 if start == 0 && !self.in_inline && matches!(x, Inline::Space | Inline::SoftBreak) {
                     out += literal("<verbatim></verbatim>");
                 }
-                if let Inline::Emph(items) = x {
+                if let Inline::Emph(_) | Inline::Strong(_) = x {
+                    let parts = muse_emphasis_run(xs, start);
+                    index = start + parts.len();
                     let prev_inline = std::mem::replace(&mut self.in_inline, true);
-                    let mut body = self.inlines(items)?;
-                    while let Some(Inline::Emph(items)) = xs.get(index) {
-                        body += self.inlines(items)?;
-                        index += 1;
+                    let mut body: Result<Doc> = Ok(Doc::default());
+                    for part in &parts {
+                        body = body.and_then(|body| Ok(body + self.inlines(part)?));
                     }
                     self.in_inline = prev_inline;
+                    let body = body?;
                     let previous = start.checked_sub(1).and_then(|pos| xs.get(pos));
-                    let next = xs.get(index);
-                    let (open, close) = if muse_emph_tag(previous, next) {
-                        ("<em>", "</em>")
-                    } else {
-                        ("*", "*")
+                    let tag =
+                        star_before || muse_emph_tag(previous, xs.get(index)) || muse_loose(&parts);
+                    let (open, close) = match (matches!(x, Inline::Emph(_)), tag) {
+                        (true, true) => ("<em>", "</em>"),
+                        (true, false) => ("*", "*"),
+                        (false, true) => ("<strong>", "</strong>"),
+                        (false, false) => ("**", "**"),
                     };
+                    after_star = !tag;
                     out += literal(open) + body + literal(close);
                     continue;
                 }
@@ -538,6 +545,40 @@ fn muse_emph_tag(previous: Option<&Inline>, next: Option<&Inline>) -> bool {
         && !muse_verbatim(text))
         || matches!(next, Some(Inline::Str(text)) if text.starts_with(char::is_alphanumeric)
             || muse_verbatim(text))
+}
+
+/// Returns the contents of the run of emphasis nodes of one kind at `start`,
+/// which Pandoc writes as one Muse emphasis.
+fn muse_emphasis_run(xs: &[Inline], start: usize) -> Vec<&[Inline]> {
+    let emph = matches!(xs.get(start), Some(Inline::Emph(_)));
+    xs.iter()
+        .skip(start)
+        .map_while(|x| match x {
+            Inline::Emph(items) if emph => Some(items.as_slice()),
+            Inline::Strong(items) if !emph => Some(items.as_slice()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tells whether emphasis contents are empty or start or end with white
+/// space, which Muse cannot mark with `*`, so Pandoc writes a tag.
+fn muse_loose(parts: &[&[Inline]]) -> bool {
+    fn loose(x: Option<&Inline>, edge: fn(&str) -> Option<char>) -> bool {
+        match x {
+            None | Some(Inline::Space | Inline::SoftBreak) => true,
+            Some(Inline::Str(text)) => edge(text).is_some_and(char::is_whitespace),
+            _ => false,
+        }
+    }
+    let nodes = || {
+        parts
+            .iter()
+            .flat_map(|part| part.iter())
+            .filter(|x| !matches!(x, Inline::Str(text) if text.is_empty()))
+    };
+    loose(nodes().next(), |text| text.chars().next())
+        || loose(nodes().next_back(), |text| text.chars().next_back())
 }
 
 fn muse_verbatim(text: &str) -> bool {
