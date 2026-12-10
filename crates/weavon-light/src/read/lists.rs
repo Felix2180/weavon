@@ -122,7 +122,10 @@ impl State<'_> {
                     .collect::<Vec<_>>()
                     .join("\n")
             } else {
-                joined(trim_line(format, definition), lines.get(begin..i).unwrap_or_default())
+                joined(
+                    trim_line(format, definition),
+                    lines.get(begin..i).unwrap_or_default(),
+                )
             };
             if definition.trim().is_empty() && format == Format::Textile && text.ends_with("=:") {
                 text.truncate(text.len() - 2);
@@ -164,7 +167,10 @@ impl State<'_> {
             .first()
             .and_then(|line| definition(Format::Muse, line))
         {
-            terms.push(self.inline.parse(trim_line(Format::Muse, term), depth + 1)?);
+            terms.push(
+                self.inline
+                    .parse(trim_line(Format::Muse, term), depth + 1)?,
+            );
             lines[0] = trim_line(Format::Muse, body);
             depth += 1;
         }

@@ -1,14 +1,20 @@
 mod lists;
+mod metadata;
+mod muse;
 mod tables;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Alignment, Attr, Block, Format as RawFormat, Inline, Meta, MetaValue, Pandoc};
+use weavon_ast::{Alignment, Attr, Block, Format as RawFormat, Inline, Meta, Pandoc};
 use weavon_core::shared::{IdentifierSet, auto_identifier, default_abbreviations};
 use weavon_core::{Extension, Limits, ReaderOptions};
 
 use crate::inline::{Parser, T2tMacros, attributes, muse_literal_open, t2t_macro};
 use crate::{Format, check_depth, expansion_budget};
 use lists::{definition, list_marker};
+use muse::{
+    MuseRegion, close_muse_region, muse_indent_mark, muse_region, trim_line, trim_line_start,
+    verse_line,
+};
 use tables::table_start;
 
 pub(crate) fn read(
@@ -82,61 +88,6 @@ pub(crate) fn read(
     })
 }
 
-/// A failure of the metadata lines. A syntax error gets its file name and
-/// line number from the caller, which knows the sources.
-enum MetadataError {
-    Other(crate::BoxError),
-    Syntax {
-        line: usize,
-        column: usize,
-        unexpected: String,
-    },
-}
-
-impl From<crate::BoxError> for MetadataError {
-    fn from(error: crate::BoxError) -> Self {
-        Self::Other(error)
-    }
-}
-
-impl MetadataError {
-    /// Writes a syntax error as Pandoc does: the source name, the line and
-    /// column in that source, the unexpected character, and the line with a
-    /// caret under the column. `column` counts the characters before the
-    /// error.
-    fn into_error(self, input: &str, names: &[(usize, &str)], lines: &[&str]) -> crate::BoxError {
-        let (line, column, unexpected) = match self {
-            Self::Other(error) => return error,
-            Self::Syntax {
-                line,
-                column,
-                unexpected,
-            } => (line, column + 1, unexpected),
-        };
-        let text = lines.get(line).copied().unwrap_or("");
-        let offset = text.as_ptr() as usize - input.as_ptr() as usize;
-        let source = names.partition_point(|&(start, _)| start <= offset);
-        let (source_start, name) = source.checked_sub(1).map_or((0, ""), |i| names[i]);
-        let row = 1 + weavon_core::shared::str_to(input, offset)
-            .bytes()
-            .skip(source_start)
-            .filter(|&byte| byte == b'\n')
-            .count();
-        let name = if name.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", weavon_ast::json::show_string(name))
-        };
-        let message = format!(
-            "Error at {name}(line {row}, column {column}):\nunexpected {unexpected}\n{text}\n{:>column$}",
-            "^"
-        );
-        crate::BoxError(Box::new(weavon_core::Error::Parse(
-            weavon_core::shared::text_owned(message),
-        )))
-    }
-}
-
 struct State<'a> {
     inline: Parser<'a>,
     ids: IdentifierSet,
@@ -148,111 +99,6 @@ struct State<'a> {
 }
 
 impl State<'_> {
-    /// Parses text whose line starts are the first column of a source line,
-    /// so that a Muse line there can start with an anchor.
-    fn muse_text(&mut self, text: &str, depth: usize) -> Result<Vec<Inline>> {
-        let outer = self.inline.anchor_depth;
-        if self.open_lists == 0 {
-            self.inline.anchor_depth = Some(depth);
-        }
-        let xs = self.inline.parse(text, depth);
-        self.inline.anchor_depth = outer;
-        xs
-    }
-
-    fn metadata(&mut self, lines: &[&str]) -> std::result::Result<usize, MetadataError> {
-        let mut start = 0;
-        if self.inline.format == Format::T2t && self.inline.options.standalone {
-            if lines.first().is_some_and(|line| line.is_empty()) {
-                start = 1;
-            } else {
-                for (name, line) in ["title", "author", "date"].into_iter().zip(lines.iter()) {
-                    let inlines = self.inline.parse(line, 0)?;
-                    if !inlines.is_empty() {
-                        let value = MetaValue::MetaInlines(inlines);
-                        self.meta.insert(
-                            name,
-                            if name == "author" {
-                                MetaValue::MetaList(vec![value])
-                            } else {
-                                value
-                            },
-                        );
-                    }
-                    start += 1;
-                }
-            }
-            while let Some(line) = lines.get(start) {
-                if let Some((name, value)) = line
-                    .strip_prefix("%!")
-                    .and_then(|text| text.split_once(':'))
-                {
-                    self.meta.insert(
-                        name.trim(),
-                        MetaValue::MetaString(weavon_core::shared::text_from(value.trim())),
-                    );
-                } else if !line.trim().is_empty() && !t2t_comment(line) {
-                    break;
-                }
-                start += 1;
-            }
-        } else if self.inline.format == Format::Muse {
-            start = self.muse_directives(lines)?;
-        }
-        Ok(start)
-    }
-
-    /// Reads the directives at the start of a Muse document, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
-    /// does: `#`, a name of letters and `-` (it can be empty), a space or a
-    /// tab, and a value that runs to a blank line or to the next `#` line.
-    /// Blank lines can come between directives, but not before the first.
-    fn muse_directives(&mut self, lines: &[&str]) -> std::result::Result<usize, MetadataError> {
-        let mut start = 0;
-        while let Some(line) = lines.get(start).filter(|line| line.starts_with('#')) {
-            let rest = weavon_core::shared::str_from(line, 1);
-            let name_end = rest
-                .find(|c: char| !(c.is_alphabetic() || c == '-'))
-                .unwrap_or(rest.len());
-            let (name, after) = rest.split_at(name_end);
-            if !after.starts_with([' ', '\t']) {
-                let unexpected = after.chars().next().unwrap_or('\n');
-                return Err(MetadataError::Syntax {
-                    line: start,
-                    column: 1 + name.chars().count(),
-                    unexpected: weavon_ast::json::show_char(unexpected),
-                });
-            }
-            let first = after.trim_start_matches([' ', '\t']);
-            let mut end = start + 1;
-            while lines
-                .get(end)
-                .is_some_and(|next| !next.trim().is_empty() && !next.starts_with('#'))
-            {
-                end += 1;
-            }
-            let value = std::iter::once(first)
-                .chain(lines[start + 1..end].iter().copied())
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            if value.is_empty() {
-                return Err(MetadataError::Syntax {
-                    line: start,
-                    column: line.chars().count(),
-                    unexpected: "()".to_owned(),
-                });
-            }
-            let inlines = self.inline.parse(&value, 0)?;
-            self.meta.insert(name, MetaValue::MetaInlines(inlines));
-            start = end;
-            while lines.get(start).is_some_and(|line| line.trim().is_empty()) {
-                start += 1;
-            }
-        }
-        Ok(start)
-    }
-
     fn blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
         check_depth(depth, self.inline.limit)?;
         let format = self.inline.format;
@@ -719,28 +565,6 @@ fn joined(first: &str, other: &[&str]) -> String {
     }
 }
 
-enum MuseRegion {
-    Example,
-    Verse,
-}
-
-impl MuseRegion {
-    fn from_open_tag(tag: &str) -> Option<Self> {
-        match tag {
-            "<example>" => Some(Self::Example),
-            "<verse>" => Some(Self::Verse),
-            _ => None,
-        }
-    }
-
-    fn close_tag(&self) -> &'static str {
-        match self {
-            Self::Example => "</example>",
-            Self::Verse => "</verse>",
-        }
-    }
-}
-
 fn textile_alignment_rank(align: Alignment) -> u8 {
     match align {
         Alignment::AlignLeft => 0,
@@ -956,36 +780,6 @@ fn textile_block(line: &str) -> Option<(&str, Attr, bool, &str)> {
     None
 }
 
-/// Trims a line. Muse white space is a space, a tab or a carriage return.
-fn trim_line(format: Format, line: &str) -> &str {
-    if format == Format::Muse {
-        line.trim_matches([' ', '\t', '\r'])
-    } else {
-        line.trim()
-    }
-}
-
-/// Trims the start of a line in the same way as `trim_line`.
-fn trim_line_start(format: Format, line: &str) -> &str {
-    if format == Format::Muse {
-        line.trim_start_matches([' ', '\t', '\r'])
-    } else {
-        line.trim_start()
-    }
-}
-
-/// Trims a paragraph line. A Muse line with leading white space keeps one
-/// space, so an anchor can start only in the first column of a source line.
-fn muse_indent_mark(format: Format, line: &str) -> &str {
-    let text = trim_line(format, line);
-    let indent = line.len() - trim_line_start(format, line).len();
-    if format == Format::Muse && indent > 0 && !text.is_empty() {
-        weavon_core::shared::str_from(line, indent - 1).trim_end_matches([' ', '\t', '\r'])
-    } else {
-        text
-    }
-}
-
 fn block_html(line: &str) -> bool {
     line.strip_prefix('<')
         .map(|s| s.trim_start_matches('/'))
@@ -1088,26 +882,4 @@ fn classed_code(classes: &[&str], text: &str) -> Inline {
 
 pub(crate) fn is_abbreviation(word: &str, options: &ReaderOptions) -> bool {
     options.abbreviations.contains(word) || default_abbreviations().contains(&word)
-}
-
-fn verse_line(line: &str) -> String {
-    let body = line.trim_start_matches(' ');
-    weavon_data::concat2(&("\u{a0}".repeat(line.len() - body.len())), body)
-}
-
-fn close_muse_region(outer: &mut Vec<Block>, inner: Vec<Block>, close: &str) {
-    if close == "</quote>" {
-        outer.push(Block::BlockQuote(inner));
-    } else {
-        outer.extend(inner);
-    }
-}
-
-fn muse_region(line: &str) -> Option<&'static str> {
-    match line {
-        "<quote>" => Some("</quote>"),
-        "<center>" => Some("</center>"),
-        "<right>" => Some("</right>"),
-        _ => None,
-    }
 }
