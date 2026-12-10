@@ -78,7 +78,7 @@ mod tests {
 </Relationships>"#;
 
     #[test]
-    fn container_error_messages_match_pandoc_3_13() {
+    fn container_error_messages_match_pandoc() {
         let mut ctx = Context::pure();
         let opts = ReaderOptions::default();
         for len in 0..4 {
