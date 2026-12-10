@@ -108,21 +108,14 @@ fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) -> Result<P
 
 fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<Text> {
     let builder = Builder::new(context.limits.max_nesting_depth);
-    let value = if options.template.is_some() {
-        builder.pandoc(doc)
-    } else {
-        builder.blocks(&doc.blocks, 0)
-    }
-    .map_err(|_| {
+    let columns = usize::try_from(options.columns).unwrap_or(0).max(1);
+    let standalone = options.template.is_some();
+    let mut out = pretty::render(&builder, doc, standalone, columns).map_err(|_| {
         Error::App(Text::from(
             "the document is nested too deeply for the native writer",
         ))
     })?;
-    let columns = usize::try_from(options.columns).unwrap_or(0).max(1);
-    // The program adds the final newline of a fragment. Standalone output has
-    // its own, and Pandoc counts it as a character of the last line.
-    let standalone = options.template.is_some();
-    let mut out = pretty::render(&value, columns, usize::from(standalone));
+    // The program adds the final newline of a fragment.
     if standalone {
         out.push('\n');
     }

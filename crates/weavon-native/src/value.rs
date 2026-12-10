@@ -127,7 +127,7 @@ impl Builder {
         ))
     }
 
-    fn meta(&self, meta: &Meta) -> Built {
+    pub(crate) fn meta(&self, meta: &Meta) -> Built {
         let map = self.meta_map(meta.0.iter(), 0)?;
         Ok(Value::Rec(
             Text::from("Meta"),
