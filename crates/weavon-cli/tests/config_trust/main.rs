@@ -643,6 +643,34 @@ fn a_record_in_a_folder_that_an_access_control_list_opens_is_ignored() {
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn weavon_trust_refuses_a_folder_that_gives_each_new_record_a_write_entry() {
+    let work = Work::project("store-inherit");
+    let folder = work.path("state/weavon/trust");
+    std::fs::create_dir_all(&folder).expect("the trust folder is made");
+    let chmod = |args: &[&str]| {
+        let output = Command::new("/bin/chmod")
+            .args(args)
+            .arg(&folder)
+            .output()
+            .expect("chmod runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    chmod(&["700"]);
+    chmod(&["+a", "everyone allow write,file_inherit,only_inherit"]);
+    let run = work.run("p", &["trust"]);
+    let records = work.records();
+    chmod(&["-N"]);
+    assert_ne!(run.code, 0, "{}", run.stderr);
+    assert!(records.is_empty(), "{records:?}");
+    for text in ["access control list", "everyone", "chmod -N"] {
+        assert!(run.stderr.contains(text), "{text}: {}", run.stderr);
+    }
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn weavon_trust_records_lua_files_only_for_a_lua_script_and_not_through_a_folder_link() {
