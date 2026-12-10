@@ -283,6 +283,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
             res
         },
         |child, (main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
+            let empty = raw_xml.is_none()
+                && main_ns.is_w(child, "p")
+                && !child.has_element_children()
+                && conv.drops_empty_paragraph();
+            if empty && raw_items.is_empty() {
+                return Ok(());
+            }
             conv.page_width = *page_width;
             conv.depth = 1;
             let start = raw_items.len();
@@ -294,6 +301,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
                 raw_items,
             );
             conv.depth = 0;
+            if empty
+                && let [.., before, last] = raw_items.as_slice()
+                && raw_items.len() == start + 1
+                && repeats_empty_paragraph(before, last)
+            {
+                raw_items.pop();
+            }
             if let Some(raw) = raw_xml.as_mut() {
                 if raw_items.len() == start + 1
                     && (main_ns.is_w(child, "p") || main_ns.is_w(child, "tbl"))
@@ -705,6 +719,24 @@ enum BodyItem {
 
 type ListCounters = BTreeMap<i64, HashMap<Text, i64>>;
 
+/// Returns true when `last` is an empty paragraph equal to `before`. The
+/// blocks skip each empty paragraph, so the second one changes no output.
+fn repeats_empty_paragraph(before: &BodyItem, last: &BodyItem) -> bool {
+    let (BodyItem::Para(a), BodyItem::Para(b)) = (before, last) else {
+        return false;
+    };
+    let plain = |p: &ParsedPara| {
+        p.inlines.is_empty()
+            && !p.rule
+            && p.extra.is_none()
+            && matches!(p.mark_change, ParaMarkChange::None)
+            && !p.has_seq_any
+            && !p.is_bibl_start
+            && !p.is_bibl_end
+    };
+    plain(a) && plain(b) && a.props == b.props && a.style_names == b.style_names
+}
+
 #[inline]
 fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
     if counters
@@ -788,6 +820,16 @@ impl<'a, 'b> Converter<'a, 'b> {
 
     fn empty_paragraphs(&self) -> bool {
         self.shadow.is_some() || self.options.extensions.contains(Extension::EmptyParagraphs)
+    }
+
+    /// Returns true when an empty body paragraph with no buffered body item
+    /// before it changes no output, so the reader can drop it at once.
+    fn drops_empty_paragraph(&self) -> bool {
+        !self.empty_paragraphs()
+            && !self.keep_styles()
+            && !self.has_mergeable_para
+            && !self.has_bibl
+            && self.loose_comments.as_ref().is_none_or(Vec::is_empty)
     }
 
     /// Returns true when the reader keeps the spaces and line breaks at the
@@ -1568,6 +1610,11 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
                 trim_para_edges_in_place(&mut inlines);
                 blocks.push(Block::Para(inlines));
+                return Ok(true);
+            }
+            (ParaRoute::DirectPara, false, Some(_))
+                if inlines.is_empty() && out.is_empty() && self.drops_empty_paragraph() =>
+            {
                 return Ok(true);
             }
             (ParaRoute::DirectPara | ParaRoute::DirectHeader(..), _, _) => {

@@ -52,27 +52,36 @@ fn peak_of_children() -> u64 {
     }
 }
 
-#[test]
-fn empty_paragraphs_take_no_memory_of_their_own() {
-    let body = format!(
-        "<w:p><w:r><w:t>Text</w:t></w:r></w:p>{}",
-        "<w:p/>".repeat(PARAGRAPHS)
-    );
+fn convert(package: &[u8]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
-        .args(["-f", "docx", "-t", "plain"])
+        .args(["-f", "docx", "-t", "native"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(&docx(&body)).unwrap();
+    child.stdin.take().unwrap().write_all(package).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "Text\n");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn empty_paragraphs_take_no_memory_of_their_own() {
+    let list_item = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#;
+    for first in ["<w:p><w:r><w:t>Text</w:t></w:r></w:p>", list_item] {
+        let body = |count| {
+            format!(
+                "{first}{}<w:p><w:r><w:t>End</w:t></w:r></w:p>",
+                "<w:p/>".repeat(count)
+            )
+        };
+        assert_eq!(convert(&docx(&body(PARAGRAPHS))), convert(&docx(&body(2))));
+    }
     let peak = peak_of_children();
     assert!(peak < PEAK_LIMIT, "peak {} MiB", peak >> 20);
 }
