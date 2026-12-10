@@ -1,6 +1,7 @@
 ### Fixed
 
-- The plain, Markdown, reStructuredText, Org, AsciiDoc, Djot, Typst, Textile, txt2tags, Haddock, Vimdoc, Muse, ConTeXt and BBCode writers lay out the body one top-level block at a time, so a long document needs much less memory.
+- The plain, Markdown, reStructuredText, Org, AsciiDoc, Djot, Typst, Textile, txt2tags, Haddock, Vimdoc, Muse, ConTeXt and BBCode writers lay out the body in parts while they write it, so a long document needs much less memory.
 - The native writer prints the document one top-level block at a time. It needs much less memory and is faster.
-- A standalone document with a long body needs much less memory. The template lays out the body in parts, and the Markdown and plain writers add each top-level block when it is ready.
+- A standalone document with a long body needs much less memory. The template lays out the body in parts, and the Markdown, plain and reStructuredText writers add each top-level block when it is ready.
+- Standalone HTML and LaTeX output is faster and needs much less memory. The template and the body are laid out in one pass.
 - The program frees the layout memory of a long document while it writes, so man and ms output also needs less memory.
