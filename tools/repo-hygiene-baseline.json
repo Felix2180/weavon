@@ -140,9 +140,7 @@
     "ignore-reason": {},
     "helper-copy": {
       "weavon-archive": 3,
-      "weavon-citeproc": 1,
       "weavon-cli": 1,
-      "weavon-core": 1,
       "weavon-docx": 4,
       "weavon-highlight": 3,
       "weavon-highlight-core": 3,
@@ -165,7 +163,7 @@
       "weavon-asciidoc": 6,
       "weavon-bibtex": 6,
       "weavon-c": 12,
-      "weavon-citeproc": 8,
+      "weavon-citeproc": 7,
       "weavon-cli": 187,
       "weavon-commonmark": 1,
       "weavon-core": 10,
