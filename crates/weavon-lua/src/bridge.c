@@ -312,6 +312,21 @@ extern int weavon_check_alloc_rs(void *ctrl, size_t lua_used, size_t extra_bytes
 extern void weavon_ctrl_drop_rs(void *ctrl);
 
 static int weavon_ctrl_key = 0;
+static int weavon_ctrl_mt_key = 0;
+
+/* Gives a Lua error unless the garbage collector calls the finalizer of an
+ * internal userdata at 'idx' that has the metatable at registry[key]. */
+static void weavon_check_finalizer_call(lua_State *L, int idx, const void *key) {
+  int same = 0;
+  if (weavon_called_by_gc(L) && lua_getmetatable(L, idx)) {
+    lua_rawgetp(L, LUA_REGISTRYINDEX, key);
+    same = lua_rawequal(L, -1, -2);
+    lua_pop(L, 2);
+  }
+  if (!same) {
+    luaL_error(L, "only the garbage collector calls this finalizer");
+  }
+}
 
 static void *weavon_get_ctrl(lua_State *L) {
   void **slot;
@@ -333,7 +348,9 @@ static void *weavon_get_ctrl(lua_State *L) {
 }
 
 static int weavon_ctrl_gc(lua_State *L) {
-  void **slot = (void **)lua_touserdata(L, 1);
+  void **slot;
+  weavon_check_finalizer_call(L, 1, &weavon_ctrl_mt_key);
+  slot = (void **)lua_touserdata(L, 1);
   if (slot != NULL && *slot != NULL) {
     void *ptr = *slot;
     *slot = NULL;
@@ -348,9 +365,13 @@ static int weavon_ctrl_gc(lua_State *L) {
 int weavon_install_ctrl(lua_State *L) {
   void *ctrl = lua_touserdata(L, 1);
   void **slot;
-  lua_createtable(L, 0, 1);
+  lua_createtable(L, 0, 2);
   lua_pushcfunction(L, weavon_ctrl_gc);
   lua_setfield(L, -2, "__gc");
+  lua_pushboolean(L, 0);
+  lua_setfield(L, -2, "__metatable");
+  lua_pushvalue(L, -1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_mt_key);
   slot = (void **)lua_newuserdatauv(L, sizeof(void *), 0);
   *slot = NULL;
   lua_insert(L, -2);
@@ -430,7 +451,9 @@ static size_t weavon_lua_gc_bytes(lua_State *L) {
 }
 
 static int weavon_capbox_gc(lua_State *L) {
-  WeavonCapBox *box = (WeavonCapBox *)lua_touserdata(L, 1);
+  WeavonCapBox *box;
+  weavon_check_finalizer_call(L, 1, &weavon_capbox_mt_key);
+  box = (WeavonCapBox *)lua_touserdata(L, 1);
   if (box != NULL && box->ptr != NULL) {
     void *ud = NULL;
     lua_Alloc allocf = lua_getallocf(L, &ud);
@@ -446,9 +469,11 @@ static int weavon_capbox_gc(lua_State *L) {
 static void weavon_push_capbox_mt(lua_State *L) {
   if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_capbox_mt_key) != LUA_TTABLE) {
     lua_pop(L, 1);
-    lua_createtable(L, 0, 1);
+    lua_createtable(L, 0, 2);
     lua_pushcfunction(L, weavon_capbox_gc);
     lua_setfield(L, -2, "__gc");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
     lua_pushvalue(L, -1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_capbox_mt_key);
   }

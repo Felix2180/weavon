@@ -29,6 +29,8 @@ mod ffi {
         -> std::ffi::c_int;
         pub(super) fn weavon_make_getenv(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
         pub(super) fn weavon_install_ctrl(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_refuse_finalizers(state: *mut mlua::ffi::lua_State)
+        -> std::ffi::c_int;
     }
 
     unsafe extern "C" {
@@ -191,6 +193,21 @@ pub(crate) fn install_control(lua: &Lua, control: Rc<VmControl>) -> mlua::Result
         return Err(err);
     }
     Ok(())
+}
+
+/// Makes the C code of Lua refuse a finalizer for a table, with `message`
+/// for a call of `setmetatable`. A table with the metatable `allowed` keeps
+/// its finalizer.
+pub(crate) fn refuse_finalizers(
+    lua: &Lua,
+    message: &str,
+    allowed: Option<Table>,
+) -> mlua::Result<()> {
+    let refuse = bridge_fn(lua, ffi::weavon_refuse_finalizers)?;
+    match allowed {
+        Some(metatable) => refuse.call((message, metatable)),
+        None => refuse.call(message),
+    }
 }
 
 /// Resolves the current user's home directory from the OS user database when

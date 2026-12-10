@@ -168,7 +168,9 @@ static int weavon_event_mask (int event) {
 
 
 /*
-** Calls the script hook of the record at 'record', as 'hookf' does. Lua
+** Calls the script hook of the record at 'record', as 'hookf' does. The
+** script hook can change each slot of the stack, so the caller reads the
+** record again after each call. Lua
 ** turns hooks off in a hook, so the hook of the host could not stop an
 ** endless script hook. Hooks stay on in the script hook, and
 ** 'weavon_in_script_hook' keeps the script hook out of its own events.
@@ -243,12 +245,9 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
   lua_settop(L, top);
   if (host != NULL)
     host(L, ar);
-  if (calls > 0) {
-    int record;
-    weavon_hook_record(L, L, 0);
-    record = lua_gettop(L);
-    for (; calls > 0; calls--)
-      weavon_script_hook(L, ar, record);
+  for (; calls > 0; calls--) {
+    if (weavon_hook_record(L, L, 0) != NULL)
+      weavon_script_hook(L, ar, lua_gettop(L));
     lua_settop(L, top);
   }
 }

@@ -15,12 +15,15 @@ const CONTROL: &str = "weavon.sandbox";
 
 /// Gives the state of sandboxed mode its libraries `io`, `os` and
 /// `package`, and `require`, `loadfile` and `dofile`.
-pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
-    let control: Table = lua
+/// Returns the metatable of the files of the sandbox, which has a
+/// finalizer that writes a file that a script did not close.
+pub(crate) fn install(lua: &Lua) -> mlua::Result<Table> {
+    let (control, file_metatable): (Table, Table) = lua
         .load(crate::chunks::sandbox())
         .set_name("=weavon sandbox")
         .call(())?;
-    lua.set_named_registry_value(CONTROL, control)
+    lua.set_named_registry_value(CONTROL, control)?;
+    Ok(file_metatable)
 }
 
 /// Sets the operation function of the current conversion, or removes it.

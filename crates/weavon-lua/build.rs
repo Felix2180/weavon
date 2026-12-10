@@ -12,14 +12,13 @@
 use std::path::{Path, PathBuf};
 
 /// The Lua sources that the crate embeds compressed in one solid zlib stream.
-const LUA_SOURCES: [&str; 8] = [
+const LUA_SOURCES: [&str; 7] = [
     "src/prelude.lua",
     "src/docs.lua",
     "src/cli.lua",
     "lpeg-1.1.0/re.lua",
     "src/sandbox.lua",
     "src/restrict.lua",
-    "src/no_finalizers.lua",
     "src/state_index.lua",
 ];
 
@@ -253,6 +252,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         "extern void weavon_poll_interrupt(lua_State *L);\n",
         "extern void weavon_charge_work(lua_State *L, unsigned int steps);\n",
         "extern int weavon_is_stopped(lua_State *L);\n",
+        "extern int weavon_called_by_gc(lua_State *L);\n",
         "extern void weavon_throw_stopped(lua_State *L);\n",
         "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
         "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
@@ -426,7 +426,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("ltablib_inst.c"), ltablib)?;
 
-    // 5. lutf8lib.c: utf8.len, codepoint, char, offset.
+    // 3. lutf8lib.c: utf8.len, codepoint, char, offset.
     let mut lutf8lib = read_utf8_lf(&lua_dir.join("lutf8lib.c"))?;
     for (needle, replacement) in [
         (
@@ -462,7 +462,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("lutf8lib_inst.c"), lutf8lib)?;
 
-    // 6. ldebug.c: never re-enter an xpcall message handler after a terminal stop.
+    // 4. ldebug.c: never re-enter an xpcall message handler after a terminal stop.
     let mut ldebug = read_utf8_lf(&lua_dir.join("ldebug.c"))?;
     for (needle, replacement) in [
         (
@@ -478,7 +478,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("ldebug_inst.c"), ldebug)?;
 
-    // 7. lfunc.c: skip user __close metamethods while unwinding a terminal stop.
+    // 5. lfunc.c: skip user __close metamethods while unwinding a terminal stop.
     let mut lfunc = read_utf8_lf(&lua_dir.join("lfunc.c"))?;
     for (needle, replacement) in [
         (
@@ -494,12 +494,34 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("lfunc_inst.c"), lfunc)?;
 
-    // 8. lbaselib.c: pcall and xpcall cannot swallow a terminal stop.
+    // 6. lgc.c: restricted and sandboxed mode give no table a finalizer of
+    //    a script (`weavon_finalizer.c`).
+    let mut lgc = read_utf8_lf(&lua_dir.join("lgc.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"ltm.h\"\n",
+            "#include \"ltm.h\"\n\nstatic int weavon_refuses_finalizer (lua_State *L, GCObject *o, Table *mt);\n",
+        ),
+        (
+            "  if (tofinalize(o) ||                 /* obj. is already marked... */\n",
+            "  if (tofinalize(o) ||                 /* obj. is already marked... */\n      weavon_refuses_finalizer(L, o, mt) ||\n",
+        ),
+    ] {
+        lgc = patch_once(&lgc, "lgc.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("lgc_inst.c"), lgc)?;
+
+    // 7. lbaselib.c: pcall and xpcall cannot swallow a terminal stop, and
+    //    `setmetatable` gives the error of the finalizer rule.
     let mut lbaselib = read_utf8_lf(&lua_dir.join("lbaselib.c"))?;
     for (needle, replacement) in [
         (
             "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n\nstatic int weavon_finalizer_message (lua_State *L, int mt);\n",
+        ),
+        (
+            "    return luaL_error(L, \"cannot change a protected metatable\");\n  lua_settop(L, 2);\n",
+            "    return luaL_error(L, \"cannot change a protected metatable\");\n  if (t == LUA_TTABLE && weavon_finalizer_message(L, 2))\n    return lua_error(L);\n  lua_settop(L, 2);\n",
         ),
         (
             "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
@@ -510,7 +532,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("lbaselib_inst.c"), lbaselib)?;
 
-    // 9. lcorolib.c: coroutine.resume, wrap, and close cannot swallow a terminal stop.
+    // 8. lcorolib.c: coroutine.resume, wrap, and close cannot swallow a terminal stop.
     let mut lcorolib = read_utf8_lf(&lua_dir.join("lcorolib.c"))?;
     for (needle, replacement) in [
         (
@@ -534,8 +556,8 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("lcorolib_inst.c"), lcorolib)?;
 
-    // 10. ldo.c: charge large Lua stack growth and stack overflows against the
-    //     work budget so repeated recursion overflows inside pcall stop promptly.
+    // 9. ldo.c: charge large Lua stack growth and stack overflows against the
+    //    work budget so repeated recursion overflows inside pcall stop promptly.
     let mut ldo = read_utf8_lf(&lua_dir.join("ldo.c"))?;
     for (needle, replacement) in [
         (
@@ -551,7 +573,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::write(out.join("ldo_inst.c"), ldo)?;
 
-    // 11. ldblib.c: the guards of `src/debug_guard.c` take the place of each
+    // 10. ldblib.c: the guards of `src/debug_guard.c` take the place of each
     //     function that can change the state of a Rust function or of `mlua`.
     //     The guards go in last, because their table of raw functions has
     //     the same lines as the table of `ldblib.c`.
@@ -583,6 +605,10 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ldblib = patch_once(&ldblib, "ldblib.c", needle, replacement)?;
     }
     std::fs::write(out.join("ldblib_inst.c"), ldblib)?;
+    std::fs::write(
+        out.join("weavon_finalizer.c"),
+        read_utf8_lf(Path::new("src/weavon_finalizer.c"))?,
+    )?;
 
     Ok(())
 }
@@ -1095,7 +1121,7 @@ fn main() -> std::io::Result<()> {
         "#include \"lundump.c\"\n",
         "#include \"ldump.c\"\n",
         "#include \"lstate.c\"\n",
-        "#include \"lgc.c\"\n",
+        "#include \"lgc_inst.c\"\n",
         "#include \"llex.c\"\n",
         "#include \"lcode.c\"\n",
         "#include \"lparser.c\"\n",
@@ -1120,6 +1146,7 @@ fn main() -> std::io::Result<()> {
         "#include \"ltablib_inst.c\"\n",
         "#include \"lutf8lib_inst.c\"\n",
         "#include \"linit.c\"\n",
+        "#include \"weavon_finalizer.c\"\n",
     );
     std::fs::write(&lua_one, lua_one_src)?;
     let _ = SOURCES;
@@ -1139,6 +1166,7 @@ fn main() -> std::io::Result<()> {
     build.file(&lpeg_one);
     println!("cargo:rerun-if-changed=src/bridge.c");
     println!("cargo:rerun-if-changed=src/debug_guard.c");
+    println!("cargo:rerun-if-changed=src/weavon_finalizer.c");
     build.file("src/bridge.c");
     optimize_for_size(&mut build);
     // rustc puts the archive directly after the rlib of this crate, before

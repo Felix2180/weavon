@@ -565,4 +565,4 @@ function control.close_all()
   end
   default_input, default_output = stdin, stdout
 end
-return control
+return control, FILE_MT

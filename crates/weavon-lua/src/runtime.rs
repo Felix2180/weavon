@@ -337,13 +337,13 @@ impl LuaRuntime {
                 .call::<()>(PATTERN_LIMIT_MESSAGE)
                 .map_err(|e| to_error(&e))?;
         }
-        if mode == Mode::Sandboxed {
-            crate::sandbox::install(&lua).map_err(|e| to_error(&e))?;
-        }
+        let file_metatable = if mode == Mode::Sandboxed {
+            Some(crate::sandbox::install(&lua).map_err(|e| to_error(&e))?)
+        } else {
+            None
+        };
         if mode != Mode::Full {
-            lua.load(crate::chunks::no_finalizers())
-                .set_name("=weavon finalizers")
-                .call::<()>(FINALIZER_MESSAGE)
+            crate::bridge::refuse_finalizers(&lua, FINALIZER_MESSAGE, file_metatable)
                 .map_err(|e| to_error(&e))?;
             lua.set_app_data(NoFinalizers);
         }
