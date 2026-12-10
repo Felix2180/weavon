@@ -82,6 +82,7 @@ impl CustomScript {
         let runtime = new_state(&environment, globals, &context.limits)
             .map_err(|error| Error::Lua(weavon_core::shared::text_owned(error.text())))?;
         in_scope(&runtime, &environment, context, |cx| {
+            crate::filter::run_init(cx, &environment)?;
             let chunk = load_chunk(cx, script.path, script.source, environment.mode)?;
             traced(cx, &chunk, MultiValue::new())?;
             Ok(())
