@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the crate tables of docs/adr/0006-crates.md and the plane tables of 0005 with cargo metadata."""
+"""Compare the crate tables of docs/adr/0006-crates.md and the plane tables of 0005 with cargo metadata and the Clippy settings of the crates."""
 
 from __future__ import annotations
 
