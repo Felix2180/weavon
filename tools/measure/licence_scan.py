@@ -24,8 +24,7 @@ so it does not hold or reveal the reference text.
 The commit scan counts, for each file that a commit adds or changes, the
 shingles that the file has and none of the commit's parents had, at the
 same path or, for a renamed file, at the path before the rename. So text that
-one commit adds and a later commit removes is still found, as the merge
-publishes both commits.
+one commit adds and a later commit removes is still found.
 
 A commit hit needs `--min-hits` (default 3) indexed shingles in one commit.
 So the default scan also counts, for each file that HEAD changes, the
@@ -157,11 +156,7 @@ class ToolError(Exception):
 
 
 def env_dir(root: Path | None = None) -> Path:
-    """Returns `WEAVON_ENV`, or the `env` folder next to the main clone.
-
-    A maintainer starts this file with `python3 -I`, and a copy of the file runs
-    alone, so it does not import `tools/paths.py`.
-    """
+    """Returns `WEAVON_ENV`, or the `env` folder next to the main clone."""
     if os.environ.get("WEAVON_ENV"):
         return Path(os.environ["WEAVON_ENV"])
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
