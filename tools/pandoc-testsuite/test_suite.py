@@ -448,6 +448,41 @@ class Report(unittest.TestCase):
         self.assertEqual(totals["pass"] + totals["fail"] + totals["skipped"], totals["units"])
 
 
+class CaseIds(unittest.TestCase):
+    def test_a_stored_id_is_the_group_and_a_hash_of_the_title(self):
+        title = "readers/docx/a long title (all)"
+        found = suite.hash_ids(suite.Discovery([suite.CommandCase(title, "readers/docx", "pandoc", "", "")], []))
+        [case] = found.cases
+        self.assertRegex(case.id, r"^readers/docx/[0-9a-f]{16}$")
+        self.assertEqual(case.id, suite.case_id("readers/docx", title))
+        self.assertEqual(found.titles, {case.id: title})
+
+    def test_two_cases_with_one_id_stop_the_discovery(self):
+        cases = [suite.CommandCase("command/1.md#1", "command", "pandoc", "", "")] * 2
+        with self.assertRaises(ValueError):
+            suite.hash_ids(suite.Discovery(cases, []))
+
+    def test_the_written_files_hold_no_title_and_a_title_filter_selects_the_case(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        found = suite.hash_ids(suite.Discovery([suite.CommandCase(f"command/{name} words.md#1", "command", "pandoc", "", "")
+                                                for name in ("alpha", "beta")], []))
+        with tempfile.TemporaryDirectory() as directory:
+            report, baseline = os.path.join(directory, "report.json"), os.path.join(directory, "baseline.json")
+            args = ["--suite", directory, "--oracle", "", "--jobs", "1", "--pandoc", "/usr/bin/true",
+                    "--filter", "alpha", "--out", report, "--write-baseline", baseline]
+            with mock.patch.object(run.testsuite, "discover", return_value=found), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run.main(args), 0)
+            for path in (report, baseline):
+                with open(path, encoding="utf-8") as handle:
+                    text = handle.read()
+                self.assertNotIn("words", text)
+                self.assertEqual(json.loads(text)["passing"], [suite.case_id("command", "command/alpha words.md#1")])
+
+
 class OracleSelfCheck(unittest.TestCase):
     def test_the_oracle_as_the_tested_program_gets_the_heap_limit(self):
         import contextlib
