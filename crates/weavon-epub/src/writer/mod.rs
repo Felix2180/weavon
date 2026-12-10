@@ -156,9 +156,12 @@ fn write(
             }
         }
         resources.charge(output.len())?;
+        // Pandoc 3.14 does not mark a chapter with a script. EPUB 3 requires
+        // the mark, so a native book has it.
+        let scripted = html.has_script && context.compat_mode().is_native();
         rendered.push((
             chapter_resource(index, output),
-            properties(&html, html.has_svg || svg_media),
+            properties(&html, html.has_svg || svg_media, scripted),
         ));
     }
 
@@ -467,11 +470,11 @@ fn chapter_resource(index: usize, page: String) -> Resource {
     }
 }
 
-fn properties(html: &EpubChapter, has_svg: bool) -> String {
+fn properties(html: &EpubChapter, has_svg: bool, scripted: bool) -> String {
     [
         (html.has_math, "mathml"),
         (has_svg, "svg"),
-        (html.has_script, "scripted"),
+        (scripted, "scripted"),
     ]
     .into_iter()
     .filter_map(|(has, name)| has.then_some(name))
