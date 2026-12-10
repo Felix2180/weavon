@@ -85,9 +85,6 @@ fn checked_oracle(session: &Session) -> Result<(Program, String), String> {
     Ok((oracle, found.version))
 }
 
-/// Writes the data files that the units name in `oracle_data` to a folder of
-/// the session, as the declared oracle prints them. Without an oracle the
-/// folder stays absent, and the units that need it are skipped.
 pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
     let names: BTreeSet<String> = session
         .units
@@ -116,7 +113,7 @@ pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
         let path = dir.join(&name);
         fs::write(&path, outcome.stdout_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    session.oracle_data = Some(dir);
+    session.oracle_data_dir = Some(dir);
     Ok(())
 }
 

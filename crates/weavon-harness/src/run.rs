@@ -111,7 +111,7 @@ pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitR
         if let Some(reason) = unix_only_on(cfg!(windows), unit) {
             return RunOutcome::UnixOnly(reason);
         }
-        let data_args = match (&unit.oracle_data[..], &session.oracle_data) {
+        let data_args = match (&unit.oracle_data[..], &session.oracle_data_dir) {
             ([], _) => Vec::new(),
             (names, None) => {
                 return RunOutcome::WithoutOracleData(format!(
@@ -373,6 +373,11 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
         Some(_) if !config.whole_suite() => {
             return Err("--matrix needs the whole suite. Remove the filter.".to_owned());
         }
+        Some(_) if config.baseline.is_none() => {
+            return Err(
+                "--matrix needs --baseline, so that no regression goes into the matrix.".to_owned(),
+            );
+        }
         Some(matrix_path) => {
             let mut matrix = run_matrix(&config.root.join("spec"), &results)?;
             matrix["summary"]["units"]["byte_identical"] = serde_json::json!(byte_identical);
@@ -415,7 +420,10 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
         if skipped > 0 {
             println!("harness: {skipped} units were skipped. Each unit must run.");
         }
-        ok = regressions.is_empty() && skipped == 0;
+        if not_recorded > 0 {
+            println!("harness: {not_recorded} units have no current oracle result. Record them.");
+        }
+        ok = regressions.is_empty() && skipped == 0 && not_recorded == 0;
         if config.update_baseline {
             if !config.whole_suite() {
                 return Err(
@@ -424,7 +432,7 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
             }
             if !ok {
                 return Err(
-                    "the baseline was not updated because there are regressions or skipped units"
+                    "the baseline was not updated because there are regressions, skipped units or units without a record"
                         .to_owned(),
                 );
             }
@@ -516,7 +524,7 @@ pub struct BaselineCheck {
     /// Each unit of the suite that cannot run, with the cause.
     pub skipped: Vec<String>,
     /// Each unit that needs data files of the oracle when no oracle is set.
-    /// These units are not regressions, because `cargo test` runs without Pandoc.
+    /// These units are not regressions, so `cargo test` can pass without Pandoc.
     pub without_oracle_data: Vec<String>,
     /// The number of units that Windows does not run, because they need
     /// Unix. The number is the same on each platform.

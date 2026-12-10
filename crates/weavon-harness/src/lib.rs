@@ -49,7 +49,7 @@ Options:
                       oracle_data from it. Without it, those units are skipped.
   --baseline FILE     run: fail when a unit in FILE does not pass.
   --update-baseline   run: write the passing units to the baseline file.
-  --matrix FILE       run: write the capability matrix to FILE.
+  --matrix FILE       run: write the capability matrix to FILE. Needs --baseline.
   --report FILE       run: write the result of each unit to FILE. Default: target/harness/report.json.
   --jobs N            The number of programs to run at the same time. The oracle runs at most 2 times.
   --timeout SECONDS   The wall-time limit for one program run. Default: 600.
@@ -173,9 +173,7 @@ struct Session {
     expected: BTreeMap<String, ExpectedFile>,
     expected_dir: PathBuf,
     scratch: PathBuf,
-    /// The folder with the data files that the units name in `oracle_data`,
-    /// as the declared oracle prints them. `None` when there is no oracle.
-    oracle_data: Option<PathBuf>,
+    oracle_data_dir: Option<PathBuf>,
 }
 
 impl Session {
@@ -214,7 +212,7 @@ impl Session {
             expected,
             expected_dir,
             scratch,
-            oracle_data: None,
+            oracle_data_dir: None,
         })
     }
 
