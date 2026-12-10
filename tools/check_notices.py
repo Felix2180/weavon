@@ -12,10 +12,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+from tool_missing import EXIT_TOOL_MISSING
+
 ROOT = Path(__file__).resolve().parents[1]
-# The exit code of a check that could not run because a tool is missing.
-# scripts/gate.py reports this code as SKIP (and as a failure in a strict run).
-EXIT_TOOL_MISSING = 77
 LINKED_DEPS_ROW_MATERIAL = "Other Rust dependencies linked by the program"
 
 SKIP_DIR_PARTS = {"target", "fuzz", "tests", "tools"}

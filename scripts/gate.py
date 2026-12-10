@@ -35,6 +35,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 import paths as repo_paths  # noqa: E402
 from changelog import join as changelog_join  # noqa: E402
+from tool_missing import EXIT_TOOL_MISSING  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
@@ -289,11 +290,6 @@ def run_cmd(
         return proc.returncode, proc.stdout
     proc = subprocess.run(argv, cwd=work_dir, env=merged_env)
     return proc.returncode, ""
-
-
-# The exit code of a check script that could not run because a tool is missing
-# (the automake convention for a skipped test). The gate reports it as SKIP.
-EXIT_TOOL_MISSING = 77
 
 
 def cmd_check(

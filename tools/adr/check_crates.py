@@ -14,6 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "tools"))
+import tool_missing  # noqa: E402
+
 RECORD = ROOT / "docs/adr/0006-crates.md"
 PLANES = ROOT / "docs/adr/0005-four-planes.md"
 LAYER_HEADER = "| Crate | Layer | Format links |"
@@ -324,7 +327,7 @@ def check_disallowed(record: Record, workspace: Workspace) -> list[str]:
 
 
 def cargo_metadata() -> dict:
-    result = subprocess.run(
+    result = tool_missing.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
         cwd=ROOT,
         capture_output=True,
@@ -346,6 +349,9 @@ def main(argv: list[str] | None = None) -> int:
         metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else cargo_metadata()
         workspace = parse_workspace(metadata)
         clippy_errors = check_disallowed(record, workspace)
+    except tool_missing.ToolMissing as error:
+        print(f"check_crates: {error}", file=sys.stderr)
+        return tool_missing.EXIT_TOOL_MISSING
     except (OSError, ValueError, KeyError, InputError, subprocess.CalledProcessError) as error:
         print(f"check_crates: {error}", file=sys.stderr)
         return 2
