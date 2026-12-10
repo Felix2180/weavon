@@ -1260,7 +1260,6 @@ GENERATOR_CHECKS = (
 COPIED_FILES = (
     ("crates/weavon-wasm/js/weavon.mjs", "bindings/node/core.mjs"),
     ("crates/weavon-wasm/js/weavon.d.ts", "bindings/node/core.d.ts"),
-    ("crates/weavon-data/data/cold/wiki_highlight_languages.txt", "crates/weavon-wiki/src/mediawiki-highlight-languages.txt"),
 )
 
 
