@@ -95,8 +95,16 @@ pub fn reader(name: &str) -> Option<Reader> {
                         mtime,
                     }
                 });
-                (read::read(format, &input, options, &context.limits, macros.as_ref()))
-                    .map_err(Into::into)
+                let names = source_starts(sources);
+                (read::read(
+                    format,
+                    &input,
+                    &names,
+                    options,
+                    &context.limits,
+                    macros.as_ref(),
+                ))
+                .map_err(Into::into)
             }
         },
     )))
@@ -344,6 +352,20 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
 
 #[cold]
 #[inline(never)]
+/// Returns the byte offset of each source in [`Sources::concat`], and its
+/// name.
+fn source_starts(sources: &Sources) -> Vec<(usize, &str)> {
+    let mut starts = Vec::with_capacity(sources.0.len());
+    let mut offset = 0;
+    for (index, source) in sources.0.iter().enumerate() {
+        offset += usize::from(index > 0);
+        starts.push((offset, source.name.as_str()));
+        offset += source.text.len()
+            + usize::from(!source.text.is_empty() && !source.text.ends_with('\n'));
+    }
+    starts
+}
+
 pub(crate) fn app_err(msg: &str) -> weavon_core::Error {
     weavon_core::Error::App(weavon_core::shared::text_from(msg))
 }

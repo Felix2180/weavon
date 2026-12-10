@@ -775,10 +775,13 @@ fn muse_directives_match_pandoc() {
             "\n#title A\n\nB\n",
             muse_expected(
                 &[],
-                vec![Block::Para(vec![
-                    Inline::span(Attr::new("title", vec![], vec![]), vec![]),
-                    s("A"),
-                ])],
+                vec![
+                    Block::Para(vec![
+                        Inline::span(Attr::new("title", vec![], vec![]), vec![]),
+                        s("A"),
+                    ]),
+                    Block::Para(vec![s("B")]),
+                ],
             ),
         ),
         (
