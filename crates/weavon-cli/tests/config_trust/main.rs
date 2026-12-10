@@ -235,6 +235,16 @@ fn weavon_trust_lists_and_removes_records() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn a_path_from_the_current_folder_of_a_drive_starts_in_that_folder() {
+    let work = Work::project("drive-relative");
+    let gone = format!("{}gone.yaml", &work.path("p").display().to_string()[..2]);
+    let removed = work.run("p", &["trust", "--remove", gone.as_str()]);
+    assert_eq!(removed.code, 6);
+    says(&removed, "weavon trust: gone.yaml has no trust record.");
+}
+
 #[test]
 fn config_path_trusts_the_named_file_for_one_run() {
     let work = Work::project("named");
