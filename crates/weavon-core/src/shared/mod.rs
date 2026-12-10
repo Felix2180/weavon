@@ -51,7 +51,7 @@ pub mod toc;
 pub mod xml_scan;
 
 pub use abbreviations::default_abbreviations;
-pub use date::civil_date;
+pub use date::{archive_timestamp, civil_date};
 pub use digest::{sha256, sha256_hex, sha256_parts};
 pub use emoji::{alias_from_emoji, emoji_from_alias, replace_emoji_with_aliases};
 pub use entities::{entity_name, named_entity, numeric_entity};
