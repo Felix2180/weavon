@@ -555,7 +555,7 @@ package.loaded._G = globals
 
 local control = {}
 function control.install(fn) active = fn end
--- `pandoc.system.cputime`: the time of `os.clock` in picoseconds.
+-- Pandoc gives `pandoc.system.cputime` in picoseconds.
 function control.cputime() return tointeger(floor(op('clock') * 1e12)) end
 function control.close_all()
   local files = {}

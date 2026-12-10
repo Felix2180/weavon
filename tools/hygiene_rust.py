@@ -75,7 +75,7 @@ STDERR_WRITE_ALLOW = {
     ("crates/weavon-core/src/context/native.rs", "show_log_message"): "NativeHost shows a log message of the library through terminal_text",
     ("crates/weavon-core/src/context/native.rs", "show_process_stderr"): "NativeHost passes on the standard error of a child program unchanged, as Pandoc does",
     ("crates/weavon-core/src/context/native.rs", "write_standard_stream"): "NativeHost writes the standard error of a script through terminal_bytes",
-    ("crates/weavon-cli/src/stderr.rs", "text"): "the program writes its own text through terminal_text",
+    ("crates/weavon-cli/src/stderr.rs", "text"): "the program writes a message through terminal_text",
     ("crates/weavon-cli/src/stderr.rs", "report"): "the program writes a report of a weavon renderer, which escapes each control character itself",
     ("crates/weavon-server/src/server.rs", "run"): "the start line of weavon server holds only a socket address",
     ("crates/weavon-lua/src/filter.rs", "run_scoped_op"): "a script of full mode writes its warning unchanged, as in Pandoc",

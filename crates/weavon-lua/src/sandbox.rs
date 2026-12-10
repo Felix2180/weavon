@@ -30,8 +30,6 @@ pub(crate) fn activate(lua: &Lua, op: Option<Function>) -> mlua::Result<()> {
     control.get::<Function>("install")?.call::<()>(value)
 }
 
-/// Gives `pandoc.system` the function `cputime` of the sandbox libraries,
-/// when the state has them.
 pub(crate) fn install_cputime(lua: &Lua) -> mlua::Result<()> {
     let Value::Table(control) = lua.named_registry_value(CONTROL)? else {
         return Ok(());
