@@ -168,7 +168,7 @@ class FontMetricsTests(GateTestCase):
 
 class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
-        for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS]:
+        for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS, *{key[0] for key in gate.workflow_audit.NON_CHECK_STEPS}]:
             src = gate.ROOT / rel
             dst = root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
