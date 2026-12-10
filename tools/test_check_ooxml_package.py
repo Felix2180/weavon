@@ -150,6 +150,7 @@ class CheckTest(unittest.TestCase):
                 {
                     "[Content_Types].xml": TYPES.format(extra=extra),
                     "word/broken.XML": "<a>",
+                    "word/_rels/document.xml.rels": None,
                     "word/_rels/document.xml.RELS": RELS.format(rels=IMAGE_REL.replace("image1", "gone")),
                 }
             )

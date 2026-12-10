@@ -156,29 +156,45 @@ def read(package: zipfile.ZipFile, info: zipfile.ZipInfo, keep: bool = True) -> 
     return b"".join(chunks)
 
 
-def ends_with_paragraph(element: ElementTree.Element) -> bool:
-    for child in reversed(element):
-        if child.tag in RANGE_MARKS:
-            continue
-        if child.tag == f"{W}p":
-            return True
-        if child.tag == f"{W}sdt":
-            content = child.find(f"{W}sdtContent")
-            return content is not None and ends_with_paragraph(content)
-        if child.tag == f"{W}customXml":
-            return ends_with_paragraph(child)
-        return False
-    return False
+class Open:
+    """An element that is not finished. `ends` tells if its last child that
+    is not a range mark ends with a paragraph. `content` is the same answer
+    for the first `w:sdtContent` child of a `w:sdt`."""
+
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+        self.ends = False
+        self.content: bool | None = None
 
 
 def open_cells(data: bytes) -> int:
-    """Returns the count of table cells that do not end with a paragraph."""
+    """Returns the count of table cells that do not end with a paragraph. The
+    parser drops each element when it ends, so memory follows the depth of
+    the tree and not its size."""
     count = 0
-    for _, element in ElementTree.iterparse(io.BytesIO(data)):
-        if element.tag == f"{W}tc" and not ends_with_paragraph(element):
+    stack: list[tuple[ElementTree.Element, Open]] = []
+    for event, element in ElementTree.iterparse(io.BytesIO(data), events=("start", "end")):
+        if event == "start":
+            stack.append((element, Open(element.tag)))
+            continue
+        _, done = stack.pop()
+        if done.tag == f"{W}tc" and not done.ends:
             count += 1
-        if element.tag in (f"{W}p", f"{W}tbl"):
-            element.clear()
+        element.clear()
+        if not stack:
+            continue
+        parent, state = stack[-1]
+        del parent[-1]
+        if done.tag in RANGE_MARKS:
+            continue
+        if done.tag == f"{W}p":
+            state.ends = True
+        elif done.tag == f"{W}sdt":
+            state.ends = bool(done.content)
+        else:
+            state.ends = done.tag == f"{W}customXml" and done.ends
+        if done.tag == f"{W}sdtContent" and state.tag == f"{W}sdt" and state.content is None:
+            state.content = done.ends
     return count
 
 
@@ -212,7 +228,7 @@ def check(path: Path) -> list[str]:
 
 def check_package(package: zipfile.ZipFile) -> list[str]:
     infos = [info for info in package.infolist() if not info.is_dir()]
-    counts = Counter(info.filename for info in infos)
+    counts = Counter(key(info.filename) for info in infos)
     entries = {info.filename: info for info in infos}
     parts = {key(name) for name in entries}
     faults: list[str] = []
@@ -234,9 +250,12 @@ def check_package(package: zipfile.ZipFile) -> list[str]:
         faults.append(f"{CONTENT_TYPES} is missing")
 
     main_part = False
+    reported: set[str] = set()
     for name in sorted(entries):
-        if counts[name] > 1:
-            faults.append(f"{name}: {counts[name]} ZIP entries have this name")
+        if counts[key(name)] > 1:
+            if key(name) not in reported:
+                reported.add(key(name))
+                faults.append(f"{name}: {counts[key(name)]} ZIP entries have this name")
             continue
         if not valid_part_name(name):
             faults.append(f"{name}: not a valid part name")
