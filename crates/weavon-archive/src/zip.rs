@@ -2265,6 +2265,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_archive_with_an_end_record_signature_in_its_data_is_cut_off() {
+        let zero_fields = [b"PK\x05\x06".as_slice(), &[0; 18]].concat();
+        let mut bogus_fields = b"PK\x05\x06".to_vec();
+        bogus_fields.extend([1, 0, 1, 0, 9, 0, 9, 0, 0xff, 0, 0, 0, 7, 0, 0, 0, 0, 0]);
+        for data in [zero_fields, bogus_fields] {
+            let bytes = make_zip(&[("word/document.xml", &data, true)]);
+            assert_eq!(
+                Archive::open(&bytes[..bytes.len() - EOCD_LEN], ArchiveLimits::default()).err(),
+                Some(ArchiveError::Truncated),
+                "{data:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_native_refusal_exists_only_in_native_mode_and_for_a_named_cause() {
         let encrypted = ArchiveError::CompoundFile(CompoundFile::Encrypted);
         assert_eq!(
