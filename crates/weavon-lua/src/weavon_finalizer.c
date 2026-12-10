@@ -87,3 +87,12 @@ static int weavon_finalizer_message (lua_State *L, int mt) {
 int weavon_called_by_gc (lua_State *L) {
   return L->ci->previous != NULL && (L->ci->previous->callstatus & CIST_FIN);
 }
+
+
+/*
+** True while a finalizer runs. The collector stops its own steps for the
+** time of a finalizer, so no finalizer runs inside another one.
+*/
+int weavon_in_finalizer (lua_State *L) {
+  return (G(L)->gcstp & GCSTPGC) != 0;
+}

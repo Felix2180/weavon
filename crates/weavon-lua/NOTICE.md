@@ -55,6 +55,13 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
   The size of a code block is a `lua_Integer` before its check, and
   `fixedlen` gives `INT_MAX` for a length that does not fit in an `int`
   (`lpcode.c`).
+- Each recursive walk of a pattern tree adds to a depth count, and stops at
+  `WEAVON_LPEG_MAXDEPTH` with the Lua error "pattern nesting too deep"
+  (`weavon_lpeg.h`). The walks are `finalfix`, `correctkeys`, `verifyrule`
+  and `checkloops` (`lptree.c`), and `hascaptures`, `checkaux`, `fixedlen`,
+  `getfirst`, `headfail`, `codegen` and `codegrammar` (`lpcode.c`). A walk
+  with no state stops, and the function of `lptree.c` that began the walk
+  raises the error.
 
 ## Lua 5.4.8
 

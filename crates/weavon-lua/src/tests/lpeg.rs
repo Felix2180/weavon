@@ -179,3 +179,81 @@ fn a_pattern_too_large_for_lpeg_gives_a_lua_error() {
         }
     }
 }
+
+/// Each recursive walk of a pattern tree has a depth limit, and a deeper
+/// tree gives the Lua error "pattern nesting too deep". The test runs on a
+/// thread with the C stack of a library caller, below many nested Lua calls,
+/// so the deepest tree that LPeg accepts fits on the smallest stack that runs
+/// Lua. Each shape grows a pattern, and walks it at sizes that double, until
+/// the walk gives an error. The result gives the largest size that walked.
+#[test]
+fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
+    const SCRIPT: &str = r#"
+        local function nest(n, f)
+          if n == 0 then return f() end
+          local ok, result = pcall(nest, n - 1, f)
+          assert(ok, result)
+          return result
+        end
+        local function match(p) return lpeg.match(p, '') end
+        lpeg.setmaxstack(10000)
+        local shapes = {
+          {'capture', function(p) return lpeg.C(p) end, match},
+          {'choice', function(p) return lpeg.P'ab' + p end,
+           function(p) return lpeg.match(p^0, '') end},
+          {'grammar', function(p) return lpeg.P{p * 'g'} end, match},
+          {'rule', function(p) return (p * 'a') + 'b' end,
+           function(p) return lpeg.P{p} end},
+          {'loop', function(p) return p * 'a' end, function(p) return p^1 end},
+          {'behind', function(p) return p * #lpeg.P'a' end, lpeg.B},
+          {'keys', function(p) return lpeg.Cc(true) * (p + 'x') end,
+           function(p) return p end},
+        }
+        return nest(180, function()
+          local results = {}
+          for _, shape in ipairs(shapes) do
+            local name, step, walk = shape[1], shape[2], shape[3]
+            local p, walked, next_walk, message = lpeg.P'x', 0, 25, 'none'
+            for size = 1, 20000 do
+              local ok, q = pcall(step, p)
+              if not ok then message = tostring(q) break end
+              p = q
+              if size == next_walk then
+                local done, e = pcall(walk, p)
+                if not done then message = tostring(e) break end
+                walked, next_walk = size, next_walk * 2
+              end
+            end
+            results[#results + 1] = name .. ' ' .. walked .. ' ' .. message
+          end
+          return table.concat(results, '\n')
+        end)
+        "#;
+    // A run with the C address sanitizer has larger C frames, and it sets
+    // RUST_MIN_STACK to a larger stack.
+    let stack = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(2 << 20, |size: usize| size.max(2 << 20));
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let result = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || eval(&state(mode), SCRIPT))
+            .unwrap()
+            .join()
+            .unwrap();
+        for line in result.lines() {
+            let mut fields = line.splitn(3, ' ');
+            let (name, walked, message) = (
+                fields.next().unwrap(),
+                fields.next().unwrap().parse::<u32>().unwrap(),
+                fields.next().unwrap(),
+            );
+            let least = if name == "grammar" { 50 } else { 800 };
+            assert!(
+                walked >= least && message.ends_with("pattern nesting too deep"),
+                "{mode:?} {line}"
+            );
+        }
+    }
+}
