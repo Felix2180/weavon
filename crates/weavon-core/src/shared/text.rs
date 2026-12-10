@@ -59,6 +59,46 @@ pub fn parse_roman_numeral(s: &str) -> Option<u64> {
     rest.is_empty().then_some(total)
 }
 
+/// Reads an integer as `readAsInt` of citeproc does: an optional `-`, then
+/// ASCII digits only. The value wraps at 64 bits as a Haskell `Int`.
+pub fn read_as_int(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let value = digits.bytes().fold(0i64, |acc, b| {
+        acc.wrapping_mul(10).wrapping_add(i64::from(b - b'0'))
+    });
+    Some(if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    })
+}
+
+/// Returns `text` with each `\r\n` and each lone `\r` changed to `\n`.
+pub fn normalize_line_endings(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 enum Node<'a> {
     Inline(&'a Inline),
     Block(&'a Block),

@@ -62,7 +62,10 @@ pub use inlines::{ascii_words_to_inlines, words_to_inlines};
 pub use lang::Bcp47Lang;
 pub use nfc::{is_nfc_quick, nfc, nfc_with_spans};
 pub use schemes::is_uri_scheme;
-pub use text::{parse_roman_numeral, stringify, stringify_blocks, stringify_meta};
+pub use text::{
+    normalize_line_endings, parse_roman_numeral, read_as_int, stringify, stringify_blocks,
+    stringify_meta,
+};
 pub use weavon_ast::json::{show_char, show_string};
 
 /// Converts a string slice into a [`weavon_ast::Text`] out-of-line so cold call

@@ -49,6 +49,7 @@ use weavon_core::{
 
 use crate::base64;
 use crate::log;
+use weavon_core::shared::normalize_line_endings;
 
 /// The call succeeded.
 pub const CODE_OK: i32 = 0;
@@ -841,25 +842,6 @@ fn decode_utf8_input(bytes: &[u8]) -> Result<String, Failure> {
             }))
         }
     }
-}
-
-fn normalize_line_endings(text: &str) -> String {
-    if !text.contains('\r') {
-        return text.to_owned();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 fn keeps_tabs(reader: &str) -> bool {
