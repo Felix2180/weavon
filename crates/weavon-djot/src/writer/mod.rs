@@ -460,7 +460,7 @@ impl<'a> Render<'a> {
             if (after_linebreak || after_newline) && matches!(node, Inline::Space) {
                 docs.push(layout::literal("{}"));
                 after_linebreak = false;
-            } else if prev.is_none() && starts_with_space(group) {
+            } else if matches!(prev, None | Some(Inline::SoftBreak)) && starts_with_space(group) {
                 // Pandoc writes it only where the space starts a line.
                 docs.push(layout::after_break("{}"));
             }
@@ -498,7 +498,9 @@ impl<'a> Render<'a> {
                 after_newline = false;
                 self.inline(node, depth, after_markup, trailing_dollar)?
             };
-            let empty_str = matches!(node, Inline::Str(s) if s.is_empty()) && group.len() == 1;
+            let empty_str = group
+                .iter()
+                .all(|node| matches!(node, Inline::Str(s) if s.is_empty()));
             docs.push(doc);
             after_markup = matches!(
                 node,
@@ -506,8 +508,8 @@ impl<'a> Render<'a> {
             );
             if !empty_str {
                 after_linebreak = matches!(node, Inline::LineBreak);
+                prev = group.last();
             }
-            prev = group.last();
         }
         Ok(layout::hcat(docs))
     }
