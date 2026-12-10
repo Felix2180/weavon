@@ -622,7 +622,9 @@ replaced `quick-xml` (matching ADR 10).
   implemented `processor_time` on Unix (Linux, Android, macOS, and BSD) via
   `nix::time::clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)`. On
   Windows it reads `GetProcessTimes` through `cpu-time` 1.0.0, which has
-  a safe interface, so Weavon has no `unsafe` code for the clock. The C
+  a safe interface, so Weavon has no `unsafe` code for the clock.
+  `windows-sys` 0.61.2, a dependency of `zip`, gives `GetProcessTimes`
+  only as an `unsafe` function. The C
   function `clock` of Windows gives the time since the start of the
   process, not the processor time, so it is not a fallback. Other systems
   return `Unsupported`. Pandoc 3.14 permits each of
