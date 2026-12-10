@@ -1,0 +1,23 @@
+### Security
+
+- With `--sandbox`, and in `weavon server`, a Lua filter, reader or writer
+  cannot leave the sandbox. It has no `debug` library, and it cannot load C
+  code, load a binary Lua chunk or start a program.
+- With `--sandbox`, and in `weavon server`, each document gets a new Lua
+  state. The output of `print`, `io.write` and `warn` goes through the host
+  of the conversion, and `pandoc.cli.repl` gives a Lua error. `weavon server`
+  drops the output and keeps each warning in the messages of the reply.
+- Without `--sandbox`, and with `--compat=pandoc`, a Lua script has the same
+  access as Weavon itself, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+
+### Fixed
+
+- A Lua state that `weavon build` uses again for the next document now
+  starts with a new random seed, the default settings of the garbage
+  collector and no file of the earlier document. A filter that uses the
+  `debug` library, changes the hook or changes the character locale gets a
+  new state for the next document.
+- A Lua filter that changes the character locale and then fails no longer
+  changes the locale of the next document.
+- With `--sandbox`, `os.clock` gives 0.0 when the host has no processor
+  clock, and `os.tmpname` takes its folder only from the host.

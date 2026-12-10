@@ -1,5 +1,5 @@
 //! Tests of the `debug` library of full mode. The library gives the results
-//! of Pandoc 3.14, a change to the upvalues of a C function gives a Lua
+//! of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, a change to the upvalues of a C function gives a Lua
 //! error, and the hook of the host stays when a script sets a hook.
 
 use std::time::{Duration, Instant};
