@@ -2,7 +2,7 @@
 
 use weavon_ast::MetaValue;
 
-use super::{State, t2t_comment};
+use super::{State, t2t_comment, trim_line};
 use crate::Format;
 
 /// A failure of the metadata lines. A syntax error gets its file name and
@@ -130,15 +130,14 @@ impl State<'_> {
             }
             let first = after.trim_start_matches([' ', '\t']);
             let mut end = start + 1;
-            while lines
-                .get(end)
-                .is_some_and(|next| !next.trim().is_empty() && !next.starts_with('#'))
-            {
+            while lines.get(end).is_some_and(|next| {
+                !trim_line(Format::Muse, next).is_empty() && !next.starts_with('#')
+            }) {
                 end += 1;
             }
             let value = std::iter::once(first)
                 .chain(lines[start + 1..end].iter().copied())
-                .map(str::trim)
+                .map(|part| trim_line(Format::Muse, part))
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -152,7 +151,10 @@ impl State<'_> {
             let inlines = self.inline.parse(&value, 0)?;
             self.meta.insert(name, MetaValue::MetaInlines(inlines));
             start = end;
-            while lines.get(start).is_some_and(|line| line.trim().is_empty()) {
+            while lines
+                .get(start)
+                .is_some_and(|line| trim_line(Format::Muse, line).is_empty())
+            {
                 start += 1;
             }
         }
