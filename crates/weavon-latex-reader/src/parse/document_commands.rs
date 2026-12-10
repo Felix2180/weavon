@@ -14,7 +14,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             return Ok(true);
         }
-        if let Some(base) = sectioning_level(name) {
+        if let Some(unit) = SectionUnit::from_name(name) {
             self.bump();
             self.skip_overlay(true);
             self.skip_word_spaces();
@@ -22,8 +22,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             self.skip_options()?;
             let title = self.argument_inlines_untrimmed()?;
             self.heading(
-                base + self.level_offset,
-                (!star).then_some(base),
+                unit.header_level() + self.level_offset,
+                Some(Sectioning { unit, star }),
                 title,
                 blocks,
             )?;
@@ -680,21 +680,18 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
     }
 
-    /// A heading. `numbered` is the LaTeX level of a numbered section
-    /// (`-1` for `\part`, `0` for `\chapter`); a label directly after it
-    /// gets the section number for `\ref`.
     fn heading(
         &mut self,
         level: i64,
-        numbered: Option<i64>,
+        section: Option<Sectioning>,
         title: Vec<Inline>,
         blocks: &mut Vec<Block>,
     ) -> R<()> {
         let mut attr = Attr::default();
-        if numbered.is_none() {
+        if section.is_none_or(|section| section.star) {
             attr.classes.push("unnumbered".into());
         }
-        let number = numbered.and_then(|unit| self.count_section(unit));
+        let number = section.and_then(|section| self.sections.count(section));
         self.skip_blank();
         if self
             .peek_raw()
