@@ -1,24 +1,10 @@
 use weavon_archive::omml::{self, OmmlNamespace, OmmlNode};
-use weavon_archive::xml::XmlLimits;
 use weavon_ast::Text;
 
 use crate::ns::DocxNs;
-use crate::xml::{CompactDoc, ElemRef};
+use crate::xml::ElemRef;
 
 pub(crate) use weavon_archive::omml::omml_fast_runs_to_tex;
-
-/// Converts the serialized XML of one `m:oMath` element into a TeX string.
-///
-/// Other OOXML formats (for example PPTX) use this function. The XML must
-/// declare each prefix that it uses. Returns `None` when the XML is not
-/// well-formed or its root element is not `m:oMath`.
-pub fn omml_xml_to_tex(xml: &str, limits: &XmlLimits, max_depth: usize) -> Option<Text> {
-    let doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), limits).ok()?;
-    let ns = DocxNs::from_doc(&doc);
-    let root = doc.root();
-    ns.is_m(root, "oMath")
-        .then(|| omml_to_tex(root, &ns, max_depth))
-}
 
 /// Converts an `m:oMath` element into a TeX string.
 pub(crate) fn omml_to_tex(el: ElemRef<'_>, ns: &DocxNs, max_depth: usize) -> Text {

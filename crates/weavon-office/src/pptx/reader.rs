@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::CrateResult as Result;
 use weavon_archive::media::{image_size_and_mime, sanitize_media_path};
-use weavon_archive::xml::{XmlElement, XmlLimits};
+use weavon_archive::xml::XmlElement;
 use weavon_ast::{Attr, Block, Cell, ColWidth, Inline, Pandoc, Row, Target};
 use weavon_core::{
     BinaryReader, Context, MediaItem, OfficeFamily, OfficeShadow, ReaderOptions, SlideShadow,
@@ -142,7 +142,6 @@ impl SlideReader<'_, '_> {
             path,
             rels,
             slides,
-            xml_limits: XmlLimits::for_document(self.context),
             max_depth: self.context.limits.max_nesting_depth,
             native: self.native,
         }
