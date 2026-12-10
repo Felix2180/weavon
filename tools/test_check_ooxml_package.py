@@ -5,6 +5,7 @@ import contextlib
 import io
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 import zipfile
@@ -210,6 +211,23 @@ class CheckTest(unittest.TestCase):
             check_ooxml_package.check(path),
             ["word/document.xml: the local header does not match the central directory"],
         )
+
+    def test_two_entries_whose_names_differ_only_in_case_fail(self) -> None:
+        parts = package({"word/DOCUMENT.XML": DOCUMENT})
+        self.assertEqual(self.faults(parts), ["word/DOCUMENT.XML: 2 ZIP entries have this name"])
+
+    def test_the_cell_check_keeps_no_finished_element(self) -> None:
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        table = "<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:tcPr/></w:tc></w:tr></w:tbl>"
+        filler = "<a/>" * 200_000
+        data = f"<w:document {w}><w:body>{filler}{table}</w:body></w:document>".encode()
+        tracemalloc.start()
+        try:
+            self.assertEqual(check_ooxml_package.open_cells(data), 1)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 << 20)
 
     def test_an_entry_over_the_size_or_ratio_limit_is_not_read(self) -> None:
         path = self.folder / "bomb.docx"
