@@ -81,8 +81,6 @@ impl<'a> Staging<'a> {
         })
     }
 
-    /// Starts a program with the host of the staging, after the start guard
-    /// of the conversion.
     pub(crate) fn run_process(
         &mut self,
         request: &ProcessRequest<'_>,

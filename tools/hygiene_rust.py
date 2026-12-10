@@ -62,8 +62,6 @@ HOST_EXEMPT_CRATES = frozenset(
 )
 # weavon-pdf defines `PdfHost`, and its `impl` for `NativeHost` in staging.rs calls `std::fs::File::create_new`.
 HOST_CALL_ALLOW = ("crates/weavon-core/src/context/", "crates/weavon-buildutil/", "crates/weavon-pdf/src/staging.rs")
-# Each start of a program goes through the start guard of a `Context`: a call on `context.host()`, a forwarding
-# `impl Host`, or one of these functions. A new call elsewhere fails the rule `process-start`.
 PROCESS_START_ALLOW = {
     ("crates/weavon-pdf/src/staging.rs", "run_process"): "Staging::run_process applies the start guard of the context",
     ("crates/weavon-pdf/src/driver.rs", "run_process"): "calls Staging::run_process",

@@ -184,9 +184,8 @@ fn display_name(name: &str) -> &str {
     if name.is_empty() { "<stdin>" } else { name }
 }
 
-/// Returns the visible character that the terminal shows in place of the
-/// control character `c`: the control picture of a C0 character or of DEL,
-/// and U+FFFD for a C1 character. A line break and a tab stay.
+/// One character for each control character, so that the marker line under
+/// a source line stays in its column.
 fn terminal_char(c: char) -> Option<char> {
     match c {
         '\n' | '\t' => None,
@@ -199,8 +198,7 @@ fn terminal_char(c: char) -> Option<char> {
 
 /// Returns `text` with each control character other than a line break and
 /// a tab replaced by one visible character, so that a message or a file name
-/// from a document cannot control the terminal. Each writer of a diagnostic
-/// to standard error uses it.
+/// from a document cannot control the terminal.
 pub fn terminal_text(text: &str) -> Cow<'_, str> {
     if text.chars().all(|c| terminal_char(c).is_none()) {
         return Cow::Borrowed(text);

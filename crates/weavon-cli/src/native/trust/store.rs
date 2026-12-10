@@ -194,9 +194,8 @@ impl Store {
         }
     }
 
-    /// Reads a record. On Unix, a record or an entry of its path that another
-    /// person can change fails the rule of a trusted program. On Windows, the
-    /// profile folder of the user is private by default.
+    /// On Windows, the profile folder of the user is private by default, so
+    /// the record has no rule check there.
     fn read(&self, name: &str) -> Result<Record, Unread> {
         use std::io::Read;
         let separator = if cfg!(windows) { '\\' } else { '/' };

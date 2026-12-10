@@ -290,10 +290,6 @@ struct ReadScript {
     bytes: Vec<u8>,
 }
 
-/// Reads each script of `config` that a file gives or that the `PATH` gives
-/// in the project folder. A program that a bare name gives and that no file
-/// gives is on the `PATH`, which the `--filter` option of the Pandoc manual
-/// sets for a JSON filter, and the guard checks it at its start.
 fn read_scripts(
     config: &ResolvedConfig,
     folders: &DataFolders,
@@ -340,8 +336,6 @@ fn read_scripts(
     Ok(out)
 }
 
-/// Returns the file of the program `name` when the `PATH` gives it in the
-/// folder `project`.
 fn program_in_project(name: &str, project: &str, host: &mut dyn Host) -> Option<String> {
     let path_variable = host.environment_variable("PATH").unwrap_or_default();
     let file = weavon::find_on_absolute_path(name, &path_variable, host)?;
@@ -359,9 +353,6 @@ fn in_project(file: &str, project: &str, host: &mut dyn Host) -> bool {
     inside(host.canonical_path(style.parent(file).0)) || inside(host.canonical_path(file))
 }
 
-/// Returns the file that the start of `request` runs: a path from the
-/// working folder, or a name in a folder of the `PATH` with an absolute
-/// path.
 fn start_file(
     request: &weavon::ProcessRequest<'_>,
     host: &mut dyn Host,
@@ -398,10 +389,6 @@ fn start_file(
     })
 }
 
-/// Reads each program in the folder `project` that `config` starts and does
-/// not name: the interpreter of a filter that is not executable, the PDF
-/// engine of the output format, and the LaTeX engines of
-/// `pdf-fallback: fragment`.
 fn read_started_programs(
     config: &ResolvedConfig,
     project: &str,
@@ -510,8 +497,6 @@ impl TrustedScripts {
     }
 }
 
-/// Each start of a program in a conversion with a trusted project file goes
-/// through this check, with the file system and the accounts of the system.
 impl weavon::StartGuard for TrustedScripts {
     fn program(&self, request: &weavon::ProcessRequest<'_>) -> std::io::Result<weavon::ast::Text> {
         let host = &mut weavon::NativeHost;
@@ -1027,7 +1012,6 @@ mod tests {
         assert_eq!(PathStyle::POSIX.parent("u.lua"), (".", "u.lua"));
     }
 
-    /// Names each fact call of the rule and each read of the hash, in order.
     struct Order(Vec<&'static str>);
 
     impl Host for Order {

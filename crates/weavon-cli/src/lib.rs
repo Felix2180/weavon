@@ -417,8 +417,6 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
     error.exit_code()
 }
 
-/// Writes a diagnostic to standard error with each control character shown
-/// as a visible character. A failed write does not change the exit code.
 pub(crate) fn write_stderr_text(text: &str) {
     let _ = std::io::stderr().write_all(weavon::terminal_text(text).as_bytes());
 }

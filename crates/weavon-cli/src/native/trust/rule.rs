@@ -48,8 +48,6 @@ pub enum Cause {
 const MAX_LINKS: usize = 40;
 
 impl Refusal {
-    /// The entry and the cause as one clause, for a message about a program
-    /// or about a trust record.
     pub fn fact(&self) -> String {
         let entry = &self.entry;
         match &self.cause {

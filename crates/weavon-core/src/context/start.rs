@@ -1,5 +1,3 @@
-//! The check of each program that a [`Context`] starts.
-
 use std::io;
 use std::sync::Arc;
 
@@ -14,6 +12,8 @@ use super::{
 };
 
 /// Decides which file a program request of a [`Context`] starts.
+///
+/// [`Context`]: super::Context
 pub trait StartGuard: Send + Sync {
     /// Returns the file to start for `request`, or the error that stops the
     /// start.
@@ -43,7 +43,6 @@ impl GuardedHost {
             .transpose()
     }
 
-    /// Checks the `curl` program of a fetch with the guard.
     fn check_fetch(&self, url: &str) -> Result<()> {
         match &self.guard {
             Some(guard) => guard
@@ -56,8 +55,8 @@ impl GuardedHost {
 }
 
 /// Returns the file of the program `name` in a folder of `path_variable`
-/// with an absolute path. A relative folder, for example `.`, never gives a
-/// program.
+/// that has an absolute path. A relative folder, for example `.`, never gives
+/// a program.
 pub fn find_on_absolute_path<H: Host + ?Sized>(
     name: &str,
     path_variable: &str,
@@ -77,7 +76,6 @@ pub fn find_on_absolute_path<H: Host + ?Sized>(
         })
 }
 
-/// The start of `curl` that each fetch of the native host makes.
 const CURL: ProcessRequest<'static> = ProcessRequest {
     program: "curl",
     arguments: &[],

@@ -215,9 +215,6 @@ fn a_program_that_the_path_finds_in_the_project_needs_its_hash() {
     );
 }
 
-/// Each project file starts a program that it does not name: the
-/// interpreter of a filter that is not executable, the engine of a
-/// profile, and the engine of a LaTeX fragment.
 #[cfg(unix)]
 const CAUSED: [(&str, &str, &[&str], &str); 3] = [
     (

@@ -864,8 +864,6 @@ fn template_variables(text: &str, out: &mut std::collections::BTreeSet<String>) 
     }
 }
 
-/// Each C0 control character other than a line break, DEL, and each C1
-/// control character.
 fn controls() -> impl Iterator<Item = char> {
     ('\0'..='\u{9f}').filter(|c| c.is_control() && *c != '\n')
 }
@@ -880,8 +878,6 @@ fn raw_controls() -> String {
     controls().filter(|c| *c != '\0').collect()
 }
 
-/// Asserts that standard error shows `message` and has no control character
-/// other than a line break and a tab.
 fn shows_without_controls(run: &Run, message: &str) {
     assert!(run.stderr.contains(message), "{:?}", run.stderr);
     let raw: Vec<String> = run

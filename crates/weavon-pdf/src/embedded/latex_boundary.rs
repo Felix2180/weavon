@@ -700,7 +700,6 @@ pub(super) fn needs_engine(doc: &Pandoc, preamble: &Preamble) -> bool {
 /// Restricted to TeX engines that enforce `openin_any=p` / `openout_any=p`
 /// file isolation so untrusted document fragments cannot read outside the
 /// temporary working directory.
-/// The LaTeX engines that `pdf-fallback: fragment` tries, in order.
 pub const FRAGMENT_ENGINES: [&str; 3] = ["lualatex", "xelatex", "pdflatex"];
 
 /// Compiles raw LaTeX as a standalone document with the first engine that
