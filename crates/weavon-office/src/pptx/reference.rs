@@ -533,11 +533,7 @@ pub(super) struct Reference {
     pub notes_master_used: bool,
     pub table_style: String,
     entry_order: HashMap<String, usize>,
-    /// The extension types of the document images, in the order of the
-    /// images. Pandoc writes them before the types of the reference entries.
     pub(super) image_defaults: Vec<(String, String)>,
-    /// The extension types of the media and font entries that the reference
-    /// keeps, as Pandoc orders them.
     entry_defaults: Vec<(String, String)>,
     next_part_number: Vec<((String, String), usize)>,
     layouts: Vec<LayoutPart>,
@@ -1736,7 +1732,8 @@ fn register_master_uses_set_membership_for_many_occupied_ids() {
 
 /// The entry name patterns of a reference that Pandoc keeps when no
 /// relationship reaches the entry. In each pattern, `*` matches a run of
-/// characters with no `/` that does not start with `.`.
+/// characters with no `/`, and it does not match a leading `.` at the start
+/// of a name.
 const KEPT_UNREACHED: [(&str, &str); 6] = [
     ("ppt/theme/theme", ".xml"),
     ("ppt/theme/_rels/theme", ".xml.rels"),
@@ -1799,7 +1796,6 @@ fn add_content_type(
     add_default(list, extension, mime);
 }
 
-/// Adds the type of an extension once.
 pub(super) fn add_default(list: &mut Vec<(String, String)>, extension: &str, mime: &str) {
     if !list.iter().any(|(known, _)| known == extension) {
         list.push((extension.to_owned(), mime.to_owned()));

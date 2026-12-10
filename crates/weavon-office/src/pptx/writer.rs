@@ -872,7 +872,7 @@ fn finish(
     };
     let mut overrides: Vec<_> = reference.overrides.iter().collect();
     if reference.imported {
-        // The order of Pandoc is already in place for a reference deck.
+        // pandoc_defaults already gives the order of Pandoc.
         if reference.from_shadow {
             defaults.sort_cold_by_key(|&(ext, _)| match ext {
                 "xml" => 0,
