@@ -298,6 +298,32 @@ mod unix {
             || error.raw_os_error() == Some(Errno::ENOTSUP as i32)
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn an_entry_that_only_children_inherit_gives_no_writer_of_the_folder() {
+        let folder = std::env::temp_dir().join(format!("weavon-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+        let path = folder.to_str().expect("the path is text");
+        let writers = |entry: &str| {
+            let chmod = std::process::Command::new("/bin/chmod")
+                .args(["-N", path])
+                .status()
+                .and_then(|_| {
+                    std::process::Command::new("/bin/chmod")
+                        .args(["+a", entry, path])
+                        .status()
+                })
+                .expect("chmod runs");
+            assert!(chmod.success(), "{entry}");
+            acl_writers(path).expect("the list is read")
+        };
+        let inherited = writers("everyone allow add_file,only_inherit,directory_inherit");
+        let own = writers("everyone allow add_file");
+        std::fs::remove_dir_all(&folder).expect("the folder is removed");
+        assert_eq!(inherited, Vec::new());
+        assert_eq!(own, vec![Principal::Group("everyone".into())]);
+    }
+
     pub(crate) fn accounts() -> io::Result<Accounts> {
         use nix::unistd::{Group as NixGroup, User};
         let uid = nix::unistd::geteuid();
