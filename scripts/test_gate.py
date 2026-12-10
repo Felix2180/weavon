@@ -1284,6 +1284,33 @@ class MockedCommandPlantedFaultTests(GateTestCase):
             reason = self.assertFails(check.run(gate.GateContext(profile="musl")))
         self.assertIn("x86_64-unknown-linux-musl", reason)
 
+    @planted_fault("trust-second-user")
+    def test_planted_fault_second_user_test_failure(self) -> None:
+        artifact = json.dumps({
+            "reason": "compiler-artifact",
+            "executable": "/t/debug/deps/config_trust-0",
+            "target": {"name": "config_trust"},
+        })
+        calls: list[list[str]] = []
+
+        def run(argv, ctx, capture=False, **kwargs):
+            calls.append(argv)
+            return (0, artifact) if argv[0] == "cargo" else (1, "")
+
+        with mock.patch.object(gate, "run_cmd", side_effect=run), \
+                mock.patch.object(gate.platform, "freedesktop_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}):
+            reason = self.assertFails(gate.check_trust_second_user(gate.GateContext()))
+        self.assertIn("ubuntu:24.04", reason)
+        self.assertEqual(calls[1][-2:], ["/t/debug/deps/config_trust-0", gate.SECOND_USER_TEST])
+        with mock.patch.object(gate, "run_cmd", return_value=(101, "")):
+            self.assertIn("--no-run", self.assertFails(gate.check_trust_second_user(gate.GateContext())))
+
+    @planted_fault("trust-check-cost")
+    def test_planted_fault_trust_check_cost_failure(self) -> None:
+        with mock.patch.object(gate, "run_cmd", return_value=(1, "")):
+            reason = self.assertFails(gate.check_trust_check_cost(gate.GateContext()))
+        self.assertIn("trust_check_cost.py", reason)
+
     @planted_fault("binary-size")
     def test_planted_fault_binary_over_the_ledger_fails(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-size-gate-") as tmp:
