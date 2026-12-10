@@ -138,7 +138,7 @@ fn write_map(out: &mut String, map: &TemplateContext) {
 }
 
 /// Writes a JSON string. Only `"`, `\` and control characters get escapes.
-fn write_string(out: &mut String, text: &str) {
+pub fn write_string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {
