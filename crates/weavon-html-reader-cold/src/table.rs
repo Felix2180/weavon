@@ -216,8 +216,8 @@ pub fn build(
             Width::Fraction(value) => *value,
             _ => 0.0,
         });
-    let any_width = widths.iter().any(|width| !matches!(width, Width::Unknown));
-    let default_width = if any_width || simple {
+    // A `col` element turns off the even split, even when its width is unknown.
+    let default_width = if !widths.is_empty() || simple {
         ColWidth::ColWidthDefault
     } else {
         ColWidth::ColWidth(1.0 / column_count as f64)
