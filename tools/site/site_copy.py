@@ -320,6 +320,7 @@ PANDOC_REPLACEMENT = {
     ("book", "[[corpus_pass]] of [[corpus_total]]", "Real documents equal"),
     ("server", "[[server_pct]]", "Server units equal, recorded for [[server_recorded_for]]"),
 ])}
+<p class="prose small muted">The [[suite_total]] Pandoc tests are the tests that run against a program. The other [[suite_not_applicable]] of the [[suite_units]] tests in the Pandoc test tree are Haskell unit tests inside Pandoc and are not counted.</p>
 <p><a class="text-link" href="./dashboard.html">Check every format and option<!--icon-arrow--></a></p>
 </section>
 <section id="differences" aria-labelledby="differences-title">

@@ -1882,6 +1882,30 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
 # =============================================================================
 
 
+# A place that shows the first fact must also show the second, which gives its scope.
+SCOPED_FACTS: tuple[tuple[str, str], ...] = (("pandoc_testsuite_of", "pandoc_testsuite_units"),)
+
+
+def _scope_findings(rel: str, text: str, tokens: dict[str, FactToken]) -> list[Finding]:
+    findings: list[Finding] = []
+    for shown_key, scope_key in SCOPED_FACTS:
+        shown, scope = tokens[shown_key].value, tokens[scope_key].value
+        positions = [text.find(form) for form in (shown, shown.replace(" of ", " / ")) if form in text]
+        if positions and scope not in text:
+            findings.append(
+                Finding(
+                    fact=scope_key,
+                    path=rel,
+                    line=_line_number_at(text, min(positions)),
+                    status="stale",
+                    found=f"{shown_key} ({shown}) without {scope_key} ({scope})",
+                    expected=f"state {scope} on the same page, so that the reader sees what {shown} counts",
+                    kind="scope",
+                )
+            )
+    return findings
+
+
 def _tracked_files(root: Path) -> list[str]:
     try:
         out = subprocess.check_output(
@@ -1989,12 +2013,16 @@ def check_repo(
 
     current_version = repo["weavonVersion"]
     for rel in _tracked_files(root):
-        if _is_skipped(rel, gen_paths):
+        skipped = _is_skipped(rel, gen_paths)
+        if skipped and rel not in gen_paths:
             continue
         path = root / rel
         try:
             raw_text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
+            continue
+        findings.extend(_scope_findings(rel, raw_text, tokens))
+        if skipped:
             continue
 
         # Pass 1: bound fact spans
