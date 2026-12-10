@@ -1,5 +1,5 @@
-//! The memory limit of the `weavon` program: the counting allocator and the
-//! watcher thread.
+//! The memory limit of the `weavon` program, with the counting allocator and
+//! the watcher thread.
 //!
 //! The allocator counts the live heap of the process. A conversion for a
 //! different party runs in a child process with one allocating thread, and
@@ -23,7 +23,6 @@ use weavon::memory::{LimitOptions, MEMORY_EXIT_CODE, MemoryLimit};
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
-/// The time between two reads of the live heap during a conversion.
 const PERIOD: Duration = Duration::from_millis(1);
 
 const IDLE: u8 = 0;
@@ -46,9 +45,7 @@ pub enum OnStop {
 }
 
 struct State {
-    /// `IDLE`, `WATCHING`, `WRITING` or `STOPPED`.
     phase: AtomicU8,
-    /// The largest live heap that the watcher read since [`Watcher::arm`].
     peak: AtomicUsize,
     limit: usize,
 }
@@ -71,9 +68,12 @@ impl Watcher {
     pub fn start(limit: MemoryLimit, on_stop: OnStop) -> io::Result<Self> {
         let limit_bytes = usize::try_from(limit.bytes()).unwrap_or(usize::MAX);
         let ceiling = usize::try_from(limit.ceiling()).unwrap_or(usize::MAX);
-        ALLOCATOR
-            .set_limit(ceiling)
-            .map_err(|()| io::Error::other("the live heap is above the memory limit"))?;
+        ALLOCATOR.set_limit(ceiling).map_err(|()| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the live heap is above the memory limit",
+            )
+        })?;
         let state = Arc::new(State {
             phase: AtomicU8::new(IDLE),
             peak: AtomicUsize::new(0),
@@ -144,16 +144,8 @@ fn watch(state: &State, on_stop: &OnStop) {
     }
 }
 
-/// The watch of a command-line conversion with `--max-memory`.
-static CONVERSION: OnceLock<Watcher> = OnceLock::new();
+static PROCESS_WATCHER: OnceLock<Watcher> = OnceLock::new();
 
-/// Starts to watch the conversion of this process when `limit` is given.
-/// Above the limit, the watcher writes the error and ends the process with
-/// [`MEMORY_EXIT_CODE`].
-///
-/// # Errors
-///
-/// The watcher thread does not start.
 pub(crate) fn watch_conversion(limit: Option<MemoryLimit>) -> weavon::Result<()> {
     let Some(limit) = limit else {
         return Ok(());
@@ -164,25 +156,15 @@ pub(crate) fn watch_conversion(limit: Option<MemoryLimit>) -> weavon::Result<()>
         .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))
 }
 
-/// Starts to watch the conversion of this process. Above `limit`, the
-/// watcher writes `report` to the standard error and ends the process with
-/// [`MEMORY_EXIT_CODE`].
-///
-/// # Errors
-///
-/// The watcher thread does not start.
 pub(crate) fn watch_with_report(limit: MemoryLimit, report: String) -> io::Result<()> {
     let watcher = Watcher::start(limit, OnStop::Report(report.into_bytes().into()))?;
     watcher.arm();
-    let _ = CONVERSION.set(watcher);
+    let _ = PROCESS_WATCHER.set(watcher);
     Ok(())
 }
 
-/// Ends the watch of the conversion before the first byte of its output,
-/// so that a stop does not leave a partial output file. When the watcher
-/// already stops the process, this call does not return.
-pub(crate) fn before_output() {
-    if let Some(watcher) = CONVERSION.get()
+pub(crate) fn end_watch_before_output() {
+    if let Some(watcher) = PROCESS_WATCHER.get()
         && watcher.finish().is_none()
     {
         loop {
@@ -191,14 +173,8 @@ pub(crate) fn before_output() {
     }
 }
 
-/// Returns the isolation that runs each conversion of a server in a child
-/// process of this program.
-///
-/// # Errors
-///
-/// The path of this program is not known.
 #[cfg(feature = "server")]
-pub(crate) fn children() -> weavon::Result<weavon_server::worker::Isolation> {
+pub(crate) fn child_isolation() -> weavon::Result<weavon_server::worker::Isolation> {
     std::env::current_exe()
         .map(weavon_server::worker::Isolation::Children)
         .map_err(|error| {
@@ -208,8 +184,6 @@ pub(crate) fn children() -> weavon::Result<weavon_server::worker::Isolation> {
         })
 }
 
-/// Serves the jobs of a child process (`weavon __weavon-worker KIND LIMIT`)
-/// under the watcher, and returns the exit code.
 #[cfg(feature = "server")]
 pub(crate) fn serve_child(arguments: &[String]) -> i32 {
     let [kind, limit] = arguments else {

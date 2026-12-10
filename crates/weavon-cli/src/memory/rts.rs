@@ -1,32 +1,26 @@
-//! The run time system options of Pandoc in compat mode: `+RTS ... -RTS` on
-//! the command line and the `GHCRTS` variable.
+//! The run time system options of Pandoc in compat mode, which come from
+//! `+RTS ... -RTS` on the command line and from the `GHCRTS` variable.
 //!
-//! Pandoc 3.14 reads these options before its own options. Weavon reads them
-//! from outside as Pandoc does: `-M<size>` sets the memory limit of the
-//! conversion, and each other option has no effect. Native mode does not read
-//! them.
+//! Pandoc reads these options before its own options. Weavon reads them
+//! from the same places. `-M<size>` sets the memory limit of the conversion,
+//! and each other option has no effect. Native mode does not read them.
 
 use std::io::Write;
 
 use weavon::CompatMode;
 use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
 
-/// The exit code of a bad RTS option.
 const OPTION_EXIT_CODE: i32 = 1;
 
 /// The smallest heap limit that Pandoc accepts, in bytes.
 const MIN_HEAP: u64 = 4096;
 
-/// The command line after the RTS options, with the heap limit that they set.
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
     args: Vec<String>,
     max_heap: Option<u64>,
 }
 
-/// Removes the RTS options from `args` in compat mode and starts the memory
-/// watch of a `-M` limit. Returns the exit code after the error of a bad
-/// option.
 pub(crate) fn apply(program: &str, mode: CompatMode, args: &mut Vec<String>) -> Option<i32> {
     if mode.is_native() {
         return None;
@@ -42,12 +36,17 @@ pub(crate) fn apply(program: &str, mode: CompatMode, args: &mut Vec<String>) -> 
     *args = options.args;
     let bytes = options.max_heap?;
     let report = heap_message(program, bytes);
-    if super::watch_with_report(MemoryLimit::from_bytes(bytes), report.clone()).is_err() {
-        // The live heap is already above the limit.
-        let _ = std::io::stderr().write_all(report.as_bytes());
-        return Some(MEMORY_EXIT_CODE);
+    match super::watch_with_report(MemoryLimit::from_bytes(bytes), report.clone()) {
+        Ok(()) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => {
+            let _ = std::io::stderr().write_all(report.as_bytes());
+            Some(MEMORY_EXIT_CODE)
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "{program}: {error}");
+            Some(OPTION_EXIT_CODE)
+        }
     }
-    None
 }
 
 /// Returns the message of Pandoc when the heap limit `bytes` stops it.
@@ -58,16 +57,23 @@ fn heap_message(program: &str, bytes: u64) -> String {
     )
 }
 
-/// Reads the RTS options of `GHCRTS` and of `args`. A later `-M` replaces an
-/// earlier one, and the command line comes after `GHCRTS`. A bad `-M` in
-/// `GHCRTS` has no effect.
+/// A later `-M` replaces an earlier one, and the command line comes after
+/// `GHCRTS`.
 fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options, String> {
-    let mut max_heap = ghcrts
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter_map(|option| option.strip_prefix("-M"))
-        .filter_map(heap_size)
-        .next_back();
+    let heap_option = |option: &str, size: &str| {
+        heap_size(size).ok_or_else(|| {
+            format!(
+                "{program}: error in RTS option {option}: size outside allowed range ({MIN_HEAP} - {})\n",
+                u64::MAX
+            )
+        })
+    };
+    let mut max_heap = None;
+    for option in ghcrts.unwrap_or_default().split_whitespace() {
+        if let Some(size) = option.strip_prefix("-M") {
+            max_heap = Some(heap_option(option, size)?);
+        }
+    }
     let mut rest = Vec::with_capacity(args.len());
     let mut errors = String::new();
     let mut in_rts = false;
@@ -82,12 +88,7 @@ fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options,
             "-RTS" if in_rts => in_rts = false,
             option if in_rts => {
                 if let Some(size) = option.strip_prefix("-M") {
-                    max_heap = Some(heap_size(size).ok_or_else(|| {
-                        format!(
-                            "{program}: error in RTS option {option}: size outside allowed range ({MIN_HEAP} - {})\n",
-                            u64::MAX
-                        )
-                    })?);
+                    max_heap = Some(heap_option(option, size)?);
                 } else if !option.starts_with('-') {
                     errors.push_str(&format!("{program}: unexpected RTS argument: {option}\n"));
                 }
@@ -105,9 +106,9 @@ fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options,
     }
 }
 
-/// Reads the size of `-M<size>`: a number with an optional fraction and an
-/// optional unit `k`, `m` or `g` (either case). Returns the bytes, or `None`
-/// for a bad size or a size under [`MIN_HEAP`].
+/// Reads the size of `-M<size>`, which is a number with an optional fraction
+/// and an optional unit `k`, `m` or `g` (either case). Returns the bytes, or
+/// `None` for a bad size or a size under [`MIN_HEAP`].
 fn heap_size(text: &str) -> Option<u64> {
     let (number, scale) = match text.char_indices().last()? {
         (index, letter) if letter.is_ascii_alphabetic() => {
@@ -135,8 +136,6 @@ fn heap_size(text: &str) -> Option<u64> {
     } else {
         whole.parse().ok()?
     };
-    // The fraction of a unit, in integer arithmetic so that the result does
-    // not depend on the rounding of a float.
     let fraction = fraction.get(..fraction.len().min(18)).unwrap_or_default();
     let numerator: u128 = if fraction.is_empty() {
         0
@@ -222,7 +221,11 @@ mod tests {
     #[test]
     fn the_command_line_limit_comes_after_ghcrts() {
         assert_eq!(rest(&["in.md"], Some("-N2 -M100m")).1, Some(100 << 20));
-        assert_eq!(rest(&["in.md"], Some("-Mabc -Z")).1, None);
+        assert_eq!(rest(&["in.md"], Some("-Z")).1, None);
+        assert_eq!(
+            read("pandoc", &args(&["in.md"]), Some("-Mbad -M1g")),
+            Err("pandoc: error in RTS option -Mbad: size outside allowed range (4096 - 18446744073709551615)\n".to_owned())
+        );
         assert_eq!(
             rest(&["+RTS", "-M200m", "-RTS", "in.md"], Some("-M100m")).1,
             Some(200 << 20)

@@ -79,7 +79,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         config.root = None;
     }
     let fail = |error: std::io::Error| crate::app_err_fmt(format_args!("weavon mcp: {error}"));
-    config.isolation = crate::memory::children()?;
+    config.isolation = crate::memory::child_isolation()?;
     let root_label = config
         .root
         .as_ref()

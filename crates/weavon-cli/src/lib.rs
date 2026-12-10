@@ -219,7 +219,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                         &default_user_data_dir(),
                     ))
                 } else {
-                    memory::children().and_then(|isolation| {
+                    memory::child_isolation().and_then(|isolation| {
                         weavon_server::run_cgi(&isolation)
                             .map_err(|error| Error::App(error.to_string().into()))
                     })
@@ -236,7 +236,6 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
     on_conversion_thread(move || run(&args))
 }
 
-/// Runs `work` on a thread with [`CONVERSION_STACK_BYTES`] of stack.
 fn on_conversion_thread(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
     let worker = std::thread::Builder::new()
         .stack_size(CONVERSION_STACK_BYTES)
@@ -341,7 +340,7 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
         weavon_server::parse_server_args(arguments)
     };
     let result = match parsed {
-        Ok(ServerCliAction::Run(config)) => memory::children().and_then(|isolation| {
+        Ok(ServerCliAction::Run(config)) => memory::child_isolation().and_then(|isolation| {
             weavon_server::run_server(&weavon_server::ServerConfig {
                 isolation,
                 ..config.with_compat(mode)
@@ -989,7 +988,7 @@ fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
 /// Writes bytes to standard output. A closed downstream pipe (`BrokenPipe`)
 /// exits cleanly like standard Unix CLI tools.
 pub fn write_stdout(bytes: &[u8]) -> Result<()> {
-    memory::before_output();
+    memory::end_watch_before_output();
     let mut stdout = std::io::stdout().lock();
     match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
         Ok(()) => Ok(()),
