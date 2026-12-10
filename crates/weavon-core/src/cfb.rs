@@ -24,6 +24,9 @@ const MAX_REGULAR_SECTOR: u32 = 0xFFFF_FFFA;
 const DIRECTORY_ENTRY_LEN: usize = 128;
 const NAME_LEN_AT: usize = 64;
 const OBJECT_TYPE_AT: usize = 66;
+const LEFT_SIBLING_AT: usize = 0x44;
+const RIGHT_SIBLING_AT: usize = 0x48;
+const CHILD_AT: usize = 0x4C;
 const STREAM_OBJECT: u8 = 2;
 
 /// The kind of an OLE compound file.
@@ -37,14 +40,14 @@ pub enum CompoundFile {
 }
 
 /// Returns the kind of compound file when `bytes` start with the compound
-/// file signature. The file is [`CompoundFile::Encrypted`] when its
-/// directory chain has the streams `EncryptionInfo` and `EncryptedPackage`.
+/// file signature. The file is [`CompoundFile::Encrypted`] when its root
+/// storage has the streams `EncryptionInfo` and `EncryptedPackage`.
 pub fn sniff(bytes: &[u8]) -> Option<CompoundFile> {
     if !bytes.starts_with(SIGNATURE) {
         return None;
     }
     let mut seen = [false; 2];
-    walk_streams(bytes, |name| {
+    root_streams(bytes, |name| {
         for (flag, wanted) in seen.iter_mut().zip(["EncryptionInfo", "EncryptedPackage"]) {
             *flag |= same_name(name, wanted);
         }
@@ -101,11 +104,13 @@ impl<'a> Sectors<'a> {
     }
 }
 
-/// Calls `visit` with the UTF-16LE name of each stream entry in the
-/// directory chain ([MS-CFB] 2.6). The walk stops at a header field, a
-/// sector number or a chain step that the file does not hold, and after
-/// one step for each sector of the file.
-fn walk_streams(bytes: &[u8], mut visit: impl FnMut(&[u8])) -> Option<()> {
+/// Calls `visit` with the UTF-16LE name of each stream in the root storage
+/// ([MS-CFB] 2.6). The directory chain stops at a header field, a sector
+/// number or a chain step that the file does not hold, and after one step
+/// for each sector of the file. The children of the root entry are a tree
+/// of left and right siblings, and a stream inside a child storage is not
+/// a stream of the root.
+fn root_streams(bytes: &[u8], mut visit: impl FnMut(&[u8])) -> Option<()> {
     let u16_at = |at: usize| Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
     let u32_at = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
     let shift = match (
@@ -125,26 +130,44 @@ fn walk_streams(bytes: &[u8], mut visit: impl FnMut(&[u8])) -> Option<()> {
         u32_at(FIRST_DIFAT_SECTOR_AT)?,
         header_slots,
     )?;
+    let mut entries: Vec<&[u8; DIRECTORY_ENTRY_LEN]> = Vec::new();
     let mut sector = u32_at(FIRST_DIRECTORY_SECTOR_AT)?;
     for _ in 0..sectors.count {
-        if sector > MAX_REGULAR_SECTOR {
-            return Some(());
-        }
-        for entry in sectors.get(sector)?.as_chunks::<DIRECTORY_ENTRY_LEN>().0 {
-            let name_len = usize::from(u16::from_le_bytes([
-                entry[NAME_LEN_AT],
-                entry[NAME_LEN_AT + 1],
-            ]));
-            if entry[OBJECT_TYPE_AT] == STREAM_OBJECT
-                && (2..=NAME_LEN_AT).contains(&name_len)
-                && name_len % 2 == 0
-            {
-                visit(&entry[..name_len - 2]);
-            }
-        }
-        sector = sectors.next(&fat, sector)?;
+        let Some(data) = sectors.get(sector).filter(|_| sector <= MAX_REGULAR_SECTOR) else {
+            break;
+        };
+        entries.extend(data.as_chunks::<DIRECTORY_ENTRY_LEN>().0);
+        let Some(next) = sectors.next(&fat, sector) else {
+            break;
+        };
+        sector = next;
     }
-    None
+    let id = |entry: &[u8; DIRECTORY_ENTRY_LEN], at: usize| {
+        usize::try_from(u32::from_le_bytes(*entry[at..].first_chunk()?)).ok()
+    };
+    let mut seen = vec![false; entries.len()];
+    let mut stack = vec![id(entries.first()?, CHILD_AT)?];
+    while let Some(index) = stack.pop() {
+        let Some(entry) = entries.get(index) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        stack.extend(id(entry, LEFT_SIBLING_AT));
+        stack.extend(id(entry, RIGHT_SIBLING_AT));
+        let name_len = usize::from(u16::from_le_bytes([
+            entry[NAME_LEN_AT],
+            entry[NAME_LEN_AT + 1],
+        ]));
+        if entry[OBJECT_TYPE_AT] == STREAM_OBJECT
+            && (2..=NAME_LEN_AT).contains(&name_len)
+            && name_len % 2 == 0
+        {
+            visit(&entry[..name_len - 2]);
+        }
+    }
+    Some(())
 }
 
 /// Returns the FAT sector numbers: the header slots, then the DIFAT chain
