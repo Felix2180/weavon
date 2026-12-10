@@ -5,7 +5,9 @@ use weavon::Host;
 use weavon::config::ProjectFile;
 use weavon::shared::sha256_hex;
 
-use super::{MAX_SCRIPT_BYTES, Sha256, rule};
+#[cfg(unix)]
+use super::rule;
+use super::{MAX_SCRIPT_BYTES, Sha256};
 
 const HEADER: &str = "weavon-trust 1";
 
@@ -192,14 +194,16 @@ impl Store {
         }
     }
 
-    /// Reads a record. A record or an entry of its path that another person
-    /// can change fails the rule of a trusted program.
+    /// Reads a record. On Unix, a record or an entry of its path that another
+    /// person can change fails the rule of a trusted program. On Windows, the
+    /// profile folder of the user is private by default.
     fn read(&self, name: &str) -> Result<Record, Unread> {
         use std::io::Read;
         let separator = if cfg!(windows) { '\\' } else { '/' };
         let file = format!("{}{separator}{name}", self.dir);
         let opened = weavon::open_regular_nofollow(std::path::Path::new(&file))
             .map_err(|_| Unread::Missing)?;
+        #[cfg(unix)]
         rule::check(&file, &mut weavon::NativeHost).map_err(|refusal| {
             Unread::Ignored(format!(
                 "the trust record {file} is not safe, because {}, so Weavon ignores the record. Run 'weavon trust' to write it again.",
@@ -225,6 +229,7 @@ impl Store {
         let file = self.file(&record.config.path);
         let failed = |error: std::io::Error| format!("cannot write {file}: {error}");
         owner_only::create_folder(&self.dir, host).map_err(failed)?;
+        #[cfg(unix)]
         rule::check(&self.dir, host)
             .map_err(|refusal| format!("cannot write {file}, because {}", refusal.fact()))?;
         let suffix: String = host
