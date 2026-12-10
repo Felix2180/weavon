@@ -1002,3 +1002,51 @@ fn muse_note_definitions_need_a_space_or_tab() {
         assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
     }
 }
+
+/// Each case is from `pandoc -f muse -t native` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Muse white space is
+/// a space or a tab, so U+3000 is text.
+#[test]
+fn muse_white_space_is_a_space_or_a_tab() {
+    let para = |xs: Vec<Inline>| Block::Para(xs);
+    let wide = |text: &str| s(&format!("\u{3000}{text}"));
+    let cases = [
+        ("\u{3000}y\n", vec![para(vec![wide("y")])]),
+        ("a\u{3000}b\n", vec![para(vec![s("a\u{3000}b")])]),
+        ("*\u{3000}a*\n", vec![para(vec![s("*\u{3000}a*")])]),
+        (
+            "*a\u{3000}*\n",
+            vec![para(vec![Inline::Emph(vec![s("a\u{3000}")])])],
+        ),
+        (
+            "* \u{3000}H\n",
+            vec![Block::header(
+                1,
+                Attr::new("h", vec![], vec![]),
+                vec![wide("H")],
+            )],
+        ),
+        (
+            " - a\n \u{3000}b\n",
+            vec![Block::BulletList(vec![vec![para(vec![
+                s("a"),
+                Inline::SoftBreak,
+                wide("b"),
+            ])]])],
+        ),
+        (
+            " - \u{3000}a\n",
+            vec![Block::BulletList(vec![vec![para(vec![wide("a")])]])],
+        ),
+        (
+            " term :: \u{3000}def\n",
+            vec![Block::DefinitionList(vec![(
+                vec![s("term")],
+                vec![vec![para(vec![wide("def")])]],
+            )])],
+        ),
+    ];
+    for (input, blocks) in cases {
+        assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
+    }
+}
