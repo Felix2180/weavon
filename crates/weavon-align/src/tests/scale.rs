@@ -111,10 +111,13 @@ fn each_input_scales_linearly() {
     }
 }
 
+/// Run with `WEAVON_ALIGN_BENCH=<input>:<blocks> cargo test --release -p weavon-align --lib bench -- --nocapture`.
+/// The input `all` times each input of `INPUTS`.
 #[test]
-#[ignore = "release bench: WEAVON_ALIGN_BENCH=<input or all>:<blocks> cargo test --release -p weavon-align --lib bench -- --ignored --nocapture"]
 fn bench() {
-    let spec = std::env::var("WEAVON_ALIGN_BENCH").unwrap_or_else(|_| "all:100000".into());
+    let Ok(spec) = std::env::var("WEAVON_ALIGN_BENCH") else {
+        return;
+    };
     let (only, blocks) = spec.split_once(':').unwrap();
     let blocks: usize = blocks.parse().unwrap();
     for (name, make) in INPUTS
