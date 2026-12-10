@@ -42,7 +42,7 @@ use weavon_core::{
     CaptionPosition, CiteMethod, CompatMode, Context, DiagnosticFormat, Error, Extension,
     HighlightMethod, HtmlMathMethod, Limits, MediaItem, ObfuscationMethod, Output, ProgressEvent,
     PureHost, Reader, ReaderOptions, ReferenceLocation, SniffConfidence, Source, SourceMap,
-    Sources, Stage, TopLevelDivision, TrackChanges, WrapOption, WriterOptions, default_extensions,
+    Sources, Stage, TopLevelDivision, TrackChanges, WrapOption, WriterOptions,
     is_safe_media_segment, render_human, render_json, render_sarif,
     templates::{Context as TemplateContext, Val},
 };
@@ -1475,7 +1475,9 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
             options.native_features = true;
             write_pdf(&document, &options, &mut context).map(Output::Binary)
         }
-        Some(name) => write_native(&document, name, extra, &mut context),
+        Some(name) => {
+            formats::write_native(&document, name, extra, &mut context).map_err(Failure::from)
+        }
     };
     drop_deep(document);
     Ok(match output? {
@@ -1487,24 +1489,6 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
             text.into_string().into_bytes()
         }
     })
-}
-
-/// Writes a document with a native writer and its default extensions.
-fn write_native(
-    doc: &Pandoc,
-    name: &str,
-    extra: Option<Extension>,
-    context: &mut Context,
-) -> Result<Output, Failure> {
-    let writer = formats::writer_with_mode(name, CompatMode::Native)
-        .ok_or_else(|| Error::UnknownWriter(name.into()))?;
-    let mut options = WriterOptions::default();
-    options.extensions = default_extensions(name);
-    options.native_features = true;
-    if let Some(extension) = extra {
-        options.extensions.enable(extension);
-    }
-    Ok(writer.write(doc, &options, context)?)
 }
 
 // ---------------------------------------------------------------------------

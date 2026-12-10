@@ -140,7 +140,6 @@
     "ignore-reason": {},
     "helper-copy": {
       "weavon-archive": 3,
-      "weavon-c": 1,
       "weavon-citeproc": 1,
       "weavon-cli": 1,
       "weavon-core": 1,
@@ -157,7 +156,7 @@
       "weavon-markdown-writer": 1,
       "weavon-odt": 1,
       "weavon-office": 1,
-      "weavon-wasm": 2
+      "weavon-wasm": 1
     },
     "test-assert": {},
     "format-string": {
