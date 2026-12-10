@@ -981,6 +981,17 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             reason = self.assertFails(check.run(gate.GateContext(root=root, profile="ci")))
             self.assertIn("exit code 1", reason)
 
+    @planted_fault("adr-records", "adr-crates")
+    def test_adr_checks_fail_when_the_script_fails(self) -> None:
+        for name, rel in (("adr-records", "tools/check_adrs.py"), ("adr-crates", "tools/adr/check_crates.py")):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="weavon-adr-") as tmp:
+                root = Path(tmp)
+                script = root / rel
+                script.parent.mkdir(parents=True)
+                script.write_text("import sys\nprint('row missing', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+                reason = self.assertFails(gate.CHECKS_BY_NAME[name].run(gate.GateContext(root=root, profile="ci")))
+                self.assertIn(f"exit code 1 of {gate.PYTHON} -B {rel}", reason)
+
     @planted_fault("weakened-checks")
     def test_weakened_checks_fails_on_a_new_ignore_with_no_id(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-weakened-") as tmp:
@@ -1157,6 +1168,13 @@ class MockedCommandPlantedFaultTests(GateTestCase):
             self.assertIn("exit code 1", self.assertFails(check.run(gate.GateContext(profile="local"))))
         with mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
             self.assertIn("missing tool", self.assertSkips(check.run(gate.GateContext(profile="local"))))
+
+    @planted_fault("repo-hygiene", "weakened-checks", "adr-crates")
+    def test_hygiene_and_crate_checks_skip_when_the_script_reports_a_missing_tool(self) -> None:
+        for name in ("repo-hygiene", "weakened-checks", "adr-crates"):
+            with self.subTest(name), mock.patch.object(gate, "run_cmd", return_value=(gate.EXIT_TOOL_MISSING, "")):
+                reason = self.assertSkips(gate.CHECKS_BY_NAME[name].run(gate.GateContext(profile="local")))
+                self.assertIn("missing tool", reason)
 
     @planted_fault("cargo-audit")
     def test_planted_fault_cargo_audit_reports_an_advisory(self) -> None:

@@ -35,6 +35,7 @@ if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 import paths as repo_paths  # noqa: E402
 from changelog import join as changelog_join  # noqa: E402
+from tool_missing import EXIT_TOOL_MISSING  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
@@ -289,11 +290,6 @@ def run_cmd(
         return proc.returncode, proc.stdout
     proc = subprocess.run(argv, cwd=work_dir, env=merged_env)
     return proc.returncode, ""
-
-
-# The exit code of a check script that could not run because a tool is missing
-# (the automake convention for a skipped test). The gate reports it as SKIP.
-EXIT_TOOL_MISSING = 77
 
 
 def cmd_check(
@@ -2028,6 +2024,8 @@ CHECKS: list[Check] = [
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/ISSUES.md table sorting and closed rows"),
+    Check("adr-records", cmd_check([PYTHON, "-B", "tools/check_adrs.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "docs/adr/ index, record status and required record sections"),
+    Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
     Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure"), "site/ matches site generator output"),
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("weakened-checks", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py", "--weakened"], tool_from_checkout=True), ("local", "quick", "ci"), "No ignore mark, skip, exclusion or baseline number gets weaker without a register or issue id"),
