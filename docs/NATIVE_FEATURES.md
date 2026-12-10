@@ -447,7 +447,7 @@ The record cannot control each thing that a trusted script does. A script can st
 - Load a module from the working folder when the working folder is outside the project.
 - Change `package.searchers` or use the `debug` library to go around the checks of the code loaders.
 
-JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts, and again directly before each start of the program. The system starts the program from its path, so `weavon trust` and each start also check who can change the program. Only you and the administrators of the computer can change the program, each folder of its path, and each symbolic link of its path. So no other person can replace the program after the last hash check.
+JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts. Directly before each start of the program, it first checks who can change the program, then checks the hash, then starts the program. The system starts the program from its path. Only you and the administrators of the computer can change the program, each folder of its path, and each symbolic link of its path. So no other person can replace the program after the last hash check. Weavon does not start a private copy of the program, because only you and the administrators can change it.
 
 - On Linux and macOS, the owner of each entry is you, root, or a member of an administrator group. An administrator group is `admin` on macOS, and `sudo`, `wheel`, or `admin` on Linux.
 - Other users cannot write an entry. A folder with the sticky bit, for example `/tmp`, is an exception, because other users cannot remove or rename your entries in it.
@@ -465,6 +465,8 @@ When the check fails, the message names the first entry that another person can 
 Trust a script only when you trust what it does.
 
 A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name. It does not record the hash of the program or check who can change it. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
+
+Inside the folder of `weavon.yaml`, no program starts that `weavon trust` did not record. This rule also applies to a program that the file starts without its name. Examples are the interpreter of a filter that is not executable, the PDF engine of the output format, and the LaTeX engines of `pdf-fallback: fragment`. When the `PATH` finds such a program in the project folder, for example `.venv/bin/python`, `weavon trust` records it and prints it. A folder of the `PATH` with a relative path, for example `.`, never gives a program for a conversion with a trusted `weavon.yaml`.
 
 ## Legacy JSON filter compatibility with `--filter-api`
 
