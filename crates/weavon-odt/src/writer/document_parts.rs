@@ -10,7 +10,7 @@ use weavon_core::shared::stringify;
 use weavon_core::{Context, Error, LogMessage, WriterOptions};
 use weavon_highlight::{Style, TokenType};
 
-use super::package::{MIME, parse_xml};
+use super::package::{MIME, parse_reference_xml, parse_xml};
 use super::{attribute, escaped, show};
 use crate::ns::{self, OFFICE, STYLE, is_el};
 
@@ -216,7 +216,7 @@ pub(super) fn styles_xml(
         })?;
     let additions = extra_styles(options);
     if let Some(reference) = reference {
-        let mut root = parse_xml(&reference, "styles.xml", context)?.root;
+        let mut root = parse_reference_xml(&reference, "styles.xml", context)?.root;
         if let Some(lang) = lang {
             localize_styles(&mut root, lang);
         }

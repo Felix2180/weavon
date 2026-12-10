@@ -203,8 +203,8 @@
     },
     "ignore-reason": {},
     "helper-copy": {
-      "weavon-archive": 3,
-      "weavon-docx": 3
+      "weavon-archive": 2,
+      "weavon-docx": 2
     },
     "test-assert": {},
     "format-string": {

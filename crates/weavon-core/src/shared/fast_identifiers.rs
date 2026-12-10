@@ -220,7 +220,8 @@ impl AsciiId<'_> {
 /// Writes the automatic identifier of a heading to `out` with the rules of
 /// [`auto_identifier`](super::auto_identifier), when the heading text is
 /// ASCII. Returns `false` when the text has a character outside ASCII, an
-/// emoji span when `gfm_auto_identifiers` or `ascii_identifiers` is on, or 16 or more levels of nested inlines. The caller then uses
+/// emoji span when `gfm_auto_identifiers` or `ascii_identifiers` is on, or
+/// 16 or more levels of nested inlines. The caller then uses
 /// `auto_identifier`.
 #[inline]
 pub fn ascii_auto_identifier_into(inlines: &[Inline], exts: Extensions, out: &mut String) -> bool {

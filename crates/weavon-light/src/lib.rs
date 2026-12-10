@@ -95,8 +95,17 @@ pub fn reader(name: &str) -> Option<Reader> {
                         mtime,
                     }
                 });
-                (read::read(format, &input, options, &context.limits, macros.as_ref()))
-                    .map_err(Into::into)
+                let names = source_starts(sources);
+                (read::read(
+                    format,
+                    &input,
+                    &names,
+                    options,
+                    &context.limits,
+                    macros.as_ref(),
+                    context.compat_mode().is_native(),
+                ))
+                .map_err(Into::into)
             }
         },
     )))
@@ -128,7 +137,7 @@ fn check_depth(depth: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
-fn expansion_budget(size: usize, limit: u64) -> usize {
+pub(crate) fn expansion_budget(size: usize, limit: u64) -> usize {
     size.max(1024)
         .saturating_mul(64)
         .min(usize::try_from(limit).unwrap_or(usize::MAX))
@@ -340,6 +349,20 @@ pub(crate) fn document_budget(doc: &Pandoc, context: &Context) -> Result<usize> 
         }
     }
     Ok(expansion_budget(size, context.limits.max_input_size))
+}
+
+/// Returns the byte offset of each source in [`Sources::concat`], and its
+/// name.
+fn source_starts(sources: &Sources) -> Vec<(usize, &str)> {
+    let mut starts = Vec::with_capacity(sources.0.len());
+    let mut offset = 0;
+    for (index, source) in sources.0.iter().enumerate() {
+        offset += usize::from(index > 0);
+        starts.push((offset, source.name.as_str()));
+        offset += source.text.len()
+            + usize::from(!source.text.is_empty() && !source.text.ends_with('\n'));
+    }
+    starts
 }
 
 pub(crate) use weavon_core::error::{BoxError, app_err};

@@ -69,7 +69,13 @@ fn read_html(
     let preserve_dir = context.compat_mode().is_native();
     let normalized = (preserve_dir && gdocs::is_google_docs_html(input))
         .then(|| gdocs::normalize_google_docs_html(input));
-    let effective = normalized.as_deref().unwrap_or(input);
+    let blanked = (preserve_dir && normalized.is_none())
+        .then(|| blank_doctype_subset(input))
+        .flatten();
+    let effective = normalized
+        .as_deref()
+        .or(blanked.as_deref())
+        .unwrap_or(input);
     let mut iframes = iframe::Iframes::new(context);
     let (doc, logs, spans) = read_document(
         effective,
@@ -85,6 +91,25 @@ fn read_html(
     }
     context.store_spans(spans, &doc.blocks);
     Ok(doc)
+}
+
+/// Returns `input` with the internal DTD subset of its first DOCTYPE
+/// replaced by spaces, or `None` when it has none. HTML has no internal
+/// subset, so the tokenizer would end the DOCTYPE at the first `>` in it and
+/// read the rest as text. The newlines stay, so the positions do not move.
+fn blank_doctype_subset(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let start = bytes
+        .windows(9)
+        .position(|window| window.eq_ignore_ascii_case(b"<!DOCTYPE"))?;
+    let subset = weavon_core::shared::xml_scan::doctype_subset(&bytes[start..])?;
+    let mut blanked = bytes.to_vec();
+    for byte in &mut blanked[start + subset.start..start + subset.end] {
+        if !matches!(*byte, b'\n' | b'\r') {
+            *byte = b' ';
+        }
+    }
+    String::from_utf8(blanked).ok()
 }
 
 fn read_document(
