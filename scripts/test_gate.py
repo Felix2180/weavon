@@ -139,6 +139,33 @@ class KeepGoingTests(GateTestCase):
         self.assertIn("first-bad, second-bad", err)
 
 
+class FontMetricsTests(GateTestCase):
+    @planted_fault("font-metrics")
+    def test_planted_fault_font_metrics_without_a_measured_pair_fails(self) -> None:
+        tools = {
+            "exits 0 and writes no result": "import sys\nsys.exit(0)\n",
+            "measures no pair": (
+                "import json, sys\n"
+                "out = sys.argv[sys.argv.index('--json') + 1]\n"
+                "rows = [{'status': 'no reference font'}]\n"
+                "open(out, 'w').write(json.dumps({'rows': rows}))\n"
+                "sys.exit(1)\n"
+            ),
+            "exits 2": "import sys\nsys.exit(2)\n",
+        }
+        for fault, source in tools.items():
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix="weavon-font-metrics-") as tmp:
+                root = Path(tmp)
+                (root / "tools/fonts/tests").mkdir(parents=True)
+                (root / "tools/fonts/tests/test_ok.py").write_text(
+                    "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n", encoding="utf-8"
+                )
+                (root / "tools/fonts/metric_widths.py").write_text(source, encoding="utf-8")
+                ctx = gate.GateContext(root=root, profile="font-metrics", log_path=root / "log")
+                reason = self.assertFails(gate.CHECKS_BY_NAME["font-metrics"].run(ctx))
+                self.assertIn("metric_widths.py", reason)
+
+
 class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
         for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS]:

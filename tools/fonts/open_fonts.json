@@ -1,0 +1,491 @@
+{
+  "pairs": [
+    {"office": "Calibri", "open": "Carlito"},
+    {"office": "Calibri", "open": "Celeborn CF"},
+    {"office": "Cambria", "open": "Caladea 1.002"},
+    {"office": "Cambria", "open": "Caladea CF"},
+    {"office": "Arial", "open": "Liberation Sans"},
+    {"office": "Arial", "open": "Arimo"},
+    {"office": "Times New Roman", "open": "Liberation Serif"},
+    {"office": "Times New Roman", "open": "Tinos"},
+    {"office": "Courier New", "open": "Liberation Mono"},
+    {"office": "Courier New", "open": "Cousine"},
+    {"office": "Georgia", "open": "Gelasio"},
+    {"office": "Georgia", "open": "Gelasio CF"},
+    {"office": "Segoe UI", "open": "Selawik"},
+    {"office": "Segoe UI", "open": "Casement"},
+    {"office": "Segoe UI", "open": "Sindar CF"},
+    {"office": "Aptos", "open": "Intos"},
+    {"office": "Aptos", "open": "Intos CF"},
+    {"office": "Aptos", "open": "Morrow Sans"}
+  ],
+  "candidates": [
+    {"office": "Calibri", "open": "Carlito 1.103"},
+    {"office": "Cambria", "open": "Caladea"},
+    {"office": "Calibri Light", "open": "Vernier Light"},
+    {"office": "Cambria Math", "open": "Caladea Math CF"},
+    {"office": "Georgia", "open": "Gelasio 1.006"},
+    {"office": "Georgia", "open": "Gelasio 1.007"},
+    {"office": "Aptos", "open": "Inter"},
+    {"office": "Aptos", "open": "Open Sans"},
+    {"office": "Tahoma", "open": "Tamarack"},
+    {"office": "Tahoma", "open": "Tulkas CF"},
+    {"office": "Verdana", "open": "Glade"},
+    {"office": "Verdana", "open": "Varda CF"},
+    {"office": "Century Gothic", "open": "Compass"},
+    {"office": "Consolas", "open": "Balm Mono"},
+    {"office": "Book Antiqua", "open": "Vellum"},
+    {"office": "Arial Narrow", "open": "Arimo Narrow CF"},
+    {"office": "Symbol", "open": "Countersign"},
+    {"office": "Symbol", "open": "Noto Symbols CF"},
+    {"office": "Wingdings", "open": "Shearwater"},
+    {"office": "Wingdings 2", "open": "Shearwater 2"},
+    {"office": "Arial", "open": "Arial (macOS)"},
+    {"office": "Times New Roman", "open": "Times New Roman (macOS)"},
+    {"office": "Courier", "open": "Liberation Mono"},
+    {"office": "Courier", "open": "Cousine"},
+    {"office": "Helvetica", "open": "Liberation Sans"},
+    {"office": "Helvetica", "open": "Arimo"},
+    {"office": "Times", "open": "Liberation Serif"},
+    {"office": "Times", "open": "Tinos"}
+  ],
+  "open_fonts": {
+    "Carlito": {
+      "version": "1.104",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/carlito",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-Regular.ttf", "sha256": "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-Bold.ttf", "sha256": "bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-Italic.ttf", "sha256": "0b019225e58d702bfedcbd35c21696769f8ee115cb6343f84c2f240312450d1c"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/carlito/Carlito-BoldItalic.ttf", "sha256": "b32928186c119599e03ca6a1ffc680fdcb7fac95772f4b95d989cf6cd3861517"}
+      ]
+    },
+    "Caladea": {
+      "version": "1.001",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/huertatipografica/Caladea",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-Regular.ttf", "sha256": "f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd"},
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-Bold.ttf", "sha256": "ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742"},
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-Italic.ttf", "sha256": "4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb"},
+        {"url": "https://raw.githubusercontent.com/huertatipografica/Caladea/336a529cfad3d103d6527752686f8331d13e820a/fonts/ttf/Caladea-BoldItalic.ttf", "sha256": "ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0"}
+      ]
+    },
+    "Liberation Sans": {
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/liberationfonts/liberation-fonts",
+      "files": [
+        {"url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz", "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"}
+      ]
+    },
+    "Liberation Serif": {
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/liberationfonts/liberation-fonts",
+      "files": [
+        {"url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz", "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"}
+      ]
+    },
+    "Liberation Mono": {
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/liberationfonts/liberation-fonts",
+      "files": [
+        {"url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz", "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"}
+      ]
+    },
+    "Arimo": {
+      "version": "1.33",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/Arimo",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Regular.ttf", "sha256": "41b22bc8f0b51f932825d37bc55b5eb6ba67dfe599a626e4aff2b43b624f9f8c"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Bold.ttf", "sha256": "d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Italic.ttf", "sha256": "ffdf690e4357a392e4edcc3df0b3adb0302920f75e54f2e6eec355afbe7edcba"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-BoldItalic.ttf", "sha256": "77c967d49d4ef4a63c39fbcd1e27892102e503e35a20983cb058430c4f268b34"}
+      ]
+    },
+    "Tinos": {
+      "version": "1.340",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/Tinos",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Regular.ttf", "sha256": "60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Bold.ttf", "sha256": "393269dbab8899f938db19783eca5eac92eb431f7ae0ab45b8349ca895f1a06b"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Italic.ttf", "sha256": "5942266ed398b155d7dc23e36833e7ec6be988f2439bdbeb8ef1bede808eaa91"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-BoldItalic.ttf", "sha256": "a5de79f0fe863ea0954757acb3d47b3ccd0a930ce3dd5b97230cd3866790a06e"}
+      ]
+    },
+    "Cousine": {
+      "version": "1.241",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/Cousine",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Regular.ttf", "sha256": "5a57f0184000371cb22fe3fcea4c500354cab1a69efaf7beaf3e6eca6ecfefea"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Bold.ttf", "sha256": "331215ec6445f41e98d8971251bb6237e722907f4101faae990583accfe79545"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Italic.ttf", "sha256": "afb869eee8643d09915c3286edb61dad66278ceb1511c79b474ce21548421bcd"},
+        {"url": "https://raw.githubusercontent.com/googlefonts/Cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-BoldItalic.ttf", "sha256": "7f804549c941ceaac0a9635389ed09c4bbc86e4bfe37589191dacd1b5b0e26a5"}
+      ]
+    },
+    "Gelasio": {
+      "version": "1.008",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/SorkinType/Gelasio",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-Regular.ttf", "sha256": "48c797fbe0e07c48a18cb962e7bdfa23f19618327dddf54093265328dc9eb39d"},
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-Bold.ttf", "sha256": "e0ef3addf1acf35f5c6aef2be00d0a2c01363bf70a5950e16650976051a0c462"},
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-Italic.ttf", "sha256": "1d8bda4ff258bb8251eae4f7d7500c8d97d084136192bb264bc2305168765d1b"},
+        {"url": "https://raw.githubusercontent.com/SorkinType/Gelasio/7ab20e7e5c42791e603b9ee3201a0b49849cfdb2/fonts/ttf/Gelasio-BoldItalic.ttf", "sha256": "aa87e21b46aef3dcb50a68dc6e1946f0c0a9819d067e4be6a98a6daa8f5b3c16"}
+      ]
+    },
+    "Selawik": {
+      "version": "1.01",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/microsoft/Selawik",
+      "files": [
+        {"url": "https://github.com/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip", "sha256": "3f62c51e05e3b5a1e6241cf92a371f0be2ea1183aa87b30718bbd40832a8d423"}
+      ]
+    },
+    "Carlito 1.103": {
+      "family": "Carlito",
+      "version": "1.103",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/carlito",
+      "files": [
+        {"url": "https://commondatastorage.googleapis.com/chromeos-localmirror/distfiles/crosextrafonts-carlito-20130920.tar.gz", "sha256": "4bd12b6cbc321c1cf16da76e2c585c925ce956a08067ae6f6c64eff6ccfdaf5a"}
+      ]
+    },
+    "Caladea 1.002": {
+      "family": "Caladea",
+      "version": "1.002",
+      "licence": "Apache-2.0",
+      "usable": true,
+      "home": "https://github.com/huertatipografica/Caladea",
+      "files": [
+        {"url": "https://commondatastorage.googleapis.com/chromeos-localmirror/distfiles/crosextrafonts-20130214.tar.gz", "sha256": "c48d1c2fd613c9c06c959c34da7b8388059e2408d2bb19845dc3ed35f76e4d09"}
+      ]
+    },
+    "Gelasio 1.006": {
+      "family": "Gelasio",
+      "version": "1.006",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/SorkinType/Gelasio",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/google/fonts/e23cd10a54ee518f3913ba485e9373ce4d977976/ofl/gelasio/Gelasio-Regular.ttf", "sha256": "a0a1c727f15f40b52ff4fee3242c59684cbfcd27ade40f7a21e5d0aaaa5d99d5"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/e23cd10a54ee518f3913ba485e9373ce4d977976/ofl/gelasio/Gelasio-Bold.ttf", "sha256": "3f046687ebea8ff3d01ab8101b7fa1954a8599ab66d0dfa0b3ef76907f340455"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/e23cd10a54ee518f3913ba485e9373ce4d977976/ofl/gelasio/Gelasio-Italic.ttf", "sha256": "7318bcf4e379e0dadddbd70d2042b357015d4bf9dcf6e505c8bace1443fc1e39"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/e23cd10a54ee518f3913ba485e9373ce4d977976/ofl/gelasio/Gelasio-BoldItalic.ttf", "sha256": "d94a0f5c188a8d41fda829fcc2d05d0d42050d60c8076e833ad37960330ff940"}
+      ]
+    },
+    "Gelasio 1.007": {
+      "family": "Gelasio",
+      "version": "1.007",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/SorkinType/Gelasio",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/google/fonts/cb927e07c4bf27b1e5922e1de4a6aef627e60080/ofl/gelasio/Gelasio-Regular.ttf", "sha256": "5f99733733e8ee2d96409f28eba7888dc5ff7626eb40f9df7d9b37b15642b544"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/cb927e07c4bf27b1e5922e1de4a6aef627e60080/ofl/gelasio/Gelasio-Bold.ttf", "sha256": "fc97890f6b059afb5c3ee72ae58707a89281899ecd6e4ad11bf91576ee4c1d95"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/cb927e07c4bf27b1e5922e1de4a6aef627e60080/ofl/gelasio/Gelasio-Italic.ttf", "sha256": "0df93b4eb365dbe93b4b22edbded45460add10defc97961c57afb350e069a05b"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/cb927e07c4bf27b1e5922e1de4a6aef627e60080/ofl/gelasio/Gelasio-BoldItalic.ttf", "sha256": "839de43ec55423ed6f592150a1bb7629bc0d6f874652fdd86a0f019a332a60b2"}
+      ]
+    },
+    "Inter": {
+      "version": "4.001",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/rsms/inter",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/inter/Inter%5Bopsz,wght%5D.ttf", "sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/inter/Inter-Italic%5Bopsz,wght%5D.ttf", "sha256": "acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6"}
+      ]
+    },
+    "Open Sans": {
+      "version": "3.003",
+      "licence": "OFL-1.1",
+      "usable": true,
+      "home": "https://github.com/googlefonts/opensans",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/opensans/OpenSans%5Bwdth,wght%5D.ttf", "sha256": "36643644f318a812aab2d2ed3bb98f8cf0872527f835fe9398d95fe6b9adb878"},
+        {"url": "https://raw.githubusercontent.com/google/fonts/605c9f29dd5770762bd7ee8ea8ac4ae7664b2b7b/ofl/opensans/OpenSans-Italic%5Bwdth,wght%5D.ttf", "sha256": "fe269381e992f32e135801740998544d6235061e37c93ec067ad2be3edd5b17b"}
+      ]
+    },
+    "Intos": {
+      "version": "1.000",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "Intos copies the kerning of Aptos from the Microsoft font. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/muglug/intos",
+      "files": [
+        {"url": "https://media.githubusercontent.com/media/muglug/intos/fef9315c14da9e4b23b4c3cac8e718998d4e4736/fonts/Intos-Regular.ttf", "sha256": "4de204b6414d30f9f49b9375dc9b71ccea1683e55ac37de6c8d541abbc760eea"},
+        {"url": "https://media.githubusercontent.com/media/muglug/intos/fef9315c14da9e4b23b4c3cac8e718998d4e4736/fonts/Intos-Bold.ttf", "sha256": "8afd148fff67d6426d0d6906d4c6232886aedc81a7832544806e6c93c44340ab"},
+        {"url": "https://media.githubusercontent.com/media/muglug/intos/fef9315c14da9e4b23b4c3cac8e718998d4e4736/fonts/Intos-Italic.ttf", "sha256": "8ca602e312af876190610b0416fdfc67f58ee38bcf9e01ce2f0fcc1094d8fbe4"},
+        {"url": "https://media.githubusercontent.com/media/muglug/intos/fef9315c14da9e4b23b4c3cac8e718998d4e4736/fonts/Intos-BoldItalic.ttf", "sha256": "dec13afb35718df39f5a422d7ecb2f69bd719c9ae3196508c17021a428578a11"}
+      ]
+    },
+    "Celeborn CF": {
+      "version": "6.27.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/celeborn-cf/files/CelebornCF-Regular.ttf", "sha256": "31ea577e816abe33ac68a931c974bba166d1d9e6fe8ae4daf5429bd921b1fd16"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/celeborn-cf/files/CelebornCF-Bold.ttf", "sha256": "f92c62235d82751bb60c60fc36c3c31e1c9af1a3eee588283859be68bee6bb8c"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/celeborn-cf/files/CelebornCF-Italic.ttf", "sha256": "0fdc84800d92035dbb50ab386171a81c568e2779f0b42074b777444543d0d69a"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/celeborn-cf/files/CelebornCF-BoldItalic.ttf", "sha256": "c2c88ecedfcc13b22a7b054627c1106a5f2534626aca55cf382e4498b76b9bdb"}
+      ]
+    },
+    "Caladea CF": {
+      "version": "6.99.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-cf/files/CaladeaCF-Regular.ttf", "sha256": "c74857c67e190ee5cbcb74e8caa63a41bf7c333b2c3afb44b13345e300a0334b"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-cf/files/CaladeaCF-Bold.ttf", "sha256": "9649e1a8c7648bc468dd694011c75548b3dafac3f756055f324bb42d8cefce42"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-cf/files/CaladeaCF-Italic.ttf", "sha256": "eac9073810b9a53b5b6a5caf6d3ccec73788cdf737ae6777de68f8941ed9eaa7"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-cf/files/CaladeaCF-BoldItalic.ttf", "sha256": "056e0f129632a9b9736a97de96b028385b754e29534f02fd2749e79e649be920"}
+      ]
+    },
+    "Caladea Math CF": {
+      "version": "6.99.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-math-cf/files/CaladeaMathCF-Regular.ttf", "sha256": "392443c4f23f2f98b8b642a2740e4a697090ec188edae6c86425de473ea7dab6"}
+      ]
+    },
+    "Gelasio CF": {
+      "version": "5.59.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/gelasio-cf/files/GelasioCF-Regular.ttf", "sha256": "bafea24f8680420101c0352d309795e2c10961a3460e1ca5cf4e813821a60f5b"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/gelasio-cf/files/GelasioCF-Bold.ttf", "sha256": "acbf33dff5387c6fedd212267644b4b9c722a64d0185a540d31d74962b288c66"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/gelasio-cf/files/GelasioCF-Italic.ttf", "sha256": "6a8f9a607bee04f8948ae5005d05cc9d015e05fb1f771f0498ad5dfebea00857"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/gelasio-cf/files/GelasioCF-BoldItalic.ttf", "sha256": "89b69c1324fd0d4c4b17c65dc36a73066fa9a6776a50f41cc22c21fb6d2db327"}
+      ]
+    },
+    "Intos CF": {
+      "version": "2.01.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/intos-cf/files/IntosCF-Regular.ttf", "sha256": "dbf46881a176be9b05b747da4e8567feab1d9f4ce5f9fad305ea2a09fa3417aa"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/intos-cf/files/IntosCF-Bold.ttf", "sha256": "8f98ca7086c6535d7ceb79ae9aea3047dcb445be34a02742889271b3ca5751d1"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/intos-cf/files/IntosCF-Italic.ttf", "sha256": "e9e9d56dc88102abd3c80a78101c146960bc7ad80c7b5d5000818e15ea74d965"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/intos-cf/files/IntosCF-BoldItalic.ttf", "sha256": "22e58d0606cd1c1310b59ff6ee6216e4b7c5bd373800e5ee41067ce0b6202439"}
+      ]
+    },
+    "Tulkas CF": {
+      "version": "7.05.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/tulkas-cf/files/TulkasCF-Regular.ttf", "sha256": "c00c0a9e3fc55c650bfed0c79b69c6ff96b0fe69b533a937c80876bdc523f2a3"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/tulkas-cf/files/TulkasCF-Bold.ttf", "sha256": "605c552d5723c21f1078c373ee647da029ac61cab93110bfc9184630c07519e8"}
+      ]
+    },
+    "Varda CF": {
+      "version": "5.33.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/varda-cf/files/VardaCF-Regular.ttf", "sha256": "22923f284dd67842af71c2951f58f92f4454e550390fd450cb8fec8769fcab65"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/varda-cf/files/VardaCF-Bold.ttf", "sha256": "82d84b06928f7f1065e72a3708c24bdb77fe86418ca5a26bb36a240315b5928c"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/varda-cf/files/VardaCF-Italic.ttf", "sha256": "04bcd489dbf894a3ac34554bb74ca0686ff1582961bf43cfa9059b957f700947"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/varda-cf/files/VardaCF-BoldItalic.ttf", "sha256": "ec9deab86477c0fde40eeb87efce82f03b76a3aa66807f250751f114e604f359"}
+      ]
+    },
+    "Arimo Narrow CF": {
+      "version": "2.40.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/arimo-narrow-cf/files/ArimoNarrowCF-Regular.ttf", "sha256": "36f83da3d43d3f37930bd7e3b63352ba66823e94b78e66d9cfd1068e4b559245"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/arimo-narrow-cf/files/ArimoNarrowCF-Bold.ttf", "sha256": "29a54be77147fc2abd07bc38a403964910d399b379afacba21806e548ce1f173"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/arimo-narrow-cf/files/ArimoNarrowCF-Italic.ttf", "sha256": "07c4de27e8204a6ba149daf62a17f75f609c9676e011296e7ff2b1dae4dfd899"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/arimo-narrow-cf/files/ArimoNarrowCF-BoldItalic.ttf", "sha256": "722f0b585f4681839663a7b20ffb757b15cd5c900ecc5895876ad7de8ff5aebb"}
+      ]
+    },
+    "Sindar CF": {
+      "version": "5.71.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/sindar-cf/files/SindarCF-Regular.ttf", "sha256": "11b99330b1b96c968fd0bf5985e4cd5091cf46c8e80b7edf48bf0b118ae5e856"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/sindar-cf/files/SindarCF-Bold.ttf", "sha256": "e8637aa89284e5c9c50c5fb9500164b93c1d73a7b1f7edfea3b889a951833377"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/sindar-cf/files/SindarCF-Italic.ttf", "sha256": "8013829ccd505089c0f3c7ce6d41da7767cbeb91783d3539813625fc1f8ef335"},
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/sindar-cf/files/SindarCF-BoldItalic.ttf", "sha256": "e517d79cd3911fec1f8f0b80be639791f021416e2500e4f109e8796531f88ff6"}
+      ]
+    },
+    "Noto Symbols CF": {
+      "version": "1.00.1",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/osolmaz/compatifont",
+      "files": [
+        {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/noto-symbols-cf/files/NotoSymbolsCF-Regular.ttf", "sha256": "991574542352b074d60df6aa973468405bf3eeff50f5e1d779ed8bc2d16c176a"}
+      ]
+    },
+    "Morrow Sans": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/morrow-sans-1.2.0.zip", "sha256": "1a79578094dc5961b8386693b12c6e2789666e0f89c21a7a508ccfd57379ef50"}
+      ]
+    },
+    "Tamarack": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/tamarack-1.2.0.zip", "sha256": "ed8f1e5388666d2ecfefd0fb3482a3f335fd81427bf8822cb6997837c1501e86"}
+      ]
+    },
+    "Glade": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/glade-1.2.0.zip", "sha256": "def281c23feedc4b4eb03274814725612b8c5b4f6433c830fdc4bab4b702a8e3"}
+      ]
+    },
+    "Compass": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/compass-1.2.0.zip", "sha256": "db836020c87bec80b6693ef56c261cfd3380c015830a5f544094e5570fb6c1a2"}
+      ]
+    },
+    "Balm Mono": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/balm-mono-1.2.0.zip", "sha256": "ab2cac77e27dabdf9b31dbfbdc83bd16e68cea660b405d604373cd47ab57f798"}
+      ]
+    },
+    "Vernier Light": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/vernier-1.2.0.zip", "sha256": "27b704bda7236ab7a590a2cdbb8cbd14612df838644fe5651c790eb2683fe52a"}
+      ]
+    },
+    "Vellum": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/vellum-1.2.0.zip", "sha256": "bba05d30e2068e2decb1a361bcd77d925e8e9a3bba2d44ddf77fcf6f7ea7da0b"}
+      ]
+    },
+    "Countersign": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/countersign-1.2.0.zip", "sha256": "03b81a8c30c28051add388774f498217b0507a8f8e67a4b548cae6fb667d9ab4"}
+      ]
+    },
+    "Shearwater": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/shearwater-1.2.0.zip", "sha256": "28ba56661e6c1cacec26333b030cb81cee60b2e03260237f81bb960cb6e124e5"}
+      ]
+    },
+    "Shearwater 2": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/shearwater-2-1.2.0.zip", "sha256": "677cd3e4218ba9b3b597410dd89a7265bd212be3b2eef6666857e4bfc5512174"}
+      ]
+    },
+    "Casement": {
+      "version": "1.200",
+      "licence": "OFL-1.1",
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
+      "home": "https://github.com/open-metric-fonts/open-metric-fonts",
+      "files": [
+        {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/casement-1.2.0.zip", "sha256": "88df59a19b8295de2466ca8d36b14216ce6cff33a74f8f25484ad81a5303f50f"}
+      ]
+    },
+    "Arial (macOS)": {
+      "family": "Arial",
+      "version": "macOS 27",
+      "licence": "Microsoft",
+      "usable": false,
+      "not_usable": "The Microsoft font of the local system. Weavon measures the font only, and does not ship or download it.",
+      "home": "/System/Library/Fonts/Supplemental",
+      "dir": "/System/Library/Fonts/Supplemental"
+    },
+    "Times New Roman (macOS)": {
+      "family": "Times New Roman",
+      "version": "macOS 27",
+      "licence": "Microsoft",
+      "usable": false,
+      "not_usable": "The Microsoft font of the local system. Weavon measures the font only, and does not ship or download it.",
+      "home": "/System/Library/Fonts/Supplemental",
+      "dir": "/System/Library/Fonts/Supplemental"
+    }
+  }
+}
