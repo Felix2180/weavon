@@ -33,7 +33,10 @@ fn probe() {
     let Ok(mode) = std::env::var(PROBE) else {
         return;
     };
-    let limit = MemoryLimit::from_bytes(64 * MIB);
+    // A Vec doubles its capacity. With a limit that is not a power of two,
+    // the doubling that passes the limit stays below the ceiling, so the
+    // watcher stops the process before the next doubling.
+    let limit = MemoryLimit::from_bytes(48 * MIB);
     match mode.as_str() {
         "grow" => {
             let watcher = Watcher::start(
