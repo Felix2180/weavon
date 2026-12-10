@@ -14,6 +14,7 @@ impl State<'_> {
         let format = self.inline.format;
         let mut i = start;
         let mut rows = Vec::new();
+        let mut muse_heads = Vec::new();
         let mut cols = Vec::<ColSpec>::new();
         let mut caption = None;
         let mut header = false;
@@ -119,6 +120,7 @@ impl State<'_> {
             }
             header |= heading && first;
             width = width.max(row.cells.len());
+            muse_heads.push(heading && format == Format::Muse);
             rows.push(row);
             if format == Format::T2t {
                 while lines.get(i).is_some_and(|s| t2t_comment(s)) {
@@ -145,7 +147,14 @@ impl State<'_> {
             ..Default::default()
         };
         table.caption.long.extend(caption);
-        if header && !rows.is_empty() {
+        if format == Format::Muse {
+            let mut heads = muse_heads.into_iter();
+            let (head, body) = rows
+                .into_iter()
+                .partition(|_| heads.next().unwrap_or(false));
+            table.head.rows = head;
+            rows = body;
+        } else if header && !rows.is_empty() {
             table.head.rows.push(rows.remove(0));
         }
         table.bodies.push(TableBody {
