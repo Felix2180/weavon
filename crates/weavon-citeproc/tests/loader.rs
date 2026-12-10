@@ -228,7 +228,6 @@ fn the_loader_gives_the_oracle_result_for_each_form() {
             failures.push(format!("file {name}: {got:?}"));
         }
     }
-    // A path with a dot anywhere keeps its name; a path with no dot gets `.csl`.
     let paths: [(&str, String, i32, &str); 6] = [
         (
             "missing-rel",

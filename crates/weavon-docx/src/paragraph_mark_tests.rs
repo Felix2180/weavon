@@ -16,8 +16,6 @@ const STYLES: &str = concat!(
 const NUMBERING: &str = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="*"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
 const TABLE: &str = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>T</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
 
-/// A paragraph: `kind` is `p` (body text), `h` (heading 2) or `l` (list
-/// item), `mark` is `del`, `ins` or empty, and `runs` are its runs.
 fn para(kind: &str, mark: &str, runs: &str) -> String {
     let style = match kind {
         "h" => r#"<w:pStyle w:val="Heading2"/>"#,
@@ -42,8 +40,10 @@ fn inserted(value: &str) -> String {
 
 fn shape(blocks: &[Block]) -> String {
     let one = |block: &Block| match block {
-        Block::Header(h) => format!("H{}#{}[{}]", h.0, h.1.id, inline_text(&h.2)),
-        Block::Para(inlines) | Block::Plain(inlines) => format!("P[{}]", inline_text(inlines)),
+        Block::Header(h) => format!("H{}#{}[{}]", h.0, h.1.id, text_keeping_spaces(&h.2)),
+        Block::Para(inlines) | Block::Plain(inlines) => {
+            format!("P[{}]", text_keeping_spaces(inlines))
+        }
         Block::BulletList(items) => {
             let items: Vec<String> = items.iter().map(|item| shape(item)).collect();
             format!("UL({})", items.join("|"))
@@ -63,9 +63,7 @@ fn shape(blocks: &[Block]) -> String {
     blocks.iter().map(one).collect::<Vec<_>>().join(" ")
 }
 
-/// The text of inlines, with a space for each `Space`, so that a trailing
-/// space shows.
-fn inline_text(inlines: &[Inline]) -> String {
+fn text_keeping_spaces(inlines: &[Inline]) -> String {
     inlines
         .iter()
         .map(|inline| match inline {
@@ -245,7 +243,6 @@ fn an_empty_list_paragraph_gives_an_empty_item() {
     }
 }
 
-/// The classes of the paragraph mark spans at the end of each block.
 fn mark_spans(blocks: &[Block]) -> Vec<Vec<String>> {
     let classes = |inlines: &[Inline]| {
         inlines

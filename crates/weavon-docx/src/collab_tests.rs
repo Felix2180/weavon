@@ -208,8 +208,6 @@ fn diff_writes_word_redlines_that_read_back_as_tracked_changes() {
         texts(&read_back(&bytes, TrackChanges::AcceptChanges)),
         texts(&new.blocks)
     );
-    // The rejected heading stays empty, and the rejected item stays as an
-    // empty item.
     assert_eq!(
         texts(&read_back(&bytes, TrackChanges::RejectChanges)),
         ["a red door", "an old paragraph", "", "kept item"]
@@ -543,7 +541,6 @@ fn heading_style_survives_after_deleted_paragraph_in_compat_and_native() {
     ]);
     let diff_list = diff_documents(&old_list, &new_list, &DiffOptions::default()).document;
     let bytes_list = write_native(&diff_list);
-    // The rejected heading stays as an empty heading.
     let rejected = read_back(&bytes_list, TrackChanges::RejectChanges);
     assert!(
         matches!(rejected.as_slice(), [Block::Header(h), Block::BulletList(_)] if h.2.is_empty()),
@@ -670,8 +667,6 @@ fn a_deleted_mark_before_a_heading_keeps_the_body_text_only_in_native_mode() {
     }
     let bytes = writer.finish().unwrap();
 
-    // Pandoc moves the text of the deleted mark past the heading and drops it
-    // at the end. Native mode keeps it.
     for (mode, kept) in [
         (CompatMode::Pandoc3_14, vec![]),
         (CompatMode::Native, vec![para("Body text")]),

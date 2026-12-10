@@ -455,7 +455,7 @@ class CaseIds(unittest.TestCase):
         [case] = found.cases
         self.assertRegex(case.id, r"^readers/docx/[0-9a-f]{16}$")
         self.assertEqual(case.id, suite.case_id("readers/docx", title))
-        self.assertEqual(found.titles, {case.id: title})
+        self.assertEqual(found.title_by_id, {case.id: title})
 
     def test_two_cases_with_one_id_stop_the_discovery(self):
         cases = [suite.CommandCase("command/1.md#1", "command", "pandoc", "", "")] * 2

@@ -257,9 +257,6 @@ fn compat_nested_table_cells_take_the_alignment_of_the_outer_cell() {
     );
 }
 
-/// Word joins two tables that touch. Pandoc writes an empty paragraph
-/// between two tables that follow each other in one list of blocks, before
-/// the caption of the second table.
 #[test]
 fn two_adjacent_tables_get_an_empty_paragraph_between_them() {
     let t = || table(1, vec![vec![text("x")]], "");

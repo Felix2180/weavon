@@ -751,9 +751,6 @@ struct Converter<'a, 'b> {
     has_comments: bool,
     /// `true` if any paragraph has a drop-cap or mergeable paragraph-mark change.
     has_mergeable_para: bool,
-    /// Compat mode only. The text of paragraphs whose mark the chosen changes
-    /// remove, which goes to the start of the next paragraph that is not a
-    /// heading.
     moved_mark_text: Vec<Inline>,
     /// `true` if any paragraph set `needs_normalize`.
     has_needs_normalize: bool,

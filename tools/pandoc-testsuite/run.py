@@ -131,7 +131,7 @@ def without_reference_cases(found):
     counts = Counter(case.group for case in found.cases if case.needs_reference)
     unsupported = list(found.unsupported)
     unsupported += [testsuite.Unsupported(group, count, NO_ORACLE) for group, count in sorted(counts.items())]
-    return testsuite.Discovery(kept, unsupported, found.titles)
+    return testsuite.Discovery(kept, unsupported, found.title_by_id)
 
 
 def load_exclusions(path: str) -> dict:

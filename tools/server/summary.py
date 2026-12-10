@@ -41,7 +41,6 @@ class SummaryError(Exception):
 
 
 def group_of(unit: str) -> tuple[str, str]:
-    """(transport, parity group) of a unit id such as `http/e2e/readers/markdown/c1#e2e:html/json`."""
     transport, _, request = unit.partition("/")
     if not request.startswith("e2e/"):
         return transport, API

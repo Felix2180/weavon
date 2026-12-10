@@ -215,22 +215,18 @@ class Unsupported:
 
 @dataclass
 class Discovery:
-    """All cases of the suite and the groups that the tool cannot run.
-
-    `titles` maps each stored case id to the title of the test in the local tree.
-    """
+    """All cases of the suite and the groups that the tool cannot run."""
 
     cases: list = field(default_factory=list)
     unsupported: list = field(default_factory=list)
-    titles: dict = field(default_factory=dict)
+    title_by_id: dict[str, str] = field(default_factory=dict)
 
     def selects(self, text: str, ident: str) -> bool:
-        """True when the id or the local title of the case contains `text`."""
-        return text in ident or text in self.titles.get(ident, "")
+        return text in ident or text in self.title_by_id.get(ident, "")
 
 
 def case_id(group: str, title: str) -> str:
-    """The stored id of a case: its group and a hash of its title. A stored file holds no test text of the tree."""
+    """A stored file holds no test text of the Pandoc tree, so the id is the group and a hash of the title."""
     return f"{group}/{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
 
 
@@ -238,7 +234,6 @@ STORED_ID_RE = re.compile(r"(?:command|old|readers/[a-z0-9]+)/[0-9a-f]{16}")
 
 
 def stored_id(text: str) -> str:
-    """The stored id of a title such as `old/fmt/writer/basic`. A stored id stays as it is."""
     if STORED_ID_RE.fullmatch(text):
         return text
     parts = text.split("/")

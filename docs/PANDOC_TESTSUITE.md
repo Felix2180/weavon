@@ -106,10 +106,10 @@ The tool has three kinds of test:
    `writerTests'`, `extWriterTests'`, `lhsWriterTests'`, `lhsReaderTest'`,
    `s5WriterTest'`, `fb2WriterTest'`). The title of a test is the path of
    group names and the test name. A repeated name gets `#2`, `#3` and so on.
-   The program must exit with 0, and
-   its standard output, without carriage returns, must be equal to the
-   expected file. The FB2 tests use the normalization of `fb2WriterTest`
-   (`formatXML`, then a filter that also removes empty lines).
+   The program must exit with 0, and its standard output, without carriage
+   returns, must be equal to the expected file. The FB2 tests use the
+   normalization of `fb2WriterTest` (`formatXML`, then a filter that also
+   removes empty lines).
 3. **Reader tests for file formats** (groups `readers/...`). The tool reads
    the `testCompare` entries of `Tests/Readers/Docx.hs`, `Pptx.hs` and
    `Xlsx.hs`, the name lists of `Tests/Readers/ODT.hs`, the `fb2Test` entries
