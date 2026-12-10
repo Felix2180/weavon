@@ -591,6 +591,41 @@ fn a_changed_or_removed_case_does_not_pass_against_old_results() {
     assert_eq!(statuses["s/f/a#read"], "pass");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_changed_input_of_a_failing_unit_fails_the_baseline_run() {
+    let fixture = Fixture::new("stale-failing");
+    let oracle = fixture.echo("oracle");
+    let changed = fixture.changed("changed");
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let baseline = fixture.baseline();
+    let update = [
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--update-baseline",
+    ];
+    assert!(run(fixture.session("run", &update, &oracle, &changed)).unwrap());
+    assert!(!load_baseline(&baseline).unwrap().contains("s/f/a#read"));
+
+    fixture.cases("from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"a\"\ninput = \"new\\n\"\n[[case]]\nid = \"b\"\ninput = \"xyz\\n\"\n");
+    let check = ["--baseline", baseline.to_str().unwrap()];
+    assert!(!run(fixture.session("run", &check, &oracle, &changed)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/a#read"], "not_recorded");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_matrix_needs_the_baseline_check() {
+    let fixture = Fixture::new("matrix-baseline");
+    let oracle = fixture.echo("oracle");
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let matrix = fixture.root.join("spec/capabilities.json");
+    let extra = ["--matrix", matrix.to_str().unwrap()];
+    let error = run(fixture.session("run", &extra, &oracle, &oracle)).unwrap_err();
+    assert!(error.contains("--baseline"), "{error}");
+    assert!(!matrix.exists());
+}
+
 /// `conversion` is the shell code of a converter that gives no result. Its `--version` works.
 /// Unix-only because it spawns `#!/bin/sh` fixtures that deliver POSIX signals (`kill -9`/`-STOP`).
 #[cfg(unix)]
@@ -1193,8 +1228,6 @@ fn a_unix_only_unit_on_windows_is_neither_a_regression_nor_skipped() {
     );
 }
 
-/// A unit with `oracle_data` gets the named data files of the declared oracle
-/// at run time, so a Weavon that reads them gives the bytes of the oracle.
 #[cfg(unix)]
 fn oracle_data_fixture(name: &str) -> (Fixture, PathBuf, PathBuf) {
     let fixture = Fixture::new(name);
@@ -1259,7 +1292,6 @@ fn without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_
     assert!(!run(Session::open(config).unwrap()).unwrap());
     assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "skipped");
 
-    // `cargo test` runs without Pandoc: the unit is listed, not a regression.
     let check = check_config(without_oracle(&[])).unwrap();
     assert!(check.regressions.is_empty(), "{:?}", check.regressions);
     assert!(check.skipped.is_empty(), "{:?}", check.skipped);
