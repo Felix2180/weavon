@@ -14,10 +14,10 @@ use std::path::Path;
 pub(crate) enum Stamp {
     /// The top-level string `oracle` of a JSON file, and each nested `oracle`.
     JsonKey,
-    /// The string `oracle` of the first line of a JSON Lines file.
+    /// The string `oracle` of the first line of a JSON Lines file, and each nested `oracle`.
     JsonLinesKey,
-    /// Each line `Oracle: VERSION`, or `# Oracle: VERSION` in a data file.
-    /// Any other line with `Oracle:` hides a label, so it gives an empty version.
+    /// Each line `Oracle: VERSION` or `# Oracle: VERSION`. Any other line that
+    /// contains `Oracle:` gives an empty version.
     MarkdownLine,
     /// The column `oracle_version` of each row of a tab-separated file.
     TsvColumn,
@@ -51,8 +51,7 @@ pub(crate) const RECORDS: &[(&str, Stamp)] = &[
     ("crates/weavon-math/tests/oracle.tsv", Stamp::MarkdownLine),
 ];
 
-/// The JSON files in `spec/` that hold no oracle result.
-const INPUTS: &[&str] = &[
+const UNSTAMPED_SPEC_FILES: &[&str] = &[
     "spec/baseline.json",
     "spec/facts-allowlist.json",
     "spec/inventory/extensions.json",
@@ -161,7 +160,7 @@ pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, 
         if RECORDS.iter().any(|(path, _)| *path == relative) {
             continue;
         }
-        if !INPUTS.contains(&relative.as_str()) {
+        if !UNSTAMPED_SPEC_FILES.contains(&relative.as_str()) {
             stale.push(format!("{relative} (not a listed record or input)"));
             continue;
         }
@@ -180,11 +179,6 @@ pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, 
     Ok(stale)
 }
 
-/// Lists each stored unit of `conformance/expected/` whose fingerprint is not
-/// the fingerprint that the harness computes from its case, each case unit
-/// without a stored result, and each stored unit or file that no case has.
-/// A label cannot prove the payload of a record, but a fingerprint covers the
-/// command, the input and the document tree that a write unit reads.
 pub(crate) fn stale_units(root: &Path) -> Result<Vec<String>, String> {
     let config = crate::parse_config(&[
         "run".to_owned(),
@@ -198,13 +192,13 @@ pub(crate) fn stale_units(root: &Path) -> Result<Vec<String>, String> {
             stale.push(format!("{} (no stored result)", unit.id));
             continue;
         };
-        if let Some(stdin) = session.stdin(unit)
-            && stored.key != unit.fingerprint(&stdin)
-        {
-            stale.push(format!(
+        match session.stdin(unit) {
+            None => stale.push(format!("{} (the read unit gives no tree)", unit.id)),
+            Some(stdin) if stored.key != unit.fingerprint(&stdin) => stale.push(format!(
                 "{} (the stored fingerprint is not the fingerprint of the case)",
                 unit.id
-            ));
+            )),
+            Some(_) => {}
         }
     }
     let cased: BTreeSet<(&str, &str)> = session

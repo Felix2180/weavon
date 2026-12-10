@@ -6,19 +6,16 @@ use crate::cases::{self, Outcome, Unit, UnitKind};
 use crate::exec::{Program, parallel_map};
 use crate::{Session, write_json};
 
-/// The file that declares the official oracle: its version line, the SHA-256
-/// of its binary and the SHA-256 of each data file that a unit needs.
 pub(crate) const DECLARED_ORACLE: &str = "spec/inventory/oracle.json";
 
 /// The official oracle of the repository. Each stored oracle result names
 /// this version, and `record` runs only this binary.
 ///
-/// A unit with `oracle_data` runs Weavon with data files that the oracle
-/// prints. Each platform has its own build of the oracle, so the binary
-/// SHA-256 proves only the build that recorded the results. Under the fixed
-/// `SOURCE_DATE_EPOCH` of the harness, each build of the version prints the
-/// same data files, and their SHA-256 proves them. Without it, the zip
-/// archives hold the time of the run.
+/// Each platform has its own Pandoc build, so `sha256` matches only the build
+/// that recorded the results. Another build of the version can give the data
+/// files of `oracle_data` when each file has its declared SHA-256. Without the
+/// fixed `SOURCE_DATE_EPOCH` of the harness, Pandoc writes the time of the run
+/// into the zip data files, and their SHA-256 changes.
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeclaredOracle {
@@ -26,8 +23,6 @@ pub(crate) struct DeclaredOracle {
     pub(crate) version: String,
     /// The SHA-256 of the oracle binary, in lowercase hexadecimal.
     pub(crate) sha256: String,
-    /// The SHA-256 of each data file that a unit names in `oracle_data`, as
-    /// `pandoc --print-default-data-file NAME` prints it. `record` writes them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) data_files: BTreeMap<String, String>,
 }
@@ -130,10 +125,6 @@ fn oracle_data_names(session: &Session) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Writes the data files of the oracle that the units name, one folder for
-/// each set of names. The oracle can be any build of the declared version,
-/// for example the Linux build in CI, when each data file has the declared
-/// SHA-256.
 pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
     if oracle_data_names(session).is_empty() || session.config.oracle.is_none() {
         return Ok(());
@@ -189,8 +180,6 @@ pub(crate) fn load_oracle_data(session: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the SHA-256 of each data file that a unit names to the declaration,
-/// from the checked declared binary.
 fn declare_data_files(
     session: &Session,
     oracle: &Program,

@@ -452,7 +452,7 @@ pub(super) fn run(mut session: Session) -> Result<bool, String> {
             );
         }
     }
-    // A regression leaves the matrix file unchanged, as it leaves the baseline.
+    // A failed run leaves the matrix file unchanged, as it leaves the baseline.
     if let Some((matrix_path, matrix)) = matrix
         && ok
     {
@@ -528,10 +528,12 @@ pub struct BaselineCheck {
     pub regressions: Vec<String>,
     /// Each unit of the suite that cannot run, with the cause.
     pub skipped: Vec<String>,
-    /// Each unit whose case changed after its oracle result was stored.
+    /// Each unit that has no stored oracle result for its current case.
     pub not_recorded: Vec<String>,
-    /// Each unit for which Weavon gives no result, for example after a signal
-    /// or at the time limit, also when the unit is not on the baseline.
+    /// Each unit with no comparison result. For example, Weavon stops on a
+    /// signal or at the time limit, or the case has `reader_error` but the
+    /// oracle reads the input. The list also holds units that are not on the
+    /// baseline.
     pub no_result: Vec<String>,
     /// Each unit that needs data files of the oracle when no oracle is set.
     /// These units are not regressions, so `cargo test` can pass without Pandoc.
@@ -564,11 +566,11 @@ pub fn check_baseline(
 }
 
 impl BaselineCheck {
-    /// The rule of `cargo test` and of `weavon-harness run --baseline`. Each
-    /// unit of the baseline passes, and each unit of the suite runs and gives
-    /// a result against a current oracle record. A unit that needs data files
-    /// of an oracle that is not set does not fail this rule, so `cargo test`
-    /// passes without Pandoc. `run` writes records, so it also needs those units.
+    /// Returns true when each unit of the baseline passes and no unit is
+    /// skipped, has no current oracle result or has no result. A unit that
+    /// needs the data files of an unset oracle does not fail this check, so
+    /// `cargo test` passes without Pandoc. `weavon-harness run --baseline`
+    /// also fails on such a unit, because it writes the baseline and the matrix.
     pub fn passes(&self) -> bool {
         self.regressions.is_empty()
             && self.skipped.is_empty()
@@ -598,7 +600,6 @@ pub(super) fn baseline_check(
     baseline: &BTreeSet<String>,
     results: &[UnitResult<'_>],
 ) -> BaselineCheck {
-    // A unit of the baseline that the suite no longer has is a regression too.
     let selected = |id: &str, present: bool| config.selects(id) && (!config.files_only || present);
     let regressions = baseline_regressions(baseline, results, selected)
         .into_iter()

@@ -12,7 +12,7 @@ fn each_unit_of_the_baseline_passes() {
         .unwrap_or_else(|error| panic!("the harness did not run: {error}"));
     assert!(
         check.passes(),
-        "{} of {} units pass.\nUnits of the baseline that do not pass:\n{}\nSkipped units:\n{}\nUnits whose case changed after the record:\n{}\nUnits without a result:\n{}",
+        "{} of {} units pass.\nUnits of the baseline that do not pass:\n{}\nSkipped units:\n{}\nUnits without a current oracle result:\n{}\nUnits without a result:\n{}",
         check.passing,
         check.units,
         check.regressions.join("\n"),

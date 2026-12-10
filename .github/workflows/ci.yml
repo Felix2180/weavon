@@ -55,8 +55,6 @@ jobs:
           echo "16e3accf1fc206bbd6335848649d7fd65f31d2daa60d85af13d47a8ee4b071c1  asciidoctor-2.0.26.gem" | sha256sum -c -
           gem install --user-install --local --no-document asciidoctor-2.0.26.gem
           rm asciidoctor-2.0.26.gem
-      # The conformance test runs Weavon on the units with oracle_data only
-      # when the oracle prints the data files with the declared SHA-256.
       - name: Install the Pandoc 3.14 oracle with a SHA-256 check
         env:
           PANDOC_URL: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz

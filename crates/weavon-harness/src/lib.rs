@@ -173,8 +173,6 @@ struct Session {
     expected: BTreeMap<String, ExpectedFile>,
     expected_dir: PathBuf,
     scratch: PathBuf,
-    /// The data folder of each set of `oracle_data` names. It holds only the
-    /// files of that set, so a unit that names too few files fails.
     oracle_data_dirs: BTreeMap<Vec<String>, PathBuf>,
 }
 
