@@ -554,6 +554,32 @@ fn lpeg_and_re_load_in_both_modes() {
     );
 }
 
+/// A script can reach the `__gc` function of a pattern through
+/// `getmetatable`, also in restricted mode. A call of it, also during a
+/// match of the same pattern, leaves the pattern usable.
+#[test]
+fn a_pattern_works_after_a_script_calls_its_finalizer() {
+    for mode in [Mode::Full, Mode::Restricted] {
+        let runtime = state(mode);
+        let result = eval(
+            &runtime,
+            r#"
+            local p = lpeg.C(lpeg.P'a' * lpeg.P'b'^0)
+            local gc = getmetatable(p).__gc
+            assert(p:match('abb') == 'abb')
+            gc(p) gc(p)
+            local first = p:match('ab')
+            local q
+            q = lpeg.Cmt(lpeg.P'a', function(_, i) gc(q) collectgarbage() return i end) * 'b'
+            local second = q:match('ab')
+            collectgarbage()
+            return first .. ' ' .. tostring(second) .. ' ' .. tostring(q:match('ab'))
+            "#,
+        );
+        assert_eq!(result, "ab 3 3", "{mode:?}");
+    }
+}
+
 /// The checks of the safety argument of `lpeg::lpeg_opener`: an error of
 /// LPeg, an error of a Rust function that a capture calls, a yield inside a
 /// capture and the memory limit each give a Lua error, and the state works

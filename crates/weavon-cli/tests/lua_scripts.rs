@@ -1004,6 +1004,11 @@ fn a_script_gets_an_error_for_a_change_to_a_value_of_the_program() {
             "print(debug.getmetatable(pandoc.Str 'x'), debug.getregistry()[1])",
             "false\tnil\n",
         ),
+        (
+            "local p = lpeg.P'a' local gc = getmetatable(p).__gc \
+             p:match('a') gc(p) gc(p) collectgarbage() print(p:match('a'))",
+            "2\n",
+        ),
     ] {
         assert_eq!(folder.run(&["lua", "-"], script), ok(expected), "{script}");
     }

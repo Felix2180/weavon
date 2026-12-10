@@ -253,6 +253,7 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
         "extern void weavon_poll_interrupt(lua_State *L);\n",
         "extern void weavon_charge_work(lua_State *L, unsigned int steps);\n",
         "extern int weavon_is_stopped(lua_State *L);\n",
+        "extern int weavon_awaits_finalizer(lua_State *L, int idx);\n",
         "extern void weavon_throw_stopped(lua_State *L);\n",
         "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
         "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
@@ -633,6 +634,35 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
     }
     std::fs::write(out.join("ldblib_inst.c"), ldblib)?;
 
+    // 12. lptree.c: a script that calls the `__gc` function of a live pattern
+    //     frees no code, and the finalizer leaves no pointer to freed code.
+    //     LPeg compiles a pattern again when its code is NULL.
+    let mut lptree = read_utf8_lf(&lpeg_dir.join("lptree.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"lauxlib.h\"\n",
+            "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "  Pattern *p = getpattern(L, 1);\n  freecode(L, p);  /* delete code block */\n",
+            "  Pattern *p = getpattern(L, 1);\n  if (weavon_awaits_finalizer(L, 1))\n    return 0;\n  freecode(L, p);  /* delete code block */\n  p->code = NULL;\n",
+        ),
+    ] {
+        lptree = patch_once(&lptree, "lptree.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("lptree_inst.c"), lptree)?;
+    std::fs::write(
+        out.join("weavon_finalizer.c"),
+        concat!(
+            "/* Lua clears the mark of a userdata before it calls its finalizer, so\n",
+            "   a `__gc` function sees the mark only when a script calls it. */\n",
+            "int weavon_awaits_finalizer (lua_State *L, int idx) {\n",
+            "  const TValue *o = index2value(L, idx);\n",
+            "  return ttisfulluserdata(o) && tofinalize(gcvalue(o));\n",
+            "}\n",
+        ),
+    )?;
+
     Ok(())
 }
 
@@ -828,6 +858,7 @@ fn main() -> std::io::Result<()> {
         "#include \"ltablib_inst.c\"\n",
         "#include \"lutf8lib_inst.c\"\n",
         "#include \"linit.c\"\n",
+        "#include \"weavon_finalizer.c\"\n",
     );
     std::fs::write(&lua_one, lua_one_src)?;
     let _ = SOURCES;
@@ -838,7 +869,7 @@ fn main() -> std::io::Result<()> {
         "#include \"lpcode.c\"\n",
         "#include \"lpcset.c\"\n",
         "#include \"lpprint.c\"\n",
-        "#include \"lptree.c\"\n",
+        "#include \"lptree_inst.c\"\n",
         "#define findopen lpvm_findopen\n",
         "#include \"lpvm_inst.c\"\n",
         "#undef findopen\n",
