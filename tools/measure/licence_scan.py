@@ -162,8 +162,7 @@ def env_dir(root: Path | None = None) -> Path:
     """Returns `WEAVON_ENV`, or the `env` folder next to the main clone.
 
     A copy of this file runs alone, outside the repository, so it cannot import
-    `tools/paths.py`. This lookup follows the same rule as `paths.env_dir()`,
-    and a test keeps the two equal.
+    `tools/paths.py`.
     """
     if os.environ.get("WEAVON_ENV"):
         return Path(os.environ["WEAVON_ENV"])

@@ -29,7 +29,7 @@ from pathlib import Path
 ALLOWED = frozenset({"tools/paths.py", "tools/test_paths.py", "tools/test_hygiene_paths.py"})
 
 # A copy of `tools/measure/licence_scan.py` runs alone outside the repository, so it
-# keeps its own `WEAVON_ENV` lookup. A test keeps it equal to `paths.env_dir()`.
+# keeps its own `WEAVON_ENV` lookup.
 DATA_FOLDER_ALLOWED = ALLOWED | {"tools/measure/licence_scan.py"}
 
 # A quoted Python literal that spells target/<profile>/<program>, as one
