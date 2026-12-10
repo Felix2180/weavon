@@ -1471,54 +1471,6 @@
       "reason": "embedded weavon book HTML CSS layout width percentage"
     },
     {
-      "path": "crates/weavon-data/data/cold/cli_init_invoice_1.txt",
-      "text": "**Subtotal:** $6,150.00 | **Tax (0%):** $0.00 | **Total Due:** **$6,150.00**",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init invoice template sample tax percentage"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
-      "text": "Core document services maintained 99.98% availability across all regions.",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init report template sample SLA percentages"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
-      "text": "| Batch Builder | 99.50% | 99.91% | Met |",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init report template sample SLA percentages"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
-      "text": "| Conversion API | 99.90% | 99.98% | Met |",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init report template sample SLA percentages"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
-      "text": "| Embedded PDF | 99.90% | 99.96% | Met |",
-      "class": "record",
-      "reason": "fixed sample SLA table in the weavon init report template, not a Weavon measurement"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_resume_1.txt",
-      "text": "- Reduced CI artifact sizes by 45% through size-focused profiling.",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init resume template sample bullet percentage"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_slides_1.txt",
-      "text": "::: {.column width=\"50%\"}",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init slides template sample timing or column width"
-    },
-    {
-      "path": "crates/weavon-data/data/cold/cli_init_slides_1.txt",
-      "text": "Welcome everyone. Keep this intro slide to one minute.",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init slides template sample timing or column width"
-    },
-    {
       "path": "crates/weavon-data/data/cold/srv_preview_page.txt",
       "text": "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Weavon preview</title><style>html,body{margin:0;height:100%;font:12px/1.4 system-ui,-apple-system,sans-serif}#wv-toolbar{height:28px;padding:0 10px;display:flex;align-items:center;gap:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;color:#475569;box-sizing:border-box}#wv-sync-toggle{border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:1px 8px;font:inherit;cursor:pointer}iframe{display:block;border:0;width:100%;height:__HEIGHT__}</style></head><body>__TOOLBAR____FRAME__<script>const F='__FMT__';__SCRIPT__</script></body></html>",
       "class": "not-a-fact",

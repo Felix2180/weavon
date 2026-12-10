@@ -725,7 +725,7 @@ impl InputReader {
         data_dir: &str,
         context: &mut Context,
     ) -> Result<(Self, weavon::Extensions)> {
-        Ok(if crate::lua::is_script(&from_spec.name) {
+        Ok(if formats::is_lua_script(&from_spec.name) {
             let defaults = (ReaderOptions::default(), weavon::WriterOptions::default());
             let script_options = crate::lua::Options {
                 reader: &defaults.0,

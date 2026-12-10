@@ -481,10 +481,10 @@ gives the design.
 - **Zero-glue command line.** Weavon finds `weavon.yaml` in the input folder
   or in a parent folder, and named profiles select a target
   (`--profile NAME`). `--print-config` prints each effective value and its
-  origin. Keys that run programs or write files apply only from a trusted
-  file (`--trust-config`). The `x_include` extension includes other files,
-  and it stays inside the project root and stops at cycles and at a size
-  budget. `weavon build` and `--output-dir` convert many files in parallel
+  origin. Keys that run programs or write files apply only from a file
+  that you trust with `weavon trust`. The `x_include` extension includes
+  other files, and it stays inside the project root and stops at cycles
+  and at a size budget. `weavon build` and `--output-dir` convert many files in parallel
   (`-j N`), and the workers share file bytes and parsed bibliographies. The
   persistent `.weavon-cache` folder lets a later build skip the files that
   did not change. `weavon watch` converts again when a file that the

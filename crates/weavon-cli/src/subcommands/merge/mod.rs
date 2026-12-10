@@ -1344,6 +1344,7 @@ fn write_pdf_document(
             engine_arguments: &[],
             variables,
             stderr: Some(&mut std::io::stderr()),
+            check_start: None,
         },
         |doc, options, context| writer.write(doc, options, context),
     )
