@@ -609,6 +609,29 @@ fn the_json_form_has_the_documented_keys() {
 }
 
 #[test]
+fn the_json_and_sarif_forms_escape_each_control_character() {
+    let message = "a\u{1b}b\u{7f}c\u{85}d\u{9f}";
+    let mut report = sample_report();
+    report.events[0].message = message.to_owned();
+    for format in [DiagnosticFormat::Json, DiagnosticFormat::Sarif] {
+        let text = report.render(format, false, "1.0.0");
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{format:?}"
+        );
+        for escape in ["\\u001b", "\\u007f", "\\u0085", "\\u009f"] {
+            assert!(text.contains(escape), "{format:?} {escape}");
+        }
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let found = match format {
+            DiagnosticFormat::Json => &json["events"][0]["message"],
+            _ => &json["runs"][0]["results"][0]["message"]["text"],
+        };
+        assert_eq!(found, message, "{format:?}");
+    }
+}
+
+#[test]
 fn the_sarif_form_is_sarif_2_1_0() {
     let json: serde_json::Value =
         serde_json::from_str(&sample_report().render(DiagnosticFormat::Sarif, false, "1.0.0"))
