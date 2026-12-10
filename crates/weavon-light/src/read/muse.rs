@@ -42,10 +42,13 @@ impl MuseRegion {
     }
 }
 
-/// Trims a line. Muse white space is a space, a tab or a carriage return.
+/// Muse white space in a line: a space, a tab or a carriage return.
+const MUSE_BLANK: [char; 3] = [' ', '\t', '\r'];
+
+/// Trims a line. Muse white space is `MUSE_BLANK`.
 pub(super) fn trim_line(format: Format, line: &str) -> &str {
     if format == Format::Muse {
-        line.trim_matches([' ', '\t', '\r'])
+        line.trim_matches(MUSE_BLANK)
     } else {
         line.trim()
     }
@@ -54,7 +57,7 @@ pub(super) fn trim_line(format: Format, line: &str) -> &str {
 /// Trims the start of a line in the same way as `trim_line`.
 pub(super) fn trim_line_start(format: Format, line: &str) -> &str {
     if format == Format::Muse {
-        line.trim_start_matches([' ', '\t', '\r'])
+        line.trim_start_matches(MUSE_BLANK)
     } else {
         line.trim_start()
     }
@@ -66,7 +69,7 @@ pub(super) fn muse_indent_mark(format: Format, line: &str) -> &str {
     let text = trim_line(format, line);
     let indent = line.len() - trim_line_start(format, line).len();
     if format == Format::Muse && indent > 0 && !text.is_empty() {
-        weavon_core::shared::str_from(line, indent - 1).trim_end_matches([' ', '\t', '\r'])
+        weavon_core::shared::str_from(line, indent - 1).trim_end_matches(MUSE_BLANK)
     } else {
         text
     }
