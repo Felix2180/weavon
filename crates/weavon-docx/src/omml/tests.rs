@@ -33,8 +33,7 @@ fn delim(pr: &str, parts: &[&str]) -> String {
     format!("<m:d><m:dPr>{pr}</m:dPr>{parts}</m:d>")
 }
 
-// Each expected string is the output of the Pandoc 3.14 oracle for the same
-// OMML.
+// Each expected string is the oracle output for the same OMML.
 #[test]
 fn runs_match_pandoc() {
     assert_eq!(
