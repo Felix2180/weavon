@@ -215,6 +215,84 @@ fn a_program_that_the_path_finds_in_the_project_needs_its_hash() {
     );
 }
 
+/// Each project file starts a program that it does not name: the
+/// interpreter of a filter that is not executable, the engine of a
+/// profile, and the engine of a LaTeX fragment.
+#[cfg(unix)]
+const CAUSED: [(&str, &str, &[&str], &str); 3] = [
+    ("interpreter", "filters: [filt.py]\nto: plain\n", &["doc.md"], "python"),
+    (
+        "profile",
+        "profiles:\n  ctx:\n    to: context\n    output-file: out.pdf\n",
+        &["--profile", "ctx", "doc.md"],
+        "context",
+    ),
+    ("fragment", "pdf-fallback: fragment\n", &["doc.md", "-o", "out.pdf"], "lualatex"),
+];
+
+#[cfg(unix)]
+fn caused_project(work: &Work, config: &str) {
+    work.write("p/weavon.yaml", config);
+    work.write("p/doc.md", "word `\\textbf{x}`{=latex}\n");
+    work.write("p/filt.py", "import sys\nsys.stdout.write(sys.stdin.read())\n");
+}
+
+#[cfg(unix)]
+fn marking_program(work: &Work, program: &str) {
+    executable(
+        work,
+        &format!("p/bin/{program}"),
+        &format!("#!/bin/sh\n: > '{}'\ncat\n", work.path("RAN").display()),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_in_the_project_that_trust_did_not_record_does_not_start() {
+    for (name, config, args, program) in CAUSED {
+        let work = Work::new(&format!("caused-{name}"));
+        caused_project(&work, config);
+        let trust = work.run("p", &["trust"]);
+        assert_eq!(trust.code, 0, "{name}: {}", trust.stderr);
+        marking_program(&work, program);
+        let system = std::env::var("PATH").unwrap_or_default();
+        let absolute = work.run_with_path("p", args, &path_with(&work, "p/bin"));
+        assert!(!work.path("RAN").exists(), "{name}: {}", absolute.stderr);
+        assert!(
+            absolute.stderr.contains("Run 'weavon trust' to record it."),
+            "{name}: {}",
+            absolute.stderr
+        );
+        let relative = work.run_with_path("p", args, &format!("bin:.:{system}"));
+        assert!(!work.path("RAN").exists(), "{name}: {}", relative.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_records_a_program_in_the_project_that_the_project_starts() {
+    for (name, config, args, program) in CAUSED {
+        let work = Work::new(&format!("caused-recorded-{name}"));
+        caused_project(&work, config);
+        marking_program(&work, program);
+        let path = path_with(&work, "p/bin");
+        let trust = work.run_with_path("p", &["trust"], &path);
+        assert_eq!(trust.code, 0, "{name}: {}", trust.stderr);
+        let script = format!("Script: bin/{program}\n");
+        assert!(trust.stdout.contains(&script), "{name}: {}", trust.stdout);
+        let run = work.run_with_path("p", args, &path);
+        assert!(work.path("RAN").exists(), "{name}: {}", run.stderr);
+        std::fs::remove_file(work.path("RAN")).expect("the mark is removed");
+        work.write(&format!("p/bin/{program}"), "#!/bin/sh\nexit 0\n");
+        let changed = work.run_with_path("p", args, &path);
+        assert!(
+            changed.stderr.contains("changed after 'weavon trust'"),
+            "{name}: {}",
+            changed.stderr
+        );
+    }
+}
+
 #[cfg(unix)]
 fn set_mode(work: &Work, name: &str, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
