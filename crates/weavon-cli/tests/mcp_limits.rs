@@ -229,6 +229,22 @@ fn one_document_limit_holds_for_a_path_and_for_inline_input() {
     }
 }
 
+const OVER_THE_OLD_RESPONSE_LIMIT: usize = 17 * MIB;
+
+#[test]
+fn a_response_of_the_input_size_is_sent_at_the_default_limit() {
+    let work = Work::new("response");
+    let text = "a".repeat(OVER_THE_OLD_RESPONSE_LIMIT);
+    let (_, converted) = call(
+        &work,
+        &[],
+        "convert",
+        json!({"input": text, "from": "markdown", "to": "plain"}),
+    );
+    assert_eq!(converted["isError"], false, "{converted:.300}");
+    assert_eq!(result_text(&converted).trim_end(), text);
+}
+
 const FRAME_LIMIT_OF_MAX_INPUT_1: usize = 6 * MIB + MIB;
 
 #[test]
