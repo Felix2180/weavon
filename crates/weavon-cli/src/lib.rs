@@ -219,7 +219,9 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                         &default_user_data_dir(),
                     ))
                 } else {
-                    weavon_server::run_cgi().map_err(|error| Error::App(error.to_string().into()))
+                    memory::children()
+                        .and_then(|isolation| weavon_server::run_cgi(&isolation))
+                        .map_err(|error| Error::App(error.to_string().into()))
                 };
                 return server_result(result);
             }
@@ -339,7 +341,14 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
         weavon_server::parse_server_args(arguments)
     };
     let result = match parsed {
-        Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
+        Ok(ServerCliAction::Run(config)) => memory::children()
+            .map_err(|error| Error::App(error.to_string().into()))
+            .and_then(|isolation| {
+                weavon_server::run_server(&weavon_server::ServerConfig {
+                    isolation,
+                    ..config.with_compat(mode)
+                })
+            }),
         Ok(ServerCliAction::Help(text)) => {
             if mode.is_native() {
                 write_stdout_text(&native_server_help(program))

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use weavon::DEADLINE_MESSAGE;
 use weavon::ast::json::JsonValue;
-use weavon::memory::{LimitOptions, MemoryLimit};
+use weavon::memory::LimitOptions;
 
 use super::{Fail, McpConfig, McpServer, tool_result};
 use crate::rpc::{self, INTERNAL_ERROR, INVALID_PARAMS};
@@ -44,10 +44,10 @@ impl McpServer {
     pub(super) fn call_in_child(
         &self,
         program: &Path,
-        limit: MemoryLimit,
         params: Option<JsonValue<'_>>,
         deadline: Option<Instant>,
     ) -> Result<String, Fail> {
+        let limit = self.config.memory_limit();
         let Some(_place) = ChildPlace::take(&self.children) else {
             return Ok(tool_result(Err(format!(
                 "The server runs {MAX_CHILDREN} tool calls at one time. Send the call again when one ends."
@@ -61,12 +61,12 @@ impl McpServer {
         let job = ChildJob::job(time_left, &params);
         let kill_at = deadline.and_then(|deadline| deadline.checked_add(KILL_GRACE));
         match worker::run_once(program, limit, "mcp", &settings, &job, kill_at) {
-            Outcome::Reply(payload) => ChildJob::reply(&payload)
+            Outcome::Reply { payload, .. } => ChildJob::reply(&payload)
                 .unwrap_or_else(|error| Err((INTERNAL_ERROR, error.to_string()))),
             Outcome::MemoryStop => Ok(tool_result(
                 Err(limit.message(LimitOptions::MemoryAndInput)),
             )),
-            Outcome::TimedOut => Ok(tool_result(Err(DEADLINE_MESSAGE.to_owned()))),
+            Outcome::Stopped => Ok(tool_result(Err(DEADLINE_MESSAGE.to_owned()))),
             Outcome::Failed(message) => Err((INTERNAL_ERROR, message)),
         }
     }
@@ -89,6 +89,7 @@ impl ChildJob {
             token: None,
             timeout: Duration::from_millis(settings.u64()?),
             max_input: settings.u64()?,
+            max_memory: None,
             isolation: Isolation::InProcess,
         };
         McpServer::new(config).map(Self)

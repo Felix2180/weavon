@@ -7,13 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use weavon::memory::MemoryLimit;
 use weavon_core::{CancelToken, CompatMode, Error, Result};
 
 use crate::channel::{self, Receiver, RecvTimeoutError, Sender as SyncSender, TrySendError};
 
 use crate::http::{Deadline, ReadError, Request, RequestReader, Response, write_response};
 use crate::metrics::{self, ActiveJobs, ServerMetrics};
+use crate::pool::Pool;
 use crate::routes::{self, Scope};
+use crate::worker::Isolation;
 use crate::{ServerConfig, ServerLimits, v1};
 
 const CONNECTION_WORKERS: usize = 64;
@@ -226,26 +229,52 @@ struct Service {
 impl Service {
     fn new(limits: ServerLimits, timeout: Duration, config: &ServerConfig) -> io::Result<Self> {
         let limits = v1::lua_limits(limits, config)?;
-        let preparation = Preparation::start(timeout)?;
         let shared = Arc::new(Shared::new(limits, config));
         let is_native = config.compat.is_native();
-        let config = config.clone();
-        let conversions = Workers::start(
-            "weavon-conversion",
-            CONVERSION_WORKERS,
-            8 << 20,
-            move |job| {
-                run_conversion(job, |request, deadline, cancel| {
-                    let scope = Scope {
-                        limits,
-                        deadline,
-                        cancel: cancel.clone(),
-                        config: &config,
-                    };
-                    routes::route(request, &scope)
-                })
-            },
-        )?;
+        let (conversions, preparation) = match &config.isolation {
+            Isolation::InProcess => {
+                let preparation = Preparation::start(timeout)?;
+                let config = config.clone();
+                let conversions = Workers::start(
+                    "weavon-conversion",
+                    CONVERSION_WORKERS,
+                    8 << 20,
+                    move |job| {
+                        run_conversion(job, |request, deadline, cancel| {
+                            let scope = Scope {
+                                limits,
+                                deadline,
+                                cancel: cancel.clone(),
+                                config: &config,
+                            };
+                            routes::route(request, &scope)
+                        })
+                    },
+                )?;
+                (conversions, preparation)
+            }
+            Isolation::Children(program) => {
+                let limit = config
+                    .max_memory
+                    .unwrap_or_else(|| MemoryLimit::for_input(limits.max_body_bytes as u64));
+                let pool = Pool::start(program, limit, config, limits, CONVERSION_WORKERS)?;
+                let conversions = Workers::start(
+                    "weavon-conversion",
+                    CONVERSION_WORKERS,
+                    256 << 10,
+                    move |job: ConversionJob| {
+                        if job.deadline.remaining().is_zero() || job.cancel.is_cancelled() {
+                            let _ = job.response.send(Response::empty(504));
+                            return;
+                        }
+                        pool.run(&job.request, job.deadline, &job.cancel, |response| {
+                            let _ = job.response.send(response);
+                        });
+                    },
+                )?;
+                (conversions, None)
+            }
+        };
         let jobs = conversions.sender()?.clone();
         let state = Arc::clone(&shared);
         let connections = Workers::start(

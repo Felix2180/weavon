@@ -13,10 +13,10 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
-use std::time::Instant;
+use std::process::{self, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
 
@@ -52,6 +52,7 @@ pub fn serve_child(kind: &str, guard: &dyn Guard) -> io::Result<()> {
     let settings = read_frame(&mut input)?.ok_or_else(|| invalid("no settings frame"))?;
     let mut job: Box<dyn Job> = match kind {
         "mcp" => Box::new(crate::mcp::ChildJob::new(&settings)?),
+        "http" => Box::new(crate::pool::HttpJob::new(&settings)?),
         _ => return Err(invalid("unknown worker kind")),
     };
     while let Some(payload) = read_frame(&mut input)? {
@@ -74,33 +75,41 @@ pub fn serve_child(kind: &str, guard: &dyn Guard) -> io::Result<()> {
 }
 
 /// Where a server runs the conversion of a request.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Isolation {
     /// In the server process, with the limits of `Limits` only. The library
     /// and its tests use this mode.
     #[default]
     InProcess,
-    /// In a child process of `program` (the `weavon` program) that stops
-    /// above `limit`.
-    Children {
-        /// The path of the `weavon` program.
-        program: PathBuf,
-        /// The memory limit of one child.
-        limit: MemoryLimit,
-    },
+    /// In child processes of this program, the `weavon` program, each with
+    /// the memory limit of the server.
+    Children(PathBuf),
 }
 
 /// The end of one job in a child process.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The child sent the reply of the job.
-    Reply(Vec<u8>),
+    /// The child sent its reply.
+    Reply {
+        /// The reply of the job.
+        payload: Vec<u8>,
+        /// The peak live heap of the child during the job, in bytes.
+        peak: u64,
+    },
     /// The child stopped at its memory limit.
     MemoryStop,
-    /// The deadline passed, and the parent stopped the child.
-    TimedOut,
+    /// The deadline passed or the caller stopped the job, and the parent
+    /// stopped the child.
+    Stopped,
     /// The child did not start, or it ended with no reply.
     Failed(String),
+}
+
+impl Outcome {
+    /// Returns `true` when the child can take a next job.
+    pub(crate) fn keeps_child(&self, max_peak: u64) -> bool {
+        matches!(self, Outcome::Reply { peak, .. } if *peak <= max_peak)
+    }
 }
 
 /// The bytes of standard error that the parent keeps from a child.
@@ -110,8 +119,156 @@ const STDERR_TAIL: usize = 4096;
 /// fails, that is, above the ceiling of the allocator.
 const ALLOCATION_FAILURE: &str = "memory allocation of";
 
+/// The time between two checks of the stop condition of a job.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// A child process that serves jobs one at a time. The drop stops the
+/// process.
+pub(crate) struct Child {
+    process: process::Child,
+    stdin: Option<ChildStdin>,
+    replies: Receiver<io::Result<Option<Vec<u8>>>>,
+    tail: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl Child {
+    /// Starts a child of `kind` of `program` with the memory limit `limit`
+    /// and sends it the settings frame.
+    pub(crate) fn start(
+        program: &Path,
+        limit: MemoryLimit,
+        kind: &str,
+        settings: &[u8],
+    ) -> io::Result<Self> {
+        let mut process = Command::new(program)
+            .args([WORKER_ARGUMENT, kind, &limit.bytes().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = (
+            process.stdin.take(),
+            process.stdout.take(),
+            process.stderr.take(),
+        ) else {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(io::Error::other("the conversion process has no pipes"));
+        };
+        let (sender, replies) = mpsc::channel();
+        thread::Builder::new()
+            .name("weavon-child-reply".into())
+            .stack_size(64 << 10)
+            .spawn(move || {
+                let mut stdout = BufReader::new(stdout);
+                loop {
+                    let frame = read_frame(&mut stdout);
+                    let end = !matches!(frame, Ok(Some(_)));
+                    if sender.send(frame).is_err() || end {
+                        break;
+                    }
+                }
+            })?;
+        let tail = thread::Builder::new()
+            .name("weavon-child-stderr".into())
+            .stack_size(64 << 10)
+            .spawn(move || read_tail(stderr))?;
+        let mut child = Self {
+            process,
+            stdin: Some(stdin),
+            replies,
+            tail: Some(tail),
+        };
+        child.write(settings)?;
+        Ok(child)
+    }
+
+    fn write(&mut self, frame: &[u8]) -> io::Result<()> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        write_frame(stdin, frame)?;
+        stdin.flush()
+    }
+
+    /// Runs one job. The parent stops the child when `deadline` passes or
+    /// `stop` returns `true`. After an outcome other than
+    /// [`Outcome::Reply`], the child is gone.
+    pub(crate) fn run(
+        &mut self,
+        job: &[u8],
+        deadline: Option<Instant>,
+        stop: &dyn Fn() -> bool,
+    ) -> Outcome {
+        // A child that stopped early closed its input, so a write error
+        // tells nothing that its exit does not tell.
+        let _ = self.write(job);
+        let frame = loop {
+            let wait = deadline.map_or(STOP_POLL, |deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(STOP_POLL)
+            });
+            match self.replies.recv_timeout(wait) {
+                Ok(frame) => break frame.ok().flatten(),
+                Err(RecvTimeoutError::Disconnected) => break None,
+                Err(RecvTimeoutError::Timeout) => {
+                    if stop() || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        let _ = self.end();
+                        return Outcome::Stopped;
+                    }
+                }
+            }
+        };
+        let fields = frame.as_deref().map(|frame| {
+            let mut fields = Decoder(frame);
+            (fields.u64(), fields.bytes().map(<[u8]>::to_vec))
+        });
+        match fields {
+            Some((Ok(peak), Ok(payload))) => Outcome::Reply { payload, peak },
+            Some(_) => {
+                let _ = self.end();
+                Outcome::Failed("the conversion process sent a bad reply".to_owned())
+            }
+            None => {
+                let (status, stderr) = self.end();
+                let code = status.as_ref().ok().and_then(ExitStatus::code);
+                if is_memory_stop(code, &stderr) {
+                    Outcome::MemoryStop
+                } else {
+                    Outcome::Failed(failure(status, &stderr))
+                }
+            }
+        }
+    }
+
+    /// Stops the child, waits for its end, and returns its exit status and
+    /// the tail of its standard error.
+    fn end(&mut self) -> (io::Result<ExitStatus>, Vec<u8>) {
+        drop(self.stdin.take());
+        // A child that already ended gives an error here, which changes
+        // nothing.
+        let _ = self.process.kill();
+        let status = self.process.wait();
+        let stderr = self
+            .tail
+            .take()
+            .and_then(|tail| tail.join().ok())
+            .unwrap_or_default();
+        (status, stderr)
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        if self.tail.is_some() {
+            let _ = self.end();
+        }
+    }
+}
+
 /// Runs one job in a new child process of `kind` and waits for its end.
-/// The parent stops the child when `deadline` passes.
 pub(crate) fn run_once(
     program: &Path,
     limit: MemoryLimit,
@@ -120,65 +277,9 @@ pub(crate) fn run_once(
     job: &[u8],
     deadline: Option<Instant>,
 ) -> Outcome {
-    let spawned = Command::new(program)
-        .args([WORKER_ARGUMENT, kind, &limit.bytes().to_string()])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
-            return Outcome::Failed(format!("the conversion process did not start: {error}"));
-        }
-    };
-    let (Some(mut stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Outcome::Failed("the conversion process has no pipes".to_owned());
-    };
-    let (sender, receiver) = mpsc::channel();
-    let reader = thread::spawn(move || {
-        let _ = sender.send(read_frame(&mut BufReader::new(stdout)));
-    });
-    let tail = thread::spawn(move || read_tail(stderr));
-    // A child that stops early closes its input, so a write error tells
-    // nothing that its exit does not tell.
-    let _ = write_frame(&mut stdin, settings)
-        .and_then(|()| write_frame(&mut stdin, job))
-        .and_then(|()| stdin.flush());
-    drop(stdin);
-    let received = match deadline {
-        Some(deadline) => receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-        None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-    };
-    let timed_out = matches!(received, Err(RecvTimeoutError::Timeout));
-    if timed_out {
-        let _ = child.kill();
-    }
-    let status = child.wait();
-    let _ = reader.join();
-    let stderr = tail.join().unwrap_or_default();
-    if timed_out {
-        return Outcome::TimedOut;
-    }
-    let code = status.as_ref().ok().and_then(ExitStatus::code);
-    if is_memory_stop(code, &stderr) {
-        return Outcome::MemoryStop;
-    }
-    let frame = received.ok().and_then(Result::ok).flatten();
-    match (frame, status) {
-        (Some(frame), Ok(status)) if status.success() => {
-            let mut fields = Decoder(&frame);
-            // The peak live heap comes first.
-            match fields.u64().and_then(|_| fields.bytes()) {
-                Ok(payload) => Outcome::Reply(payload.to_vec()),
-                Err(_) => Outcome::Failed("the conversion process sent a bad reply".to_owned()),
-            }
-        }
-        (_, status) => Outcome::Failed(failure(status, &stderr)),
+    match Child::start(program, limit, kind, settings) {
+        Ok(mut child) => child.run(job, deadline, &|| false),
+        Err(error) => Outcome::Failed(format!("the conversion process did not start: {error}")),
     }
 }
 

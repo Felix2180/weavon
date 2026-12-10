@@ -137,6 +137,17 @@ fn watch(state: &State, on_stop: &OnStop) {
     }
 }
 
+/// Returns the isolation that runs each conversion of a server in a child
+/// process of this program.
+///
+/// # Errors
+///
+/// The path of this program is not known.
+#[cfg(feature = "server")]
+pub(crate) fn children() -> io::Result<weavon_server::worker::Isolation> {
+    std::env::current_exe().map(weavon_server::worker::Isolation::Children)
+}
+
 /// Serves the jobs of a child process (`weavon __weavon-worker KIND LIMIT`)
 /// under the watcher, and returns the exit code.
 #[cfg(feature = "server")]

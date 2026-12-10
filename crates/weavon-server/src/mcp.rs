@@ -30,6 +30,7 @@ use weavon_archive::media::{base64_decode, base64_encode};
 
 use crate::rpc::{self, Call, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
 use crate::worker::Isolation;
+use weavon::memory::MemoryLimit;
 mod child;
 mod transport;
 
@@ -66,6 +67,9 @@ pub struct McpConfig {
     /// The largest input file in bytes. [`Limits::local_server`] sets the
     /// other limits of a call from this value.
     pub max_input: u64,
+    /// The memory limit of one tool call in a child process. `None` is
+    /// [`MemoryLimit::FACTOR`] times [`McpConfig::max_input`].
+    pub max_memory: Option<MemoryLimit>,
     /// Where a tool call runs.
     pub isolation: Isolation,
 }
@@ -86,6 +90,12 @@ const FRAME_ROOM: u64 = MIB;
 pub const MAX_INPUT_MIB: u64 = (usize::MAX as u64 - FRAME_ROOM) / FRAME_BYTES_PER_INPUT_BYTE / MIB;
 
 impl McpConfig {
+    /// Returns the memory limit of one tool call in a child process.
+    pub fn memory_limit(&self) -> MemoryLimit {
+        self.max_memory
+            .unwrap_or_else(|| MemoryLimit::for_input(self.max_input))
+    }
+
     /// Returns the largest message, in bytes. It holds one inline document
     /// of [`McpConfig::max_input`] bytes in which each byte has the longest
     /// JSON escape, and 1 MiB for the other members.
@@ -174,6 +184,7 @@ impl Default for McpConfig {
             token: None,
             timeout: Duration::from_secs(30),
             max_input: LOCAL_SERVER_INPUT,
+            max_memory: None,
             isolation: Isolation::InProcess,
         }
     }
@@ -327,9 +338,7 @@ impl McpServer {
     fn tools_call(&self, call: Call<'_>, deadline: Option<Instant>) -> Result<String, Fail> {
         match &self.config.isolation {
             Isolation::InProcess => self.call_tool(call.params, deadline),
-            Isolation::Children { program, limit } => {
-                self.call_in_child(program, *limit, call.params, deadline)
-            }
+            Isolation::Children(program) => self.call_in_child(program, call.params, deadline),
         }
     }
 

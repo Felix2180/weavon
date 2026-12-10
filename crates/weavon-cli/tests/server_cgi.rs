@@ -139,3 +139,34 @@ fn cgi_path_info_is_decoded_once_more() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// A CGI conversion runs in a child process with the memory limit of a
+/// server worker. Each `*a* ` of the input is three inline elements, so the
+/// document tree needs more memory than 32 times the body.
+#[test]
+fn a_cgi_conversion_over_the_memory_limit_gets_413() -> io::Result<()> {
+    let text = "*a* ".repeat(3_900_000);
+    let body = format!(r#"{{"text":"{text}","to":"html"}}"#);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .arg0("pandoc-server.cgi")
+        .env_clear()
+        .env("REQUEST_METHOD", "POST")
+        .env("PATH_INFO", "/")
+        .env("CONTENT_TYPE", "application/json")
+        .env("CONTENT_LENGTH", body.len().to_string())
+        .env("HTTP_ACCEPT", "text/plain")
+        .env("PANDOC_SERVER_TIMEOUT", "600")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().expect("stdin is piped");
+    let writer = std::thread::spawn(move || input.write_all(body.as_bytes()));
+    let response = child.wait_with_output()?;
+    writer.join().expect("the writer ends")?;
+    assert!(response.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&response.stdout),
+        "Status: 413 Content Too Large\nContent-Type: text/plain; charset=utf-8\n\nThe conversion needs more than 512 MiB of memory."
+    );
+    Ok(())
+}
