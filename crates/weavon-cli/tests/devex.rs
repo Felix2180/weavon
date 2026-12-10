@@ -1088,3 +1088,31 @@ fn ux_recheck_fixes_prevent_output_nesting_and_book_cli_edge_cases() {
         sub_pdf.stderr
     );
 }
+
+/// A project folder name with control characters shows them as pictures in
+/// the text of `weavon inspect` and `weavon doctor`.
+#[cfg(unix)]
+#[test]
+fn inspect_and_doctor_show_a_config_path_with_no_control_character() {
+    let work = Work::new("control-path");
+    let project = work.path("p\u{1b}[1m\u{9b}\u{7f}\r");
+    std::fs::create_dir_all(&project).expect("the project folder is made");
+    std::fs::write(project.join("weavon.yaml"), "to: html\n").expect("the config is written");
+    std::fs::write(project.join("doc.md"), "x\n").expect("the document is written");
+    for args in [&["inspect", "doc.md"][..], &["doctor"][..]] {
+        let result = run(&work, args, |command| {
+            command.current_dir(&project);
+        });
+        assert_eq!(result.code, 0, "{args:?}: {}", result.stderr);
+        assert!(
+            result.stdout.contains("\u{241b}[1m"),
+            "{args:?}: {}",
+            result.stdout
+        );
+        assert!(
+            !result.stdout.chars().any(|c| c.is_control() && c != '\n'),
+            "{args:?}: {:?}",
+            result.stdout
+        );
+    }
+}

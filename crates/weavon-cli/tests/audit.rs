@@ -419,6 +419,40 @@ fn loss_report_writes_the_output_and_the_report_to_standard_error() {
     assert!(text(&bad.stderr).contains("Unknown --loss-report value 'xml'"));
 }
 
+/// A Lua reader or writer name with control characters shows them as
+/// pictures in the human loss report.
+#[cfg(all(unix, feature = "lua"))]
+#[test]
+fn the_human_loss_report_shows_a_format_name_with_no_control_character() {
+    let work = Work::new("control-name");
+    let name = "\u{1b}[1m\u{9b}\u{7f}.lua";
+    work.write(
+        &format!("w{name}"),
+        "function Writer(doc, opts) return '' end\n",
+    );
+    work.write(
+        &format!("r{name}"),
+        "function Reader(input, opts) return pandoc.Pandoc({}) end\n",
+    );
+    work.write("doc.md", "x\n");
+    let writer = format!("./w{name}");
+    let reader = format!("./r{name}");
+    for args in [
+        ["doc.md", "-t", writer.as_str(), "--loss-report=human"],
+        ["-f", reader.as_str(), "doc.md", "--loss-report=human"],
+    ] {
+        let out = work.run(&args);
+        let stderr = text(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.contains("\u{241b}[1m"), "{stderr}");
+        assert!(
+            !stderr.chars().any(|c| c.is_control() && c != '\n'),
+            "{:?}",
+            out.stderr
+        );
+    }
+}
+
 #[test]
 fn loss_report_file_takes_its_form_from_the_name() {
     let work = Work::new("loss-file");
