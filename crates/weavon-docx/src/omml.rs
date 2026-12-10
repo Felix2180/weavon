@@ -1027,7 +1027,10 @@ mod tests {
     #[test]
     fn omml_escapes_tex_special_characters_in_math_text() {
         assert_eq!(tex("<m:r><m:t>5%</m:t></m:r>"), "5\\%");
-        assert_eq!(tex("<m:r><m:t>a#b&amp;c$d_e</m:t></m:r>"), "a\\#b\\&c\\$d\\_e");
+        assert_eq!(
+            tex("<m:r><m:t>a#b&amp;c$d_e</m:t></m:r>"),
+            "a\\#b\\&c\\$d\\_e"
+        );
         let upright = tex("<m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>(%non</m:t></m:r>");
         assert_eq!(upright, "\\mathrm{(\\%non}");
     }
