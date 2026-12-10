@@ -21,8 +21,9 @@ first.
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->61<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->63<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
 | [`ADR.md`](ADR.md) | Architecture decision records through ADR 37 |
+| [`adr/`](adr/README.md) | Decision records for commands, locators, output stability, seams, planes, crate layers, layout input, storage modes, scope, and the CSS licence |
 | [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc, deliberate safety limits, and open findings |
 
 ## Verification, testing, and benchmarks
@@ -52,7 +53,7 @@ first.
 
 | Path | Content |
 | --- | --- |
-| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->61<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates-61) |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->63<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
 | [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
@@ -112,6 +113,7 @@ first.
 | `tools/corpus/` | Open-licence real-document corpus runner (`$WEAVON_CORPUS`) |
 | `tools/commonmark-spec/` | External CommonMark 0.31.2 specification runner |
 | `tools/bench/` | Performance benchmark runner that compares Weavon with Pandoc |
+| `tools/fonts/` | Advance-width comparison of each Office font with its open font ([`README.md`](../tools/fonts/README.md)) |
 | `tools/harness-verdicts/` | Determinism checker that compares parallel harness runs |
 | `tools/commonmark-cases/` | Generators for the CommonMark rule cases, the delimiter run matrix, and the oracle matrices, and a random differential run |
 | `tools/asciidoc-grid/` | Judge of the inline marks of the native AsciiDoc writer, with Asciidoctor 2.0.26 as the judge (CI runs it) |
@@ -121,6 +123,8 @@ first.
 | `tools/icc_gen.py` | Writes the small sRGB ICC profile that the PDF writer embeds |
 | `tools/changelog/join.py` | Joins the fragments of `changelog.d/` into the `[Unreleased]` text of `CHANGELOG.md` (`--check` prints the text, `--release VERSION` writes the version section) |
 | `tools/issues_tidy.py` | Moves closed rows of `ISSUES.md` to the closed table and sorts each table (`--check` only reports) |
+| `tools/check_adrs.py` | Checks the index and the required sections of the decision records in `docs/adr/` |
+| `tools/adr/check_crates.py` | Compares the crate rows and layers of `docs/adr/0006-crates.md` with `cargo metadata` |
 
 ### Commands
 

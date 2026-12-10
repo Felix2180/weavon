@@ -365,7 +365,6 @@ mod tests {
 
     /// The wall-time form of `repeated_resource_paths_take_linear_steps`.
     #[test]
-    #[ignore = "wall time depends on the load of the machine"]
     fn repeated_resource_paths_take_linear_time() {
         let fastest = |count: usize| {
             (0..5)

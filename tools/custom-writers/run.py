@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import sqlite3
 import sys
 import time
@@ -18,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools/errors"))
 from errors import Command, Unit, attempt, classify, differences
 from generate import json_bytes
 from writers import file_hash, prepare
+import paths
 
 REPORT = "custom-writers-report.json"
 PROBES = {
@@ -167,13 +167,11 @@ def main():
     args = parser.parse_args()
     try:
         _, trees, pivot_version = prepare(args)
-        env_dir = Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env"))
-        datapack = os.environ.get("WEAVON_DATA_DIR") or str(env_dir / "datapack")
+        datapack = str(paths.datapack_dir())
         version = json_bytes([pivot_version.hex(), datapack, *(
             file_hash(ROOT / path) for path in ("tools/errors/errors.py", "tools/custom-writers/run.py")
         )])
-        cache_root = Path(os.environ["WEAVON_CACHE"]) if os.environ.get("WEAVON_CACHE") else env_dir / "cache"
-        cache = cache_root / "custom/writers.sqlite"
+        cache = paths.cache_dir() / "custom/writers.sqlite"
         cache.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(cache, timeout=30)) as database:
             database.execute("CREATE TABLE IF NOT EXISTS refs (key BLOB PRIMARY KEY, pair TEXT NOT NULL)")

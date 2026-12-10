@@ -114,6 +114,9 @@ struct Render<'a> {
     /// How many of each brace-able delimiter are open around the current
     /// inline, indexed by [`delimiter_slot`].
     open: [usize; 6],
+    /// Whether the current inlines are in a heading, which is not wrapped,
+    /// so a lone space at the end of a line is dropped there.
+    in_heading: bool,
 }
 
 const fn other_bullet(bullet: char) -> char {
@@ -140,6 +143,7 @@ impl<'a> Render<'a> {
             allow_section_div: true,
             in_tight_tail: false,
             open: [0; 6],
+            in_heading: false,
         }
     }
 
@@ -365,7 +369,10 @@ impl<'a> Render<'a> {
         if level > self.budget {
             return Err(size_error());
         }
-        let body = self.inlines(nodes, depth)?;
+        let saved_heading = std::mem::replace(&mut self.in_heading, true);
+        let body = self.inlines(nodes, depth);
+        self.in_heading = saved_heading;
+        let body = body?;
         let hashes = layout::literal("#".repeat(level));
         let heading = if body.is_empty() {
             hashes
@@ -436,6 +443,8 @@ impl<'a> Render<'a> {
         let mut docs = Vec::with_capacity(nodes.len());
         let mut after_markup = false;
         let mut after_linebreak = false;
+        let mut after_newline = false;
+        let mut prev: Option<&Inline> = None;
         let mut groups = nodes
             .chunk_by(|a, b| matches!((a, b), (Inline::Str(_), Inline::Str(_))))
             .peekable();
@@ -448,7 +457,7 @@ impl<'a> Render<'a> {
             if after_linebreak && matches!(node, Inline::SoftBreak) {
                 continue;
             }
-            if after_linebreak && matches!(node, Inline::Space) {
+            if (after_linebreak || after_newline) && matches!(node, Inline::Space) {
                 docs.push(layout::literal("{}"));
                 after_linebreak = false;
             }
@@ -456,16 +465,35 @@ impl<'a> Render<'a> {
                 next_node,
                 Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
             );
-            let doc = if group.len() > 1 {
-                let text = group
+            let doc = if matches!(node, Inline::Str(_)) {
+                let mut text = group
                     .iter()
                     .filter_map(|node| match node {
                         Inline::Str(text) => Some(text.as_str()),
                         _ => None,
                     })
                     .collect::<String>();
-                layout::literal(escape(&text, after_markup, trailing_dollar))
+                if matches!(next_node, Some(Inline::LineBreak)) {
+                    // Pandoc drops the spaces and tabs that end the last
+                    // string before a hard break.
+                    if let Some(Inline::Str(last)) = group.last() {
+                        let kept = last.trim_end_matches([' ', '\t']).len();
+                        text.truncate(text.len() - (last.len() - kept));
+                    }
+                }
+                let line_start = after_linebreak || after_newline;
+                if !text.is_empty() {
+                    after_newline = text.ends_with('\n');
+                }
+                let spaces = LoneSpaces {
+                    after_space: matches!(prev, Some(Inline::Space)),
+                    at_start: prev.is_none(),
+                    drop: self.in_heading,
+                    at_line_end: matches!(next_node, None | Some(Inline::SoftBreak)),
+                };
+                escape(&text, after_markup, trailing_dollar, line_start, spaces)
             } else {
+                after_newline = false;
                 self.inline(node, depth, after_markup, trailing_dollar)?
             };
             let empty_str = matches!(node, Inline::Str(s) if s.is_empty()) && group.len() == 1;
@@ -477,6 +505,7 @@ impl<'a> Render<'a> {
             if !empty_str {
                 after_linebreak = matches!(node, Inline::LineBreak);
             }
+            prev = group.last();
         }
         Ok(layout::hcat(docs))
     }
@@ -493,7 +522,13 @@ impl<'a> Render<'a> {
             layout::literal(start) + text + layout::literal(end)
         };
         Ok(match node {
-            Inline::Str(text) => layout::literal(escape(text, after_markup, trailing_dollar)),
+            Inline::Str(text) => escape(
+                text,
+                after_markup,
+                trailing_dollar,
+                false,
+                LoneSpaces::default(),
+            ),
             Inline::Space => layout::space(),
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => layout::cr(),
             Inline::SoftBreak => layout::space(),
@@ -697,11 +732,43 @@ fn escape_attribute(text: &str) -> String {
     result
 }
 
-fn escape(text: &str, after_markup: bool, trailing_dollar: bool) -> String {
+/// Escapes text for Djot. A space that starts a line gets an empty `{}`
+/// before it, as Pandoc writes, so that the line keeps its leading space.
+/// `line_start` tells whether the text itself starts a line.
+///
+/// A lone space at the end of a line becomes a breakable space, which the
+/// layout drops there but still counts in the width, as Pandoc does. See
+/// [`LoneSpaces`].
+fn escape(
+    text: &str,
+    after_markup: bool,
+    trailing_dollar: bool,
+    line_start: bool,
+    spaces: LoneSpaces,
+) -> Doc {
+    let mut doc = Doc::default();
     let mut result = String::new();
     let mut after_bracket = after_markup;
+    let mut at_line_start = line_start;
+    let mut after_space = spaces.after_space;
     for (offset, c) in text.char_indices() {
         let rest = weavon_core::shared::str_from(text, offset + c.len_utf8());
+        if at_line_start && c == ' ' {
+            result.push_str("{}");
+        }
+        at_line_start = c == '\n';
+        let lone = c == ' '
+            && !after_space
+            && (offset > 0 || !spaces.at_start)
+            && (rest.starts_with('\n') || (rest.is_empty() && spaces.at_line_end));
+        after_space = c == ' ';
+        if lone && spaces.drop {
+            continue;
+        }
+        if lone {
+            doc += layout::literal(std::mem::take(&mut result)) + layout::space();
+            continue;
+        }
         match c {
             '…' => result.push_str("..."),
             '–' => result.push_str("--"),
@@ -726,7 +793,24 @@ fn escape(text: &str, after_markup: bool, trailing_dollar: bool) -> String {
         }
         after_bracket = c == ']';
     }
-    result
+    doc + layout::literal(result)
+}
+
+/// Where the text of [`escape`] sits, to find its lone spaces. A space is
+/// lone when no other space comes right before it. Pandoc drops a lone
+/// space before a newline in the text, and at the end of the text when the
+/// line ends there.
+#[derive(Clone, Copy, Default)]
+struct LoneSpaces {
+    /// A space node comes right before the text.
+    after_space: bool,
+    /// The text starts the inlines. A space there is not lone, because
+    /// Pandoc writes a space that starts a paragraph in its own way.
+    at_start: bool,
+    /// Drop a lone space instead of writing a breakable space.
+    drop: bool,
+    /// The line ends after the text: nothing or a soft break follows it.
+    at_line_end: bool,
 }
 
 fn max_ticks(text: &str) -> usize {

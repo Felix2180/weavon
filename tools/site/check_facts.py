@@ -167,8 +167,9 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("conformance_pct", "conformance_units", conf_pct, "spec/capabilities.json")
     add("conformance_deliberate_pct", "conformance_units", conf_delib_pct, "spec/capabilities.json")
     add("conformance_deliberate", "conformance_units", str(conf["deliberate"]), "spec/capabilities.json")
-    add("conformance_byte_identical", "conformance_units", f"{conf['byteIdentical']:,}", "spec/conformance-summary.json")
-    add("conformance_skipped", "conformance_units", str(conf["skipped"]), "spec/conformance-summary.json")
+    add("conformance_byte_identical", "conformance_units", f"{conf['byteIdentical']:,}", "spec/capabilities.json")
+    add("conformance_skipped", "conformance_units", str(conf["skipped"]), "spec/capabilities.json")
+    add("conformance_regressions", "conformance_units", str(conf["regressions"]), "spec/capabilities.json")
 
     corp = repo["corpus"]
     add("corpus_passing", "corpus", str(corp["passing"]), "spec/corpus.json")
@@ -186,6 +187,9 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("pandoc_testsuite_pct", "pandoc_testsuite", ts_pct, "spec/pandoc-testsuite.json")
     add("pandoc_testsuite_oracle", "pandoc_testsuite", ts["oracle"], "spec/pandoc-testsuite.json")
     add("pandoc_testsuite_excluded", "pandoc_testsuite", str(ts["excluded"]), "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_units", "pandoc_testsuite", f"{ts['units']:,}", "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_not_applicable", "pandoc_testsuite", f"{ts['notApplicable']:,}", "spec/pandoc-testsuite.json")
+    add("pandoc_testsuite_regressions", "pandoc_testsuite", str(ts["regressions"]), "spec/pandoc-testsuite-baseline.json")
 
     srv = repo["server"]
     srv_pct = f"{100 * srv['matrixEqual'] / srv['matrixTotal']:.2f}%"
@@ -353,6 +357,10 @@ _SKIP_EXACT_RULES: dict[str, tuple[str, str, str]] = {
     "tools/check_repo_hygiene.py": ("tools/check_repo_hygiene.py", "record", "repository hygiene checker patterns for stale versions"),
     "tools/test_check_repo_hygiene.py": ("tools/test_check_repo_hygiene.py", "record", "unit tests containing synthetic planted stale inputs"),
     "tools/repo-hygiene-baseline.json": ("tools/repo-hygiene-baseline.json", "record", "repository hygiene ratchet counts"),
+    "tools/fonts/metric_widths.macos.json": ("tools/fonts/metric_widths.macos.json", "record", "measured font metrics result written by tools/fonts/metric_widths.py"),
+    "tools/fonts/open_fonts.json": ("tools/fonts/open_fonts.json", "record", "pinned font manifest of tools/fonts/metric_widths.py"),
+    "tools/fonts/metric_widths.word.json": ("tools/fonts/metric_widths.word.json", "record", "measured font metrics result written by tools/fonts/metric_widths.py"),
+    "tools/fonts/metric_widths.candidates.json": ("tools/fonts/metric_widths.candidates.json", "record", "measured font metrics result written by tools/fonts/metric_widths.py"),
 }
 _FIXTURE_RE = re.compile(
     r"(?:/tests/(?:fixtures|replay|data)/|/data/|\.jsonl$|\.tsv$|"
@@ -891,6 +899,15 @@ _NUM, _NB, _UNITS_CS, _NOUNS, _MOD_WORD, QTY_RE, _TABLE_CUE_RE, _BARE_NUM_CELL_R
     QUANTITY_GRAMMAR
 )
 _QTY_PREFILTER_RE = re.compile(rf"\d|\b(?i:{_ONES_W}|{_TEENS_W}|{_TENS_W})\b")
+_QTY_START_RE = re.compile(r"(?<![A-Za-z0-9_])\w")
+
+
+def first_quantity(text: str) -> re.Match[str] | None:
+    for start in _QTY_START_RE.finditer(text):
+        found = QTY_RE.match(text, start.start())
+        if found:
+            return found
+    return None
 
 
 def generate_grammar_test_cases(repo: dict) -> list[tuple[str, str]]:
@@ -1313,7 +1330,7 @@ def scan_unbound_quantities(
         if _GH_THIRD_PARTY_PIN_RE.search(cleaned) or _APACHE_V2_RE.search(cleaned):
             cleaned = _GH_THIRD_PARTY_PIN_RE.sub("", cleaned)
             cleaned = _APACHE_V2_RE.sub("", cleaned)
-        m = QTY_RE.search(cleaned)
+        m = first_quantity(cleaned)
         if not m:
             continue
         matched_lines.add(ln)
@@ -1809,7 +1826,6 @@ def _generated_site_paths() -> set[str]:
 
 
 def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Finding]]:
-    """Verifies generated `site/` and `assets/` files byte-for-byte when `repo` matches module data."""
     import build_site  # noqa: E402
 
     site_out = build_site.outputs()
@@ -1817,8 +1833,19 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
     gen_paths = {"site/" + k for k in site_out.keys()} | {"assets/" + k for k in repo_out.keys()}
     findings: list[Finding] = []
 
-    # When `root` has the same repo facts as build_site's loaded module, compare every generated file byte-for-byte.
-    if repo == D._REPO:
+    if repo != D._REPO:
+        differing = sorted(key for key in repo.keys() | D._REPO.keys() if repo.get(key) != D._REPO.get(key))
+        findings.append(
+            Finding(
+                fact="site_generated",
+                path="site/",
+                line=0,
+                status="stale",
+                found=f"not compared: the facts of {root} differ from the facts that build_site loaded ({', '.join(differing)})",
+                expected="run `python3 -B tools/site/check_facts.py` from the checkout that holds this tree",
+            )
+        )
+    else:
         for rel, content in sorted(site_out.items()):
             p = root / "site" / rel
             data = content.encode("utf-8") if isinstance(content, str) else content
@@ -1853,6 +1880,29 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
 # =============================================================================
 # 6. File discovery, check_repo, rewrite_repo, and CLI
 # =============================================================================
+
+
+SCOPE_OF: dict[str, str] = {"pandoc_testsuite_of": "pandoc_testsuite_units"}
+
+
+def _scope_findings(rel: str, text: str, tokens: dict[str, FactToken]) -> list[Finding]:
+    findings: list[Finding] = []
+    for shown_key, scope_key in SCOPE_OF.items():
+        shown, scope = tokens[shown_key].value, tokens[scope_key].value
+        positions = [text.find(form) for form in (shown, shown.replace(" of ", " / ")) if form in text]
+        if positions and scope not in text:
+            findings.append(
+                Finding(
+                    fact=scope_key,
+                    path=rel,
+                    line=_line_number_at(text, min(positions)),
+                    status="stale",
+                    found=f"{shown_key} ({shown}) without {scope_key} ({scope})",
+                    expected=f"state {scope} on the same page, so that the reader sees what {shown} counts",
+                    kind="scope",
+                )
+            )
+    return findings
 
 
 def _tracked_files(root: Path) -> list[str]:
@@ -1962,12 +2012,16 @@ def check_repo(
 
     current_version = repo["weavonVersion"]
     for rel in _tracked_files(root):
-        if _is_skipped(rel, gen_paths):
+        skipped = _is_skipped(rel, gen_paths)
+        if skipped and rel not in gen_paths:
             continue
         path = root / rel
         try:
             raw_text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
+            continue
+        findings.extend(_scope_findings(rel, raw_text, tokens))
+        if skipped:
             continue
 
         # Pass 1: bound fact spans

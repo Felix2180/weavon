@@ -704,6 +704,16 @@ fn writer_indents_figure_bodies_like_pandoc() -> Result<()> {
         ),
         (vec![raw("#r\n#s")], "#figure([#r\n  #s]"),
         (vec![Block::Plain(vec![str("x")])], "#figure([x]"),
+        (vec![Block::Para(vec![])], "#figure([\n\n  ]"),
+        (
+            vec![Block::Para(vec![]), para("x")],
+            "#figure([\n\n  x\n\n  ]",
+        ),
+        (
+            vec![Block::Para(vec![]), Block::Plain(vec![str("x")])],
+            "#figure([\n\n  x]",
+        ),
+        (vec![para("x"), Block::Para(vec![])], "#figure([x\n\n  ]"),
     ];
     for (blocks, head) in cases {
         let expected = format!("{head}{tail}");
@@ -908,6 +918,38 @@ fn div_typst_label_replaces_the_identifier() -> Result<()> {
         write_blocks(vec![Block::div(attr, vec![body])])?,
         "#block[\nSummary\n\n] <summary>"
     );
+    Ok(())
+}
+
+#[test]
+fn writer_unwraps_a_div_that_starts_with_a_heading_like_pandoc() -> Result<()> {
+    let text = |text: &str| vec![Inline::Str(text.into())];
+    let h = |id: &str, level| Block::header(level, Attr::new(id, vec![], vec![]), text("h"));
+    let div = |id: &str, blocks| Block::div(Attr::new(id, vec![], vec![]), blocks);
+    let z = || Block::Para(text("z"));
+    let cases = [
+        (vec![div("", vec![h("", 2)]), z()], "== h\nz"),
+        (vec![div("a", vec![h("", 2)]), z()], "== h\n<a>\nz"),
+        (
+            vec![div("a", vec![h("", 2), Block::Para(text("p"))]), z()],
+            "== h\n<a>\np\n\nz",
+        ),
+        (
+            vec![div("", vec![div("", vec![h("", 3)])]), z()],
+            "#block[\n=== h\n]\nz",
+        ),
+        (
+            vec![div("", vec![h("", 2), Block::Para(vec![])]), z()],
+            "== h\n\nz",
+        ),
+        (
+            vec![div("a", vec![h("b", 2)]), z()],
+            "#block[\n== h\n<b>\n] <a>\nz",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write_blocks(blocks)?.trim_end(), expected);
+    }
     Ok(())
 }
 

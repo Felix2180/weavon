@@ -603,23 +603,23 @@ impl Renderer<'_> {
                     out.push('}');
                 }
                 Inline::Math(kind, tex) => {
-                    if !crate::writer_math::render(
-                        out,
-                        tex,
-                        self.context.limits.max_nesting_depth - depth,
-                    ) {
-                        self.context.report(LogMessage::CouldNotConvertTexMath(
-                            tex.clone(),
-                            weavon_ast::Text::default(),
-                        ));
-                        let marker = if *kind == MathType::DisplayMath {
-                            "$$"
-                        } else {
-                            "$"
-                        };
-                        out.push_str(marker);
-                        escape(out, tex);
-                        out.push_str(marker);
+                    let remaining = self.context.limits.max_nesting_depth.saturating_sub(depth);
+                    match weavon_math::to_inlines(*kind, tex, remaining) {
+                        Ok(math) => self.inlines(out, &math, depth + 1)?,
+                        Err(error) => {
+                            self.context.report(LogMessage::CouldNotConvertTexMath(
+                                tex.clone(),
+                                error.detail(tex).into(),
+                            ));
+                            let marker = if *kind == MathType::DisplayMath {
+                                "$$"
+                            } else {
+                                "$"
+                            };
+                            out.push_str(marker);
+                            escape(out, tex);
+                            out.push_str(marker);
+                        }
                     }
                 }
                 Inline::RawInline(b) if b.0.as_str().eq_ignore_ascii_case("rtf") => {

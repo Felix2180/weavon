@@ -1,4 +1,3 @@
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,7 +62,6 @@ class ApiReader(unittest.TestCase):
             part_api.Reader(doc)
 
 
-@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
 class ApiWithRustdoc(unittest.TestCase):
     def api(self, source):
         with tempfile.TemporaryDirectory() as folder:

@@ -302,7 +302,6 @@ fn many_leading_headings_take_linear_steps() {
 
 /// The wall-time form of `many_leading_headings_take_linear_steps`.
 #[test]
-#[ignore = "wall time depends on the load of the machine"]
 fn many_leading_headings_finish_in_linear_time() {
     let run = |size: usize| {
         let mut doc = Pandoc {

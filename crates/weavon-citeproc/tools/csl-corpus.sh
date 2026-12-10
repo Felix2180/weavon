@@ -7,7 +7,7 @@
 # writes only counts and case names to tests/csl-corpus-status.txt.
 #
 # Usage: crates/weavon-citeproc/tools/csl-corpus.sh   (from the worktree root)
-# Environment: WEAVON_ORACLE_PANDOC (from env.sh), TMPDIR.
+# Environment: WEAVON_ORACLE_PANDOC, TMPDIR.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 crate="$(dirname "$here")"

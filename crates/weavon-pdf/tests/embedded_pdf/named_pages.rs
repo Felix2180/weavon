@@ -96,6 +96,42 @@ fn named_pages_print_independent_page_counters() {
 }
 
 #[test]
+fn a_named_page_rule_places_the_text_of_the_page_that_it_names() {
+    // The cover rule gives the cover page its size and its top margin. The
+    // body page that follows keeps the size and the margin of `@page`.
+    let css = r#"
+        @page { size: letter; margin: 72pt; }
+        @page cover { size: A5; margin: 36pt; }
+        .cover { page: cover; }
+        .body { page: body; }
+    "#;
+    let document = doc(
+        &[],
+        vec![
+            page_break_div("cover", "CoverText"),
+            named_page_div("body", "BodyText"),
+        ],
+    );
+    let pages = render_pages_with_css(&document, css);
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    let (_, cover_y) = text_xy(&pages[0], "CoverText").expect("the cover text");
+    let (_, body_y) = text_xy(&pages[1], "BodyText").expect("the body text");
+    // The first baseline is the same distance below the top margin on both
+    // pages. The top margin is at 595.28 - 36 on the A5 cover page and at
+    // 792 - 72 on the letter page.
+    let cover_drop = 595.28 - 36.0 - cover_y;
+    let body_drop = 792.0 - 72.0 - body_y;
+    assert!(
+        cover_drop > 0.0 && cover_drop < 20.0,
+        "cover text at y={cover_y}"
+    );
+    assert!(
+        (cover_drop - body_drop).abs() < 0.01,
+        "cover text at y={cover_y}, body text at y={body_y}"
+    );
+}
+
+#[test]
 fn group_pages_counts_the_current_named_group() {
     let css = r#"
         @page { margin: 72pt; @bottom-center { content: counter(page) " / " counter(group-pages); } }

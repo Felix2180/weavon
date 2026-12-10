@@ -1287,3 +1287,72 @@ fn tail_writers_match_pandoc_on_block_edge_spaces_and_breaks() {
         "{icml}"
     );
 }
+
+#[test]
+fn ansi_code_joins_its_words_with_one_space() {
+    let visible = |code: &str| {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(vec![
+                Inline::Str("x".into()),
+                Inline::code(Attr::default(), code.into()),
+                Inline::Str("y".into()),
+            ])],
+            ..Pandoc::default()
+        };
+        let bytes = write(
+            "ansi",
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure(),
+        )
+        .expect("ANSI output");
+        let mut text = String::new();
+        let mut escape = false;
+        for c in String::from_utf8(bytes).expect("UTF-8").chars() {
+            match c {
+                '\u{1b}' => escape = true,
+                'm' | '\\' if escape => escape = false,
+                _ if !escape => text.push(c),
+                _ => {}
+            }
+        }
+        text
+    };
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> splits the code at the characters of GHC `isSpace`.
+    assert_eq!(visible("a "), "x a y");
+    assert_eq!(visible("  a \t\n b  "), "x a b y");
+    assert_eq!(visible("   "), "x  y");
+    assert_eq!(visible("a\u{2001}\u{a0}b"), "x a b y");
+    assert_eq!(visible("a\u{2028}b"), "x a\u{2028}b y");
+}
+
+#[test]
+fn icml_writes_each_str_of_math_as_one_run() {
+    let contents = |tex: &str| {
+        let doc = Pandoc {
+            blocks: vec![Block::Para(vec![Inline::Math(
+                weavon_ast::MathType::InlineMath,
+                tex.into(),
+            )])],
+            ..Pandoc::default()
+        };
+        let bytes = write(
+            "icml",
+            &doc,
+            &WriterOptions::default(),
+            &mut Context::pure(),
+        )
+        .expect("ICML output");
+        String::from_utf8(bytes)
+            .expect("UTF-8")
+            .split("<Content>")
+            .skip(1)
+            .filter_map(|part| {
+                part.split_once("</Content>")
+                    .map(|(text, _)| text.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(contents(r"\quad"), ["\u{200a}\u{2001}"]);
+    assert_eq!(contents(r"\text{a\quad b}"), ["a\u{2000}b"]);
+}

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Licence scan against a hashed index of copyleft reference text.
 
-The build sandbox cannot read the Pandoc source folders (clean-room rule).
-So the owner side builds a one-way index once, outside the sandbox:
+A maintainer builds a one-way index once from the copyleft folders:
 
     licence_scan.py build-index            (reads the copyleft folders)
 
-and the build scans its own work against that index:
+and runs the scan against that index before a merge:
 
     licence_scan.py scan [--base REV]      each commit of REV..HEAD that is not on origin/main,
                                            and the files of HEAD against REV and origin/main,
@@ -25,9 +24,7 @@ so it does not hold or reveal the reference text.
 The commit scan counts, for each file that a commit adds or changes, the
 shingles that the file has and none of the commit's parents had, at the
 same path or, for a renamed file, at the path before the rename. So text that
-one commit adds and a later commit removes is still found, as the push
-publishes both commits. The Git guard runs the same scan on each outgoing
-commit before a push (its protected copy of this file).
+one commit adds and a later commit removes is still found.
 
 A commit hit needs `--min-hits` (default 3) indexed shingles in one commit.
 So the default scan also counts, for each file that HEAD changes, the
@@ -159,9 +156,7 @@ class ToolError(Exception):
 
 
 def env_dir(root: Path | None = None) -> Path:
-    """Each linked worktree shares the Git folder of the main clone, so this finds
-    the same folder from any worktree.
-    """
+    """Returns `WEAVON_ENV`, or the `env` folder next to the main clone."""
     if os.environ.get("WEAVON_ENV"):
         return Path(os.environ["WEAVON_ENV"])
     common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
@@ -178,11 +173,11 @@ def load_index(folder: Path) -> dict[str, array]:
             continue
         data = path.read_bytes()
         if not data or len(data) % 8:
-            raise ToolError(f"the index part {path} is empty or truncated; the owner side must run build-index")
+            raise ToolError(f"the index part {path} is empty or truncated; a maintainer must run build-index")
         out[path.stem] = array("Q", data)
     if not out:
         raise ToolError(f"no index in {folder}; set WEAVON_ENV to the folder that holds licence-index, "
-                        "or the owner side must run build-index")
+                        "or a maintainer must run build-index")
     return out
 
 

@@ -496,7 +496,6 @@ dependencies = [
 name = "weavon-ast"
 version = "0.3.0"
 dependencies = [
- "compact_str",
  "weavon-ast-core",
 ]
 
@@ -625,12 +624,10 @@ dependencies = [
  "weavon-ast",
  "weavon-core",
  "weavon-data",
- "weavon-highlight",
  "weavon-html",
  "weavon-html-reader",
  "weavon-layout",
  "weavon-templates",
- "weavon-vector",
 ]
 
 [[package]]
@@ -646,9 +643,7 @@ dependencies = [
 name = "weavon-highlight"
 version = "0.3.0"
 dependencies = [
- "flate2",
  "weavon-ast",
- "weavon-buildutil",
  "weavon-highlight-core",
 ]
 
@@ -800,7 +795,6 @@ version = "0.3.0"
 dependencies = [
  "weavon-ast",
  "weavon-core",
- "weavon-latex-reader",
 ]
 
 [[package]]
@@ -874,9 +868,7 @@ dependencies = [
  "weavon-data",
  "weavon-docx",
  "weavon-highlight",
- "weavon-layout",
  "weavon-math",
- "weavon-templates",
  "weavon-vector",
 ]
 
@@ -905,7 +897,6 @@ dependencies = [
  "weavon-embed",
  "weavon-font",
  "weavon-highlight",
- "weavon-latex-reader",
  "weavon-math",
  "weavon-tagsoup",
  "weavon-vector",
@@ -952,6 +943,7 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-layout",
+ "weavon-math",
  "weavon-templates",
 ]
 
@@ -1034,10 +1026,8 @@ dependencies = [
  "weavon-core",
  "weavon-data",
  "weavon-html",
- "weavon-html-reader",
  "weavon-layout",
  "weavon-math",
- "weavon-native",
  "weavon-templates",
 ]
 
@@ -1047,7 +1037,6 @@ version = "0.3.0"
 dependencies = [
  "weavon-archive",
  "weavon-ast",
- "weavon-citeproc",
  "weavon-core",
  "weavon-data",
  "weavon-html",

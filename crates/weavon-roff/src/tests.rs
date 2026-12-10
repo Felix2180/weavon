@@ -230,6 +230,49 @@ fn ms_writer_renders_eqn_and_highlighting() {
 }
 
 #[test]
+fn man_writer_keeps_code_and_escapes_a_leading_dot_in_math() {
+    let math = |kind, tex: &str| Inline::Math(kind, tex.into());
+    let doc = Pandoc {
+        blocks: vec![
+            Block::Para(vec![math(MathType::InlineMath, "\\.{}")]),
+            Block::Para(vec![math(MathType::DisplayMath, "\\.{}")]),
+            Block::Para(vec![
+                Inline::Str("a".into()),
+                Inline::Space,
+                math(MathType::InlineMath, "\\text{.}"),
+            ]),
+            Block::Para(vec![math(MathType::InlineMath, "\\texttt{a $x$ b}")]),
+        ],
+        ..Pandoc::default()
+    };
+    assert_eq!(
+        render("man", &doc, &WriterOptions::default(), &mut Context::pure()).unwrap(),
+        ".PP\n\\&.\n.PP\n.RS\n\\&.\n.RE\n.PP\na .\n.PP\n\\f[CR]a \\f[R]\\f[I]x\\f[R]\\f[CR] b\\f[R]"
+    );
+}
+
+#[test]
+fn ms_writer_indents_display_tex_that_eqn_refuses() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Math(MathType::DisplayMath, "\\frac{".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+            Inline::Math(MathType::InlineMath, "\\frac{".into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut ctx = Context::pure();
+    assert_eq!(
+        render("ms", &doc, &WriterOptions::default(), &mut ctx).unwrap(),
+        ".LP\na\n.RS 3\n$$\\(rsfrac{$$\n.RE b$\\(rsfrac{$"
+    );
+    assert_eq!(ctx.log().len(), 2);
+}
+
+#[test]
 fn man_reader_limits_recursion_on_a_two_mib_stack() {
     on_small_stack(|| {
         let mut host = PureHost::default();

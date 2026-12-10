@@ -36,14 +36,7 @@
         "count": 6
       }
     },
-    "local-paths": {
-      "crates/weavon-citeproc/tools/wave10_author_date.py": {
-        "count": 3
-      },
-      "docs/PANDOC_TESTSUITE.md": {
-        "count": 1
-      }
-    }
+    "local-paths": {}
   },
   "counts": {
     "file-lines": {
@@ -126,7 +119,7 @@
       "weavon-server": 1,
       "weavon-tagsoup-core": 1,
       "weavon-tail-writers": 2,
-      "weavon-typst": 4,
+      "weavon-typst": 3,
       "weavon-vector": 3,
       "weavon-wasm": 2,
       "weavon-wasm-filter": 1,

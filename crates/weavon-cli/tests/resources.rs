@@ -36,7 +36,7 @@ const DEV_NULL_AS_HEX: &str = "2f6465762f6e756c6c";
 
 #[test]
 fn resource_reads_follow_the_matrix_of_pandoc() {
-    replay(include_str!("data/resources.json"), "resources", 59);
+    replay(include_str!("data/resources.json"), "resources", 276);
 }
 
 /// Each defaults file and metadata file text of the cases and the matrix
@@ -129,6 +129,13 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
                                 skipped.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
+                            // Issue #127: Windows drops an empty entry of the resource
+                            // path, as Pandoc on Windows does, so these cases find
+                            // other files than the Unix record.
+                            if cfg!(windows) && has_empty_resource_path_entry(&records[index]) {
+                                skipped.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
                             if let Some(text) = difference(index, &records[index], &root, home) {
                                 found.fetch_add(1, Ordering::Relaxed);
                                 differences.push(text);
@@ -161,6 +168,17 @@ fn replay(data: &str, name: &str, windows_skips: usize) {
             "cases skipped on Windows"
         );
     }
+}
+
+/// True when a `--resource-path` argument of the record has an empty entry
+/// between its `:` separators, such as `--resource-path=:r1` or `--resource-path=`.
+fn has_empty_resource_path_entry(record: &Value) -> bool {
+    record["args"].as_array().is_some_and(|args| {
+        args.iter()
+            .filter_map(Value::as_str)
+            .filter_map(|arg| arg.strip_prefix("--resource-path="))
+            .any(|path| path.split(':').any(str::is_empty))
+    })
 }
 
 fn invokes_posix_shell_filter(record: &Value) -> bool {

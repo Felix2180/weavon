@@ -15,7 +15,10 @@ fn ensuremath_parses_as_a_math_group() {
         assert_eq!(
             weavon_math::to_inlines(InlineMath, tex, 128),
             Ok(vec![
-                weavon_ast::Inline::Str("1\u{2005}−\u{2005}".into()),
+                weavon_ast::Inline::Str("1".into()),
+                weavon_ast::Inline::Str("\u{2005}".into()),
+                weavon_ast::Inline::Str("−".into()),
+                weavon_ast::Inline::Str("\u{2005}".into()),
                 weavon_ast::Inline::Emph(vec![weavon_ast::Inline::Str("r".into())]),
             ])
         );

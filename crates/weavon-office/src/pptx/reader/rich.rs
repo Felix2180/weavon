@@ -123,7 +123,7 @@ impl RichText<'_> {
     pub fn cell(&self, body: &XmlElement) -> Vec<Block> {
         let mut paragraphs: Vec<_> = body
             .children_ns(A, "p")
-            .map(|para| self.paragraph(para))
+            .map(|para| without_end_space(self.paragraph(para)))
             .filter(|inlines| !self.native || !inlines.is_empty())
             .collect();
         match paragraphs.len() {
@@ -147,7 +147,14 @@ impl RichText<'_> {
             }
             inlines.extend(content);
         }
-        inlines
+        if self.native {
+            return inlines;
+        }
+        let spaced = inlines.into_iter().map(|inline| match inline {
+            Inline::LineBreak => Inline::Space,
+            other => other,
+        });
+        without_end_space(normalize_spaces(spaced.collect(), false))
     }
 
     /// Returns the inlines of the paragraph `para`.
@@ -540,7 +547,15 @@ fn split_spaces(mut inlines: Vec<Inline>) -> (Vec<Inline>, Vec<Inline>, Vec<Inli
     (before, inlines, after)
 }
 
-/// Removes repeated spaces and the spaces at the two ends of a paragraph.
+fn without_end_space(mut inlines: Vec<Inline>) -> Vec<Inline> {
+    if inlines.last() == Some(&Inline::Space) {
+        inlines.pop();
+    }
+    inlines
+}
+
+/// Removes repeated spaces. Native mode also removes the spaces at the two
+/// ends of a paragraph. Compat mode keeps one space at each end.
 fn normalize_spaces(inlines: Vec<Inline>, native: bool) -> Vec<Inline> {
     let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
     for inline in inlines {
@@ -561,7 +576,7 @@ fn normalize_spaces(inlines: Vec<Inline>, native: bool) -> Vec<Inline> {
         }
         output.push(inline);
     }
-    if output.last() == Some(&Inline::Space) {
+    if native && output.last() == Some(&Inline::Space) {
         output.pop();
     }
     output

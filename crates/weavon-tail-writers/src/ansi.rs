@@ -7,6 +7,7 @@ use weavon_ast::{
     Alignment, Block, ColWidth, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType,
     Pandoc, QuoteType, Table,
 };
+use weavon_core::shared::is_haskell_space;
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::{Context, LogMessage, WrapOption, WriterOptions};
 use weavon_layout::{
@@ -569,13 +570,12 @@ impl Renderer<'_> {
             }
             Inline::Code(b) => {
                 let (_, code) = &**b;
-                bg(
-                    Color::White,
-                    fg(
-                        Color::Red,
-                        nowrap(text(weavon_data::concat3(" ", code, " "))),
-                    ),
-                )
+                let words: Vec<&str> = code
+                    .split(is_haskell_space)
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let padded = weavon_data::concat3(" ", &words.join(" "), " ");
+                bg(Color::White, fg(Color::Red, nowrap(text(padded))))
             }
             Inline::Link(b) => {
                 let (_, items, target) = &**b;

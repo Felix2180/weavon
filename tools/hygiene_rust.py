@@ -15,6 +15,9 @@ from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
+from source_anchor import Source
+from tool_missing import EXIT_TOOL_MISSING, ToolMissing, run_rule
+
 RUST_RULES = (
     "file-lines",
     "test-file-lines",
@@ -395,7 +398,7 @@ class RustTree:
                 names.update(line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
         path = self.root / NATIVE_FORMATS_FILE
         if path.is_file():
-            for array in _FORMAT_ARRAY_RE.finditer(path.read_text(encoding="utf-8")):
+            for array in Source(__file__, path).finditer(_FORMAT_ARRAY_RE):
                 names.update(re.findall(r'"([^"]+)"', array.group("body")))
         return frozenset(names)
 
@@ -654,6 +657,8 @@ def rule_layer_link(tree: RustTree) -> list[Hit] | None:
     proc = subprocess.run([sys.executable, str(script)], cwd=tree.root, capture_output=True, text=True, check=False)
     if proc.returncode == 0:
         return []
+    if proc.returncode == EXIT_TOOL_MISSING:
+        raise ToolMissing(proc.stderr.strip() or f"{LAYER_CHECK_SCRIPT} exited with {EXIT_TOOL_MISSING}")
     lines = [line for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
     return [(REPO_CRATE, line) for line in lines] or [(REPO_CRATE, f"{LAYER_CHECK_SCRIPT} failed")]
 
@@ -722,7 +727,7 @@ RULE_FUNCTIONS = {
 
 def collect_findings(root: Path, rules: list[str], tracked: list[str]) -> Findings:
     tree = RustTree(root, tracked)
-    return {rule: RULE_FUNCTIONS[rule](tree) for rule in RUST_RULES if rule in rules}
+    return {rule: run_rule(rule, RULE_FUNCTIONS[rule], tree) for rule in RUST_RULES if rule in rules}
 
 
 def count_by_crate(hits: list[Hit]) -> Counter[str]:

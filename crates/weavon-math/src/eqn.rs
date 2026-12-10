@@ -137,9 +137,10 @@ impl Eqn {
             Exp::Sym(Class::Op, text) if operator_text(text) => group(&value),
             Exp::Sym(..) | Exp::Num(..) | Exp::Space(..) if !value.is_empty() => value,
             Exp::Group(..) => value,
-            Exp::Styled(style, _)
+            Exp::Styled(style, items)
                 if !style.upright_bold
-                    && !matches!(style.other, "normal" | "bold" | "italic" | "bold-italic") =>
+                    && !matches!(style.other, "normal" | "bold" | "italic" | "bold-italic")
+                    && empty_or_one_atom(items) =>
             {
                 value
             }
@@ -209,6 +210,14 @@ impl Eqn {
         }
         output.push('}');
         output
+    }
+}
+
+fn empty_or_one_atom(items: &[Exp]) -> bool {
+    match items {
+        [] | [Exp::Num(_)] => true,
+        [Exp::Sym(class, _)] => *class != Class::Text,
+        _ => false,
     }
 }
 

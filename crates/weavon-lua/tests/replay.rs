@@ -499,6 +499,7 @@ fn replay(cases: &str, expected_text: &str, minimum: usize, configure: fn(&mut F
             let skip_on_windows: Vec<&str> = if cfg!(windows) {
                 WINDOWS_POSIX_SYSTEM_PROBES
                     .iter()
+                    .chain(WINDOWS_UNIX_RECORD_PROBES)
                     .filter(|(filter, _)| filter == name)
                     .map(|(_, label)| *label)
                     .collect()
@@ -546,6 +547,80 @@ const WINDOWS_POSIX_SYSTEM_PROBES: &[(&str, &str)] = &[
     ("system-processes", "command env"),
     ("system-processes", "command in folder"),
     ("system-processes", "command signal"),
+];
+
+/// The probes whose stored result is the result of the oracle on Unix and
+/// differs from the result of the oracle on Windows. On Windows, `pandoc.path`
+/// follows the Windows rules of `filepath` (the table `tests/data/path-windows.tsv`,
+/// checked by the unit tests of `src/path`), and `pandoc.system.xdg` gives the
+/// Windows folders (the table `tests/data/xdg-windows.tsv`). Weavon gives the
+/// result of the official Windows release of the oracle for each of these probes,
+/// so the replay skips them there.
+const WINDOWS_UNIX_RECORD_PROBES: &[(&str, &str)] = &[
+    ("path", "directory '//a'"),
+    ("path", r#"directory 'C:\\x\\y.z'"#),
+    ("path", "directory 'a:b'"),
+    ("path", "filename '//a'"),
+    ("path", r#"filename 'C:\\x\\y.z'"#),
+    ("path", "filename 'a:b'"),
+    ("path", "is_absolute '/'"),
+    ("path", "is_absolute '/./a'"),
+    ("path", "is_absolute '/a'"),
+    ("path", "is_absolute '/a/./.'"),
+    ("path", "is_absolute '/a/b/c'"),
+    ("path", r#"is_absolute 'C:\\x\\y.z'"#),
+    ("path", "is_relative '/'"),
+    ("path", "is_relative '/./a'"),
+    ("path", "is_relative '/a'"),
+    ("path", "is_relative '/a/./.'"),
+    ("path", "is_relative '/a/b/c'"),
+    ("path", r#"is_relative 'C:\\x\\y.z'"#),
+    ("path", "join {'/', 'a', 'b/', 'c'}"),
+    ("path", "join {'a', 'b', '/c', 'd'}"),
+    ("path", "join {'a', 'b'}"),
+    ("path", "join {1, 2}"),
+    ("path", "make_relative '/a/b', '/a/c/d', true"),
+    ("path", "make_relative '/a/b', '/c', true"),
+    ("path", "make_relative 'a', 'b', 'yes'"),
+    ("path", "make_relative 'a/b', 'c', 1"),
+    ("path", "normalize '../a'"),
+    ("path", "normalize './'"),
+    ("path", "normalize '/'"),
+    ("path", "normalize '/./a'"),
+    ("path", "normalize '//'"),
+    ("path", "normalize '///'"),
+    ("path", "normalize '//a'"),
+    ("path", "normalize '/a'"),
+    ("path", "normalize '/a/./.'"),
+    ("path", "normalize '/a/b/c'"),
+    ("path", "normalize 'a.d/b'"),
+    ("path", "normalize 'a.d/b.e'"),
+    ("path", "normalize 'a/'"),
+    ("path", "normalize 'a/.'"),
+    ("path", "normalize 'a/..'"),
+    ("path", "normalize 'a/../b'"),
+    ("path", "normalize 'a/./'"),
+    ("path", "normalize 'a/./b'"),
+    ("path", "normalize 'a/.bashrc'"),
+    ("path", "normalize 'a//'"),
+    ("path", "normalize 'a//b///c'"),
+    ("path", "normalize 'a/b'"),
+    ("path", "normalize 'a/b.'"),
+    ("path", "normalize 'a/b/'"),
+    ("path", "normalize 'a:b'"),
+    ("path", "normalize 'x y/z.tar.gz'"),
+    ("path", "normalize 'é/ü.md'"),
+    ("path", "separators"),
+    ("path", "split '//a'"),
+    ("path", r#"split 'C:\\x\\y.z'"#),
+    ("path", "split 'a:b'"),
+    ("path", "split_search_path ''"),
+    ("path", r#"split_search_path 'C:\\x\\y.z'"#),
+    ("path", "split_search_path 'a:b'"),
+    ("path", "treat strings"),
+    ("system-environment", "xdg config"),
+    ("system-environment", "xdg names"),
+    ("system-environment", "xdg variables"),
 ];
 
 /// Scrubs JSON-escaped Windows temp paths (`C:\\92\\92...\\92\\92lua-wave8b-<16 hex>`)

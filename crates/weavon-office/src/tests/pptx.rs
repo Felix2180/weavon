@@ -249,6 +249,9 @@ fn pptx_packages_math_links_notes_images_and_animation() {
         .child(m, "jc")
         .unwrap();
     assert_eq!(alignment.attr(m, "val"), Some("center"));
+    assert!(slide.contains(&format!(
+        "<a14:m><m:oMathPara xmlns:m=\"{m}\"><m:oMathParaPr>"
+    )));
     assert!(slide.contains("<p:pRg st=\"1\" end=\"1\""));
     let timing = slide_xml.root.child(P, "timing").unwrap();
     fn child_timing(node: &weavon_archive::xml::XmlElement) -> &weavon_archive::xml::XmlElement {
@@ -1554,4 +1557,139 @@ fn pptx_native_mode_reused_svg_targets_rasterized_png_on_every_slide() {
 
     let roundtrip = read("pptx", &bytes, &mut native()).unwrap();
     assert!(!roundtrip.blocks.is_empty());
+}
+
+#[test]
+fn pptx_compat_reads_title_breaks_as_spaces_and_keeps_a_trailing_space() {
+    let doc = Pandoc {
+        blocks: vec![
+            Block::header(2, Attr::default(), words("Venn diagram")),
+            Block::Para(words("Some text")),
+        ],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let mut parts = pptx_parts(&bytes);
+    let slide = std::str::from_utf8(&parts["ppt/slides/slide1.xml"])
+        .unwrap()
+        .replace(
+            "<a:t>Venn diagram</a:t></a:r>",
+            "<a:t>Venn </a:t></a:r><a:br /><a:r><a:rPr /><a:t>diagram</a:t></a:r>",
+        )
+        .replace("<a:t>Some text</a:t>", "<a:t>Some text </a:t>");
+    assert!(slide.contains("<a:br />") && slide.contains("Some text </a:t>"));
+    parts.insert("ppt/slides/slide1.xml".into(), slide.into_bytes());
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &parts {
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    let read_back = read("pptx", &zip.finish().unwrap(), &mut Context::pure()).unwrap();
+    let mut text = words("Some text");
+    text.push(Inline::Space);
+    assert_eq!(
+        read_back.blocks,
+        [
+            Block::header(
+                2,
+                Attr::new("slide-1", vec![], vec![]),
+                words("Venn diagram")
+            ),
+            Block::Para(text),
+        ]
+    );
+}
+
+#[test]
+fn pptx_compat_drops_the_trailing_space_of_a_table_cell() {
+    let row = |a: &str, b: &str| Row {
+        cells: [a, b]
+            .iter()
+            .map(|text| Cell {
+                content: vec![Block::Plain(words(text))],
+                ..Cell::default()
+            })
+            .collect(),
+        ..Row::default()
+    };
+    let table = weavon_ast::Table {
+        col_specs: vec![weavon_ast::ColSpec::default(); 2],
+        head: TableHead {
+            rows: vec![row("a", "b")],
+            ..TableHead::default()
+        },
+        bodies: vec![weavon_ast::TableBody {
+            body: vec![row("c", "d")],
+            ..weavon_ast::TableBody::default()
+        }],
+        ..weavon_ast::Table::default()
+    };
+    let doc = Pandoc {
+        blocks: vec![Block::Table(Box::new(table))],
+        ..Pandoc::default()
+    };
+    let bytes = write(&doc, &WriterOptions::default(), &mut native()).unwrap();
+    let mut parts = pptx_parts(&bytes);
+    let slide = std::str::from_utf8(&parts["ppt/slides/slide1.xml"])
+        .unwrap()
+        .replace("<a:t>c</a:t>", "<a:t>c </a:t>");
+    assert!(slide.contains("<a:t>c </a:t>"));
+    parts.insert("ppt/slides/slide1.xml".into(), slide.into_bytes());
+    let mut zip = ArchiveWriter::new();
+    for (path, bytes) in &parts {
+        zip.write_deflated(path, bytes).unwrap();
+    }
+    let read_back = read("pptx", &zip.finish().unwrap(), &mut Context::pure()).unwrap();
+    let Block::Table(table) = &read_back.blocks[1] else {
+        panic!("expected a table, got {:?}", read_back.blocks);
+    };
+    assert_eq!(
+        table.bodies[0].body[0].cells[0].content,
+        [Block::Plain(words("c"))]
+    );
+}
+
+#[test]
+fn pptx_escapes_quotes_in_text_and_in_refused_math() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a\"b'c".into()),
+            Inline::Math(MathType::InlineMath, r#"\text{\"{}}"#.into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let bytes = write(&doc, &WriterOptions::default(), &mut context).unwrap();
+    let mut archive = Archive::open(&bytes, ArchiveLimits::from_limits(&context.limits)).unwrap();
+    let slide = String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+    assert!(slide.contains("a&quot;b&#39;c"), "{slide}");
+    assert!(slide.contains(r"$\text{\&quot;{}}$"), "{slide}");
+}
+
+#[test]
+fn pptx_writes_the_tex_of_refused_math_in_its_own_run() {
+    let doc = Pandoc {
+        blocks: vec![Block::Para(vec![
+            Inline::Str("a".into()),
+            Inline::Space,
+            Inline::Math(MathType::InlineMath, r"\text{\textbf{x}}".into()),
+            Inline::Space,
+            Inline::Str("b".into()),
+        ])],
+        ..Pandoc::default()
+    };
+    let mut context = Context::pure();
+    let bytes = write(&doc, &WriterOptions::default(), &mut context).unwrap();
+    let mut archive = Archive::open(&bytes, ArchiveLimits::from_limits(&context.limits)).unwrap();
+    let slide = String::from_utf8(archive.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+    let texts: Vec<&str> = slide
+        .split("<a:t>")
+        .skip(1)
+        .filter_map(|part| part.split_once("</a:t>").map(|(text, _)| text))
+        .collect();
+    assert!(
+        texts
+            .windows(3)
+            .any(|run| run == ["a ", r"$\text{\textbf{x}}$", " b"]),
+        "{texts:?}"
+    );
 }

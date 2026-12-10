@@ -248,19 +248,13 @@
     },
     {
       "path": "README.md",
-      "text": "**Weavon does not report 100% on the Pandoc conformance suites because it refuses",
+      "text": "**Weavon does not report 100% in the conformance harness because it refuses",
       "class": "not-a-fact",
       "reason": "deliberate conformance difference category breakdown"
     },
     {
       "path": "README.md",
       "text": "- **15 units print GHC stack traces on OS file errors.** When a file path is",
-      "class": "not-a-fact",
-      "reason": "deliberate conformance difference category breakdown"
-    },
-    {
-      "path": "README.md",
-      "text": "- **21 units use GPL-excluded default Office and EPUB assets.** Pandoc's",
       "class": "not-a-fact",
       "reason": "deliberate conformance difference category breakdown"
     },
@@ -757,12 +751,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast/src/diff.rs",
-      "text": "/// search holds at most this number squared entries (4 MiB).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-ast/src/json.rs",
       "text": "// 2 MB is the stack of a test thread. 1.25 MB asks for a margin of 1.6:",
       "class": "not-a-fact",
@@ -1137,8 +1125,8 @@
     {
       "path": "crates/weavon-cli/cold_texts.txt",
       "text": "| Embedded PDF | 99.90% | 99.96% | Met |",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init starter template sample prose or layout percentage"
+      "class": "record",
+      "reason": "fixed sample SLA table in the weavon init report template, not a Weavon measurement"
     },
     {
       "path": "crates/weavon-cli/src/convert.rs",
@@ -1623,8 +1611,8 @@
     {
       "path": "crates/weavon-data/data/cold/cli_init_report_1.txt",
       "text": "| Embedded PDF | 99.90% | 99.96% | Met |",
-      "class": "not-a-fact",
-      "reason": "embedded weavon init report template sample SLA percentages"
+      "class": "record",
+      "reason": "fixed sample SLA table in the weavon init report template, not a Weavon measurement"
     },
     {
       "path": "crates/weavon-data/data/cold/cli_init_resume_1.txt",
@@ -2264,7 +2252,7 @@
     },
     {
       "path": "crates/weavon-latex-reader/tools/latex_diff.py",
-      "text": "a limit of 60 seconds. `env.sh` limits the heap of each oracle process.",
+      "text": "a limit of 60 seconds. The tool sets `GHCRTS` to `-M3g` for each oracle process.",
       "class": "not-a-fact",
       "reason": "tool, binding, or test timeout, repetition count, or diagnostic wording (60 seconds)"
     },
@@ -2683,7 +2671,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-math/src/parse.rs",
+      "path": "crates/weavon-math/src/parse/failure.rs",
       "text": "/// macro expansion, and its description. Boxed to 8 bytes so `Parsed<T>` stays",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -3083,6 +3071,12 @@
       "text": "# Table: count * 20 bytes: code[8] + left_min(1) + right_min(1) + pad(2) + offset(4) + len(4)",
       "class": "not-a-fact",
       "reason": "source code, header, or tool constant, limit, or example"
+    },
+    {
+      "path": "crates/weavon-scene/src/units.rs",
+      "text": "/// 1,828,800 units. The largest length is 27,273,042,316,900 EMU",
+      "class": "not-a-fact",
+      "reason": "unit definition of Length: half EMU per inch"
     },
     {
       "path": "crates/weavon-server/src/http.rs",
@@ -4442,43 +4436,13 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "### 2. Omitted GPL-licensed reference documents and default EPUB stylesheet (21 units, `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02`, `I-ODT-01`)",
+      "text": "### 2. Upstream Haskell `scientific` crash on extreme JSON integer exponents (6 units, `I-JSON-01`)",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "### 3. Upstream Haskell `scientific` crash on extreme JSON integer exponents (6 units, `I-JSON-01`)",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "### 4. Upstream Pandoc `mdoc` internal parser error at EOF (4 units, `I-ROFF-01`)",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "- DOCX default package SHA-256 (5 units): `cli/io/guess-output-docx#cmd`, `files/writers/docx#cmd`, `templates/defaults/docx-empty#cmd`, `templates/defaults/docx-many#cmd`, `templates/defaults/docx-title#cmd`",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "- EPUB default stylesheet and random UUID (10 units): `files/paths/epub-cover#cmd`, `files/writers/epub#cmd`, `files/writers/epub2#cmd`, `files/writers/epub3#cmd`, `templates/defaults/epub-empty#cmd`, `templates/defaults/epub-title#cmd`, `templates/defaults/epub2-empty#cmd`, `templates/defaults/epub2-title#cmd`, `templates/defaults/epub3-empty#cmd`, `templates/defaults/epub3-title#cmd`",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "- ODT and FODT default styles and manifest (5 units): `files/writers/fodt#cmd`, `files/writers/odt#cmd`, `templates/defaults/odt-empty#cmd`, `templates/defaults/odt-many#cmd`, `templates/defaults/odt-title#cmd`",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "- PPTX default package SHA-256 (1 unit): `files/writers/pptx#cmd`",
+      "text": "### 3. Upstream Pandoc `mdoc` internal parser error at EOF (4 units, `I-ROFF-01`)",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -4550,12 +4514,6 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-CLI-42 | Tools | `crates/weavon-cli/tools/cli_diff.py` decodes standard output with replacement characters. Bytes FF and FE compare equal. The tool reads only the first 65,536 bytes of an output file. The finding remains open. | Codex CLI review, round 8 (cli-R8-13) |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
       "text": "| I-CORPUS-02 | Corpus (oracle) | Pandoc needs about 100 s of wall time (5 s of CPU time) to read `jupyter-running-code` (`jupyter/notebook`, `Running Code.ipynb`). The other notebooks need less than 1 s. | Kept as found. Its manifest entry sets `timeout = 300`. The default time limit stays 60 s. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
@@ -4616,13 +4574,13 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-MATH-01 | `weavon-math` (scope gap) | Constructs that the crate does not convert. For each one both functions return `MathError::Parse` with a message, so the caller writes the TeX source with a warning (no text is lost); Pandoc converts the formula. `tests/known-differences.txt` lists each formula. The classes, with their smallest inputs: (1) `\\operatorname{...}` and `\\mathop{...}` with content that is not text and not one construct (`\\operatorname{a_b}`, `\\operatorname{\\mathrm{a b}}`, `\\mathop{\\sqrt{x}}`, `a \\mathop{\\frac{a}{b}} b`); (2) `\\mathbin`, `\\mathrel`, `\\mathord`, `\\mathpunct`, `\\mathopen` and `\\mathclose` with an argument that is a script, an accent, a root or a fraction (`\\mathbin{x_1}`, `\\mathbin{\\hat{x}}`, `\\mathord{\\sqrt{x}}`, `\\mathpunct{\\bar{x}}`, `a \\mathbin{\\frac{a}{b}} b`); (3) `\\genfrac` with a thickness other than empty, `0pt`, `1pt` or `2pt` (`\\genfrac{}{}{3pt}{}{a}{b}`, `0.4pt`, `0em`), with delimiters other than `( ) [ ] \\| .`, or with delimiters that have no braces (`\\genfrac(){0pt}{0}{a}{b}`); (4) control sequences that the crate does not know: `\\hspace{...}`, `\\hyperref`, `\\iddots`, `\\underbar`, `\\newenvironment`, `\\nolimits` after the scripts (`\\sum_i\\nolimits + b`), the text accents and text symbols in math (`\\c`, `\\u`, `\\v`, `\\'`, `\\=`, `` \\` ``, `\\~`, `\\\"`, `\\.`, `\\l`, `\\L`, `\\euro`, `\\cent`), and `\\\\` before a newline; (5) text-mode commands in text (`\\text{\\quad}`, `\\text{a\\quad b}`, `\\text{\\textbackslash}`, `\\text{\\ldots}`, `\\mbox{\\ldots}`, `\\textbf{\\ldots}`, `\\text{\\o}`, `\\text{\\u{a}}`, `\\char`), and `---` and `%` in text; (6) `\\not` before a group, before a Greek character (not a command), or before a symbol that is not a relation, a letter or a digit (`\\not{x}`, `\\not\\|`, `\\notΓ` fails in Pandoc too); (6a) a `\\left` that a closing brace ends with no `\\right` (`{\\left(}`); (7) the environments `flaligned` and `multlined`, and an `array` column description with `*{n}{...}`; (8) a Unicode character that no command of the table stands for (`°`, `√`, `∗`, a letter with U+0301). Replay of `tests/oracle.tsv` (46,954 formulas): MathML equal 45,272 and inline list equal 45,549; each other difference is a Weavon error of these classes, or a row of I-MATH-03 (a) or I-MATH-06. Further matrices (11,050 new rows: `\\mathop`, `\\operatorname`, class commands, `\\substack`, escaped text characters, math in text, macro definitions, warnings, character references) have 0 wrong conversions. The differential run of `crates/weavon-math/tools/diffrun.py record` (37,126 formulas: 531 symbol commands and 74 constructs, 605 atoms, in 31 argument places, inline and display) has 0 differences after commit `5e71ed3`. The pair run of `crates/weavon-math/tools/diffrun.py pairs` (44 atom classes with 664 atoms, each ordered pair of two classes with 3 atoms of each class, at the top level and in 6 containers, inline and display: 237,006 formulas) has 0 wrong conversions after unit c; its Weavon errors are class (8) (U+0085, U+200B) and formulas where Pandoc fails too. | Open. Continue with `crates/weavon-math/tools/probe.py` and `crates/weavon-math/tools/diffrun.py`. |",
+      "text": "| I-MATH-01 | `weavon-math` (scope gap) | Constructs that the crate does not convert. For each one both functions return `MathError::Parse` with a message, so the caller writes the TeX source with a warning (no text is lost); Pandoc converts the formula. `tests/known-differences.txt` lists each formula. The classes, with their smallest inputs: (1) `\\operatorname{...}` and `\\mathop{...}` with content that is not text and not one construct (`\\operatorname{a_b}`, `\\operatorname{\\mathrm{a b}}`, `\\mathop{\\sqrt{x}}`, `a \\mathop{\\frac{a}{b}} b`); (2) `\\mathbin`, `\\mathrel`, `\\mathord`, `\\mathpunct`, `\\mathopen` and `\\mathclose` with an argument that is a script, an accent, a root or a fraction (`\\mathbin{x_1}`, `\\mathbin{\\hat{x}}`, `\\mathord{\\sqrt{x}}`, `\\mathpunct{\\bar{x}}`, `a \\mathbin{\\frac{a}{b}} b`); (3) `\\genfrac` with a thickness other than empty, `0pt`, `1pt` or `2pt` (`\\genfrac{}{}{3pt}{}{a}{b}`, `0.4pt`, `0em`), with delimiters other than `( ) [ ] \\| .`, or with delimiters that have no braces (`\\genfrac(){0pt}{0}{a}{b}`); (4) control sequences that the crate does not know: `\\hspace{...}`, `\\hyperref`, `\\iddots`, `\\underbar`, `\\newenvironment`, `\\nolimits` after the scripts (`\\sum_i\\nolimits + b`), and `\\\\` before a newline; (5) `\\not` before a group, before a Greek character (not a command), or before a symbol that is not a relation, a letter or a digit (`\\not{x}`, `\\not\\|`, `\\notΓ` fails in Pandoc too); (5a) a `\\left` that a closing brace ends with no `\\right` (`{\\left(}`); (6) the environments `flaligned` and `multlined`, and an `array` column description with `*{n}{...}`; (7) a Unicode character that no command of the table stands for (`°`, `√`, `∗`, a letter with U+0301). The text accents and text symbols in math and in text (`\\'e`, `\\text{caf\\'e}`, `\\ss`, `\\euro`, `\\text{a\\quad b}`, `\\char`), and `---` and `%` in text, convert. `tools/math-parity/writer_diff.py` on the 5,278 formulas of `tools/math-parity/text_mode.txt` has 0 differences in 28 targets. Replay of `tests/oracle.tsv` (52,170 formulas): MathML equal 51,248 and inline list equal 51,451; each other difference is a Weavon error of these classes, or a row of I-MATH-03 (a) or I-MATH-06. Further matrices (11,050 new rows: `\\mathop`, `\\operatorname`, class commands, `\\substack`, escaped text characters, math in text, macro definitions, warnings, character references) have 0 wrong conversions. The differential run of `crates/weavon-math/tools/diffrun.py record` (37,126 formulas: 531 symbol commands and 74 constructs, 605 atoms, in 31 argument places, inline and display) has 0 differences after commit `5e71ed3`. The pair run of `crates/weavon-math/tools/diffrun.py pairs` (44 atom classes with 664 atoms, each ordered pair of two classes with 3 atoms of each class, at the top level and in 6 containers, inline and display: 237,006 formulas) has 0 wrong conversions after unit c; its Weavon errors are class (7) (U+0085, U+200B) and formulas where Pandoc fails too. | Open. Continue with `crates/weavon-math/tools/probe.py` and `crates/weavon-math/tools/diffrun.py`. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-MATH-02 | `weavon-math` | The text of the warning of a parse error is equal for 29,162 of 31,961 warnings of the replay set (`tests/known-differences.txt` lists each one). The detail shows the line of the problem; the column counts from the first character that is not white space, with a tab to the next multiple of 8; the `expecting` line of Parsec is there for the end of the input in a group, in brackets, in a cell, in text, after a script character, after a command that needs an argument and after a style command, and for `}`, `&`, `#` at the top level and in math in text. Open classes: other `expecting` lists (`\\genfrac{a}{b} + y`, `x^` before two line feeds, `\\displaystyle` before white space); the message `expecting text` (`\\text{\\left(x\\right)}`). The warning is also different for each formula of I-MATH-01, where Pandoc gives no warning. A caller rule (not in this crate): the writers of `plain` and `markdown_strict` give inline math with no white space at its ends to the conversion and to the warning (display math keeps it; the HTML writer keeps it for both); `gfm` writes TeX math with no conversion and no warning. Level low (text of a warning for broken input). | Open. |",
+      "text": "| I-MATH-02 | `weavon-math` | The text of the warning of a parse error is equal for 34,731 of 37,140 warnings of the replay set (`tests/known-differences.txt` lists each one). The detail shows the line of the problem; the column counts from the first character that is not white space, with a tab to the next multiple of 8; the `expecting` line of Parsec is there for the end of the input in a group, in brackets, in a cell, in text, after a script character, after a command that needs an argument and after a style command, and for `}`, `&`, `#` at the top level and in math in text. Open classes: other `expecting` lists (`\\genfrac{a}{b} + y`, `x^` before two line feeds, `\\displaystyle` before white space); the message `expecting text` (`\\text{\\left(x\\right)}`). The warning is also different for each formula of I-MATH-01, where Pandoc gives no warning. A caller rule (not in this crate): the writers of `plain` and `markdown_strict` give inline math with no white space at its ends to the conversion and to the warning (display math keeps it; the HTML writer keeps it for both); `gfm` writes TeX math with no conversion and no warning. Level low (text of a warning for broken input). | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -4700,18 +4658,6 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "The 3 failing tests are the shell completion tests, because Pandoc's completion",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "The tree has 2,231 tests that the tool supports and an estimated 1,939 tests",
-      "class": "not-a-fact",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "docs/PANDOC_TESTSUITE.md",
       "text": "The tool exits with 1 when a test of the baseline does not pass, and with 0",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
@@ -4730,9 +4676,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `command` | 1884 | 1877 | 1874 | 7 |",
+      "text": "| `command` | 1884 | 1884 | 1879 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -5054,9 +5000,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `old` | 174 | 169 | 169 | 5 |",
+      "text": "| `old` | 174 | 174 | 172 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -5084,9 +5030,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `readers/pptx` | 1 | 0 | 0 | 1 |",
+      "text": "| `readers/pptx` | 1 | 1 | 0 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
@@ -5096,9 +5042,9 @@
     },
     {
       "path": "docs/PANDOC_TESTSUITE.md",
-      "text": "| `readers/xlsx` | 1 | 0 | 0 | 1 |",
+      "text": "| `readers/xlsx` | 1 | 1 | 1 | 0 |",
       "class": "record",
-      "reason": "upstream Pandoc 3.13 Haskell-only test group count in Pandoc testsuite breakdown"
+      "reason": "upstream Pandoc 3.14 Haskell-only test group count in Pandoc testsuite breakdown"
     },
     {
       "path": "docs/PRIOR_ART.md",
@@ -5774,12 +5720,6 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "for caveat in (\"weavon setup --fonts\", \"46 units differ on purpose\", \"15 other units are deliberate\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "self.assertNotIn(\"100% drop-in\", raw.lower())",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
@@ -5878,12 +5818,6 @@
       "path": "tools/site/build_site.py",
       "text": "{table(\"bench-v02-v03-changes\", f\"Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v{D.WEAVON_VERSION}.\", [(\"Area\", False), (\"Weavon 0.2.0\", False), (f\"Weavon {D.WEAVON_VERSION}\", False)], v02_v03_change_rows)}",
       "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "\"answer\": f\"Weavon passes [[units_pass]] of [[units_total]] conformance units against Pandoc {P} ([[units_pct]]). 46 units differ on purpose, and 0 units regress.\",",
-      "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
     {
@@ -6053,6 +5987,12 @@
       "text": "by v0.3.0 (marked with `.weavon-output` and holding no source files) are",
       "class": "history",
       "reason": "earlier release behaviour or provenance"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "  all 61 workspace crates, WebAssembly, and Python and Node.js native",
+      "class": "history",
+      "reason": "crate count of the released v0.3.0 workspace"
     },
     {
       "path": "crates/weavon-asciidoc/tests/table_gaps.rs",
@@ -6583,12 +6523,6 @@
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },
     {
-      "path": "tools/pandoc-testsuite/exclusions.json",
-      "text": "\"reason\": \"Pandoc 3.14, the declared oracle, fails this test, so the test tree differs from Pandoc 3.14 here.\"",
-      "class": "record",
-      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
-    },
-    {
       "path": "tools/pandoc-testsuite/test_suite.py",
       "text": "report = run.summarize(found, results, {\"command/3.md#1\": \"a reason\"}, \"weavon\", \"\", \"pandoc 9.9\")",
       "class": "not-a-fact",
@@ -6731,6 +6665,12 @@
       "text": "(IGNORED, \"ignored\", \"Install the Pandoc 3.14 oracle with a SHA-256 check\"): \"setup: installs the oracle for the ignored-tests check\",",
       "class": "record",
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
+    },
+    {
+      "path": "scripts/workflow_audit.py",
+      "text": "(CI, \"check\", \"Install the Pandoc 3.14 oracle with a SHA-256 check\"): \"setup: installs the oracle for the data-file units of the rust-tests check\",",
+      "class": "record",
+      "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle"
     },
     {
       "path": "crates/weavon-pdf/tests/pdf_reader/limits.rs",
@@ -6893,6 +6833,144 @@
       "text": "- `weavon mcp --max-input MIB` sets the largest input document in mebibytes, for a file path and for inline input. The default value is 64. The output limit is 2 times this value, and a package can unpack to 4 times this value. A message can be 6 times this value and 1 MiB, and a larger message gets an error reply. The library gives this profile as `Limits::local_server`.",
       "class": "not-a-fact",
       "reason": "frame room of weavon mcp, a code constant (FRAME_ROOM)"
+    },
+    {
+      "path": "docs/ISSUES.md",
+      "class": "not-a-fact",
+      "reason": "known-issue specification, parser limit, or deliberate difference breakdown",
+      "text": "Weavon does not bundle the GPL data files of Pandoc (`reference.docx`, `reference.odt`, `reference.pptx` and `epub.css`, see `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02` and `I-ODT-01`). 21 units write a file with these defaults. Their cases name the files in `oracle_data`. The harness gets each file from the oracle at run time and gives it to Weavon with `--data-dir`, so these units pass. Without the oracle, `weavon-harness run` skips these units, names the cause and fails."
+    },
+    {
+      "path": "tools/measure/test_site_seo.py",
+      "text": "for caveat in (\"weavon setup --fonts\", deliberate, \"15 other units are deliberate\",",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "tools/site/site_copy.py",
+      "text": "\"answer\": f\"Weavon passes [[units_pass]] of [[units_total]] conformance units against Pandoc {P} ([[units_pct]]). [[deliberate_units]] units differ on purpose, and 0 units regress.\",",
+      "class": "not-a-fact",
+      "reason": "site generator template or historical benchmark copy"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Characters.** Each code point that both `cmap` tables map. `sfnt.py` reads the advance width from `hmtx`, and the tool scales it to 1,000 units per em. On the 803 faces of this Mac that `sfnt.py` can read, it gives the same widths as fontTools 4.60.1. A width is equal when the difference is less than 0.5 units. `exact` counts the widths with no difference.",
+      "class": "not-a-fact",
+      "reason": "tool constant of tools/fonts/metric_widths.py (1,000 units per em, 0.5 unit tolerance, 1,000 test strings)"
+    },
+    {
+      "path": "tools/fonts/tests/test_metric_widths.py",
+      "text": "self.assertIn(\"equal 1000 of 1000\", result.stdout)",
+      "class": "not-a-fact",
+      "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
+    },
+    {
+      "path": "tools/fonts/tests/test_metric_widths.py",
+      "text": "self.assertNotIn(\"equal 1000 of 1000\", result.stdout)",
+      "class": "not-a-fact",
+      "reason": "expected output of tools/fonts/metric_widths.py for 1,000 test strings"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Strings.** 1,000 strings: the 50 words in `WORDS` that both fonts map, and random strings with the fixed seed 20261209. The characters of the random strings come from a set of 361 code points: ASCII, Latin-1, Latin Extended-A, and the WGL4 Latin and punctuation characters in `WGL4_LATIN_AND_PUNCTUATION`. A string is equal when the sums of the widths differ by less than 0.5 units. The string check finds small differences that add up along a line. When the two fonts share no character of the set, for example two symbol fonts that map U+F020 to U+F0FF, the random strings use the shared characters.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Calibri and Carlito.** Carlito differs in two characters: U+0192 `ƒ` (305 units in Calibri 6.20, 498 in Carlito) and U+026A `ɪ`.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Cambria and Caladea.** Caladea 1.002 (2013) has the widths of Cambria rounded to whole units of a 1,000-unit em. `C`, `Ç`, and `&` differ by 0.5 units, so a string with one of them counts as not equal. U+0192 `ƒ`, the primes, the fractions, the arrows, and some math signs differ by more. Caladea 1.001 (2020, OFL) has other widths, for example `e` with 441 units against 488 in Cambria.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/README.md",
+      "text": "- **Georgia.** Gelasio differs from Georgia 5.00 in 52 to 69 characters, none of them a printable ASCII character, for example U+00AF `¯` (500 against 643 units) and U+00B8 `¸`. Gelasio CF follows Georgia 5.59 of Windows. Against Georgia 5.00 it differs in 4 to 6 characters, for example U+00B5 `µ` and U+00AF `¯`. No measured open font is equal to Georgia 5.00 in each face.",
+      "class": "not-a-fact",
+      "reason": "measured width or tool constant of tools/fonts/metric_widths.py, stated once in its README"
+    },
+    {
+      "path": "tools/fonts/metric_widths.py",
+      "text": "    \"$4,750,000, which is 6.5% more than the budget of 2025. Most of the increase pays for two new \"",
+      "class": "not-a-fact",
+      "reason": "invented sample text of the line error in tools/fonts/metric_widths.py"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//!    mark of a join. A split part has 80 % of its weight in one source,",
+      "class": "not-a-fact",
+      "reason": "constant of the split rule (rule 5), stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Dice | 0.40 | 0.0 %, 0.0 %, 0.0 % | 1.4 %, 1.9 %, 100.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Dice weighted by rarity | 0.40 | 0.0 %, 0.0 %, 0.0 % | 0.5 %, 0.6 %, 49.5 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Dice weighted by rarity | 0.45 | 0.0 %, 0.0 %, 0.3 % | 0.5 %, 0.0 %, 24.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Weighted, no function words | **0.40** | 0.0 %, 0.0 %, 1.1 % | 0.7 %, 0.6 %, 0.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | Weighted, no function words | 0.45 | 0.0 %, 0.0 %, 2.5 % | 0.5 %, 0.0 %, 0.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | 80 % of the part in the source | 0.0 % | 4.5 % | 100.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | 80 %, and the parts hold 50 % of the source | 0.0 % | 4.5 % | 0.0 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": "crates/weavon-align/src/lib.rs",
+      "text": "//! | The same, weighted, no function words | 0.1 % | 1.9 % | 0.3 % |",
+      "class": "not-a-fact",
+      "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "text": "- name: Install the Pandoc 3.14 oracle with a SHA-256 check",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "text": "PANDOC_URL: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "text": "echo \"WEAVON_ORACLE_PANDOC=$RUNNER_TEMP/pandoc-3.14/bin/pandoc\" >> \"$GITHUB_ENV\"",
+      "class": "record",
+      "reason": "the pinned Pandoc 3.14 oracle that the check job installs and checks by SHA-256"
     }
   ],
   "classes": [

@@ -11,6 +11,11 @@
 //! An unconstrained mark works everywhere except after the `[text]` of a
 //! macro, which Asciidoctor then reads as the role of the format.
 //! `tools/asciidoc-grid/grid.py` checks the rule with Asciidoctor.
+//!
+//! Several formats share `#`. Asciidoctor replaces `##` before `#`, so a
+//! `#` format inside a constrained `#` takes the unconstrained mark, and one
+//! inside an unconstrained `##` takes the constrained mark, with an empty
+//! passthrough where a neighbour would stop it.
 
 use weavon_ast::ucd::{GeneralCategory, general_category_15_1};
 use weavon_ast::{Block, Inline, MathType};
@@ -91,21 +96,25 @@ pub(super) struct Around {
     /// as bits of [`bit`]. An unconstrained mark inside the same
     /// unconstrained mark closes the outer format.
     open: u8,
+    /// The marks that an enclosing format opens in the constrained form. A
+    /// constrained mark inside the same constrained mark closes the outer
+    /// format, so only the unconstrained mark works there.
+    closed: u8,
 }
 
 impl Around {
     /// The edges that the first and the last item of a format body see,
     /// when the format has the mark `mark` in the form `form`.
     pub(super) fn inside(self, order: u8, mark: char, form: Form) -> Around {
-        let unconstrained = if form == Form::Constrained {
-            0
-        } else {
-            bit(mark)
+        let (open, closed) = match form {
+            Form::Constrained | Form::Fenced { .. } => (0, bit(mark)),
+            Form::Unconstrained | Form::Separated => (bit(mark), 0),
         };
         Around {
             before: Some(Edge::format(order, mark, true).parent()),
             after: Some(Edge::format(order, mark, false).parent()),
-            open: self.open | unconstrained,
+            open: self.open | open,
+            closed: self.closed | closed,
         }
     }
 }
@@ -124,8 +133,29 @@ fn bit(mark: char) -> u8 {
 pub(super) enum Form {
     Constrained,
     Unconstrained,
-    /// Unconstrained after `{empty}`, which ends the `[text]` of a macro.
+    /// Unconstrained after `{empty}`, which ends the `[text]` of a macro or
+    /// keeps the mark apart from the same mark of the parent.
     Separated,
+    /// Constrained inside an unconstrained `#`, with an empty passthrough
+    /// `pass:[]` on each side where the neighbour would stop the mark.
+    /// Asciidoctor replaces a passthrough with a character that is not a
+    /// word character. A trailing hard break goes after the closing mark.
+    Fenced {
+        before: bool,
+        after: bool,
+    },
+}
+
+impl Form {
+    /// The text before the opening mark and after the closing mark.
+    pub(super) fn guards(self) -> (&'static str, &'static str) {
+        let fence = |on: bool| if on { "pass:[]" } else { "" };
+        match self {
+            Form::Separated => ("{empty}", ""),
+            Form::Fenced { before, after } => (fence(before), fence(after)),
+            Form::Constrained | Form::Unconstrained => ("", ""),
+        }
+    }
 }
 
 /// A format kind: its place in the order and its mark character.
@@ -147,16 +177,22 @@ pub(super) fn form(kind: Kind, around: Around, body: Body) -> Form {
             || matches!(ch, ';' | ':' | '}' | '&')
             || mark == '`' && matches!(ch, '"' | '\'' | '`')
     };
-    // Asciidoctor cannot nest a kind in the same kind, so the edge of a
-    // parent with the same mark does not count.
-    let own = |edge: Option<Edge>| match edge {
+    // Highlight, spans, strikeout, underline and small caps all use `#`, so
+    // different formats nest in the same mark. The mark of a `#` parent runs
+    // into this mark, as in `###`, so it stops the constrained form like a
+    // word character. Asciidoctor cannot nest the other marks in the same
+    // kind, so the edge of such a parent does not count.
+    let hash = mark == '#';
+    let is_parent = |edge: Option<Edge>| match edge {
         Some(Edge::Mark {
             parent: true,
             mark: m,
             ..
-        }) if m == mark => None,
-        edge => edge,
+        }) => m == mark,
+        _ => false,
     };
+    let parent = |edge: Option<Edge>| hash && is_parent(edge);
+    let own = |edge: Option<Edge>| if !hash && is_parent(edge) { None } else { edge };
     let before = match own(around.before) {
         None => true,
         Some(Edge::Bracket(guard)) if !role => breaks(guard),
@@ -179,9 +215,23 @@ pub(super) fn form(kind: Kind, around: Around, body: Body) -> Form {
         let ch = edge.seen_by(order);
         !matches!(ch, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
     });
-    if before && after && content || around.open & bit(mark) != 0 {
+    // Inside the same unconstrained mark only the constrained mark works. In
+    // a `#` parent, its own `[role]` keeps it apart from the parent mark.
+    if around.open & bit(mark) != 0 {
+        if !hash {
+            return Form::Constrained;
+        }
+        let before = before || role && parent(around.before);
+        return Form::Fenced {
+            before: !before,
+            after: !after,
+        };
+    }
+    let nested = hash && around.closed & bit(mark) != 0;
+    let bracket = matches!(around.before, Some(Edge::Bracket(_)));
+    if before && after && content && !nested {
         Form::Constrained
-    } else if !role && matches!(around.before, Some(Edge::Bracket(_))) {
+    } else if !role && (bracket || parent(around.before)) {
         Form::Separated
     } else {
         Form::Unconstrained

@@ -217,9 +217,8 @@ def main(argv=None):
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
     import paths as repo_paths
-    env_dir = os.environ.get("WEAVON_ENV", str(root.parent / "env"))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--spec-dir", default=str(Path(env_dir) / "commonmark-spec"))
+    parser.add_argument("--spec-dir", default=str(repo_paths.env_dir() / "commonmark-spec"))
     parser.add_argument("--weavon", default=str(repo_paths.cargo_binary("weavon", "debug", root=root)))
     parser.add_argument("--oracle", default=os.environ.get("WEAVON_ORACLE_PANDOC", "pandoc"))
     parser.add_argument("--output", default=str(root / "spec" / "commonmark-spec.json"))

@@ -18,13 +18,12 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 66073,
-      "total": 66119,
-      "byteIdentical": 65958,
-      "skipped": 420,
-      "deliberate": 46,
-      "regressions": 0,
-      "note": "Each of the 46 deliberate units has a GPL data part or an oracle crash."
+      "passing": 66847,
+      "total": 66872,
+      "byteIdentical": 66720,
+      "skipped": 0,
+      "deliberate": 25,
+      "regressions": 0
     },
     "inputFormats": {
       "passing": 50,
@@ -48,18 +47,19 @@
       "total": 90
     },
     "options": {
-      "passing": 99,
-      "partial": 9,
+      "passing": 102,
+      "partial": 6,
       "failing": 0,
       "notApplicable": 1,
       "total": 109
     },
     "pandocTestSuite": {
-      "passing": 2214,
-      "failing": 3,
-      "total": 2217,
+      "passing": 2223,
+      "failing": 8,
+      "total": 2231,
       "oracle": "Pandoc 3.14",
-      "note": "The 3 failures are the shell completion tests, because the Pandoc scripts are GPL text."
+      "regressions": 4,
+      "note": "Of the 8 failures, 4 are regressions against the test suite baseline. The Pandoc test tree has 4,170 tests. 1,939 of them are Haskell unit tests inside Pandoc, which are not applicable to a black-box run, so these numbers do not count them."
     },
     "corpus": {
       "passing": 690,
@@ -388,9 +388,14 @@
       "status": "passing",
       "checks": [
         {
+          "kind": "end_to_end",
+          "passing": 11,
+          "total": 11
+        },
+        {
           "kind": "read",
-          "passing": 7232,
-          "total": 7232
+          "passing": 7701,
+          "total": 7701
         }
       ]
     },
@@ -542,8 +547,8 @@
       "checks": [
         {
           "kind": "read",
-          "passing": 24,
-          "total": 24
+          "passing": 286,
+          "total": 286
         }
       ]
     },
@@ -1194,13 +1199,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 1780,
-          "total": 1780
+          "passing": 1786,
+          "total": 1786
         },
         {
           "kind": "write",
-          "passing": 1780,
-          "total": 1780
+          "passing": 1786,
+          "total": 1786
         }
       ]
     },
@@ -1226,13 +1231,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 974,
-          "total": 974
+          "passing": 977,
+          "total": 977
         },
         {
           "kind": "write",
-          "passing": 974,
-          "total": 974
+          "passing": 977,
+          "total": 977
         }
       ]
     },
@@ -1664,13 +1669,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 1772,
-          "total": 1772
+          "passing": 1774,
+          "total": 1774
         },
         {
           "kind": "write",
-          "passing": 1772,
-          "total": 1772
+          "passing": 1774,
+          "total": 1774
         }
       ]
     },
@@ -2609,8 +2614,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 1507,
-          "total": 1507
+          "passing": 1536,
+          "total": 1536
         }
       ]
     },
@@ -3163,11 +3168,11 @@
     },
     {
       "name": "epub-cover-image",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 4,
+          "passing": 5,
           "total": 5
         }
       ]
@@ -3680,11 +3685,11 @@
     },
     {
       "name": "output",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 17,
+          "passing": 18,
           "total": 18
         }
       ]
@@ -3988,11 +3993,11 @@
     },
     {
       "name": "toc",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 144,
+          "passing": 146,
           "total": 146
         }
       ]

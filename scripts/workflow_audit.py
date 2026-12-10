@@ -47,9 +47,12 @@ PUBLISH = ".github/workflows/publish.yml"
 PAGES = ".github/workflows/pages.yml"
 DOCKER = ".github/workflows/docker.yml"
 BENCH = ".github/workflows/benchmarks.yml"
+TIMING = ".github/workflows/timing.yml"
 IGNORED = ".github/workflows/ignored-tests.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
+    (TIMING, "timing", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (TIMING, "timing", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the timing-tests check",
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",
     (CI, "musl", "Install the Rust toolchain and musl target"): _RUST + " and the musl target",
     (BENCH, "benchmark", "Preserve LF line endings on Windows checkout"): "setup: sets core.autocrlf before the checkout",
@@ -62,6 +65,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (CI, "check", "Install LuaJIT for the Neovim plugin tests"): "setup: installs LuaJIT for the neovim-plugin check",
     (CI, "check", "Install Asciidoctor 2.0.26 with a SHA-256 check"): "setup: installs Asciidoctor for the asciidoc-grid check",
     (CI, "check", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check",
+    (CI, "check", "Install the Pandoc 3.14 oracle with a SHA-256 check"): "setup: installs the oracle for the data-file units of the rust-tests check",
     (CI, "platform", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check on Linux",
     (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,

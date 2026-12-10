@@ -568,8 +568,9 @@ impl Parser<'_> {
                             .map(|line| line.cut(margin.min(line.indent())).text.trim_end())
                             .collect::<Vec<_>>()
                             .join("\n");
+                        let s = s.trim_start();
                         if !s.is_empty() {
-                            eqs.push(s);
+                            eqs.push(s.to_owned());
                         }
                     }
                 }

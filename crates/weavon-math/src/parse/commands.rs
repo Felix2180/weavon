@@ -1,10 +1,10 @@
 use weavon_ast::Text;
 
+use super::failure::{Expect, Parsed};
 use super::groups::paired_bars;
-use super::{
-    Expect, LIMIT_FUNCS, Parsed, Parser, Stop, char_class, char_text, classed, flatten, primes,
-    single,
-};
+use super::text::padded_text;
+use super::text_commands::text_command;
+use super::{LIMIT_FUNCS, Parser, Stop, char_class, char_text, classed, flatten, primes, single};
 use crate::symbols::negation;
 use crate::tree::{Aligns, Alphabet, Class, Exp, Mark, Space, Wrap};
 
@@ -180,6 +180,13 @@ pub(super) fn symbol(name: &str) -> Option<(Class, &'static str)> {
         other => other,
     };
     Some((class, text))
+}
+
+pub(super) fn symbol_text_command(name: &str) -> bool {
+    match symbol(name) {
+        Some((class, _)) if class != Class::Text => false,
+        _ => text_command(name).is_some(),
+    }
 }
 
 #[inline(never)]
@@ -366,7 +373,7 @@ impl Parser {
         } else if self.peek().is_none() {
             sym(Class::Op, "\u{221a}")
         } else {
-            Exp::Sqrt(Box::new(self.argument()?))
+            Exp::Sqrt(Box::new(self.argument_with(true)?))
         }))
     }
 
@@ -400,16 +407,16 @@ impl Parser {
 
     fn mathop_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
         let (start, depth) = (self.pos, self.depth);
-        let arg = self.argument().ok();
-        Ok(Some(
-            match arg.as_ref().and_then(|arg| classed(Class::Op, arg)) {
-                Some(exp) => exp,
-                None => {
-                    (self.pos, self.depth) = (start, depth);
-                    self.operator(Class::Func, false)?
-                }
-            },
-        ))
+        let arg = self.argument_with(true);
+        if let Some(exp) = arg.as_ref().ok().and_then(|arg| classed(Class::Op, arg)) {
+            return Ok(Some(exp));
+        }
+        (self.pos, self.depth) = (start, depth);
+        match self.operator(Class::Func, false) {
+            Ok(exp) => Ok(Some(exp)),
+            // The oracle reports the parse error of the argument, not the missing conversion.
+            Err(failure) => Err(arg.err().unwrap_or(failure)),
+        }
     }
 
     fn bars_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
@@ -523,7 +530,18 @@ impl Parser {
     }
 
     fn symbol_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
-        Ok(symbol(name).map(|(class, text)| sym(class, text)))
+        if let Some((class, text)) = symbol(name).filter(|(class, _)| *class != Class::Text) {
+            return Ok(Some(sym(class, text)));
+        }
+        let Some(command) = text_command(name) else {
+            return Ok(None);
+        };
+        let text = self.math_text_command(name, command)?;
+        Ok(Some(if text.as_str() == " " {
+            padded_text(None, text)
+        } else {
+            Exp::Sym(Class::Text, text)
+        }))
     }
 
     fn fraction(&mut self, line: bool) -> Parsed<Exp> {

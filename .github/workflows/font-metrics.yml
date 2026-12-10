@@ -1,0 +1,38 @@
+name: Font metrics
+
+# Windows has the Office fonts that tools/fonts/ compares.
+on:
+  pull_request:
+    paths:
+      - "tools/fonts/**"
+      - ".github/workflows/font-metrics.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Measure the advance widths
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile font-metrics
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: font-metrics
+          path: target/font-metrics.json
+          if-no-files-found: ignore

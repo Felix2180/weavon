@@ -525,3 +525,61 @@ fn docbook_writes_a_plain_child_of_a_div_as_a_para() {
         assert_eq!(write(format, &doc(vec![plain("a")]), &options), "a");
     }
 }
+
+#[test]
+fn refused_tex_math_falls_back_with_a_warning() {
+    let doc = doc(vec![
+        Block::Para(vec![
+            string("a"),
+            Inline::Space,
+            Inline::Math(MathType::InlineMath, "\\text{\\'{\\i}}".into()),
+        ]),
+        Block::Para(vec![Inline::Math(MathType::DisplayMath, "\\frac{".into())]),
+    ]);
+    for (format, expected) in [
+        (
+            "jats",
+            "<p>a\n<inline-formula><tex-math><![CDATA[\\text{\\'{\\i}}]]></tex-math></inline-formula></p>\n<p><disp-formula><tex-math><![CDATA[\\frac{]]></tex-math></disp-formula></p>",
+        ),
+        (
+            "jats_articleauthoring",
+            "<p>a <inline-formula><![CDATA[\\text{\\'{\\i}}]]></inline-formula></p>\n<p><disp-formula><![CDATA[\\frac{]]></disp-formula></p>",
+        ),
+        (
+            "docbook5",
+            "<para>\n  a $\\text{\\'{\\i}}$\n</para>\n<para>\n  $$\\frac{$$\n</para>",
+        ),
+    ] {
+        let mut context = Context::pure();
+        let output = crate::writer(format)
+            .unwrap()
+            .write(&doc, &WriterOptions::default(), &mut context)
+            .unwrap();
+        assert_eq!(String::from_utf8(output.into_bytes()).unwrap(), expected);
+        assert_eq!(context.log().len(), 2, "{format}");
+    }
+}
+
+#[test]
+fn tei_formula_keeps_the_tex_unescaped_in_compat_mode() {
+    let doc = doc(vec![Block::Para(vec![Inline::Math(
+        MathType::InlineMath,
+        "\\text{\\\"{A}} < x & y".into(),
+    )])]);
+    let render = |context: Context| {
+        let mut context = context;
+        let output = crate::writer("tei")
+            .unwrap()
+            .write(&doc, &WriterOptions::default(), &mut context)
+            .unwrap();
+        String::from_utf8(output.into_bytes()).unwrap()
+    };
+    assert_eq!(
+        render(Context::pure()),
+        "<p><formula notation=\"TeX\">\\text{\\\"{A}} < x & y</formula></p>"
+    );
+    assert_eq!(
+        render(Context::pure().with_compat(weavon_core::CompatMode::Native)),
+        "<p><formula notation=\"TeX\">\\text{\\&quot;{A}} &lt; x &amp; y</formula></p>"
+    );
+}

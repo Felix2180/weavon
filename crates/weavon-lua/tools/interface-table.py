@@ -2,7 +2,7 @@
 """Writes `crates/weavon-lua/MODULES.md`: each name of the Lua interface of
 the declared Pandoc oracle and its state in Weavon.
 
-Usage (from the root of the worktree, after `. env.sh` and
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set, `GHCRTS` set to `-M3g`, and after
 `cargo build -p weavon-lua --examples`):
 
     python3 -I crates/weavon-lua/tools/interface-table.py
@@ -69,7 +69,7 @@ def state(reference, ours):
 def main():
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
-        sys.exit("source env.sh first: WEAVON_ORACLE_PANDOC and GHCRTS must be set")
+        sys.exit("set WEAVON_ORACLE_PANDOC and GHCRTS first")
     version = oracle.checked_oracle(pandoc)
     reference = run([pandoc, "-f", "json", "-t", "json", "--lua-filter"])
     weavon = run([WEAVON, "filter"])

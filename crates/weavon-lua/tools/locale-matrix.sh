@@ -1,7 +1,7 @@
 #!/bin/sh
 # The oracle matrix of the character locale (row I-LUA-13).
 #
-# Usage (after `. env.sh`, from the root of the worktree):
+# Usage (with `WEAVON_ORACLE_PANDOC` set, `GHCRTS` set to `-M3g` and `tools/measure/bin` on `PATH`, from the root of the worktree):
 #
 #     cargo build -p weavon-lua --example weavon-lua
 #     sh crates/weavon-lua/tools/locale-matrix.sh SCRATCH_FOLDER
@@ -12,7 +12,7 @@
 # outputs for each environment. It removes nothing.
 set -eu
 DIR=$1
-DRIVER=target/debug/examples/weavon-lua
+DRIVER="${CARGO_TARGET_DIR:-target}/debug/examples/weavon-lua"
 cat > "$DIR/locale-probe.lua" <<'LUA'
 local out = {}
 local function bytes(s) return (s:gsub('.', function(c) return c:byte() .. ' ' end)) end

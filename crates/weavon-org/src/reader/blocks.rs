@@ -65,9 +65,7 @@ pub(super) fn note_definition(line: &str) -> Option<(&str, &str)> {
 
 fn drawer(line: &str) -> Option<&str> {
     let name = line.trim().strip_prefix(':')?.strip_suffix(':')?;
-    name.chars()
-        .all(|c| c.is_alphanumeric() || "-_".contains(c))
-        .then_some(name)
+    (!name.contains(|c: char| c == ':' || c.is_whitespace())).then_some(name)
 }
 
 pub(super) fn fixed(line: &str) -> Option<&str> {
@@ -86,6 +84,10 @@ fn rule(line: &str) -> bool {
 
 fn needs_newline_to_end_a_block(line: &str) -> bool {
     line.trim_start() == "#" || rule(line) || drawer(line).is_some()
+}
+
+pub(super) fn comment_with_text(line: &str) -> bool {
+    comment(line) && line.trim() != "#"
 }
 
 pub(super) fn comment(line: &str) -> bool {
@@ -253,14 +255,10 @@ impl Boundaries {
             if first == b':'
                 && let Some(name) = drawer(trimmed)
             {
+                drawers[index] = end_drawer;
                 if name.eq_ignore_ascii_case("end") {
                     end_drawer = Some(index);
-                } else {
-                    drawers[index] = end_drawer;
                 }
-            }
-            if start == 0 && first == b'*' && heading(line).is_some() {
-                end_drawer = None;
             }
         }
         ends.reverse();
@@ -539,6 +537,15 @@ impl Parser<'_> {
                 index = boundaries.opaque_end(index).unwrap_or(index) + 1;
                 continue;
             }
+            // A comment line and a fixed-width line need a newline, so the
+            // last line of an included file without one is text.
+            if self.is_unterminated_last_line(line)
+                && (comment_with_text(line) || fixed(line).is_some())
+            {
+                output.push(Block::Plain(self.inlines(line.trim(), depth + 1)?));
+                index += 1;
+                continue;
+            }
             if line.trim().is_empty() || (comment(line) && !self.is_unterminated_include_end(line))
             {
                 index += 1;
@@ -720,10 +727,9 @@ impl Parser<'_> {
             }
             if let Some(name) = drawer(line)
                 && let Some(end) = boundaries.drawers[index]
-                && !name.eq_ignore_ascii_case("end")
             {
                 let name = name.to_uppercase();
-                let settings = self.setting("d", "t");
+                let settings = self.setting("d", "(not \"LOGBOOK\")");
                 let names = settings
                     .trim_matches(['(', ')'])
                     .split_whitespace()
@@ -748,8 +754,10 @@ impl Parser<'_> {
                 } else if settings == "t"
                     || (settings.starts_with('(') && (settings.starts_with("(not ") != has_name))
                 {
-                    let contents =
-                        self.blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
+                    // In Pandoc, a headline ends the contents, and the lines up to the end line are lost.
+                    let body = lines.get(index + 1..end).unwrap_or_default();
+                    let body = body.split(|line| heading(line).is_some()).next();
+                    let contents = self.blocks(body.unwrap_or_default(), depth + 1)?;
                     output.push(Block::div(
                         Attr::new(
                             "",
@@ -767,7 +775,11 @@ impl Parser<'_> {
             }
             if fixed(line).is_some() {
                 let mut text = String::new();
-                while let Some(value) = lines.get(index).and_then(|line| fixed(line)) {
+                while let Some(value) = lines
+                    .get(index)
+                    .filter(|line| !self.is_unterminated_last_line(line))
+                    .and_then(|line| fixed(line))
+                {
                     text.push_str(value);
                     text.push('\n');
                     index += 1;
@@ -894,8 +906,11 @@ impl Parser<'_> {
     }
 
     fn is_unterminated_include_end(&self, line: &str) -> bool {
-        needs_newline_to_end_a_block(line)
-            && self.unterminated_end_address == Some(line.as_ptr() as usize + line.len())
+        needs_newline_to_end_a_block(line) && self.is_unterminated_last_line(line)
+    }
+
+    fn is_unterminated_last_line(&self, line: &str) -> bool {
+        self.unterminated_end_address == Some(line.as_ptr() as usize + line.len())
     }
 
     pub(super) fn paragraph_end(

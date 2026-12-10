@@ -110,13 +110,8 @@ impl Parser<'_> {
             }
             position += 1;
             let mut body = item.text;
-            if item.ordering.is_some()
-                && let Some((value, text)) = body
-                    .strip_prefix("[@")
-                    .and_then(|tail| tail.split_once(']'))
-                && let Ok(number) = value.parse()
-            {
-                if items.is_empty() {
+            if let Some((number, text)) = counter_cookie(body) {
+                if item.ordering.is_some() && items.is_empty() {
                     start = number;
                 }
                 body = text.trim_start();
@@ -154,11 +149,8 @@ impl Parser<'_> {
                     .iter()
                     .position(|&b| b != b' ' && b != b'\t')
                     .unwrap_or(bytes.len());
-                if indent == bytes.len()
-                    || weavon_core::shared::str_from(line, indent)
-                        .trim()
-                        .is_empty()
-                {
+                let text = weavon_core::shared::str_from(line, indent).trim_start();
+                if text.trim_end().is_empty() {
                     blank += 1;
                     position += 1;
                     // Two blank lines end an item only while it is still its
@@ -174,10 +166,11 @@ impl Parser<'_> {
                 let rest = lines.get(position..).unwrap_or_default();
                 let owned = if indent <= item.indent {
                     self.owned_block(rest, offset + position, boundaries, threshold)
-                } else if position
-                    .checked_sub(1)
-                    .and_then(|previous| lines.get(previous))
-                    .is_some_and(|previous| !Affiliated::default().read(previous))
+                } else if text.starts_with("#+")
+                    && position
+                        .checked_sub(1)
+                        .and_then(|previous| lines.get(previous))
+                        .is_some_and(|previous| !Affiliated::default().read(previous))
                 {
                     // A keyword inside the item takes along a block that starts
                     // left of the item's text. Checking only the first keyword of
@@ -470,6 +463,24 @@ pub(super) fn is_list_block(block: &Block) -> bool {
         block,
         Block::BulletList(_) | Block::OrderedList(_) | Block::DefinitionList(_)
     )
+}
+
+fn counter_cookie(text: &str) -> Option<(i64, &str)> {
+    let (value, rest) = text.strip_prefix("[@")?.split_once(']')?;
+    let number = match value.as_bytes() {
+        [letter] if letter.is_ascii_alphabetic() => {
+            i64::from(letter.to_ascii_lowercase() - b'a') + 1
+        }
+        digits if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) => {
+            digits.iter().fold(0_i64, |number, digit| {
+                number
+                    .wrapping_mul(10)
+                    .wrapping_add(i64::from(digit - b'0'))
+            })
+        }
+        _ => return None,
+    };
+    Some((number, rest))
 }
 
 fn definition(text: &str) -> Option<(&str, &str)> {
