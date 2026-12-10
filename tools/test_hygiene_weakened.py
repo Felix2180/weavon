@@ -157,13 +157,26 @@ class WeakenedChecksTest(unittest.TestCase):
 
     def test_a_new_exclusion_needs_an_id_in_its_entry(self) -> None:
         self.write("tools/pandoc-testsuite/exclusions.json",
-                   '{"exclusions": [{"id": "a#1", "reason": "oracle fails"},'
-                   ' {"id": "b#1", "reason": "oracle fails, LIM-283"}]}\n')
+                   '{"exclusions": [{"id": "command/00000000000000a1", "reason": "oracle fails"},'
+                   ' {"id": "command/00000000000000b1", "reason": "oracle fails, LIM-283"}]}\n')
         self.assertEqual(
             self.findings(),
-            ["tools/pandoc-testsuite/exclusions.json:1: 'a#1' got weaker (0 to 1) "
+            ["tools/pandoc-testsuite/exclusions.json:1: 'command/00000000000000a1' got weaker (0 to 1) "
              "with no register or issue id in its line or entry"],
         )
+
+    def test_an_exclusion_that_moves_from_its_title_to_its_hash_is_the_same_exclusion(self) -> None:
+        self.git("checkout", "-q", "main")
+        self.write("tools/pandoc-testsuite/exclusions.json",
+                   '{"exclusions": [{"id": "old/fmt/writer/basic", "reason": "oracle fails"}]}\n')
+        self.commit("title id")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "main")
+        stored = hygiene_weakened.testsuite.stored_id("old/fmt/writer/basic")
+        self.assertRegex(stored, r"^old/[0-9a-f]{16}$")
+        self.write("tools/pandoc-testsuite/exclusions.json",
+                   '{"exclusions": [{"id": "%s", "reason": "oracle fails"}]}\n' % stored)
+        self.assertEqual(self.findings(), [])
 
     def test_on_the_base_branch_the_last_commit_is_checked(self) -> None:
         self.git("checkout", "-q", "main")
