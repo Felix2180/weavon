@@ -624,7 +624,10 @@ impl Html<'_> {
                     ("style".to_owned(), "vertical-align:middle".to_owned()),
                     (
                         "src".to_owned(),
-                        format!("{url}{}", url_encode(&format!("{style} {tex}"))),
+                        format!(
+                            "{url}{}",
+                            crate::shared::url_encode(&format!("{style} {tex}"))
+                        ),
                     ),
                     ("alt".to_owned(), tex.to_owned()),
                     ("title".to_owned(), tex.to_owned()),
@@ -860,17 +863,4 @@ pub(super) fn obfuscate(text: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Percent-encodes each byte that is not an unreserved URL character.
-fn url_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }

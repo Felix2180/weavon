@@ -117,4 +117,8 @@ fn a_native_epub_holds_each_local_resource() {
         two.contains(r#"<img src="../media/file1.png" alt="" />"#),
         "{two}"
     );
+    assert!(
+        two.contains(r#"poster="../media/"#) && !two.contains(r#""e.png""#),
+        "{two}"
+    );
 }
