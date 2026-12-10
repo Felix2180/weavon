@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import inspect
 import json
-import os
 import sqlite3
 import subprocess
 import tempfile
@@ -19,6 +18,7 @@ from normalize import notebook_rule
 from reference import cache_key, open_cache, read_reference, read_status, write_references
 from results import json_equal, oracle_reference, verdict
 from writers import attempt, batches, file_hash, first_run, prepare
+import paths
 
 
 def merge_observations(database, observations):
@@ -136,8 +136,7 @@ def main():
     args = parser.parse_args()
     try:
         writers, trees, version = prepare(args)
-        cache = (Path(os.environ["WEAVON_CACHE"]) if os.environ.get("WEAVON_CACHE") else
-                 Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "cache") / "fmt"
+        cache = paths.cache_dir() / "fmt"
         rows, counts = measure(args, reader_formats(ROOT), set(writers), trees, version, cache)
         matrix = args.evidence / "capabilities.json"
         if args.filter is None and not matrix.exists():

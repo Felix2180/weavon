@@ -630,7 +630,9 @@ impl<'a> SvgParser<'a> {
         // Handle non-rendered container or unsupported element tags.
         match tag.to_ascii_lowercase().as_str() {
             "defs" | "style" | "title" | "desc" | "metadata" | "clippath" | "lineargradient"
-            | "radialgradient" | "marker" | "symbol" => return Ok(()),
+            | "radialgradient" | "marker" => return Ok(()),
+            // A symbol is drawn only as the target of a `<use>` element.
+            "symbol" if self.use_stack.last() != Some(&node_id) => return Ok(()),
             "filter" => {
                 self.note_unsupported("filter", "<filter> element is not supported");
                 return Ok(());
@@ -739,7 +741,7 @@ impl<'a> SvgParser<'a> {
                 (self.viewport_w, self.viewport_h) = parent_viewport;
                 res?;
             }
-            "g" | "a" => {
+            "g" | "a" | "symbol" => {
                 if bbox_clip_id.is_some() {
                     self.note_unsupported(
                         "clipPathUnits",
@@ -790,11 +792,43 @@ impl<'a> SvgParser<'a> {
                     if self.use_expansions > self.limits.max_use_expansions {
                         return Err(limit_err("max_use_expansions"));
                     }
-                    let use_xform = xform.multiply(Transform::translate(ux, uy));
+                    let mut use_xform = xform.multiply(Transform::translate(ux, uy));
+                    let parent_viewport = (self.viewport_w, self.viewport_h);
+                    if let Some(symbol) = self
+                        .nodes
+                        .get(target_id)
+                        .filter(|n| n.tag.eq_ignore_ascii_case("symbol"))
+                    {
+                        // The symbol is drawn like a nested `<svg>`. Its width and height come
+                        // from the `<use>` element, or else fill the current viewport.
+                        let size = |name, reference| {
+                            self.nodes
+                                .get(node_id)
+                                .and_then(|n| n.attr(name))
+                                .and_then(|v| parse_length(v, reference, style.font_size))
+                                .unwrap_or(reference)
+                        };
+                        let width = size("width", self.viewport_w);
+                        let height = size("height", self.viewport_h);
+                        if width <= 0.0 || height <= 0.0 {
+                            return Ok(());
+                        }
+                        let view_box = symbol.attr("viewBox").and_then(parse_view_box);
+                        let viewport = Scene {
+                            width,
+                            height,
+                            view_box,
+                            items: Vec::new(),
+                        };
+                        use_xform = use_xform.multiply(viewport.view_box_transform());
+                        self.viewport_w = view_box.map_or(width, |vb| vb[2]);
+                        self.viewport_h = view_box.map_or(height, |vb| vb[3]);
+                    }
                     self.use_stack.push(target_id);
                     let res =
                         self.visit_element(target_id, &style, use_xform, depth + 1, false, items);
                     self.use_stack.pop();
+                    (self.viewport_w, self.viewport_h) = parent_viewport;
                     res?;
                 }
             }

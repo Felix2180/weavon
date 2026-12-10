@@ -4,7 +4,6 @@
 import argparse
 import hashlib
 import json
-import os
 import sqlite3
 import time
 from collections import Counter
@@ -20,6 +19,7 @@ from normalize import notebook_rule
 from reference import (cache_key, classify, open_cache, read_reference, read_status, recover,
                        verify, write_references)
 from writers import Unit, batches, file_hash, prepare, verdict
+import paths
 
 COMMANDS = (("json", "json"), ("json", "native"), ("native", "json"))
 
@@ -169,8 +169,7 @@ def main():
     try:
         writers, pivot, version = prepare(args)
         oracle_sha = file_hash(args.oracle)
-        cache = (Path(os.environ["WEAVON_CACHE"]) if os.environ.get("WEAVON_CACHE") else
-                 Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "cache") / "ast/references.sqlite"
+        cache = paths.cache_dir() / "ast/references.sqlite"
         capture = Capture()
         with ThreadPoolExecutor(max_workers=2) as oracle_pool, ThreadPoolExecutor(max_workers=4) as weavon_pool, \
                 closing(open_cache(cache)) as database:

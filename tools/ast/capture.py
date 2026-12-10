@@ -9,7 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from observe import LAUNCH, LIMIT_RUN, MAX_OUTPUT_BYTES, ROOT, NoResult, Observation, snapshot
+from observe import LAUNCH, LIMIT_RUN, MAX_OUTPUT_BYTES, NoResult, Observation, snapshot
+import paths
 
 WALL_SECONDS = 600
 MEMORY_BYTES = 3000 * 1024 * 1024
@@ -46,8 +47,7 @@ class Capture:
                     "TZ": "UTC",
                     "SOURCE_DATE_EPOCH": "1700000000",
                     "GHCRTS": "-M3g",
-                    "WEAVON_DATA_DIR": os.environ.get("WEAVON_DATA_DIR")
-                    or str(Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "datapack"),
+                    "WEAVON_DATA_DIR": str(paths.datapack_dir()),
                 }
             command = ["/bin/sh", "-c", LAUNCH, "ast", str(program), *args]
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
