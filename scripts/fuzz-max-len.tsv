@@ -1,0 +1,9 @@
+pdf_read	4096
+docx_read	4096
+zip_read	4096
+xml_parse	4096
+xlsx_read	4096
+pptx_read	4096
+odt_read	4096
+fodt_read	4096
+epub_read	4096
