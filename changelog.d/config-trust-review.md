@@ -11,6 +11,10 @@
   0600, also with umask 0000. Weavon ignores a record when another person
   can change the record, its folder, or a folder of its path, and warns one
   time. The check is the same as for a trusted program.
+- `weavon trust` checks the record that it writes. When the trust folder
+  gives each new file an access control list entry that lets another account
+  write it, `weavon trust` stops with a message that names the account and
+  the correction.
 - `weavon trust` records Lua files only when the file names a Lua script, and
   does not follow a symbolic link to a folder.
 - In a trusted project, the check of `require`, `dofile`, `loadfile`, and

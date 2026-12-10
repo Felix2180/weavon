@@ -238,6 +238,11 @@ impl Store {
             .collect();
         let temporary = format!("{file}.{suffix}.tmp");
         owner_only::write_file(&temporary, record.to_text().as_bytes(), host).map_err(failed)?;
+        #[cfg(unix)]
+        if let Err(refusal) = rule::check(&temporary, host) {
+            let _ = host.remove_file(&temporary);
+            return Err(unsafe_record(&file, &temporary, &self.dir, &refusal));
+        }
         if let Err(error) = host.rename(&temporary, &file) {
             let _ = host.remove_file(&temporary);
             return Err(failed(error));
@@ -293,6 +298,28 @@ impl Store {
 
 fn record_name(config: &str) -> String {
     format!("{}{EXTENSION}", sha256_hex(config.as_bytes()))
+}
+
+/// A new record file has only the entries that the trust folder gives to
+/// each new file, so an entry that lets another account write the file
+/// comes from the folder.
+#[cfg(unix)]
+fn unsafe_record(file: &str, written: &str, dir: &str, refusal: &rule::Refusal) -> String {
+    match &refusal.cause {
+        rule::Cause::Acl(account) if refusal.entry == written => {
+            let example = if cfg!(target_os = "macos") {
+                format!(", for example with 'chmod -N {dir}',")
+            } else if cfg!(target_os = "linux") {
+                format!(", for example with 'setfacl -k {dir}',")
+            } else {
+                String::new()
+            };
+            format!(
+                "cannot write {file}, because the trust folder {dir} gives each new file an entry of its access control list that lets {account} write the file. Remove that entry from the folder{example} and run 'weavon trust' again."
+            )
+        }
+        _ => format!("cannot write {file}, because {}", refusal.fact()),
+    }
 }
 
 fn damaged(file: &str) -> String {
