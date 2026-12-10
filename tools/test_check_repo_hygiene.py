@@ -111,6 +111,28 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertTrue(any("docs/GUIDE.md:3:" in f for f in findings), findings)
         self.assertTrue(any("crates/weavon-demo/src/lib.rs:1:" in f for f in findings), findings)
 
+    def test_planted_pandoc_3_13_in_a_rust_test_comment_fails_and_a_string_passes(self) -> None:
+        root = make_clean_repo(self.tmp)
+        (root / "crates/weavon-demo/src/lib.rs").write_text(
+            "#[test]\nfn t() {\n    // The expected value is from Pandoc 3.13.\n"
+            "    assert_eq!(version(\"pandoc 3.13\"), 1);\n}\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        self.assertEqual([f.split(" ", 1)[0] for f in findings], ["crates/weavon-demo/src/lib.rs:3:"], findings)
+
+    def test_committed_baseline_fails_on_a_new_unmarked_line(self) -> None:
+        baseline = json.loads((hygiene.ROOT / hygiene.DEFAULT_BASELINE_REL).read_text(encoding="utf-8"))
+        results = {"pandoc-version": ["docs/GUIDE.md:3: stale Pandoc 3.13 reference: Targets Pandoc 3.13."]}
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertIn("[pandoc-version] docs/GUIDE.md:3: stale Pandoc 3.13 reference: Targets Pandoc 3.13.", errors)
+
+    def test_baseline_entry_without_a_reason_fails(self) -> None:
+        baseline = {"checks": {"pandoc-version": {"site/page.html": {"count": 1}}}}
+        results = {"pandoc-version": ["site/page.html:1: stale Pandoc 3.13 reference: <p>Pandoc 3.13</p>"]}
+        errors = hygiene.evaluate_with_baseline(results, baseline)
+        self.assertTrue(any("baseline entry for 'site/page.html' needs a reason" in e for e in errors), errors)
+
     def test_other_tool_versions_3_13_pass(self) -> None:
         root = make_clean_repo(self.tmp)
         (root / ".github").mkdir()
@@ -280,7 +302,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2},
+                    "site/": {"count": 2, "reason": "test"},
                 }
             }
         }
@@ -298,7 +320,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2},
+                    "site/": {"count": 2, "reason": "test"},
                 }
             }
         }
@@ -314,7 +336,7 @@ class RepoHygieneTests(unittest.TestCase):
         baseline = {
             "checks": {
                 "pandoc-version": {
-                    "site/": {"count": 2},
+                    "site/": {"count": 2, "reason": "test"},
                 }
             }
         }

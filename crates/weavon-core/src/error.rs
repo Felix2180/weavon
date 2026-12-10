@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn messages_match_pandoc_3_13() {
-        // Each expected string is the standard error output of Pandoc 3.13.
+        // Each expected string is the standard error output of Pandoc.
         assert_eq!(
             Error::NoTemplate("w.lua".into()).to_string(),
             "No template defined in 'w.lua'"
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_utf8_error_pads_the_byte_with_a_space() {
-        // Each byte text is the standard error output of Pandoc 3.13 for an
+        // Each byte text is the standard error output of Pandoc for an
         // include file with that byte after a lead byte.
         for (byte, text) in [
             (0x00, "( 0)"),

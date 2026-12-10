@@ -4,7 +4,7 @@
 //! `meta-json` (`weavon_core::shared::meta_context`). The writer then sets
 //! each field below only when the context has no value of that name, so a
 //! metadata field or a variable of the same name wins. Black-box probes of
-//! Pandoc 3.13 gave the rules:
+//! Pandoc gave the rules:
 //!
 //! - The flags `tables`, `multirow`, `graphics`, `svg`, `subfigure`,
 //!   `strikeout`, `url`, `verbatim-in-note`, `csl-refs`, `lhs`, `cancel`,
