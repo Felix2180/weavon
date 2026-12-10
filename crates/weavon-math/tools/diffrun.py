@@ -14,7 +14,8 @@ Between the two steps, run the Weavon side:
 The formulas put each command of the symbol table (`src/symbols.rs`) and a
 list of constructs in each argument place of `CONTEXTS`, in inline and in
 display math. `probe.py record` records the oracle results in batches.
-Set `GHCRTS` to `-M3g` to limit the heap of the oracle.
+The oracle is $WEAVON_ORACLE_PANDOC. Set `GHCRTS` to `-M3g` to limit its heap.
+The tool stops when `WEAVON_ORACLE_PANDOC` or `GHCRTS` is not set.
 """
 
 import collections
