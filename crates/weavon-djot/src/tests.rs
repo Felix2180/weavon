@@ -736,6 +736,11 @@ fn writer_puts_empty_braces_before_a_space_that_starts_a_paragraph_like_pandoc()
             ]])],
             "- x\n\n  {} a\n",
         ),
+        (vec![para(vec![s(""), Inline::Space, s("a")])], "{} a\n"),
+        (
+            vec![para(vec![s(""), s(""), Inline::Space, s("a")])],
+            "{} a\n",
+        ),
         // Pandoc writes no braces where the space does not start a line.
         (
             vec![Block::BulletList(vec![vec![para(vec![s(" a")])]])],
@@ -747,11 +752,6 @@ fn writer_puts_empty_braces_before_a_space_that_starts_a_paragraph_like_pandoc()
         ),
         (vec![para(vec![Inline::Emph(vec![s(" a")])])], "{_ a_}\n"),
         (vec![para(vec![s("\ta")])], "\ta\n"),
-        (vec![para(vec![s(""), Inline::Space, s("a")])], "{} a\n"),
-        (
-            vec![para(vec![s(""), s(""), Inline::Space, s("a")])],
-            "{} a\n",
-        ),
     ];
     for (blocks, expected) in cases {
         let doc = Pandoc {

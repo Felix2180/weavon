@@ -461,7 +461,6 @@ impl<'a> Render<'a> {
                 docs.push(layout::literal("{}"));
                 after_linebreak = false;
             } else if matches!(prev, None | Some(Inline::SoftBreak)) && starts_with_space(group) {
-                // Pandoc writes it only where the space starts a line.
                 docs.push(layout::after_break("{}"));
             }
             let trailing_dollar = !matches!(
@@ -799,8 +798,6 @@ fn escape(
     doc + layout::literal(result)
 }
 
-/// Tells whether a group of inlines starts with a space: a space node, or
-/// strings whose text starts with a space.
 fn starts_with_space(group: &[Inline]) -> bool {
     let first = group.iter().find_map(|node| match node {
         Inline::Str(text) => text.chars().next(),
