@@ -24,9 +24,11 @@ pub fn by_extension(ext: &str) -> Option<&'static str> {
     table.rows.get(index).map(|&(_, mime)| table.text(mime))
 }
 
-/// Returns the MIME type for the extension of a file path.
+/// Returns the MIME type for the extension of a file path: the text after
+/// the last dot of the file name, also when the dot is its first character.
 pub fn by_path(path: &str) -> Option<&'static str> {
-    by_extension(std::path::Path::new(path).extension()?.to_str()?)
+    let name = std::path::Path::new(path).file_name()?.to_str()?;
+    by_extension(name.rsplit_once('.')?.1)
 }
 
 // Pandoc normally uses the last extension in the table. These exceptions
@@ -143,13 +145,14 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_starts_with_a_dot_is_an_extension() {
+        assert_eq!(by_path(".png"), Some("image/png"));
+        assert_eq!(by_path("assets/.png"), Some("image/png"));
+    }
+
+    #[test]
     fn unknown_or_missing_extension_returns_none() {
-        for path in [
-            "diagram.svg.gz",
-            "assets.v1/diagram",
-            ".png",
-            "name.unknown",
-        ] {
+        for path in ["diagram.svg.gz", "assets.v1/diagram", "name.unknown"] {
             assert_eq!(by_path(path), None);
         }
         assert_eq!(by_extension(".png"), None);

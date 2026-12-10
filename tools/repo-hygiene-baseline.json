@@ -10,10 +10,6 @@
         "count": 1,
         "reason": "Pandoc 3.14 record of that HTML input; the text is part of the input"
       },
-      "crates/weavon-citeproc/tests/loader.rs": {
-        "count": 1,
-        "reason": "open: 1 of 46 values differs under Pandoc 3.14; the label changes with the corrected value"
-      },
       "crates/weavon-data/NOTICE.md": {
         "count": 2,
         "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
@@ -25,14 +21,6 @@
       "crates/weavon-harness/src/tests.rs": {
         "count": 1,
         "reason": "harness test: a record of an older oracle keeps its pandoc 3.13 label"
-      },
-      "crates/weavon-html/tools/classes.py": {
-        "count": 1,
-        "reason": "open: the screen result differs in 3 of 7 places under Pandoc 3.14; the label changes with SPECIAL"
-      },
-      "crates/weavon-lua/src/tests/classic.rs": {
-        "count": 1,
-        "reason": "open: 2 of 17 values differ under Pandoc 3.14; the label changes with the corrected values"
       },
       "site/benchmarks.html": {
         "count": 1,
@@ -277,7 +265,8 @@
     "unused-dep": {
       "weavon-lua": 1
     },
-    "host-call": {}
+    "host-call": {},
+    "layer-link": {}
   },
   "allow": {
     "helper-copy": [

@@ -16,6 +16,7 @@ An ignore mark whose reason needs the oracle or the Pandoc test folder
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -25,6 +26,10 @@ from pathlib import Path
 from typing import Callable
 
 import tool_missing
+
+_SUITE = importlib.util.spec_from_file_location("testsuite", Path(__file__).resolve().parent / "pandoc-testsuite" / "suite.py")
+testsuite = importlib.util.module_from_spec(_SUITE)
+_SUITE.loader.exec_module(testsuite)
 
 ID_RE = re.compile(r"\bLIM-\d+\b|\bI-[A-Z][A-Z0-9]*-\d+\b|\bissues?/\d+\b|\b[Ii]ssue #\d+\b")
 ENTRY_LINES = 4
@@ -98,7 +103,7 @@ def hygiene_baseline_numbers(text: str) -> list[Number]:
 
 
 def exclusion_numbers(text: str) -> list[Number]:
-    return [Number(item["id"], 1, json.dumps(item)) for item in json.loads(text).get("exclusions", [])]
+    return [Number(testsuite.stored_id(item["id"]), 1, json.dumps(item)) for item in json.loads(text).get("exclusions", [])]
 
 
 NUMBER_FILES = (
