@@ -3,8 +3,10 @@
 //! - The plain text of a tree: [`stringify()`], [`stringify_blocks`], [`stringify_meta`].
 //! - Blocks as inline text: [`blocks_to_inlines`].
 //! - Automatic identifiers: [`auto_identifier`] and [`IdentifierSet`] (Pandoc
-//!   rules), [`commonmark_auto_identifier`] and [`CommonmarkIdentifierSet`]
-//!   (rules of the CommonMark reader).
+//!   rules), [`ascii_auto_identifier_into`] and [`FastIdentifierSet`] (the
+//!   same rules, with a fast path for ASCII text),
+//!   [`commonmark_auto_identifier`] and [`CommonmarkIdentifierSet`] (rules of
+//!   the CommonMark reader).
 //! - HTML character references: [`named_entity`], [`numeric_entity`].
 //! - HTML escapes and URL percent encoding: [`escape_html`], [`percent_encode`].
 //! - Emoji: [`emoji_from_alias`], [`alias_from_emoji`], [`replace_emoji_with_aliases`].
@@ -38,6 +40,7 @@ mod digest;
 mod emoji;
 mod entities;
 mod escape;
+mod fast_identifiers;
 mod flatten;
 mod fx_hash;
 mod identifiers;
@@ -62,6 +65,7 @@ pub use digest::{sha256, sha256_hex, sha256_parts};
 pub use emoji::{alias_from_emoji, emoji_from_alias, replace_emoji_with_aliases};
 pub use entities::{entity_name, named_entity, numeric_entity};
 pub use escape::{Quotes, escape_html, escape_html_into, percent_encode};
+pub use fast_identifiers::{FastIdentifierSet, ascii_auto_identifier_into};
 pub use flatten::blocks_to_inlines;
 pub use fx_hash::{FastHashMap, FastHashSet, FxHasher};
 pub use identifiers::{
