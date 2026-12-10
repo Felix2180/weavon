@@ -41,7 +41,7 @@ pub(super) fn human(report: &LossReport, color: bool) -> String {
     let mut out = String::new();
     for event in &report.events {
         if let Some(location) = &event.location {
-            out.push_str(display_file(&location.file));
+            out.push_str(&weavon_core::terminal_text(display_file(&location.file)));
             out.push(':');
             crate::util::push_u64(&mut out, location.start_line as u64);
             out.push(':');
@@ -55,7 +55,14 @@ pub(super) fn human(report: &LossReport, color: bool) -> String {
         );
         crate::util::push_parts(
             &mut out,
-            &[&label, "[", &event.code, "]: ", &event.message, "\n"],
+            &[
+                &label,
+                "[",
+                &event.code,
+                "]: ",
+                &weavon_core::terminal_text(&event.message),
+                "\n",
+            ],
         );
     }
     let summary = report.summary();

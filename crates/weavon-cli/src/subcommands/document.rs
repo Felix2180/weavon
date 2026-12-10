@@ -4,8 +4,6 @@
 //! content sniffing. The native steps of the conversion run after the
 //! reader: `x_include`, `x_crossref`, and the clean tree of `--clean`.
 
-use std::io::Write;
-
 use weavon::ast::Pandoc;
 use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
 use weavon::include::{IncludeOptions, expand_includes};
@@ -192,5 +190,5 @@ pub(super) fn write_output(path: Option<&str>, bytes: &[u8]) -> Result<()> {
 /// Writes a line to standard error. A failed write does not stop the
 /// subcommand.
 pub(super) fn note(text: &str) {
-    let _ = writeln!(std::io::stderr(), "{text}");
+    crate::write_stderr_text(&format!("{text}\n"));
 }

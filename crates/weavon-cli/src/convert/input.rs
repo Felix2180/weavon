@@ -67,7 +67,7 @@ pub(super) fn guess_output_format(path: Option<&str>, context: &mut Context) -> 
         // The machine-readable diagnostics take the message from the log.
         context.report(message);
     } else if message.level() <= context.state.verbosity {
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), message.render().as_bytes());
+        crate::write_stderr_text(&message.render());
     }
     "html".to_owned()
 }

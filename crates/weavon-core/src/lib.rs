@@ -46,7 +46,7 @@ pub use context::{
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
     Diagnostic, DiagnosticFormat, LabeledSpan, Severity, did_you_mean, render_human, render_json,
-    render_sarif,
+    render_sarif, terminal_text,
 };
 pub use error::{DEADLINE_MESSAGE, Error, Result};
 pub use extensions::{

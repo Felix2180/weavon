@@ -2593,7 +2593,7 @@ fn run_pdf_compliance_gate(
         Some(weavon::DiagnosticFormat::Json | weavon::DiagnosticFormat::Sarif)
     );
     if !machine_diagnostics && settings.verbosity >= Verbosity::Warning {
-        let _ = std::io::stderr().write_all(report.format_human().as_bytes());
+        crate::write_stderr_text(&report.format_human());
     }
     Ok(())
 }

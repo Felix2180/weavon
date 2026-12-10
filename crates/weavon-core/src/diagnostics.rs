@@ -9,6 +9,7 @@
 //! Compat mode does not use these forms: its warning text and its `--log`
 //! JSON stay equal to Pandoc.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use weavon_ast::SortCold as _;
 
@@ -183,6 +184,34 @@ fn display_name(name: &str) -> &str {
     if name.is_empty() { "<stdin>" } else { name }
 }
 
+/// Returns the visible character that the terminal shows in place of the
+/// control character `c`: the control picture of a C0 character or of DEL,
+/// and U+FFFD for a C1 character. A line break and a tab stay.
+fn terminal_char(c: char) -> Option<char> {
+    match c {
+        '\n' | '\t' => None,
+        '\0'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)),
+        '\u{7f}' => Some('\u{2421}'),
+        '\u{80}'..='\u{9f}' => Some(char::REPLACEMENT_CHARACTER),
+        _ => None,
+    }
+}
+
+/// Returns `text` with each control character other than a line break and
+/// a tab replaced by one visible character, so that a message or a file name
+/// from a document cannot control the terminal. Each writer of a diagnostic
+/// to standard error uses it.
+pub fn terminal_text(text: &str) -> Cow<'_, str> {
+    if text.chars().all(|c| terminal_char(c).is_none()) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .map(|c| terminal_char(c).unwrap_or(c))
+            .collect(),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Human form
 
@@ -253,7 +282,7 @@ fn render_one_human(
         out,
         "{}{}",
         style.paint(severity.ansi_color(), &title),
-        style.paint(BOLD, &format!(": {}", diagnostic.message))
+        style.paint(BOLD, &format!(": {}", terminal_text(&diagnostic.message)))
     );
 
     let primary = diagnostic
@@ -299,7 +328,12 @@ fn render_one_human(
         ("suggestion", &diagnostic.suggestion),
     ] {
         if let Some(text) = text {
-            let _ = writeln!(out, "{pad} {} {name}: {text}", style.paint(BLUE, "="));
+            let _ = writeln!(
+                out,
+                "{pad} {} {name}: {}",
+                style.paint(BLUE, "="),
+                terminal_text(text)
+            );
         }
     }
 }
@@ -325,7 +359,7 @@ fn render_snippet(
         out,
         "{pad}{} {}:{}:{}",
         style.paint(BLUE, arrow),
-        display_name(&range.file_name),
+        terminal_text(display_name(&range.file_name)),
         range.start.line,
         range.start.col
     );
@@ -340,7 +374,7 @@ fn render_snippet(
             if c == '\t' {
                 "    ".to_owned()
             } else {
-                c.to_string()
+                terminal_char(c).unwrap_or(c).to_string()
             }
         })
         .collect();
@@ -369,7 +403,7 @@ fn render_snippet(
                 if c == '\t' {
                     4
                 } else {
-                    weavon_layout::char_width(c)
+                    weavon_layout::char_width(terminal_char(c).unwrap_or(c))
                 }
             })
             .sum()
@@ -386,7 +420,7 @@ fn render_snippet(
     );
     if !label.is_empty() {
         mark.push(' ');
-        mark.push_str(&style.paint(marker.color, label));
+        mark.push_str(&style.paint(marker.color, &terminal_text(label)));
     }
     let _ = writeln!(out, "{pad} {bar} {mark}");
 }
@@ -465,7 +499,7 @@ fn write_json_string(out: &mut String, text: &str) {
             '\t' => out.push_str("\\t"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            c if c < '\u{20}' => {
+            c if terminal_char(c).is_some() => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -840,9 +874,47 @@ warning[broken-anchor]: no heading has the id 'nosuch'
   = help: check the identifier
   = suggestion: #title
 
-error[io]: cannot read \"a\\b\"\n\u{1}
+error[io]: cannot read \"a\\b\"\n\u{2401}
 ";
         assert_eq!(render_human(&diagnostics, &map, false), expected);
+    }
+
+    #[test]
+    fn each_control_character_of_a_diagnostic_shows_as_one_visible_character() {
+        let controls: String = ('\0'..='\u{9f}')
+            .filter(|c| c.is_control() && *c != '\n')
+            .collect();
+        let mut map = SourceMap::new();
+        let line = format!("x{controls}y");
+        let file = map.add_file(format!("a{controls}.md"), format!("{line}\n"));
+        let at_y = u32::try_from(line.len() - 1).unwrap_or(0);
+        let diagnostic = Diagnostic::warning("c", format!("m{controls}"))
+            .with_span(ByteSpan::new(file, at_y, at_y + 1))
+            .with_secondary(ByteSpan::new(file, 0, 1), &controls)
+            .with_help(&controls)
+            .with_suggestion(&controls);
+        let colors = [BLUE, BOLD, RESET, Severity::Warning.ansi_color()];
+        for color in [false, true] {
+            let text = colors.iter().fold(
+                render_human(std::slice::from_ref(&diagnostic), &map, color),
+                |text, code| text.replace(code, ""),
+            );
+            let raw: Vec<char> = text
+                .chars()
+                .filter(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                .collect();
+            assert!(raw.is_empty(), "{raw:?} in {text}");
+            let lines: Vec<&str> = text.lines().collect();
+            let snippet = lines.iter().position(|l| l.ends_with('y')).unwrap_or(0);
+            let column = |l: &str, mark: char| l.chars().position(|c| c == mark);
+            assert_eq!(
+                column(lines[snippet], 'y'),
+                column(lines[snippet + 1], '^'),
+                "{text}"
+            );
+        }
+        let json = render_json(&[diagnostic], &map);
+        assert!(json.trim_end().chars().all(|c| !c.is_control()), "{json}");
     }
 
     #[test]

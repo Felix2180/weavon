@@ -301,7 +301,7 @@ impl Host for NativeHost {
     fn show_log_message(&mut self, message: &LogMessage) {
         use std::io::Write;
         // A failure to write a log message must not stop the conversion.
-        let _ = io::stderr().write_all(message.render().as_bytes());
+        let _ = io::stderr().write_all(crate::terminal_text(&message.render()).as_bytes());
     }
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
