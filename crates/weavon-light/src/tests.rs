@@ -972,3 +972,33 @@ fn muse_anchors_start_at_the_first_column() {
         assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
     }
 }
+
+/// Each case is from `pandoc -f muse -t native` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A space or a tab
+/// follows the number of a note definition.
+#[test]
+fn muse_note_definitions_need_a_space_or_tab() {
+    let para = |xs: Vec<Inline>| Block::Para(xs);
+    let note = || para(vec![s("x"), Inline::Note(vec![para(vec![s("note")])])]);
+    let image = Inline::image(
+        Attr::default(),
+        vec![s("West"), Inline::Space, s("gate")],
+        weavon_ast::Target::new("gate.png", ""),
+    );
+    let cases = [
+        ("[[gate.png][West gate]]\n", vec![para(vec![image])]),
+        ("x[1]\n\n[1] note\n", vec![note()]),
+        ("x[1]\n\n[1]\tnote\n", vec![note()]),
+        (
+            "x[1]\n\n[1]\u{3000}note\n",
+            vec![para(vec![s("x[1]")]), para(vec![s("[1]\u{3000}note")])],
+        ),
+        (
+            "x[1]\n\n[1]\u{a0}note\n",
+            vec![para(vec![s("x[1]")]), para(vec![s("[1]\u{a0}note")])],
+        ),
+    ];
+    for (input, blocks) in cases {
+        assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
+    }
+}
