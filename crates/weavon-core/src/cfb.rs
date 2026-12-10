@@ -233,6 +233,7 @@ mod tests {
     const ROOT: u8 = 5;
     const STORAGE: u8 = 1;
     const STREAM: u8 = 2;
+    const NO_ENTRY: u32 = 0xFFFF_FFFF;
 
     /// A compound file in memory, laid out as MS-CFB 2.2 says.
     struct Cfb {
@@ -298,7 +299,9 @@ mod tests {
             self.put_u32(at, next);
         }
 
-        /// Writes `entries` into the directory chain `chain`, in order.
+        /// Writes `entries` into the directory chain `chain`, in order. The
+        /// root entry is first, and its children are a chain of right
+        /// siblings from entry 1.
         fn directory(&mut self, chain: &[u32], entries: &[(&str, u8)]) {
             self.put_u32(0x30, chain[0]);
             for pair in chain.windows(2) {
@@ -310,6 +313,32 @@ mod tests {
                 let at = self.sector_at(chain[position / per_sector])
                     + (position % per_sector) * DIRECTORY_ENTRY_LEN;
                 self.bytes[at..at + DIRECTORY_ENTRY_LEN].copy_from_slice(&entry_bytes(*entry));
+            }
+            let last = u32::try_from(entries.len()).unwrap() - 1;
+            for position in 0..=last {
+                let right = if position == 0 || position == last {
+                    NO_ENTRY
+                } else {
+                    position + 1
+                };
+                let child = if position == 0 && last > 0 {
+                    1
+                } else {
+                    NO_ENTRY
+                };
+                self.link(chain, position, [NO_ENTRY, right, child]);
+            }
+        }
+
+        /// Sets the left sibling, the right sibling and the child of the
+        /// entry at `position` in the directory chain `chain`.
+        fn link(&mut self, chain: &[u32], position: u32, ids: [u32; 3]) {
+            let per_sector = self.sector_len() / DIRECTORY_ENTRY_LEN;
+            let position = position as usize;
+            let at = self.sector_at(chain[position / per_sector])
+                + (position % per_sector) * DIRECTORY_ENTRY_LEN;
+            for (offset, id) in [0x44, 0x48, 0x4C].into_iter().zip(ids) {
+                self.put_u32(at + offset, id);
             }
         }
     }
@@ -369,6 +398,21 @@ mod tests {
             let entries = [("EncryptionInfo", kind), ("EncryptedPackage", kind)];
             assert_eq!(sniff(&file(9, &entries)), Some(CompoundFile::Binary));
         }
+    }
+
+    #[test]
+    fn streams_inside_a_storage_do_not_count() {
+        let mut cfb = Cfb::new(9, 3);
+        let entries = [
+            ("Root Entry", ROOT),
+            ("WordDocument", STREAM),
+            ("ObjectPool", STORAGE),
+            ("EncryptionInfo", STREAM),
+            ("EncryptedPackage", STREAM),
+        ];
+        cfb.directory(&[1, 2], &entries);
+        cfb.link(&[1, 2], 2, [NO_ENTRY, NO_ENTRY, 3]);
+        assert_eq!(sniff(&cfb.bytes), Some(CompoundFile::Binary));
     }
 
     #[test]
