@@ -638,6 +638,19 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-pdf/src/staging.rs", call)
         self.assertEqual(self.counts("host-call"), {"weavon-demo": 2})
 
+    def test_process_start_counts_each_start_outside_the_guard_of_a_context(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            "pub fn direct() { NativeHost.run_process(\"x\", &[], b\"\"); }\n"
+            "pub fn guarded(context: &mut Context) {\n    context\n        .host()\n        .run_process(\"x\", &[], b\"\");\n}\n"
+            "impl Host for Wrapper {\n    fn run_process_with(&mut self, r: &ProcessRequest<'_>) -> R {\n        self.inner.run_process_with(r)\n    }\n}\n"
+            "#[cfg(test)]\nmod tests {\n    fn t() { NativeHost.run_process(\"x\", &[], b\"\"); }\n}\n",
+        )
+        write(self.root, "crates/weavon-core/src/context/native.rs", "fn f() { Command::new(p).run_process(); }\n")
+        write(self.root, "crates/weavon-pdf/src/staging.rs", "fn other() {}\n")
+        self.assertEqual(self.counts("process-start"), {"weavon-demo": 1, "weavon-pdf": 1})
+
     def test_count_prints_each_rule_and_a_total(self) -> None:
         write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
         code, out, _ = run_main("--root", str(self.root), "--count")

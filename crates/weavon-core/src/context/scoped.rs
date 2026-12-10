@@ -14,7 +14,7 @@ use crate::logging::LogMessage;
 use super::native::{check_environment_change, exit_code, os_text, path_text};
 use super::{
     Accounts, EntryAccess, Host, NativeHost, PathKind, PathTimes, ProcessOutput, ProcessRequest,
-    Timestamp,
+    StandardStream, Timestamp,
 };
 
 /// A host with the real file system, clock and environment, for parallel
@@ -155,6 +155,10 @@ impl Host for ScopedNativeHost {
         NativeHost.show_process_stderr(bytes);
     }
 
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        NativeHost.write_standard_stream(stream, bytes);
+    }
+
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
         NativeHost.list_directory(&self.resolve(path))
     }
@@ -207,6 +211,10 @@ impl Host for ScopedNativeHost {
 
     fn accounts(&mut self) -> io::Result<Accounts> {
         NativeHost.accounts()
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        NativeHost.user_id()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

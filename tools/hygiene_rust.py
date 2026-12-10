@@ -32,6 +32,7 @@ RUST_RULES = (
     "layer-link",
     "unused-dep",
     "host-call",
+    "process-start",
 )
 FILE_LINES_LIMIT = 1000
 TEST_FILE_LINES_LIMIT = 2000
@@ -61,6 +62,15 @@ HOST_EXEMPT_CRATES = frozenset(
 )
 # weavon-pdf defines `PdfHost`, and its `impl` for `NativeHost` in staging.rs calls `std::fs::File::create_new`.
 HOST_CALL_ALLOW = ("crates/weavon-core/src/context/", "crates/weavon-buildutil/", "crates/weavon-pdf/src/staging.rs")
+PROCESS_START_ALLOW = {
+    ("crates/weavon-pdf/src/staging.rs", "run_process"): "Staging::run_process applies the start guard of the context",
+    ("crates/weavon-pdf/src/driver.rs", "run_process"): "calls Staging::run_process",
+    ("crates/weavon-pdf/src/driver.rs", "execute"): "calls driver::run_process",
+    ("crates/weavon-pdf/src/media.rs", "convert_svg"): "calls Staging::run_process",
+    ("crates/weavon-pdf/src/embedded/latex_boundary.rs", "compile_fragment"): "the host is context.host()",
+    ("crates/weavon-lua/src/system.rs", "call"): "pandoc.pipe of a Lua script, which starts what the script names",
+}
+PROCESS_START_EXEMPT = ("crates/weavon-core/src/context/", "crates/weavon-core/src/context.rs", "crates/weavon-harness/")
 TOOL_SCRIPT_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl"}
 TOOL_DATA_DIRS = {"fixtures", "data", "cases", "golden", "expected", "results", "inputs", "__pycache__", "node_modules"}
 READER_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl", ".md", ".yml", ".yaml", ".toml", ".rs", ".json"}
@@ -100,6 +110,9 @@ _RUST_KEYWORDS = frozenset(
     "struct true type use where while Some None Ok Err".split()
 )
 _HOST_CALL_RE = re.compile(r"\bstd\s*::\s*(?:fs|env|process)\b|\bstd\s*::\s*\{[^}]*\b(?:fs|env|process)\b[^}]*\}")
+_PROCESS_START_RE = re.compile(r"\brun_process\w*\s*\(")
+_CONTEXT_HOST_RE = re.compile(r"\.\s*host\s*\(\s*\)\s*\.\s*$")
+_HOST_IMPL_RE = re.compile(r"\bimpl\b[^{;]*\bHost\s+for\b[^{;]*\{")
 _BOX_ERROR_RE = re.compile(r"\b(?:struct|type)\s+BoxError\b")
 _ESCAPE_NAME_RE = re.compile(r"escape|esc\b|esc_")
 _MARKUP_ENTITY_RE = re.compile(r"&amp;|&lt;")
@@ -673,6 +686,40 @@ def rule_host_call(tree: RustTree) -> list[Hit]:
     return hits
 
 
+def _in_host_impl(file: RustFile, offset: int) -> bool:
+    for match in _HOST_IMPL_RE.finditer(file.masked, 0, offset):
+        close = file.braces.get(match.end() - 1)
+        if close is not None and match.end() <= offset < close:
+            return True
+    return False
+
+
+def rule_process_start(tree: RustTree) -> list[Hit]:
+    hits: list[Hit] = []
+    used: set[tuple[str, str]] = set()
+    for file in tree.files:
+        if file.test_file or file.rel.startswith(PROCESS_START_EXEMPT) or file.rel.endswith("/build.rs"):
+            continue
+        for match in _PROCESS_START_RE.finditer(file.masked):
+            start = match.start()
+            before = file.masked[max(0, start - 200) : start]
+            if file.in_test(start) or before.rstrip().endswith("fn") or _CONTEXT_HOST_RE.search(before):
+                continue
+            if _in_host_impl(file, start):
+                continue
+            enclosing = [span for span in file.functions if span.open < start < span.close]
+            name = min(enclosing, key=lambda span: span.close - span.open).name if enclosing else ""
+            if (file.rel, name) in PROCESS_START_ALLOW:
+                used.add((file.rel, name))
+                continue
+            hits.append((file.crate, f"{file.rel}:{file.line_of(start)}: a program start outside the start guard of a context, in fn {name or '?'}"))
+    known = {file.rel for file in tree.files}
+    for rel, name in sorted(set(PROCESS_START_ALLOW) - used):
+        if rel in known:
+            hits.append((rel.split("/")[1], f"{rel}: PROCESS_START_ALLOW names fn {name}, which starts no program"))
+    return hits
+
+
 def parse_machete(output: str) -> list[Hit]:
     hits: list[Hit] = []
     crate = REPO_CRATE
@@ -784,6 +831,7 @@ RULE_FUNCTIONS = {
     "layer-link": rule_layer_link,
     "unused-dep": rule_unused_dep,
     "host-call": rule_host_call,
+    "process-start": rule_process_start,
 }
 
 

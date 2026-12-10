@@ -290,24 +290,14 @@ struct ReadScript {
     bytes: Vec<u8>,
 }
 
-#[derive(Default)]
-struct FoundScripts {
-    read: Vec<ReadScript>,
-    outside_on_path: Vec<(String, String)>,
-}
-
-/// A program that a bare name gives and that no file gives is on the
-/// `PATH`, which the `--filter` option of the Pandoc manual sets for a JSON
-/// filter.
 fn read_scripts(
     config: &ResolvedConfig,
     folders: &DataFolders,
     project: &str,
     host: &mut dyn Host,
-) -> Result<FoundScripts, String> {
-    let style = PathStyle::HOST;
+) -> Result<Vec<ReadScript>, String> {
     let trusted = config.clone().split().1;
-    let mut out = FoundScripts::default();
+    let mut out = Vec::new();
     for script in trusted.local_scripts() {
         let found = crate::filter::locate_script(
             script.kind,
@@ -319,17 +309,10 @@ fn read_scripts(
         let file = match found {
             Some(file) => file,
             None if script.kind.searches_path(script.path) => {
-                let Some(file) = crate::filter::find_on_path(script.path, host) else {
-                    continue;
-                };
-                let inside = host
-                    .canonical_path(&file)
-                    .is_ok_and(|canonical| style.is_inside(canonical.as_str(), project));
-                if !inside {
-                    out.outside_on_path.push((script.path.to_owned(), file));
-                    continue;
+                match program_in_project(script.path, project, host) {
+                    Some(file) => file,
+                    None => continue,
                 }
-                file
             }
             None if script.kind == ScriptKind::JsonFilter => continue,
             None => return Err(format!("{} does not exist", script.path)),
@@ -342,9 +325,110 @@ fn read_scripts(
             .map_err(|error| format!("cannot read {file}: {error}"))?
             .as_str()
             .to_owned();
-        out.read.push(ReadScript {
+        out.push(ReadScript {
             setting: script.path.to_owned(),
             kind: script.kind,
+            file,
+            canonical,
+            bytes,
+        });
+    }
+    Ok(out)
+}
+
+fn program_in_project(name: &str, project: &str, host: &mut dyn Host) -> Option<String> {
+    let path_variable = host.environment_variable("PATH").unwrap_or_default();
+    let file = weavon::find_on_absolute_path(name, &path_variable, host)?;
+    in_project(&file, project, host).then_some(file)
+}
+
+/// Returns `true` when `file`, or the file that a link at `file` gives, is
+/// in the folder `project`. A `.venv/bin/python` link to the interpreter of
+/// the system is in the project.
+fn in_project(file: &str, project: &str, host: &mut dyn Host) -> bool {
+    let style = PathStyle::HOST;
+    let inside = |path: std::io::Result<weavon::ast::Text>| {
+        path.is_ok_and(|path| style.is_inside(path.as_str(), project))
+    };
+    inside(host.canonical_path(style.parent(file).0)) || inside(host.canonical_path(file))
+}
+
+fn start_file(
+    request: &weavon::ProcessRequest<'_>,
+    host: &mut dyn Host,
+) -> std::io::Result<String> {
+    let program = request.program;
+    if program.contains(['/', '\\']) {
+        let file = PathStyle::HOST.absolute(program, host.working_directory()?.as_str());
+        let exe = format!("{file}.exe");
+        return Ok(
+            if cfg!(windows) && !host.file_exists(&file) && host.file_exists(&exe) {
+                exe
+            } else {
+                file
+            },
+        );
+    }
+    let path_variable = match request
+        .environment
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+    {
+        Some((_, value)) => value.as_deref().unwrap_or_default().to_owned(),
+        None => host
+            .environment_variable("PATH")
+            .map(|value| value.as_str().to_owned())
+            .unwrap_or_default(),
+    };
+    weavon::find_on_absolute_path(program, &path_variable, host).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{program} is in no folder of the PATH with an absolute path"),
+        )
+    })
+}
+
+fn read_started_programs(
+    config: &ResolvedConfig,
+    project: &str,
+    host: &mut dyn Host,
+) -> Result<Vec<ReadScript>, String> {
+    let trusted = config.clone().split().1;
+    let mut names: Vec<&str> = trusted
+        .local_scripts()
+        .iter()
+        .filter(|script| script.kind == ScriptKind::JsonFilter)
+        .filter_map(|script| crate::filter::interpreter(script.path))
+        .collect();
+    let writer = match &config.to {
+        Some(weavon::config::FormatValue::BuiltIn(writer)) if trusted.pdf_program.is_none() => {
+            weavon_pdf::resolve_pdf_plan(Some(writer), None).ok()
+        }
+        _ => None,
+    };
+    if let Some(plan) = &writer {
+        names.push(plan.program());
+    }
+    if trusted.pdf_fallback_fragment {
+        names.extend(weavon_pdf::FRAGMENT_ENGINES);
+    }
+    let mut out = Vec::new();
+    for name in names {
+        let Some(file) = program_in_project(name, project, host) else {
+            continue;
+        };
+        let bytes = host
+            .read_regular_file(&file, Some(MAX_SCRIPT_BYTES))
+            .map_err(|error| format!("cannot read {file}: {error}"))?;
+        let canonical = host
+            .canonical_path(&file)
+            .map_err(|error| format!("cannot read {file}: {error}"))?
+            .as_str()
+            .to_owned();
+        out.push(ReadScript {
+            setting: name.to_owned(),
+            kind: ScriptKind::Program,
             file,
             canonical,
             bytes,
@@ -358,15 +442,9 @@ fn read_scripts(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedScripts {
     lua: BTreeMap<String, LuaScript>,
-    programs: BTreeMap<String, Program>,
+    project: String,
+    programs: BTreeMap<String, Sha256>,
     guard: LuaGuard,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Program {
-    NotFound,
-    Hashed(Sha256),
-    OutsideOnPath(String),
 }
 
 /// A Lua script that the check read.
@@ -389,36 +467,42 @@ impl TrustedScripts {
         &self.guard
     }
 
-    /// Checks the program `file` of a setting directly before it starts. A
-    /// program that the check hashed must still have the same bytes.
-    pub fn check_start(
-        &self,
-        setting: &str,
-        file: &str,
-        host: &mut dyn Host,
-    ) -> Result<(), String> {
-        let not_recorded = || {
-            format!(
-                "{file} is not a script that 'weavon trust' recorded. Run 'weavon trust' to record it."
-            )
-        };
-        match self.programs.get(setting) {
-            None => Ok(()),
-            Some(Program::NotFound) => Err(not_recorded()),
-            Some(Program::OutsideOnPath(found)) if found == file => Ok(()),
-            Some(Program::OutsideOnPath(_)) => Err(not_recorded()),
-            Some(Program::Hashed(digest)) => {
+    /// Refuses a program in the project folder that `weavon trust` did not
+    /// record, and a recorded program that fails the rule or its hash. The
+    /// rule runs before the hash, so that the start follows the hash
+    /// directly.
+    fn check_program(&self, file: &str, host: &mut dyn Host) -> std::io::Result<()> {
+        let canonical = host.canonical_path(file)?;
+        let refused =
+            |message: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, message);
+        match self.programs.get(canonical.as_str()) {
+            Some(digest) => {
+                rule::check(file, host).map_err(|refusal| refused(refusal.to_string()))?;
                 let same = host
                     .read_regular_file(file, Some(MAX_SCRIPT_BYTES))
                     .is_ok_and(|bytes| Sha256::of(&bytes) == *digest);
-                if !same {
-                    return Err(format!(
+                if same {
+                    Ok(())
+                } else {
+                    Err(refused(format!(
                         "{file} changed after 'weavon trust'. Run 'weavon trust' to trust the new version."
-                    ));
+                    )))
                 }
-                rule::check(file, host).map_err(|refusal| refusal.to_string())
             }
+            None if in_project(file, &self.project, host) => Err(refused(format!(
+                "{file} is not a program that 'weavon trust' recorded. Run 'weavon trust' to record it."
+            ))),
+            None => Ok(()),
         }
+    }
+}
+
+impl weavon::StartGuard for TrustedScripts {
+    fn program(&self, request: &weavon::ProcessRequest<'_>) -> std::io::Result<weavon::ast::Text> {
+        let host = &mut weavon::NativeHost;
+        let file = start_file(request, host)?;
+        self.check_program(&file, host)?;
+        Ok(file.into())
     }
 }
 
@@ -581,26 +665,8 @@ pub fn check(
         )));
     }
     let project = style.parent(&canonical).0.to_owned();
-    let found = read_scripts(config, folders, &project, host).map_err(Refusal::Changed)?;
+    let scripts = read_scripts(config, folders, &project, host).map_err(Refusal::Changed)?;
     let mut lua = BTreeMap::new();
-    let mut programs: BTreeMap<String, Program> = config
-        .clone()
-        .split()
-        .1
-        .local_scripts()
-        .iter()
-        .filter(|script| {
-            script.kind == ScriptKind::JsonFilter && !script.kind.searches_path(script.path)
-        })
-        .map(|script| (script.path.to_owned(), Program::NotFound))
-        .collect();
-    programs.extend(
-        found
-            .outside_on_path
-            .into_iter()
-            .map(|(setting, file)| (setting, Program::OutsideOnPath(file))),
-    );
-    let scripts = found.read;
     let mut roots = vec![
         style.absolute(style.parent(&file.path).0, &cwd),
         style.parent(&canonical).0.to_owned(),
@@ -626,9 +692,7 @@ pub fn check(
                 )));
             }
         }
-        if !script.kind.is_lua() {
-            programs.insert(script.setting, Program::Hashed(digest));
-        } else {
+        if script.kind.is_lua() {
             roots.push(style.absolute(style.parent(&script.file).0, &cwd));
             roots.push(style.parent(&script.canonical).0.to_owned());
             lua.insert(
@@ -645,9 +709,15 @@ pub fn check(
         .iter()
         .map(|entry| (entry.path.clone(), entry.sha256.clone()))
         .collect();
+    let programs = record
+        .scripts
+        .iter()
+        .map(|entry| (entry.path.clone(), entry.sha256.clone()))
+        .collect();
     let identity = weavon::shared::sha256(record.to_text().as_bytes());
     Ok(Arc::new(TrustedScripts {
         lua,
+        project,
         programs,
         guard: LuaGuard {
             roots,
@@ -706,7 +776,11 @@ pub fn record(
             }
         }
         let project = style.parent(&config_path).0;
-        for script in read_scripts(config, folders, project, host)?.read {
+        let found = read_scripts(config, folders, project, host)?;
+        for script in found
+            .into_iter()
+            .chain(read_started_programs(config, project, host)?)
+        {
             if !scripts
                 .iter()
                 .any(|seen| seen.canonical == script.canonical)
@@ -936,5 +1010,74 @@ mod tests {
         assert_eq!(PathStyle::POSIX.shown("/q/u.lua", "/p"), "/q/u.lua");
         assert_eq!(PathStyle::POSIX.parent("/u.lua"), ("/", "u.lua"));
         assert_eq!(PathStyle::POSIX.parent("u.lua"), (".", "u.lua"));
+    }
+
+    #[cfg(unix)]
+    struct Order(Vec<&'static str>);
+
+    #[cfg(unix)]
+    impl Host for Order {
+        fn read_regular_file(
+            &mut self,
+            path: &str,
+            max: Option<usize>,
+        ) -> std::io::Result<Vec<u8>> {
+            self.0.push("hash");
+            weavon::NativeHost.read_regular_file(path, max)
+        }
+
+        fn entry_access(&mut self, paths: &[&str]) -> std::io::Result<Vec<weavon::EntryAccess>> {
+            self.0.push("rule");
+            weavon::NativeHost.entry_access(paths)
+        }
+
+        fn accounts(&mut self) -> std::io::Result<weavon::Accounts> {
+            self.0.push("rule");
+            weavon::NativeHost.accounts()
+        }
+
+        fn working_directory(&mut self) -> std::io::Result<weavon::ast::Text> {
+            weavon::NativeHost.working_directory()
+        }
+
+        fn canonical_path(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
+            weavon::NativeHost.canonical_path(path)
+        }
+
+        fn read_link(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
+            weavon::NativeHost.read_link(path)
+        }
+
+        fn path_kind(&mut self, path: &str, follow: bool) -> std::io::Result<weavon::PathKind> {
+            weavon::NativeHost.path_kind(path, follow)
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rule_check_of_a_program_comes_before_its_hash() {
+        let folder = std::env::temp_dir().join(format!("weavon-order-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+        let file = folder.join("prog");
+        std::fs::write(&file, b"x").expect("the program is written");
+        let file = file.to_str().expect("the path is text").to_owned();
+        let canonical = weavon::NativeHost
+            .canonical_path(&file)
+            .expect("the path is canonical");
+        let trusted = TrustedScripts {
+            lua: BTreeMap::new(),
+            project: folder.to_str().expect("the path is text").to_owned(),
+            programs: BTreeMap::from([(canonical.as_str().to_owned(), Sha256::of(b"x"))]),
+            guard: LuaGuard {
+                roots: Vec::new(),
+                files: BTreeMap::new(),
+                identity: [0; 32],
+            },
+        };
+        let mut host = Order(Vec::new());
+        let result = trusted.check_program(&file, &mut host);
+        std::fs::remove_dir_all(&folder).expect("the folder is removed");
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(host.0.last(), Some(&"hash"), "{:?}", host.0);
     }
 }

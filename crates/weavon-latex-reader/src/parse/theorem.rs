@@ -53,7 +53,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         if !label.is_empty() {
             remove_label_spans(&mut body, &label);
         }
-        let chapter = self.sections[0];
+        let chapter = self.sections.chapter();
         let count = if definition.counter == "chapter" {
             1
         } else {

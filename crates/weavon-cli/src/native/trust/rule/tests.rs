@@ -19,6 +19,7 @@ struct FakeHost {
     cwd: String,
     entries: BTreeMap<String, EntryAccess>,
     links: BTreeMap<String, String>,
+    account_reads: usize,
 }
 
 impl FakeHost {
@@ -28,6 +29,7 @@ impl FakeHost {
             cwd: "/home/alice".to_owned(),
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
+            account_reads: 0,
         };
         host.put("/", folder(0, 0, 0o755));
         host
@@ -53,7 +55,15 @@ impl FakeHost {
 
 impl Host for FakeHost {
     fn accounts(&mut self) -> io::Result<Accounts> {
+        self.account_reads += 1;
         Ok(self.accounts.clone())
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        match &self.accounts {
+            Accounts::Unix(accounts) => Ok(accounts.uid),
+            Accounts::Windows(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {
@@ -197,6 +207,16 @@ fn each_row_refuses_the_entry_that_another_person_can_change() {
             ("/opt/tools".to_owned(), cause)
         );
     }
+}
+
+#[test]
+fn the_accounts_of_the_system_are_read_only_for_an_entry_that_the_user_and_root_cannot_prove() {
+    let mut host = tools();
+    assert_eq!(check("/opt/tools/run", &mut host), Ok(()));
+    assert_eq!(host.account_reads, 0);
+    host.put("/opt/tools", folder(OPS, ADMIN, 0o775));
+    assert_eq!(check("/opt/tools/run", &mut host), Ok(()));
+    assert_eq!(host.account_reads, 1);
 }
 
 #[test]
@@ -476,6 +496,7 @@ fn windows_tools() -> FakeHost {
         cwd: r"C:\Users\alice".to_owned(),
         entries: BTreeMap::new(),
         links: BTreeMap::new(),
+        account_reads: 0,
     };
     host.entries.insert(
         r"C:\".to_owned(),
@@ -563,4 +584,108 @@ fn a_windows_entry_owned_by_another_account_fails() {
         refusal(&mut host, r"C:\Tools\run.exe"),
         (r"C:\Tools".to_owned(), Cause::Owner(r"PC\mallory".into()))
     );
+}
+
+const MALLORY_SID: &str = "S-1-5-21-9-9-9-1002";
+
+fn windows_folder_of(owner: &str) -> EntryAccess {
+    EntryAccess::Windows(WindowsEntry {
+        kind: PathKind::Directory,
+        owner: account(owner, ""),
+        grants: Vec::new(),
+    })
+}
+
+#[test]
+fn the_windows_check_follows_each_link_of_a_chain_and_checks_its_folder() {
+    let mut host = windows_tools();
+    host.entries.insert(
+        r"C:\Tools\run.exe".to_owned(),
+        windows_entry(PathKind::SymbolicLink, &[]),
+    );
+    host.links.insert(
+        r"C:\Tools\run.exe".to_owned(),
+        r"..\Links\step.exe".to_owned(),
+    );
+    host.entries
+        .insert(r"C:\Links".to_owned(), windows_folder_of(USER));
+    host.entries.insert(
+        r"C:\Links\step.exe".to_owned(),
+        windows_entry(PathKind::SymbolicLink, &[]),
+    );
+    host.links.insert(
+        r"C:\Links\step.exe".to_owned(),
+        r"\\?\D:\Real\run.exe".to_owned(),
+    );
+    host.entries
+        .insert(r"D:\".to_owned(), windows_folder_of("S-1-5-18"));
+    host.entries
+        .insert(r"D:\Real".to_owned(), windows_folder_of(USER));
+    host.entries.insert(
+        r"D:\Real\run.exe".to_owned(),
+        windows_entry(PathKind::File, &[]),
+    );
+    assert_eq!(check(r"C:\Tools\run.exe", &mut host), Ok(()));
+    host.entries
+        .insert(r"C:\Links".to_owned(), windows_folder_of(MALLORY_SID));
+    assert_eq!(
+        refusal(&mut host, r"C:\Tools\run.exe"),
+        (r"C:\Links".to_owned(), Cause::Owner(MALLORY_SID.into()))
+    );
+    host.entries
+        .insert(r"C:\Links".to_owned(), windows_folder_of(USER));
+    host.links.remove(r"C:\Links\step.exe");
+    assert!(matches!(
+        refusal(&mut host, r"C:\Tools\run.exe"),
+        (entry, Cause::Unknown(_)) if entry == r"C:\Links\step.exe"
+    ));
+}
+
+#[test]
+fn a_windows_link_that_another_account_can_write_fails() {
+    let mut host = windows_tools();
+    host.entries.insert(
+        r"C:\Tools\run.exe".to_owned(),
+        windows_entry(PathKind::SymbolicLink, &[(account(MALLORY_SID, ""), 0x2)]),
+    );
+    host.links.insert(
+        r"C:\Tools\run.exe".to_owned(),
+        r"C:\Tools\real.exe".to_owned(),
+    );
+    assert_eq!(
+        refusal(&mut host, r"C:\Tools\run.exe"),
+        (
+            r"C:\Tools\run.exe".to_owned(),
+            Cause::Acl(MALLORY_SID.into())
+        )
+    );
+}
+
+#[test]
+fn another_account_that_can_add_a_file_next_to_a_windows_program_fails() {
+    let users = account(AUTHENTICATED, r"NT AUTHORITY\Authenticated Users");
+    for rights in [0x2, 0x4000_0000] {
+        let mut host = windows_tools();
+        host.entries.insert(
+            r"C:\Tools".to_owned(),
+            windows_entry(PathKind::Directory, &[(users.clone(), rights)]),
+        );
+        assert_eq!(
+            refusal(&mut host, r"C:\Tools\run.exe"),
+            (
+                r"C:\Tools".to_owned(),
+                Cause::Acl(r"NT AUTHORITY\Authenticated Users".into())
+            ),
+            "{rights:#x}"
+        );
+        host.entries.insert(
+            r"C:\Tools\Sub".to_owned(),
+            windows_entry(PathKind::Directory, &[(account(USER, ""), 0x1f_01ff)]),
+        );
+        host.entries.insert(
+            r"C:\Tools\Sub\run.exe".to_owned(),
+            windows_entry(PathKind::File, &[]),
+        );
+        assert_eq!(check(r"C:\Tools\Sub\run.exe", &mut host), Ok(()));
+    }
 }

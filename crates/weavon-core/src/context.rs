@@ -6,6 +6,7 @@ mod net;
 mod policy;
 mod recording;
 mod scoped;
+mod start;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +43,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
+pub use start::{StartGuard, find_on_absolute_path};
 
 /// A point in time with the local time zone offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -223,6 +225,15 @@ impl FetchResponse {
     }
 }
 
+/// A standard stream of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardStream {
+    /// The standard output.
+    Output,
+    /// The standard error output.
+    Error,
+}
+
 /// The services that a conversion gets from its environment.
 ///
 /// A reader or a writer must not use the file system, the network, the clock
@@ -383,6 +394,10 @@ pub trait Host: Send {
     /// Pandoc passes it through.
     fn show_process_stderr(&mut self, _bytes: &[u8]) {}
 
+    /// Writes the bytes that a script gives to a standard stream of the
+    /// program. The default drops the bytes.
+    fn write_standard_stream(&mut self, _stream: StandardStream, _bytes: &[u8]) {}
+
     /// Returns the names of the entries of a directory, without `.` and `..`,
     /// in the order of the system.
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
@@ -461,6 +476,11 @@ pub trait Host: Send {
     /// program needs.
     fn accounts(&mut self) -> io::Result<Accounts> {
         Err(files::not_available("the accounts of the system"))
+    }
+
+    /// Returns the effective user ID of the process on Unix.
+    fn user_id(&mut self) -> io::Result<u32> {
+        Err(files::not_available("the user ID"))
     }
 
     /// Returns the absolute path of the working directory.
@@ -928,7 +948,7 @@ pub struct Context {
 }
 
 struct ContextPrivate {
-    host: Box<dyn Host>,
+    host: start::GuardedHost,
     deadline: Option<Instant>,
     log: Vec<LogMessage>,
     held: Vec<MessageHold>,
@@ -1152,7 +1172,7 @@ impl Context {
             limits: Limits::default(),
             office_shadow: None,
             inner: Box::new(ContextPrivate {
-                host,
+                host: start::GuardedHost { host, guard: None },
                 deadline: None,
                 log: Vec::new(),
                 held: Vec::new(),
@@ -1367,14 +1387,26 @@ impl Context {
 
     /// Returns the host, for system access.
     pub fn host(&mut self) -> &mut dyn Host {
-        self.inner.host.as_mut()
+        &mut self.inner.host
     }
 
     /// Puts `host` in place of the host and returns the old host. A step
     /// that Pandoc runs outside `--sandbox`, such as the citation filter,
     /// uses the host of the program for its time.
     pub fn replace_host(&mut self, host: Box<dyn Host>) -> Box<dyn Host> {
-        std::mem::replace(&mut self.inner.host, host)
+        std::mem::replace(&mut self.inner.host.host, host)
+    }
+
+    /// Puts `guard` before each start of a program, also with a host that
+    /// [`Context::replace_host`] gives later.
+    pub fn set_start_guard(&mut self, guard: std::sync::Arc<dyn StartGuard>) {
+        self.inner.host.guard = Some(guard);
+    }
+
+    /// Returns the guard that [`Context::set_start_guard`] set, for a start
+    /// with a host outside the context.
+    pub fn start_guard(&self) -> Option<std::sync::Arc<dyn StartGuard>> {
+        self.inner.host.guard.clone()
     }
 
     /// Starts a hold for new messages. Held messages stay out of the conversion log.

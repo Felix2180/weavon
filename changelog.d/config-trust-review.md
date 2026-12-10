@@ -8,8 +8,9 @@
 - Weavon checks the hash of a trusted JSON filter and `pdf-engine` program
   again directly before each start of the program.
 - On Unix, the trust record folder has mode 0700 and each record has mode
-  0600, also with umask 0000. Weavon ignores a record that another user owns
-  or that other users can write, and warns one time.
+  0600, also with umask 0000. Weavon ignores a record when another person
+  can change the record, its folder, or a folder of its path, and warns one
+  time. The check is the same as for a trusted program.
 - `weavon trust` records Lua files only when the file names a Lua script, and
   does not follow a symbolic link to a folder.
 - In a trusted project, the check of `require`, `dofile`, `loadfile`, and

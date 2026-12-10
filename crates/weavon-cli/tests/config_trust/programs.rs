@@ -1,7 +1,9 @@
 //! The programs of a trusted project file: a JSON filter and a
 //! `pdf-engine`.
 
-use super::{Work, converts};
+use super::Work;
+#[cfg(unix)]
+use super::converts;
 
 #[cfg(unix)]
 fn executable(work: &Work, name: &str, text: &str) {
@@ -215,26 +217,39 @@ fn a_program_that_the_path_finds_in_the_project_needs_its_hash() {
     );
 }
 
-/// Each project file starts a program that it does not name: the
-/// interpreter of a filter that is not executable, the engine of a
-/// profile, and the engine of a LaTeX fragment.
 #[cfg(unix)]
 const CAUSED: [(&str, &str, &[&str], &str); 3] = [
-    ("interpreter", "filters: [filt.py]\nto: plain\n", &["doc.md"], "python"),
+    (
+        "interpreter",
+        "filters: [filt.py]\nto: plain\n",
+        &["doc.md"],
+        "python",
+    ),
     (
         "profile",
         "profiles:\n  ctx:\n    to: context\n    output-file: out.pdf\n",
         &["--profile", "ctx", "doc.md"],
         "context",
     ),
-    ("fragment", "pdf-fallback: fragment\n", &["doc.md", "-o", "out.pdf"], "lualatex"),
+    (
+        "fragment",
+        "pdf-fallback: fragment\n",
+        &["doc.md", "-o", "out.pdf"],
+        "lualatex",
+    ),
 ];
 
 #[cfg(unix)]
 fn caused_project(work: &Work, config: &str) {
     work.write("p/weavon.yaml", config);
-    work.write("p/doc.md", "word `\\textbf{x}`{=latex}\n");
-    work.write("p/filt.py", "import sys\nsys.stdout.write(sys.stdin.read())\n");
+    work.write(
+        "p/doc.md",
+        "word\n\n```{=latex}\n\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}\n```\n",
+    );
+    work.write(
+        "p/filt.py",
+        "import sys\nsys.stdout.write(sys.stdin.read())\n",
+    );
 }
 
 #[cfg(unix)]
@@ -259,12 +274,34 @@ fn a_program_in_the_project_that_trust_did_not_record_does_not_start() {
         let absolute = work.run_with_path("p", args, &path_with(&work, "p/bin"));
         assert!(!work.path("RAN").exists(), "{name}: {}", absolute.stderr);
         assert!(
-            absolute.stderr.contains("Run 'weavon trust' to record it."),
+            absolute.stderr.contains("Run 'weavon trust' to record it")
+                && !absolute.stderr.contains("record it.."),
             "{name}: {}",
             absolute.stderr
         );
         let relative = work.run_with_path("p", args, &format!("bin:.:{system}"));
         assert!(!work.path("RAN").exists(), "{name}: {}", relative.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_in_a_trusted_project_starts_no_curl_of_the_project_folder() {
+    let work = Work::new("caused-curl");
+    work.write("p/weavon.yaml", "metadata:\n  header-includes: x\n");
+    work.write("p/doc.md", "![](http://93.184.215.14/a.png)\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    marking_program(&work, "curl");
+    let absolute = path_with(&work, "p/bin");
+    for path in [absolute.as_str(), "bin:."] {
+        let run = work.run_with_path("p", &["doc.md", "-o", "out.docx"], path);
+        assert!(!work.path("RAN").exists(), "{path}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("Could not fetch resource"),
+            "{path}: {}",
+            run.stderr
+        );
     }
 }
 
@@ -398,4 +435,75 @@ fn a_folder_that_everyone_can_change_stops_trust() {
         "{}",
         trust.stderr
     );
+}
+
+#[cfg(windows)]
+fn refused_on_windows(work: &Work, entry: &str) {
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(
+        trust.stderr.contains(&format!("{entry} is writable by "))
+            && trust.stderr.contains("through its access control list."),
+        "{}",
+        trust.stderr
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_link_that_everyone_can_change_stops_trust() {
+    let work = Work::new("open-link-windows");
+    work.write("p/weavon.yaml", "filters: [bin/link.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    std::os::windows::fs::symlink_file(
+        work.path("p").join("bin").join("filter.exe"),
+        work.path("p").join("bin").join("link.exe"),
+    )
+    .expect("the link is made");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin").join("link.exe"))
+        .args(["/grant", "*S-1-1-0:(M)", "/L"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    refused_on_windows(&work, r"\p\bin\link.exe");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_where_everyone_can_add_a_file_next_to_the_program_stops_trust() {
+    let work = Work::new("add-file-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin"))
+        .args(["/grant", "*S-1-1-0:(WD)"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    refused_on_windows(&work, r"\p\bin");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_with_no_access_control_list_stops_trust() {
+    let work = Work::new("null-dacl-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let program = work.path("p").join("bin").join("filter.exe");
+    let script = format!(
+        "$a=Get-Acl -LiteralPath '{0}';$a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL');Set-Acl -LiteralPath '{0}' -AclObject $a",
+        program.display()
+    );
+    let set = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
+        .output()
+        .expect("PowerShell runs");
+    assert!(set.status.success(), "{set:?}");
+    refused_on_windows(&work, r"\p\bin\filter.exe");
 }

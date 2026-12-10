@@ -97,7 +97,6 @@ fn environment(
             &data_dir,
             &environment.reader_options,
             crate::filter::current_lua_api_version(),
-            None,
             context,
         );
         if let Some(host) = saved {
@@ -267,6 +266,14 @@ impl weavon::Host for LuaSandboxHost {
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         weavon::Host::show_process_stderr(&mut NativeHost, bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: weavon::StandardStream, bytes: &[u8]) {
+        weavon::Host::write_standard_stream(&mut NativeHost, stream, bytes);
+    }
+
+    fn processor_time(&mut self) -> std::io::Result<std::time::Duration> {
+        weavon::Host::processor_time(&mut NativeHost)
     }
 
     fn environment_variable(&mut self, _name: &str) -> Option<weavon::ast::Text> {
@@ -732,6 +739,46 @@ pub fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
 #[cfg(all(test, feature = "lua"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lua_sandbox_host_gives_the_processor_time_of_the_native_host() {
+        let mut host = LuaSandboxHost::from_inputs(&[]);
+        let native = weavon::Host::processor_time(&mut NativeHost);
+        let sandbox = weavon::Host::processor_time(&mut host);
+        assert_eq!(sandbox.is_ok(), native.is_ok());
+        assert!(sandbox.is_err() || sandbox.is_ok_and(|time| time > std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn the_lua_sandbox_host_writes_the_standard_streams_of_the_program() {
+        const CHILD: &str = "WEAVON_TEST_LUA_SANDBOX_STREAMS";
+        if std::env::var_os(CHILD).is_some() {
+            let mut host = LuaSandboxHost::from_inputs(&[]);
+            weavon::Host::write_standard_stream(
+                &mut host,
+                weavon::StandardStream::Output,
+                b"<out>",
+            );
+            weavon::Host::write_standard_stream(
+                &mut host,
+                weavon::StandardStream::Error,
+                b"<err\x1b>",
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lua::tests::the_lua_sandbox_host_writes_the_standard_streams_of_the_program",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+        assert!(has(&output.stdout, b"<out>"));
+        assert!(has(&output.stderr, "<err\u{241b}>".as_bytes()));
+    }
 
     #[test]
     fn the_command_line_user_agent_replaces_the_default() {

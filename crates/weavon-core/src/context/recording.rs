@@ -13,7 +13,7 @@ use crate::shared::sha256_hex;
 
 use super::{
     Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
-    ProcessRequest, Timestamp,
+    ProcessRequest, StandardStream, Timestamp,
 };
 
 /// Observed content digest of a file read through a [`RecordingHost`].
@@ -255,6 +255,10 @@ impl<H: Host> Host for RecordingHost<H> {
         self.inner.show_process_stderr(bytes);
     }
 
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.inner.write_standard_stream(stream, bytes);
+    }
+
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
         self.log.record(path);
         self.log.mark_untrackable();
@@ -311,6 +315,10 @@ impl<H: Host> Host for RecordingHost<H> {
 
     fn accounts(&mut self) -> io::Result<Accounts> {
         self.inner.accounts()
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        self.inner.user_id()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

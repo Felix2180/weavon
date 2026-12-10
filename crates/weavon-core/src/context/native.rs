@@ -21,7 +21,7 @@ use super::net::{
 };
 use super::{
     Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
-    ProcessRequest, Timestamp,
+    ProcessRequest, StandardStream, Timestamp,
 };
 
 fn timestamp(time: std::time::SystemTime) -> Timestamp {
@@ -176,9 +176,15 @@ pub(super) fn processor_time() -> io::Result<std::time::Duration> {
         .map_err(io::Error::from)
 }
 
+#[cfg(windows)]
+pub(super) fn processor_time() -> io::Result<std::time::Duration> {
+    cpu_time::ProcessTime::try_now().map(|time| time.as_duration())
+}
+
 /// Gives an error of the kind [`io::ErrorKind::Unsupported`]: this system
 /// has no processor clock that safe Rust can read.
 #[cfg(not(any(
+    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -201,8 +207,9 @@ fn map_windows_dir_error(path: &str, error: io::Error) -> io::Error {
 ///
 /// The host has no network: each fetch fails. [`ConfiguredNativeHost`] is
 /// the same host with a [`NetworkPolicy`] of its own. The processor time comes from the clock
-/// `CLOCK_PROCESS_CPUTIME_ID` on Linux, macOS and the BSD systems; other
-/// systems give [`io::ErrorKind::Unsupported`].
+/// `CLOCK_PROCESS_CPUTIME_ID` on Linux, macOS and the BSD systems, and from
+/// `GetProcessTimes` on Windows; other systems give
+/// [`io::ErrorKind::Unsupported`].
 /// Environment changes are a table of the program that
 /// [`Host::environment_variable`], [`Host::environment`] and
 /// [`Host::run_process`] apply; the process environment stays unchanged.
@@ -301,12 +308,23 @@ impl Host for NativeHost {
     fn show_log_message(&mut self, message: &LogMessage) {
         use std::io::Write;
         // A failure to write a log message must not stop the conversion.
-        let _ = io::stderr().write_all(message.render().as_bytes());
+        let _ = io::stderr().write_all(crate::terminal_text(&message.render()).as_bytes());
     }
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
         use std::io::Write;
         let _ = io::stderr().write_all(bytes);
+    }
+
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        use std::io::Write;
+        let _ = match stream {
+            StandardStream::Output => {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(bytes).and_then(|()| stdout.flush())
+            }
+            StandardStream::Error => io::stderr().write_all(&crate::terminal_bytes(bytes)),
+        };
     }
 
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
@@ -383,6 +401,10 @@ impl Host for NativeHost {
 
     fn accounts(&mut self) -> io::Result<Accounts> {
         super::access::accounts()
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        super::access::user_id()
     }
 
     fn set_working_directory(&mut self, path: &str) -> io::Result<()> {
@@ -820,6 +842,10 @@ impl Host for ConfiguredNativeHost {
         NativeHost.show_process_stderr(bytes);
     }
 
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        NativeHost.write_standard_stream(stream, bytes);
+    }
+
     native_methods! {
         fn random_bytes(&mut self, count: usize) -> Vec<u8>;
         fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>>;
@@ -845,6 +871,7 @@ impl Host for ConfiguredNativeHost {
         fn read_link(&mut self, path: &str) -> io::Result<Text>;
         fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>>;
         fn accounts(&mut self) -> io::Result<Accounts>;
+        fn user_id(&mut self) -> io::Result<u32>;
         fn set_working_directory(&mut self, path: &str) -> io::Result<()>;
         fn environment(&mut self) -> io::Result<Vec<(Text, Text)>>;
         fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;
@@ -890,5 +917,36 @@ mod tests {
                 utc_offset_minutes: 0,
             }
         );
+    }
+
+    const STREAM_HOST: &str = "WEAVON_TEST_STREAM_HOST";
+
+    #[test]
+    fn each_native_host_writes_the_standard_streams_of_the_program() {
+        let write = |host: &mut dyn Host| {
+            host.write_standard_stream(StandardStream::Output, b"<out\x1b>");
+            host.write_standard_stream(StandardStream::Error, b"<err\x1b\xff>");
+        };
+        match std::env::var(STREAM_HOST).as_deref() {
+            Ok("native") => return write(&mut NativeHost),
+            Ok("scoped") => return write(&mut crate::ScopedNativeHost::new()),
+            Ok("configured") => return write(&mut ConfiguredNativeHost::default()),
+            _ => {}
+        }
+        for kind in ["native", "scoped", "configured"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "context::native::tests::each_native_host_writes_the_standard_streams_of_the_program",
+                    "--nocapture",
+                ])
+                .env(STREAM_HOST, kind)
+                .output()
+                .unwrap();
+            let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+            assert!(has(&output.stdout, b"<out\x1b>"), "{kind}");
+            assert!(has(&output.stderr, b"<err\xe2\x90\x9b\xff>"), "{kind}");
+            assert!(!has(&output.stderr, b"\x1b"), "{kind}");
+        }
     }
 }

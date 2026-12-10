@@ -10,7 +10,6 @@
 //! ([`weavon::config::DataConfig`]). `--config PATH` trusts a named file
 //! for one run.
 
-use std::io::Write;
 use std::sync::Arc;
 
 use weavon::config::{
@@ -345,7 +344,7 @@ pub(crate) fn discover(start: &str, host: &mut dyn Host) -> Option<String> {
 }
 
 pub(crate) fn warn(text: &str) {
-    let _ = writeln!(std::io::stderr(), "[WARNING] {text}");
+    crate::write_stderr_text(&format!("[WARNING] {text}\n"));
 }
 
 /// Applies the values of a project file to the settings. A style sheet

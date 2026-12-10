@@ -47,38 +47,43 @@ pub enum Cause {
 /// The number of symbolic links that the check follows, as Linux does.
 const MAX_LINKS: usize = 40;
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Refusal {
+    pub fn fact(&self) -> String {
         let entry = &self.entry;
         match &self.cause {
-            Cause::Owner(owner) => write!(
-                f,
-                "{entry} is owned by {owner}. Move the program to a folder that only you or an administrator can change."
-            ),
-            Cause::OtherUsers => write!(
-                f,
-                "{entry} is writable by all users. Remove that permission, for example with 'chmod o-w', or move the program."
-            ),
-            Cause::Group(group) => write!(
-                f,
-                "{entry} is writable by group {group}. Remove the write permission of the group, for example with 'chmod g-w', or move the program."
-            ),
-            Cause::Acl(account) => write!(
-                f,
-                "{entry} is writable by {account} through its access control list. Remove that entry of the list, or move the program."
-            ),
-            Cause::IgnoredOwners => write!(
-                f,
-                "{entry} is on a volume that ignores the owners of files, and this computer has another login account or a directory binding. Move the program to a volume with owners."
-            ),
-            Cause::Unknown(error) => {
-                write!(f, "Weavon cannot check who can change {entry}: {error}")
+            Cause::Owner(owner) => format!("{entry} is owned by {owner}"),
+            Cause::OtherUsers => format!("{entry} is writable by all users"),
+            Cause::Group(group) => format!("{entry} is writable by group {group}"),
+            Cause::Acl(account) => {
+                format!("{entry} is writable by {account} through its access control list")
             }
-            Cause::Links => write!(
-                f,
-                "{entry} has more than {MAX_LINKS} symbolic links in its path."
+            Cause::IgnoredOwners => format!(
+                "{entry} is on a volume that ignores the owners of files, and this computer has another login account or a directory binding"
             ),
+            Cause::Unknown(error) => format!("Weavon cannot check who can change {entry}: {error}"),
+            Cause::Links => format!("{entry} has more than {MAX_LINKS} symbolic links in its path"),
         }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fix = match &self.cause {
+            Cause::Owner(_) => {
+                " Move the program to a folder that only you or an administrator can change."
+            }
+            Cause::OtherUsers => {
+                " Remove that permission, for example with 'chmod o-w', or move the program."
+            }
+            Cause::Group(_) => {
+                " Remove the write permission of the group, for example with 'chmod g-w', or move the program."
+            }
+            Cause::Acl(_) => " Remove that entry of the list, or move the program.",
+            Cause::IgnoredOwners => " Move the program to a volume with owners.",
+            Cause::Unknown(_) => return f.write_str(&self.fact()),
+            Cause::Links => "",
+        };
+        write!(f, "{}.{fix}", self.fact())
     }
 }
 
@@ -161,12 +166,6 @@ fn acl(entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {
         })
 }
 
-type WindowsRow = fn(&WindowsEntry, &WindowsAccounts) -> Option<Cause>;
-
-/// The Windows rule. The rows run in this order on each entry from the root
-/// of the drive to the program, and the first cause stops the check.
-const WINDOWS_RULE: [WindowsRow; 2] = [windows_owner, windows_grants];
-
 /// The accounts that can change each file of the system: SYSTEM, the
 /// Administrators group and TrustedInstaller. `CREATOR OWNER` and `OWNER
 /// RIGHTS` stand for the owner, which the owner row checks.
@@ -189,6 +188,27 @@ const FILE_CHANGE: u32 = 0x2 | 0x4 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_000
 /// name.
 const FOLDER_CHANGE: u32 = 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000;
 
+/// The rights to add a file to a folder: add a file and the generic write
+/// right. Windows loads a library from the folder of a program before the
+/// folders of the system, so a new file in that folder changes the program.
+const FOLDER_ADD_FILE: u32 = 0x2 | 0x4000_0000;
+
+/// The rights that let another account change an entry of the path of a
+/// program. A link has the rights of a file and of a folder, because a
+/// file link and a folder link have the same kind.
+fn change_rights(kind: PathKind, holds_program: bool) -> u32 {
+    let rights = match kind {
+        PathKind::File | PathKind::Missing => FILE_CHANGE,
+        PathKind::Directory => FOLDER_CHANGE,
+        PathKind::SymbolicLink => FILE_CHANGE | FOLDER_CHANGE,
+    };
+    if holds_program {
+        rights | FOLDER_ADD_FILE
+    } else {
+        rights
+    }
+}
+
 fn trusted_account(sid: &str, accounts: &WindowsAccounts) -> bool {
     sid == accounts.user.as_str() || SYSTEM_ACCOUNTS.contains(&sid)
 }
@@ -206,12 +226,7 @@ fn windows_owner(entry: &WindowsEntry, accounts: &WindowsAccounts) -> Option<Cau
         .then(|| Cause::Owner(shown(&entry.owner)))
 }
 
-fn windows_grants(entry: &WindowsEntry, accounts: &WindowsAccounts) -> Option<Cause> {
-    let change = if entry.kind == PathKind::File {
-        FILE_CHANGE
-    } else {
-        FOLDER_CHANGE
-    };
+fn windows_grants(entry: &WindowsEntry, accounts: &WindowsAccounts, change: u32) -> Option<Cause> {
     entry
         .grants
         .iter()
@@ -228,10 +243,16 @@ fn windows_grants(entry: &WindowsEntry, accounts: &WindowsAccounts) -> Option<Ca
 ///
 /// The refusal names the entry and the cause.
 pub fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
-    let accounts = host.accounts().map_err(|error| unknown(file, &error))?;
     let cwd = host
         .working_directory()
         .map_err(|error| unknown(file, &error))?;
+    if let Ok(uid) = host.user_id() {
+        let path = PathStyle::POSIX.joined(file, cwd.as_str());
+        if check_unix(&path, &user_and_root(uid), host).is_ok() {
+            return Ok(());
+        }
+    }
+    let accounts = host.accounts().map_err(|error| unknown(file, &error))?;
     match accounts {
         Accounts::Unix(accounts) => check_unix(
             &PathStyle::POSIX.joined(file, cwd.as_str()),
@@ -239,6 +260,21 @@ pub fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
             host,
         ),
         Accounts::Windows(accounts) => check_windows(file, cwd.as_str(), &accounts, host),
+    }
+}
+
+/// The user and root, with no other account. Each account fact can only
+/// let the rule pass more entries, so a path that passes with these accounts
+/// passes with the accounts of the system, and the check needs no account
+/// lookup for it. The lookup costs a start of `dscl` on macOS.
+fn user_and_root(uid: u32) -> UnixAccounts {
+    UnixAccounts {
+        uid,
+        name: uid.to_string().into(),
+        admin_groups: Vec::new(),
+        admins: vec![0],
+        private_group: None,
+        sole_account: false,
     }
 }
 
@@ -328,8 +364,6 @@ fn unix_entry(
     }
 }
 
-/// Checks each entry from the root of the drive to the program, by the
-/// path as the user gives it and by the path with each link resolved.
 fn check_windows(
     file: &str,
     cwd: &str,
@@ -337,34 +371,54 @@ fn check_windows(
     host: &mut dyn Host,
 ) -> Result<(), Refusal> {
     let style = PathStyle::WINDOWS;
-    let absolute = style.absolute(file, cwd);
-    let mut entries = windows_entries(&absolute);
-    if let Ok(canonical) = host.canonical_path(&absolute) {
-        for entry in windows_entries(&style.plain(canonical.as_str())) {
-            if !entries.contains(&entry) {
-                entries.push(entry);
+    let mut path = style.absolute(file, cwd);
+    let mut links = 0;
+    'path: loop {
+        let entries = windows_entries(&path);
+        let paths: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let facts = host
+            .entry_access(&paths)
+            .map_err(|error| unknown(&path, &error))?;
+        if entries.is_empty() || facts.len() != entries.len() {
+            return Err(unknown(&path, &no_facts()));
+        }
+        for (index, (entry_path, fact)) in entries.iter().zip(facts).enumerate() {
+            let EntryAccess::Windows(entry) = fact else {
+                return Err(unknown(entry_path, &no_facts()));
+            };
+            let holds_program = index + 2 == entries.len();
+            let change = change_rights(entry.kind, holds_program);
+            if let Some(cause) =
+                windows_owner(&entry, accounts).or_else(|| windows_grants(&entry, accounts, change))
+            {
+                return Err(Refusal {
+                    entry: entry_path.clone(),
+                    cause,
+                });
             }
+            if entry.kind != PathKind::SymbolicLink {
+                continue;
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(Refusal {
+                    entry: style.plain(file),
+                    cause: Cause::Links,
+                });
+            }
+            let target = host
+                .read_link(entry_path)
+                .map_err(|error| unknown(entry_path, &error))?;
+            let folder = entries[index.saturating_sub(1)].as_str();
+            let rest = entries
+                .last()
+                .and_then(|last| last.strip_prefix(entry_path.as_str()))
+                .unwrap_or_default();
+            path = style.absolute(&format!("{}{rest}", style.plain(target.as_str())), folder);
+            continue 'path;
         }
+        return Ok(());
     }
-    let paths: Vec<&str> = entries.iter().map(String::as_str).collect();
-    let facts = host
-        .entry_access(&paths)
-        .map_err(|error| unknown(file, &error))?;
-    if facts.len() != entries.len() {
-        return Err(unknown(file, &no_facts()));
-    }
-    for (path, fact) in entries.iter().zip(facts) {
-        let EntryAccess::Windows(entry) = fact else {
-            return Err(unknown(path, &no_facts()));
-        };
-        if let Some(cause) = WINDOWS_RULE.iter().find_map(|row| row(&entry, accounts)) {
-            return Err(Refusal {
-                entry: path.clone(),
-                cause,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Returns the root of an absolute Windows path and each entry after it:

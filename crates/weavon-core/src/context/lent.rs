@@ -8,7 +8,7 @@ use crate::logging::LogMessage;
 
 use super::{
     Accounts, Context, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes,
-    ProcessOutput, ProcessRequest, PureHost, Timestamp,
+    ProcessOutput, ProcessRequest, PureHost, StandardStream, Timestamp,
 };
 
 type Slot = Arc<Mutex<Option<Box<dyn Host>>>>;
@@ -142,6 +142,10 @@ impl Host for LentHost {
         self.inner.show_process_stderr(bytes);
     }
 
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.inner.write_standard_stream(stream, bytes);
+    }
+
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
         self.inner.list_directory(path)
     }
@@ -192,6 +196,10 @@ impl Host for LentHost {
 
     fn accounts(&mut self) -> io::Result<Accounts> {
         self.inner.accounts()
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        self.inner.user_id()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {
@@ -251,7 +259,10 @@ impl Host for LentHost {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use crate::{CapabilityPolicy, PolicyHost, ProcessRequest, StandardStream, StartGuard};
 
     struct Marked;
 
@@ -295,6 +306,50 @@ mod tests {
         assert_eq!(
             context.host().environment_variable("X").as_deref(),
             Some("inner")
+        );
+    }
+
+    type Writes = Arc<Mutex<Vec<(StandardStream, Vec<u8>)>>>;
+
+    struct StreamProbe(Writes);
+
+    impl Host for StreamProbe {
+        fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+            self.0.lock().unwrap().push((stream, bytes.to_vec()));
+        }
+    }
+
+    #[test]
+    fn each_wrapper_passes_on_the_bytes_of_a_standard_stream() {
+        let writes = Writes::default();
+        let mut context = Context::new(Box::new(StreamProbe(Arc::clone(&writes))));
+        struct NoStart;
+        impl StartGuard for NoStart {
+            fn program(&self, _request: &ProcessRequest<'_>) -> io::Result<Text> {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        }
+        context.set_start_guard(Arc::new(NoStart));
+        context.with_host_layer(
+            |lent| {
+                let (recording, _) = crate::RecordingHost::new(lent);
+                Box::new(PolicyHost::new(recording, CapabilityPolicy::deny_all()))
+            },
+            |context| {
+                context
+                    .host()
+                    .write_standard_stream(StandardStream::Output, b"out\x1b");
+                context
+                    .host()
+                    .write_standard_stream(StandardStream::Error, b"err\x1b");
+            },
+        );
+        assert_eq!(
+            *writes.lock().unwrap(),
+            [
+                (StandardStream::Output, b"out\x1b".to_vec()),
+                (StandardStream::Error, b"err\x1b".to_vec()),
+            ]
         );
     }
 }

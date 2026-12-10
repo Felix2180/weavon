@@ -44,6 +44,7 @@ use weavon_core::{
 use weavon_font::{Direction, reorder_bidi};
 use weavon_highlight::{MAX_THEME_BYTES, Registry, Style as HighlightStyle};
 
+pub use latex_boundary::FRAGMENT_ENGINES;
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
 
 use font::{Font, FontFile, Fonts, Role};

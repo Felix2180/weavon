@@ -2,9 +2,7 @@ use std::io;
 
 use weavon_ast::{MetaValue, Pandoc};
 use weavon_core::shared::{text_from, text_owned, text_words};
-use weavon_core::{
-    Context, Error, Host, Limits, Output, ProcessOutput, ProcessRequest, Result, Text,
-};
+use weavon_core::{Context, Error, Limits, Output, ProcessOutput, ProcessRequest, Result, Text};
 
 use crate::plan::Engine;
 use crate::staging::{Staging, join, read_optional};
@@ -102,7 +100,7 @@ pub(crate) fn run(
         _ => invocation.temp_files(plan.engine, staging, input, doc, options)?,
     }
 
-    invocation.execute(plan.program(), staging.host, options, limits)
+    invocation.execute(plan.program(), staging, options, limits)
 }
 
 struct Invocation<'a> {
@@ -198,7 +196,7 @@ impl Invocation<'_> {
     fn execute(
         self,
         program: &str,
-        host: &mut dyn Host,
+        staging: &mut Staging<'_>,
         options: &mut PdfOptions<'_>,
         limits: Limits,
     ) -> Result<Vec<u8>> {
@@ -218,14 +216,17 @@ impl Invocation<'_> {
         };
         let passes = if self.toc.is_some() { 4 } else { 1 };
         for pass in 1..=passes {
-            let output = run_process(host, &request, options, limits, pdf_on_stdout)?;
+            let output = run_process(staging, &request, options, limits, pdf_on_stdout)?;
             let log = match &self.tex_log {
-                Some(path) => read_optional(host, path, limits.max_resource_size)?,
+                Some(path) => read_optional(staging.host, path, limits.max_resource_size)?,
                 None => None,
             };
             if pass < passes
                 && (log.as_deref().is_some_and(needs_rerun)
-                    || self.toc.as_ref().is_some_and(|path| host.file_exists(path)))
+                    || self
+                        .toc
+                        .as_ref()
+                        .is_some_and(|path| staging.host.file_exists(path)))
             {
                 continue;
             }
@@ -238,7 +239,7 @@ impl Invocation<'_> {
             }
 
             return match &self.output {
-                Some(path) => read_optional(host, path, limits.max_input_size)?
+                Some(path) => read_optional(staging.host, path, limits.max_input_size)?
                     .ok_or_else(|| Error::Pdf(Text::default())),
                 None => Ok(output.stdout),
             };
@@ -248,17 +249,14 @@ impl Invocation<'_> {
 }
 
 pub(crate) fn run_process(
-    host: &mut dyn Host,
+    staging: &mut Staging<'_>,
     request: &ProcessRequest<'_>,
     options: &mut PdfOptions<'_>,
     limits: Limits,
     pdf_on_stdout: bool,
 ) -> Result<ProcessOutput> {
     let program = request.program;
-    if let Some(check) = options.check_start {
-        check(host, program).map_err(Error::Pdf)?;
-    }
-    let output = host.run_process_with(request).map_err(|err| {
+    let output = staging.run_process(request).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
             Error::PdfProgramNotFound(text_owned(format!("'{program}'")))
         } else {

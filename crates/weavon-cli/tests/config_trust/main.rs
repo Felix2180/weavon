@@ -594,14 +594,14 @@ fn records_are_private_to_the_user_and_others_cannot_write_them() {
     assert_eq!((mode(&folder), mode(&records[0])), (0o700, 0o600));
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 
-    for (path, loose) in [(&records[0], 0o620), (&folder, 0o707)] {
+    for (path, loose) in [(&records[0], 0o602), (&folder, 0o707)] {
         let strict = mode(path);
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(loose))
             .expect("the mode is set");
         let run = work.run("p", &["doc.md"]);
         converts(&run, "word\n");
         assert_eq!(
-            run.stderr.matches("other users can write").count(),
+            run.stderr.matches("is writable by all users").count(),
             1,
             "{}",
             run.stderr
@@ -609,6 +609,36 @@ fn records_are_private_to_the_user_and_others_cannot_write_them() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(strict))
             .expect("the mode is set");
     }
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_in_a_folder_that_an_access_control_list_opens_is_ignored() {
+    let work = Work::project("store-acl");
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+    let folder = work.path("state/weavon/trust");
+    let chmod = |args: &[&str]| {
+        let output = Command::new("/bin/chmod")
+            .args(args)
+            .arg(&folder)
+            .output()
+            .expect("chmod runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    chmod(&["+a", "everyone allow add_file,delete_child"]);
+    let run = work.run("p", &["doc.md"]);
+    chmod(&["-N"]);
+    converts(&run, "word\n");
+    assert_eq!(
+        run.stderr
+            .matches("through its access control list")
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 }
 
@@ -667,6 +697,7 @@ fn a_named_project_file_that_is_not_a_regular_file_stops_with_a_message() {
     assert!(work.records().is_empty());
 }
 
+#[cfg(unix)]
 fn skipped_warning(work: &Work) -> String {
     let folder = std::fs::canonicalize(work.path("p")).expect("the folder exists");
     format!(

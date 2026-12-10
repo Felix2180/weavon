@@ -339,7 +339,7 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
             &default_user_data_dir(),
         )),
         Err(error) => {
-            let _ = write!(std::io::stderr(), "{error}");
+            write_stderr_text(&error.to_string());
             return error.exit_code();
         }
     };
@@ -351,7 +351,7 @@ fn server_result(result: Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "{error}");
+            write_stderr_text(&format!("{error}\n"));
             error.exit_code()
         }
     }
@@ -413,8 +413,12 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
         let _ = std::io::stderr().write_all(text.as_bytes());
         return error.exit_code();
     }
-    let _ = writeln!(std::io::stderr(), "{error}{hint}");
+    write_stderr_text(&format!("{error}{hint}\n"));
     error.exit_code()
+}
+
+pub(crate) fn write_stderr_text(text: &str) {
+    let _ = std::io::stderr().write_all(weavon::terminal_text(text).as_bytes());
 }
 
 /// Returns the program name without the directory and without a `.exe`
@@ -510,7 +514,7 @@ struct NativeEnvironment {
 
 impl Environment for NativeEnvironment {
     fn warn(&mut self, text: &str) {
-        let _ = std::io::stderr().write_all(text.as_bytes());
+        write_stderr_text(text);
     }
 
     fn apply_defaults(&mut self, settings: &mut Settings, name: &str) -> Result<()> {
