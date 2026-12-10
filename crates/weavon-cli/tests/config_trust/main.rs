@@ -612,6 +612,36 @@ fn records_are_private_to_the_user_and_others_cannot_write_them() {
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_in_a_folder_that_an_access_control_list_opens_is_ignored() {
+    let work = Work::project("store-acl");
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+    let folder = work.path("state/weavon/trust");
+    let chmod = |args: &[&str]| {
+        let output = Command::new("/bin/chmod")
+            .args(args)
+            .arg(&folder)
+            .output()
+            .expect("chmod runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    chmod(&["+a", "everyone allow add_file,delete_child"]);
+    let run = work.run("p", &["doc.md"]);
+    chmod(&["-N"]);
+    converts(&run, "word\n");
+    assert_eq!(
+        run.stderr
+            .matches("through its access control list")
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn weavon_trust_records_lua_files_only_for_a_lua_script_and_not_through_a_folder_link() {
