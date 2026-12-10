@@ -6,7 +6,9 @@ use weavon_ast::{
 };
 use weavon_core::shared::stringify;
 use weavon_core::{Context, WriterOptions};
-use weavon_layout::{Doc, blankline, chomp, cr, empty, hcat, literal, space, vcat, vsep};
+use weavon_layout::{
+    Doc, Measured, Parts, blankline, chomp, cr, empty, hcat, literal, space, vcat,
+};
 
 use super::{append_output, charge_output, check_layout, check_output};
 
@@ -95,15 +97,21 @@ pub(super) fn write(
         limit: context.limits.max_input_size,
         note_budget: context.limits.max_input_size,
     });
+    let limit = context.limits.max_input_size;
+    if options.template.is_none() {
+        let mut body = Measured::new(super::fragment_stream(context, None));
+        renderer.borrow_mut().blocks_into(&doc.blocks, &mut body)?;
+        check_output(body.size, limit)?;
+        append_notes(dialect, &mut renderer.borrow_mut().notes, &mut body);
+        check_output(body.size, limit)?;
+        let output = super::finish_fragment(body.parts)?;
+        check_output(output.len(), limit)?;
+        return Ok(output);
+    }
     let mut body = renderer.borrow_mut().blocks(&doc.blocks)?;
-    let notes = std::mem::take(&mut renderer.borrow_mut().notes);
-    if !notes.is_empty() {
-        body += blankline() + literal(dialect.rule());
-        for (index, note) in notes.into_iter().enumerate() {
-            body +=
-                blankline() + literal(weavon_data::wrap_u64("(", (index + 1) as u64, ") ")) + note;
-        }
-        check_layout(&body, context.limits.max_input_size)?;
+    if !renderer.borrow().notes.is_empty() {
+        append_notes(dialect, &mut renderer.borrow_mut().notes, &mut body);
+        check_layout(&body, limit)?;
     }
     let output = super::render_template_unwrapped(
         doc,
@@ -116,6 +124,19 @@ pub(super) fn write(
     )?;
     check_output(output.len(), context.limits.max_input_size)?;
     Ok(output)
+}
+
+/// Adds the rule and the waiting notes after the body.
+fn append_notes(dialect: Dialect, notes: &mut Vec<Doc>, body: &mut impl Parts) {
+    if notes.is_empty() {
+        return;
+    }
+    body.push(blankline() + literal(dialect.rule()));
+    for (index, note) in std::mem::take(notes).into_iter().enumerate() {
+        body.push(
+            blankline() + literal(weavon_data::wrap_u64("(", (index + 1) as u64, ") ")) + note,
+        );
+    }
 }
 
 fn tag(name: &str, content: Doc) -> Doc {
@@ -163,16 +184,17 @@ struct Renderer {
 
 impl Renderer {
     fn blocks(&mut self, blocks: &[Block]) -> Result<Doc> {
-        let mut parts = Vec::with_capacity(blocks.len());
-        for block in blocks {
-            let part = self.block(block)?;
-            if !part.is_empty() {
-                parts.push(part);
-            }
-        }
-        let doc = vsep(parts);
+        let mut doc = Doc::default();
+        self.blocks_into(blocks, &mut doc)?;
         check_layout(&doc, self.limit)?;
         Ok(doc)
+    }
+
+    fn blocks_into(&mut self, blocks: &[Block], out: &mut impl Parts) -> Result<()> {
+        for block in blocks {
+            out.push_below_blank(self.block(block)?);
+        }
+        Ok(())
     }
 
     fn block(&mut self, block: &Block) -> Result<Doc> {

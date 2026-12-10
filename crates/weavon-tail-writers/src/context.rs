@@ -11,7 +11,8 @@ use weavon_ast::{
 use weavon_core::shared::{sections::make_sections, stringify_meta};
 use weavon_core::{Context, Extension, TopLevelDivision, WrapOption, WriterOptions};
 use weavon_layout::{
-    Doc, blankline, chomp, cr, flush, hcat, inside, literal, nest, nowrap, space, text, vcat,
+    Doc, Measured, Parts, blankline, chomp, cr, flush, hcat, inside, literal, nest, nowrap, space,
+    text, vcat,
 };
 use weavon_templates::Val;
 
@@ -32,6 +33,19 @@ pub(super) fn write(
         text_budget: context.limits.max_input_size,
         text_limit_exceeded: false,
     });
+    if options.template.is_none() {
+        let mut body =
+            Measured::new(super::fragment_stream(context, super::columns(options)).chomped());
+        render.borrow_mut().blocks_into(&sections, &mut body);
+        render
+            .borrow()
+            .check_size(body.size, context.limits.max_input_size)?;
+        let mut out = super::finish_fragment(body.parts)?;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        return Ok(out);
+    }
     let body = chomp(render.borrow_mut().blocks(&sections));
     render
         .borrow()
@@ -76,7 +90,7 @@ pub(super) fn write(
             Val::Bool(options.extensions.contains(Extension::Tagging)),
         ),
     ];
-    let mut out = super::render_template_with(
+    Ok(super::render_template_with(
         doc,
         options,
         context,
@@ -112,11 +126,7 @@ pub(super) fn write(
                 scope.insert("papersize", Val::text(weavon_data::concat2("A", number)));
             }
         },
-    )?;
-    if options.template.is_none() && !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    Ok(out)
+    )?)
 }
 
 struct Renderer<'a> {
@@ -132,18 +142,36 @@ struct Renderer<'a> {
 
 impl Renderer<'_> {
     fn check_layout(&self, body: &Doc, limit: u64) -> Result<()> {
+        self.check_size(body.estimated_size(), limit)
+    }
+
+    fn check_size(&self, size: usize, limit: u64) -> Result<()> {
         if self.text_limit_exceeded {
             return Err(crate::BoxError::from(super::output_limit_error()));
         }
-        (super::check_layout(body, limit)).map_err(Into::into)
+        (super::check_output(size, limit)).map_err(Into::into)
     }
 
     fn blocks(&mut self, blocks: &[Block]) -> Doc {
-        hcat(
-            blocks
-                .iter()
-                .map_while(|block| (!self.text_limit_exceeded).then(|| self.block(block))),
-        )
+        let mut out = Doc::default();
+        self.blocks_into(blocks, &mut out);
+        out
+    }
+
+    /// Lays out the blocks into `out`, and the content of each section
+    /// part by part.
+    fn blocks_into(&mut self, blocks: &[Block], out: &mut impl Parts) {
+        for block in blocks {
+            if self.text_limit_exceeded {
+                break;
+            }
+            match section(block) {
+                Some((level, attr, title, rest)) => {
+                    self.section_into(level, attr, title, rest, out)
+                }
+                None => out.push(self.block(block)),
+            }
+        }
     }
 
     fn block(&mut self, block: &Block) -> Doc {
@@ -167,7 +195,9 @@ impl Renderer<'_> {
             }
             Block::Header(b) => {
                 let (level, attr, items) = &**b;
-                self.section(*level, attr, items, &[])
+                let mut out = Doc::default();
+                self.section_into(*level, attr, items, &[], &mut out);
+                out
             }
             Block::CodeBlock(b) => {
                 let (attr, code) = &**b;
@@ -190,13 +220,12 @@ impl Renderer<'_> {
                     + blankline()
             }
             Block::Div(b) => {
-                let (attr, blocks) = &**b;
-                if attr.classes.first().is_some_and(|class| class == "section")
-                    && let Some((Block::Header(b), rest)) = blocks.split_first()
-                {
-                    let (level, _, items) = &**b;
-                    return self.section(*level, attr, items, rest);
+                if let Some((level, attr, title, rest)) = section(block) {
+                    let mut out = Doc::default();
+                    self.section_into(level, attr, title, rest, &mut out);
+                    return out;
                 }
+                let (attr, blocks) = &**b;
                 let body = self.blocks(blocks);
                 if attr.id == "refs" {
                     text("\\startcslreferences")
@@ -323,7 +352,14 @@ impl Renderer<'_> {
         ))) + blankline()
     }
 
-    fn section(&mut self, level: i64, attr: &Attr, title: &[Inline], blocks: &[Block]) -> Doc {
+    fn section_into(
+        &mut self,
+        level: i64,
+        attr: &Attr,
+        title: &[Inline],
+        blocks: &[Block],
+        out: &mut impl Parts,
+    ) {
         let command = match self.options.top_level_division {
             TopLevelDivision::TopLevelPart => match level {
                 1 => "part",
@@ -364,12 +400,9 @@ impl Renderer<'_> {
         } else {
             blankline()
         };
-        hcat(props)
-            + blankline()
-            + self.blocks(blocks)
-            + end
-            + text(weavon_data::concat2("\\stop", command))
-            + blankline()
+        out.push(hcat(props) + blankline());
+        self.blocks_into(blocks, out);
+        out.push(end + text(weavon_data::concat2("\\stop", command)) + blankline());
     }
 
     fn scope(&self, attr: &Attr, body: Doc) -> Doc {
@@ -1012,4 +1045,17 @@ fn highlighting_commands(theme: &weavon_highlight::Style) -> String {
         );
     }
     out.trim_end_matches('\n').into()
+}
+
+/// The level, the attributes, the title and the content of a section div.
+fn section(block: &Block) -> Option<(i64, &Attr, &[Inline], &[Block])> {
+    let Block::Div(b) = block else { return None };
+    let (attr, blocks) = &**b;
+    if attr.classes.first().is_some_and(|class| class == "section")
+        && let Some((Block::Header(b), rest)) = blocks.split_first()
+    {
+        let (level, _, title) = &**b;
+        return Some((*level, attr, title, rest));
+    }
+    None
 }

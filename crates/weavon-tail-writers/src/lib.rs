@@ -18,7 +18,7 @@ use std::sync::Arc;
 use weavon_ast::{Block, Inline, Pandoc};
 use weavon_core::shared::{chunks::inspect_tree, meta_context::meta_to_context};
 use weavon_core::{Context, Error, Reader, Result, TemplateWriter, Writer, WriterOptions};
-use weavon_layout::Doc;
+use weavon_layout::{Doc, Stream};
 use weavon_templates::{Template, Val};
 
 /// Returns a reader for the requested format, if available.
@@ -204,6 +204,22 @@ fn render_template_with(
         columns(options),
         set_fields,
     )
+}
+
+/// The layout of a fragment body, as `render_template_width` lays it out:
+/// without a line width, the text stops at the input limit.
+fn fragment_stream(context: &Context, width: Option<usize>) -> Stream {
+    match width {
+        None => Stream::limited(
+            None,
+            usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX),
+        ),
+        Some(_) => Stream::new(width),
+    }
+}
+
+fn finish_fragment(stream: Stream) -> Result<String> {
+    stream.finish_limited().ok_or_else(output_limit_error)
 }
 
 #[allow(
