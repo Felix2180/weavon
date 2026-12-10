@@ -96,7 +96,7 @@ impl YamlError {
     }
 
     /// Returns the error text with the file name in front of each
-    /// position, for example `weavon.yaml:1:8: invalid character U+001B`,
+    /// position, for example `weavon.yaml:1:5: unterminated flow sequence`,
     /// with the source line and the caret.
     pub fn in_file(&self, name: &str) -> String {
         self.display(name, 0)
