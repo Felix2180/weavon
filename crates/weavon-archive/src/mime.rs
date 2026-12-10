@@ -227,6 +227,16 @@ mod tests {
     }
 
     #[test]
+    fn the_table_holds_each_extension_that_pandoc_knows_and_no_other() {
+        assert_eq!(by_extension("pem"), Some("application/x-x509-ca-cert"));
+        assert_eq!(by_extension("bak"), Some("application/x-trash"));
+        assert_eq!(by_extension("key"), Some("application/pgp-keys"));
+        assert_eq!(preferred_extension("application/x-trash"), Some("sik"));
+        assert_eq!(by_extension("yaml"), None);
+        assert_eq!(by_extension("heic"), None);
+    }
+
+    #[test]
     fn unknown_or_missing_extension_returns_none() {
         for path in [
             "diagram.svg.gz",
