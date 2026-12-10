@@ -31,7 +31,6 @@ impl SectionUnit {
         })
     }
 
-    /// The header level before the offset of the top-level division.
     pub fn header_level(self) -> i64 {
         match self {
             Self::Part => -1,
@@ -51,12 +50,6 @@ pub struct Sectioning {
     pub star: bool,
 }
 
-/// The counters of the numbered headings.
-///
-/// A heading at level `L` adds 1 to counter `L` and sets each deeper counter
-/// to 0. `\chapter` has level 1. `\section` has level 1 until the first
-/// `\chapter` or `\chapter*`, then level 2, and each deeper command follows it.
-/// `\part` sets each counter to 0 and has an empty number.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SectionCounter {
     counts: [u64; 6],
@@ -107,7 +100,6 @@ pub enum FloatKind {
     Table,
 }
 
-/// The figure and table counts start again for each chapter number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FloatKey {
     pub chapter: u64,
