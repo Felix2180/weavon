@@ -219,9 +219,10 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                         &default_user_data_dir(),
                     ))
                 } else {
-                    memory::children()
-                        .and_then(|isolation| weavon_server::run_cgi(&isolation))
-                        .map_err(|error| Error::App(error.to_string().into()))
+                    memory::children().and_then(|isolation| {
+                        weavon_server::run_cgi(&isolation)
+                            .map_err(|error| Error::App(error.to_string().into()))
+                    })
                 };
                 return server_result(result);
             }
@@ -235,8 +236,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
     on_conversion_thread(move || run(&args))
 }
 
-/// Runs `work` on a thread with [`CONVERSION_STACK_BYTES`] of stack and
-/// returns its exit code.
+/// Runs `work` on a thread with [`CONVERSION_STACK_BYTES`] of stack.
 fn on_conversion_thread(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
     let worker = std::thread::Builder::new()
         .stack_size(CONVERSION_STACK_BYTES)
@@ -341,14 +341,12 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
         weavon_server::parse_server_args(arguments)
     };
     let result = match parsed {
-        Ok(ServerCliAction::Run(config)) => memory::children()
-            .map_err(|error| Error::App(error.to_string().into()))
-            .and_then(|isolation| {
-                weavon_server::run_server(&weavon_server::ServerConfig {
-                    isolation,
-                    ..config.with_compat(mode)
-                })
-            }),
+        Ok(ServerCliAction::Run(config)) => memory::children().and_then(|isolation| {
+            weavon_server::run_server(&weavon_server::ServerConfig {
+                isolation,
+                ..config.with_compat(mode)
+            })
+        }),
         Ok(ServerCliAction::Help(text)) => {
             if mode.is_native() {
                 write_stdout_text(&native_server_help(program))
@@ -393,11 +391,14 @@ fn run(args: &[String]) -> i32 {
         return exit_code(lua_interpreter("pandoc lua", arguments).map(|()| 0), None);
     }
     let variable = std::env::var(native::COMPAT_VARIABLE).ok();
-    let (mode, rest, compat_explicit) =
+    let (mode, mut rest, compat_explicit) =
         match native::resolve_mode_with_origin(rest, variable.as_deref(), program) {
             Ok(resolved) => resolved,
             Err(error) => return exit_code(Err(error), None),
         };
+    if let Some(code) = memory::rts::apply(program, mode, &mut rest) {
+        return code;
+    }
     let result = run_checked(program, mode, compat_explicit, &rest);
     exit_code(result, mode.is_native().then_some(rest.as_slice()))
 }

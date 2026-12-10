@@ -250,17 +250,28 @@ fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
 /// Runs `weavon` in a new folder with `big.md` and returns the output and the
 /// folder.
 fn cli(name: &str, args: &[&str]) -> (std::process::Output, std::path::PathBuf) {
+    cli_with(name, args, None)
+}
+
+fn cli_with(
+    name: &str,
+    args: &[&str],
+    ghcrts: Option<&str>,
+) -> (std::process::Output, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("weavon-memory-cli-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("big.md"), markdown(40_000)).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_weavon"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_weavon"));
+    command
         .args(args)
         .current_dir(&dir)
         .env_remove("WEAVON_COMPAT")
-        .output()
-        .unwrap();
-    (output, dir)
+        .env_remove("GHCRTS");
+    if let Some(ghcrts) = ghcrts {
+        command.env("GHCRTS", ghcrts);
+    }
+    (command.output().unwrap(), dir)
 }
 
 #[test]
@@ -309,4 +320,85 @@ fn max_memory_must_be_a_positive_number_of_mebibytes() {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn max_memory_does_not_work_with_output_dir() {
+    let (output, dir) = cli(
+        "batch",
+        &["--max-memory=32", "--output-dir", "out", "big.md"],
+    );
+    assert_eq!(output.status.code(), Some(6));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "weavon: --max-memory needs one output file, not --output-dir.\n"
+    );
+    assert!(!dir.join("out").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const HEAP_MESSAGE: &str = "weavon: Heap exhausted;\nweavon: Current maximum heap size is 33554432 bytes (32 MB).\nweavon: Use `+RTS -M<size>' to increase it.\n";
+
+#[test]
+fn a_compat_heap_limit_stops_the_conversion_as_pandoc_does() {
+    let args = [
+        "--compat=pandoc",
+        "+RTS",
+        "-M32m",
+        "-RTS",
+        "big.md",
+        "-t",
+        "native",
+        "-o",
+        "big.native",
+    ];
+    let (output, dir) = cli("rts", &args);
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), HEAP_MESSAGE);
+    assert!(!dir.join("big.native").exists(), "a partial output file");
+    let _ = std::fs::remove_dir_all(dir);
+
+    let (output, dir) = cli_with(
+        "ghcrts",
+        &["--compat=pandoc", "big.md", "-t", "native"],
+        Some("-N2 -M32m"),
+    );
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), HEAP_MESSAGE);
+    assert!(output.stdout.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+
+    let (output, dir) = cli_with(
+        "rts-off",
+        &[
+            "--compat=pandoc",
+            "+RTS",
+            "-N2",
+            "-RTS",
+            "big.md",
+            "-t",
+            "native",
+            "-o",
+            "big.native",
+        ],
+        Some("-Z"),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(dir.join("big.native").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn native_mode_does_not_read_rts_options() {
+    let (output, dir) = cli_with(
+        "native-rts",
+        &["big.md", "-t", "native", "-o", "big.native"],
+        Some("-M32m"),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    let (output, dir) = cli("native-plus-rts", &["+RTS", "-M32m", "-RTS", "big.md"]);
+    assert!(!output.status.success());
+    assert_ne!(output.status.code(), Some(MEMORY_EXIT_CODE));
+    let _ = std::fs::remove_dir_all(dir);
 }

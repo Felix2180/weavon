@@ -8,6 +8,8 @@
 //! the limit, so an allocation that is faster than the watcher aborts the
 //! process. The parent gives the same error for the abort.
 
+pub(crate) mod rts;
+
 use std::alloc::System;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -158,8 +160,19 @@ pub(crate) fn watch_conversion(limit: Option<MemoryLimit>) -> weavon::Result<()>
     };
     let mut report = limit.message(LimitOptions::Memory);
     report.push('\n');
-    let watcher = Watcher::start(limit, OnStop::Report(report.into_bytes().into()))
-        .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))?;
+    watch_with_report(limit, report)
+        .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))
+}
+
+/// Starts to watch the conversion of this process. Above `limit`, the
+/// watcher writes `report` to the standard error and ends the process with
+/// [`MEMORY_EXIT_CODE`].
+///
+/// # Errors
+///
+/// The watcher thread does not start.
+pub(crate) fn watch_with_report(limit: MemoryLimit, report: String) -> io::Result<()> {
+    let watcher = Watcher::start(limit, OnStop::Report(report.into_bytes().into()))?;
     watcher.arm();
     let _ = CONVERSION.set(watcher);
     Ok(())
@@ -185,8 +198,14 @@ pub(crate) fn before_output() {
 ///
 /// The path of this program is not known.
 #[cfg(feature = "server")]
-pub(crate) fn children() -> io::Result<weavon_server::worker::Isolation> {
-    std::env::current_exe().map(weavon_server::worker::Isolation::Children)
+pub(crate) fn children() -> weavon::Result<weavon_server::worker::Isolation> {
+    std::env::current_exe()
+        .map(weavon_server::worker::Isolation::Children)
+        .map_err(|error| {
+            crate::app_err_fmt(format_args!(
+                "the path of this program is not known: {error}"
+            ))
+        })
 }
 
 /// Serves the jobs of a child process (`weavon __weavon-worker KIND LIMIT`)
