@@ -50,6 +50,9 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import paths as repo_paths  # noqa: E402
+
 METRICS_FILE = Path(__file__).resolve().with_name("metrics.toml")
 SPEC = ROOT / "spec"
 SCOREBOARD = SPEC / "scoreboard"
@@ -65,8 +68,6 @@ MIN_FREE_BYTES = 15 * 10**9
 MEASURE_SLOTS = 2
 SLOT_ENV = "WEAVON_MEASURE_SLOT"
 SLOT_WAIT_S = 5.0
-# The `env` folder sits next to the clone of the repository.
-DEFAULT_ENV = str(Path(__file__).resolve().parents[3] / "env")
 
 
 def read_tsv(path: Path) -> list[dict[str, str]]:
@@ -396,10 +397,6 @@ def tool_version(name: str, directory: str) -> str:
 
 
 def target_dir() -> Path:
-    tools_dir = str(ROOT / "tools")
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import paths as repo_paths
     return repo_paths.cargo_target_dir(root=ROOT)
 
 
@@ -439,10 +436,6 @@ def program_snapshot(names: list[str]) -> Iterator[Programs]:
     folder = Path(tempfile.mkdtemp(prefix="weavon-measure-"))
     try:
         paths, hashes = {}, {}
-        tools_dir = str(ROOT / "tools")
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        import paths as repo_paths
         suffix = repo_paths.exe_suffix()
         for name in names:
             exe_name = f"{PROGRAMS[name]}{suffix}"
@@ -640,7 +633,7 @@ def runs_folder() -> Path:
     runs = os.environ.get("WEAVON_RUNS")
     if runs:
         return Path(runs)
-    return Path(os.environ.get("WEAVON_ENV") or DEFAULT_ENV) / "runs"
+    return repo_paths.env_dir() / "runs"
 
 
 def check_free_disk(path: Path) -> None:
@@ -651,7 +644,7 @@ def check_free_disk(path: Path) -> None:
 
 
 def slots_folder() -> Path:
-    return Path(os.environ.get("WEAVON_ENV") or DEFAULT_ENV) / "tmp" / "slots"
+    return repo_paths.env_dir() / "tmp" / "slots"
 
 
 def slot_is_stale(slot: Path) -> bool:

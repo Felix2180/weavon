@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the oracle matrix of the tree walk of weavon-lua.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree, with `WEAVON_ORACLE_PANDOC` set and `GHCRTS` set to `-M3g`):
 
     python3 -I crates/weavon-lua/tools/walk-matrix.py
     python3 -I crates/weavon-lua/tools/record-replay.py walk
@@ -250,7 +250,7 @@ ERRORS = {
 def oracle_json(program):
     pandoc = os.environ.get("WEAVON_ORACLE_PANDOC")
     if not pandoc or "GHCRTS" not in os.environ:
-        sys.exit("source env.sh first: WEAVON_ORACLE_PANDOC and GHCRTS must be set")
+        sys.exit("set WEAVON_ORACLE_PANDOC and GHCRTS first")
     done = subprocess.run(
         [pandoc, "lua", "-"], input=program.encode(), capture_output=True, timeout=60, check=True
     )

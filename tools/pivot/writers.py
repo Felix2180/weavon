@@ -4,7 +4,6 @@
 import argparse
 import hashlib
 import json
-import os
 import subprocess
 import tempfile
 import time
@@ -16,6 +15,7 @@ from pathlib import Path
 from generate import ROOT, generate, json_bytes, oracle_accepts
 from normalize import RULE_ID, notebook_rule
 from observe import NoResult, run
+import paths
 from reference import (Reference, cache_key, cache_version, classify, compare, open_cache,
                        read_reference, read_status, recover, verify, write_references)
 
@@ -178,9 +178,7 @@ def main():
     args = parser.parse_args()
     try:
         writers, trees, version = prepare(args)
-        cache_root = Path(os.environ["WEAVON_CACHE"]) if os.environ.get("WEAVON_CACHE") else (
-            Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "cache")
-        with closing(open_cache(cache_root / "fmt/writers.sqlite")) as database:
+        with closing(open_cache(paths.cache_dir() / "fmt/writers.sqlite")) as database:
             rows = measure(args, [fmt for fmt in writers if fmt != "pdf"], trees, database, version, notebook_rule())
         matrix = args.evidence / "capabilities.json"
         if args.filter is None and not matrix.exists():

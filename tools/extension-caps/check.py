@@ -4,7 +4,6 @@
 import argparse
 import hashlib
 import json
-import os
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -13,8 +12,9 @@ from itertools import groupby, islice
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "tools/readers"), str(ROOT / "tools/measure/suites")]
+sys.path[:0] = [str(ROOT / "tools/readers"), str(ROOT / "tools/measure/suites"), str(ROOT / "tools")]
 
+import paths
 from extension_caps import inventory
 from inputs import Input, corpuslib, document_inputs, harness_inputs, pivot_inputs
 from normalize import notebook_rule
@@ -237,8 +237,7 @@ def main():
                  if args.filter is None or args.filter in pair.id]
         writers, trees, writer_version = prepare(args)
         version = hashlib.sha256(writer_version + Path(__file__).with_name("ext_capture.py").read_bytes()).digest()
-        cache = (Path(os.environ["WEAVON_CACHE"]) if os.environ.get("WEAVON_CACHE") else
-                 Path(os.environ.get("WEAVON_ENV", ROOT.parent / "env")) / "cache")
+        cache = paths.cache_dir()
         with closing(open_cache(cache / "fmt/writers.sqlite")) as writer_cache, \
                 closing(open_captures(cache / "extension_caps/oracle.sqlite")) as database, \
                 ThreadPoolExecutor(max_workers=2) as pool:

@@ -10,7 +10,7 @@
 # Then: WEAVON_CSL_DATA=$WEAVON_ENV/research/csl-locales cargo test -p weavon-citeproc -- --ignored
 set -eu
 source="${1:-repository}"
-out="${WEAVON_ENV:?source env.sh first}/research/csl-locales"
+out="${WEAVON_ENV:?set WEAVON_ENV to the folder that gets research/csl-locales}/research/csl-locales"
 work="${TMPDIR:-/tmp}/citeproc"
 mkdir -p "$work" "$out/csl/locales"
 case "$source" in

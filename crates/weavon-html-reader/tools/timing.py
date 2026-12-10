@@ -6,7 +6,7 @@ The tool runs the Weavon program on inputs that repeat one construct
 time of 3 runs for each size and the ratio of the two times. A ratio
 near 2 is linear; a ratio near 4 is quadratic.
 
-Usage (from the root of the worktree, after `. env.sh`):
+Usage (from the root of the worktree):
 
   cargo build -p weavon-cli
   crates/weavon-html-reader/tools/timing.py target/debug/weavon
