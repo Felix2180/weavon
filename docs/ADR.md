@@ -379,7 +379,7 @@ This entry records the previous parser.
   forbids `unsafe`, for one `unsafe` call. Full mode is not a
   security boundary, as in the oracle: a filter can read each file and
   start each program that the user can. A hook of `debug.sethook` runs
-  after the hook of the program, so the instruction limit stays (I-LUA-36).
+  after the hook of the program, so the instruction limit stays (ADR 40).
   The instruction limit does not bound
   one long C function, for example a pattern match of `string.find`; the
   memory limit bounds only its allocation. In a probe, `string.find` with
@@ -657,6 +657,9 @@ replaced `quick-xml` (matching ADR 10).
   (`lpeg_errors_cross_the_c_boundary_as_lua_errors`). The backtrack limit
   of LPeg is the default 400 (`MAXBACK`), changeable with
   `lpeg.setmaxstack`. A WebAssembly build has no Lua and so no LPeg.
+  `build.rs` changes copies of the LPeg files in the build folder, and
+  `NOTICE.md` of the crate lists each change. The Lua garbage collector
+  owns the compiled code of a pattern (ADR 40).
 
 ## ADR 20: Highlight engine keeps the `skylighting-core` port with ordered search (2026-11-10)
 
@@ -1427,3 +1430,77 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   paths for each check, and it stops when Weavon closes its input. The
   check `trust-check-cost` of the Windows platform job prints the start
   time of PowerShell and the cost of one check.
+
+## ADR 40: What Weavon promises about Lua code (2026-12-10)
+
+- **Context.** Weavon runs Lua filters, readers and writers in three
+  modes. A review found ways for a script to corrupt the memory of the
+  process: through internal values of Weavon, through the compiled code of
+  an LPeg pattern, and through a Lua state that the pool used again. Guards
+  on the `debug` library of full mode stopped some of these ways and
+  changed the results of Pandoc for each other script.
+- **Decision.** Weavon has two levels for a Lua script.
+  - `Mode::Sandboxed` and `Mode::Restricted` are the promise modes. They
+    serve native `--sandbox`, `weavon server`, and a library caller that
+    selects one of them. A script cannot leave the sandbox and cannot
+    corrupt memory. These modes have no `debug` library, no
+    `package.loadlib`, no binary chunk and no open metatable of a userdata.
+    Each document gets a new Lua state.
+  - In `Mode::Full` a script has the access of Weavon itself, as in Pandoc
+    3.14. Full mode serves the command line, a `weavon.yaml` after
+    `weavon trust`, the user data folder, and `--sandbox` in compat mode.
+    Weavon makes no promise
+    against a script in this mode. The `debug` library is that of Lua, with
+    one change. `debug.setupvalue` on a C function gives a Lua error for an
+    upvalue that exists (I-LUA-36). The hook of the program stays when a
+    script sets a hook, so the limits hold under a debugger.
+  - Corrections at the cause, in each mode:
+    1. The Lua garbage collector owns the compiled code of an LPeg pattern.
+       The code is a userdata in user value 2 of the pattern, with a private
+       metatable. A pattern has no finalizer.
+    2. An internal userdata of Weavon has a metatable with
+       `__metatable = false`, and its finalizer works only when the garbage
+       collector calls it.
+    3. The hook chain reads its record again after each call into Lua.
+    4. In the promise modes, the C code of Lua refuses a finalizer for a
+       table. The file metatable of the sandbox is the one exception.
+  - The pool of Lua states serves only full mode. Each document runs the
+    script again. The reset after a document restores the default input
+    and output, closes the files of the document, restores `LC_CTYPE`,
+    gives a new random seed, restores the garbage collector settings, and
+    removes the registry keys of the document. The pool drops the state
+    in place of a reset when one of these events occurred:
+    - a call of a `debug` function other than `traceback`, or of
+      `getinfo` with the option `f`, because these functions reach values
+      that the reset cannot see;
+    - a change of the hook of the program;
+    - a call of `os.setlocale` with a locale;
+    - an error of the document.
+- **Why.** A guard covers only the C objects that it names. One form of
+  the LPeg fault needs no `debug` library, and other forms use a slot of a
+  Lua frame or an upvalue of a Lua closure. Rejected options:
+  - One more guard on `debug` for each fault. It leaves the faults that
+    need no `debug` library.
+  - A closed allow list for `debug`. It breaks the filter debugger that the
+    Pandoc manual names, and each tool that reads upvalues. Full mode stays
+    open through `package.loadlib` in any case.
+  - A rule in the C code of Lua that hides C frames and internal objects.
+    The set of internal objects is open, because the prelude and the pool
+    keep tables in upvalues of Lua closures.
+  - A child process for each script. It is too slow for `weavon build` and
+    for nested filter calls.
+  - A `__metatable` field on the pattern type as the only LPeg correction.
+    A collected pattern can come back through a table with weak keys.
+  - A pool in the promise modes. Its reset is a list of things to undo,
+    and a new state for each document needs no list.
+- **Consequences.** Tests: `crates/weavon-lua/src/tests/promise.rs` for
+  the promise modes, `tests/lpeg.rs` and `tests/debug.rs` for each mode,
+  and `tests/pool.rs` for the pool. A change to the C code of `weavon-lua`
+  or to a patch of its `build.rs` needs a run of the crate tests with the
+  C address sanitizer. On macOS, set
+  `CFLAGS_aarch64_apple_darwin="-fsanitize=address"`, give `RUSTFLAGS` and
+  `RUSTDOCFLAGS` the link arguments `-fsanitize=address`, the path of
+  `libclang_rt.asan_osx_dynamic.dylib` and an rpath to its folder, set
+  `RUST_MIN_STACK=67108864`, and run
+  `cargo test --target aarch64-apple-darwin -p weavon-lua`. The `--target`
+  option keeps the runtime out of build scripts and procedural macros.
