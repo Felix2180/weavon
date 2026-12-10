@@ -839,7 +839,7 @@ V02_VS_V03_ROWS = [
 # Lead with substantial improvements, additions, and bug fixes; finish with speed and binary size.
 # Tuple: (icon, title, summary).
 V03_HIGHLIGHTS = [
-    ("equal-ok", f"Pandoc {PANDOC_VERSION} parity at {_CONF_PCT}", f"Matches {CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} test units with {CONFORMANCE['regressions']} regressions. docs/ISSUES.md gives the reason for each remaining difference."),
+    ("equal-ok", f"Pandoc {PANDOC_VERSION} parity at {_CONF_PCT}", f"Matches {CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} test units with {CONFORMANCE['regressions']} regressions. Every remaining difference is a clean result where Pandoc crashes or prints a Haskell stack trace."),
     ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, colored code highlighting, SVG `<text>` hardening, `.ttc` font collections, CJK and RTL fixes, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
     ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, CriticMarkup, Notion, Confluence, and Google Docs import, `x_charts`, expanded Mermaid diagrams, `weavon audit`, and verified PDF redaction."),
     ("filter", f"Legacy 1.22 filters, WASM logs, and Rust {MSRV}", f"Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust {MSRV} support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),

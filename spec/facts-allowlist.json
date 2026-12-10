@@ -5714,12 +5714,6 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "for caveat in (\"weavon setup --fonts\", \"46 units differ on purpose\", \"15 other units are deliberate\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
       "text": "self.assertNotIn(\"100% drop-in\", raw.lower())",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
@@ -5818,12 +5812,6 @@
       "path": "tools/site/build_site.py",
       "text": "{table(\"bench-v02-v03-changes\", f\"Side-by-side feature, parity, fix, and platform changes between Weavon v0.2.0 and v{D.WEAVON_VERSION}.\", [(\"Area\", False), (\"Weavon 0.2.0\", False), (f\"Weavon {D.WEAVON_VERSION}\", False)], v02_v03_change_rows)}",
       "class": "history",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "\"answer\": f\"Weavon passes [[units_pass]] of [[units_total]] conformance units against Pandoc {P} ([[units_pct]]). 46 units differ on purpose, and 0 units regress.\",",
-      "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
     },
     {
@@ -6803,6 +6791,18 @@
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown",
       "text": "Weavon does not bundle the GPL data files of Pandoc (`reference.docx`, `reference.odt`, `reference.pptx` and `epub.css`, see `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02` and `I-ODT-01`). 21 units write a file with these defaults. Their cases name the files in `oracle_data`. The harness gets each file from the oracle at run time and gives it to Weavon with `--data-dir`, so these units pass. Without the oracle, `weavon-harness run` skips these units, names the cause and fails."
+    },
+    {
+      "path": "tools/measure/test_site_seo.py",
+      "text": "for caveat in (\"weavon setup --fonts\", \"units differ on purpose\", \"15 other units are deliberate\",",
+      "class": "not-a-fact",
+      "reason": "site or measurement test assertion or fixture"
+    },
+    {
+      "path": "tools/site/site_copy.py",
+      "text": "\"answer\": f\"Weavon passes [[units_pass]] of [[units_total]] conformance units against Pandoc {P} ([[units_pct]]). [[deliberate_units]] units differ on purpose, and 0 units regress.\",",
+      "class": "not-a-fact",
+      "reason": "site generator template or historical benchmark copy"
     }
   ],
   "classes": [

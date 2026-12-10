@@ -565,7 +565,7 @@ def latest_json(repo: dict | None = None) -> dict:
                 "failing": suite["failing"],
                 "total": suite["total"],
                 "oracle": suite["oracle"],
-                "note": f"The {suite['failing']} failures are the shell completion tests, because the Pandoc scripts are GPL text.",
+                "note": "The failures include the shell completion tests, because the Pandoc scripts are GPL text.",
             },
             "corpus": {
                 "passing": repo["corpus"]["passing"],
@@ -745,7 +745,7 @@ def facts_json(repo: dict | None = None) -> dict:
         },
         "facts": [
             {"claim": f"{t['units_pass']} of {t['units_total']} conformance units give the same output, warnings, and exit code as Pandoc {pandoc_ver} ({t['units_pct']}), and {t['byte_identical']} of them are byte-identical.", "source": "spec/baseline.json"},
-            {"claim": f"{t['deliberate_units']} conformance units differ on purpose, and {repo['conformance']['regressions']} units regress. docs/ISSUES.md gives the reason for each deliberate unit.", "source": "README.md"},
+            {"claim": f"{t['deliberate_units']} conformance units differ on purpose, and {repo['conformance']['regressions']} units regress. Each deliberate unit is an oracle crash or a Haskell stack trace.", "source": "README.md"},
             {"claim": f"{t['in_pass']} of {t['in_total']} input formats and {t['out_pass']} of {t['out_total']} output formats pass. No format fails.", "source": "spec/capabilities.json"},
             {"claim": f"{t['ext_pass']} of {t['ext_total']} extensions and {t['opt_pass']} of {t['opt_total']} options pass.", "source": "spec/capabilities.json"},
             {"claim": f"{t['suite_pass']} of {t['suite_total']} tests of the {suite['oracle']} test suite pass. docs/PANDOC_TESTSUITE.md gives the cause of each of the {t['suite_fail']} failures.", "source": "spec/pandoc-testsuite.json"},

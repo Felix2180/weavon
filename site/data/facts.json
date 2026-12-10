@@ -153,7 +153,7 @@
       "source": "spec/baseline.json"
     },
     {
-      "claim": "25 conformance units differ on purpose, and 0 units regress. docs/ISSUES.md gives the reason for each deliberate unit.",
+      "claim": "25 conformance units differ on purpose, and 0 units regress. Each deliberate unit is an oracle crash or a Haskell stack trace.",
       "source": "README.md"
     },
     {
