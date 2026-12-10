@@ -594,14 +594,14 @@ fn records_are_private_to_the_user_and_others_cannot_write_them() {
     assert_eq!((mode(&folder), mode(&records[0])), (0o700, 0o600));
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 
-    for (path, loose) in [(&records[0], 0o620), (&folder, 0o707)] {
+    for (path, loose) in [(&records[0], 0o602), (&folder, 0o707)] {
         let strict = mode(path);
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(loose))
             .expect("the mode is set");
         let run = work.run("p", &["doc.md"]);
         converts(&run, "word\n");
         assert_eq!(
-            run.stderr.matches("other users can write").count(),
+            run.stderr.matches("is writable by all users").count(),
             1,
             "{}",
             run.stderr
