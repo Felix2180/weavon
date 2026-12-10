@@ -684,7 +684,7 @@ fn over_accent_cmd(s: &str) -> Option<&'static str> {
 }
 
 /// Returns the TeX name of a fence character, for example `\langle` for `⟨`.
-/// An empty fence gives `.`, and an other character gives itself.
+/// An empty fence gives `.`, and any other character gives itself.
 pub fn tex_delim(d: &str) -> &str {
     match d {
         "" => ".",

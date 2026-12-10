@@ -4,7 +4,7 @@ use crate::Context;
 /// dates of an archive format, for example DOCX, ODT or PPTX.
 ///
 /// [`Context::source_date_epoch`] comes first, so that two runs with the same
-/// fixed time give the same bytes on each host clock. Compat mode then reads
+/// fixed time give the same bytes whatever the host clock says. Compat mode then reads
 /// the variable `SOURCE_DATE_EPOCH` as Pandoc does. Else the time is the
 /// current time.
 pub fn archive_timestamp(context: &mut Context) -> i64 {

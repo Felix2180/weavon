@@ -14,22 +14,23 @@ pub enum Quotes {
 /// Appends `text` to `out` with `&`, `<`, `>` and the quotation marks that
 /// `quotes` selects replaced by character references.
 pub fn escape_html_into(text: &str, quotes: Quotes, out: &mut String) {
+    let reference = |ch: char| match ch {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' if quotes != Quotes::None => Some("&quot;"),
+        '\'' if quotes == Quotes::Both => Some("&#39;"),
+        _ => None,
+    };
     let mut plain = 0;
-    for (i, b) in text.bytes().enumerate() {
-        let escaped = match b {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' if quotes != Quotes::None => "&quot;",
-            b'\'' if quotes == Quotes::Both => "&#39;",
-            _ => continue,
-        };
-        // The escaped characters are ASCII, so `i` is a character boundary.
-        out.push_str(text.get(plain..i).unwrap_or(""));
-        out.push_str(escaped);
-        plain = i + 1;
+    for (i, ch) in text.char_indices() {
+        if let Some(entity) = reference(ch) {
+            out.push_str(&text[plain..i]);
+            out.push_str(entity);
+            plain = i + ch.len_utf8();
+        }
     }
-    out.push_str(text.get(plain..).unwrap_or(""));
+    out.push_str(&text[plain..]);
 }
 
 /// Returns `text` with the replacements of [`escape_html_into`].

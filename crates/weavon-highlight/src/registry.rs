@@ -1401,8 +1401,8 @@ fn parse_bytes(path: &str, bytes: &[u8]) -> Result<Syntax, String> {
 }
 
 /// Returns the embedded definitions with the syntax definition files of
-/// `options` added. The result is `None` when the embedded definitions are
-/// enough.
+/// `options` added. The result is `None` when `options` has no highlight
+/// style or no syntax definition file.
 ///
 /// # Errors
 ///

@@ -3,6 +3,8 @@
 //! The 268 schemes come from black-box autolink probes of Pandoc 3.13.
 //! Every scheme except `gemini` is also in the 267-scheme list of
 //! `commonmark-extensions` 0.2.7.3 (`RebaseRelativePaths.hs`).
+//!
+//! The file also holds the URL tests [`is_scheme_url`] and [`is_non_local_url`].
 
 use super::packed::{Span, text};
 
@@ -19,9 +21,10 @@ pub fn is_uri_scheme(scheme: &str) -> bool {
         .is_ok()
 }
 
-/// Returns `true` when `url` does not name a local file: it is empty, it is a
-/// fragment (`#a`) or a network path (`//host`), or it starts with a scheme
-/// of two or more characters and a colon (`http:`, `mailto:`).
+/// Returns `true` when `url`, with its outer white space trimmed, does not name
+/// a local file. Examples are an empty URL, a fragment (`#a`), a network path
+/// (`//host`), and a URL that starts with a scheme of two or more characters
+/// and a colon (`http:`, `mailto:`).
 pub fn is_non_local_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {

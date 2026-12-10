@@ -17,6 +17,9 @@
 //!
 //! The traversal uses a stack on the heap, so a deep tree cannot overflow the
 //! call stack. Time is linear in the size of the tree.
+//!
+//! The file also holds small text parsers: [`read_as_int`],
+//! [`normalize_line_endings`] and [`parse_a1_range`].
 
 use super::emoji::replace_emoji_with_aliases;
 use weavon_ast::{Attr, Block, Caption, Inline, MetaValue, QuoteType, Row, Text};

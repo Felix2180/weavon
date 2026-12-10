@@ -12,6 +12,12 @@
 //! - Unicode Normalization Form C: [`nfc`], [`is_nfc_quick`].
 //! - The Haskell `show` of a string and of a character: [`show_string`], [`show_char`].
 //! - BCP 47 language tags and their lookup fallbacks: [`Bcp47Lang`].
+//! - Inline builders and views: [`words_to_inlines`], [`ascii_words_to_inlines`],
+//!   [`drain_trimmed_exact`], [`block_kind_name`].
+//! - Text parsers: [`read_as_int`], [`normalize_line_endings`], [`parse_a1_range`].
+//! - URL tests: [`is_scheme_url`], [`is_non_local_url`].
+//! - The time of archive formats: [`archive_timestamp`].
+//! - A hasher with a fixed seed and its maps: [`FxHasher`], [`FastHashMap`], [`FastHashSet`].
 //!
 //! `tools/shared_tables.py` writes the tables. `tools/shared_oracle.py` writes
 //! the oracle results that the test `tests/shared_replay.rs` replays.

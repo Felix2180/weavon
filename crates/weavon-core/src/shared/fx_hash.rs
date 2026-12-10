@@ -1,4 +1,4 @@
-//! A fast hasher with a fixed seed, for maps whose keys a document does not control.
+//! A fast hasher with a fixed seed, and the map and set types that use it.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};

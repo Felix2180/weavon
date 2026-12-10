@@ -138,8 +138,9 @@ fn write_map(out: &mut String, map: &TemplateContext) {
 }
 
 /// Returns the depth error when a template variable holds values nested
-/// deeper than `max_depth`. The walk has no recursion, so that the copy of
-/// the variables into the context and the render stay within the limit.
+/// deeper than `max_depth`, so that the copy of the variables into the context
+/// and the render stay within the limit. The walk has no recursion, so the
+/// check itself cannot overflow the stack.
 pub fn check_variable_depth(variables: &TemplateContext, max_depth: usize) -> Result<()> {
     let mut pending: Vec<(&Val, usize)> = variables.0.values().map(|v| (v, 1)).collect();
     while let Some((value, depth)) = pending.pop() {

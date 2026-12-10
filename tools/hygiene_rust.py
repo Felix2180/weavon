@@ -549,7 +549,7 @@ def _shape_tokens(file: RustFile, start: int, end: int) -> list[tuple[str, bool]
 
 
 def _shape_key(file: RustFile, span: FnSpan) -> tuple[str, ...] | None:
-    """Returns the body tokens with each local name as `ID`, so two bodies match only when their locals differ."""
+    """Returns the body tokens with each local name as `ID`, so two bodies match when only their local names differ."""
     if file.line_of(span.close) - file.line_of(span.open) + 1 < SHAPE_MIN_BODY_LINES:
         return None
     tokens = _shape_tokens(file, span.open, span.close + 1)

@@ -485,7 +485,7 @@ pub fn escape_xml_text_quot(text: &str, out: &mut String) {
 }
 
 /// Escapes XML text, including `"` as `&quot;` and `'` as `&#39;`, and strips
-/// illegal XML 1.0 control characters.
+/// the characters that XML 1.0 forbids.
 pub fn escape_xml_text_apos(text: &str, out: &mut String) {
     for ch in text.chars() {
         match ch {

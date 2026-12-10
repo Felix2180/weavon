@@ -317,7 +317,8 @@ pub fn app_err_fmt(args: fmt::Arguments<'_>) -> Error {
 
 /// An [`Error`] in a box, for the internal functions of a crate.
 ///
-/// A `Result<(), BoxError>` is 8 bytes. A `Result<(), Error>` is 56 bytes.
+/// A `Result<(), BoxError>` has the size of one pointer, and a `Result<(), Error>`
+/// is several times larger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxError(pub Box<Error>);
 
