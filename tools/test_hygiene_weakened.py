@@ -18,6 +18,12 @@ LEDGER = """TARGET_BASELINES: dict[str, int] = {{
 """
 
 
+class LoadTest(unittest.TestCase):
+    def test_the_test_suite_module_is_registered_under_its_name(self) -> None:
+        suite = hygiene_weakened.testsuite
+        self.assertIs(sys.modules.get(suite.__name__), suite)
+
+
 class WeakenedChecksTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

@@ -20,6 +20,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ import tool_missing
 
 _SUITE = importlib.util.spec_from_file_location("testsuite", Path(__file__).resolve().parent / "pandoc-testsuite" / "suite.py")
 testsuite = importlib.util.module_from_spec(_SUITE)
+sys.modules[_SUITE.name] = testsuite
 _SUITE.loader.exec_module(testsuite)
 
 ID_RE = re.compile(r"\bLIM-\d+\b|\bI-[A-Z][A-Z0-9]*-\d+\b|\bissues?/\d+\b|\b[Ii]ssue #\d+\b")
