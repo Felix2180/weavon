@@ -67,7 +67,7 @@ impl<'a, 'd> State<'a, 'd> {
                 if matches!(f, T2t | Textile) {
                     literal(" ")
                 } else {
-                    self.breaking_space()
+                    layout::space()
                 }
             }
             Inline::SoftBreak => {
@@ -78,7 +78,7 @@ impl<'a, 'd> State<'a, 'd> {
                 } else if f == T2t {
                     literal(" ")
                 } else {
-                    self.breaking_space()
+                    layout::space()
                 }
             }
             Inline::LineBreak => match f {
@@ -434,7 +434,7 @@ impl<'a, 'd> State<'a, 'd> {
                     if auto || xs.is_empty() {
                         help
                     } else {
-                        label + self.breaking_space() + help
+                        label + layout::space() + help
                     }
                 } else if url.starts_with('#') && weavon_core::shared::str_from(url, 1) == plain {
                     literal(weavon_data::concat3(
@@ -445,9 +445,7 @@ impl<'a, 'd> State<'a, 'd> {
                 } else if auto || xs.is_empty() {
                     literal(url.strip_prefix("mailto:").unwrap_or(url))
                 } else {
-                    label
-                        + self.breaking_space()
-                        + literal(url.strip_prefix("mailto:").unwrap_or(url))
+                    label + layout::space() + literal(url.strip_prefix("mailto:").unwrap_or(url))
                 }
             }
             Format::Opml => label,

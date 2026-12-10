@@ -10,7 +10,7 @@ use weavon_ast::{Attr, Block, Pandoc};
 use weavon_core::shared::meta_context;
 use weavon_core::{Context, WrapOption, WriterOptions};
 use weavon_layout as layout;
-use weavon_layout::Doc;
+use weavon_layout::{Doc, Parts};
 use weavon_templates::Val;
 
 use crate::{Format, document_budget, output_limit};
@@ -59,23 +59,25 @@ pub(crate) fn write(
         state.vim_prefix = weavon_data::concat2(&prefix, "-");
     }
     state.top_level = true;
-    let body = state.blocks(&doc.blocks)?;
-    let notes = state.footnotes(doc.blocks.last())?;
-    let mut body = if matches!(format, Format::Textile | Format::T2t) {
-        let mut rendered = state.render_body(&(body + notes))?;
-        // The Textile line count below for a `bc.` code block at the end
-        // expects a body without a line end, as for a `Plain` at the end.
-        let textile_code_end = format == Format::Textile
-            && matches!(doc.blocks.last(), Some(Block::CodeBlock(b)) if textile_native_code(&b.1));
-        if state.notes.is_empty()
-            && (textile_code_end || matches!(doc.blocks.last(), Some(Block::Plain(_))))
-        {
-            rendered.truncate(rendered.trim_end_matches('\n').len());
-        }
-        rendered
-    } else {
-        state.render_body(&layout::chomp(body + notes))?
-    };
+    // Textile and txt2tags keep the line end of the body.
+    let chomped = !matches!(format, Format::Textile | Format::T2t);
+    let mut stream = state.body_stream();
+    if chomped {
+        stream = stream.chomped();
+    }
+    state.blocks_into(&doc.blocks, &mut stream)?;
+    stream.push(state.footnotes(doc.blocks.last())?);
+    let mut body = stream.finish_limited().ok_or_else(output_limit)?;
+    // The Textile line count below for a `bc.` code block at the end
+    // expects a body without a line end, as for a `Plain` at the end.
+    let textile_code_end = format == Format::Textile
+        && matches!(doc.blocks.last(), Some(Block::CodeBlock(b)) if textile_native_code(&b.1));
+    if !chomped
+        && state.notes.is_empty()
+        && (textile_code_end || matches!(doc.blocks.last(), Some(Block::Plain(_))))
+    {
+        body.truncate(body.trim_end_matches('\n').len());
+    }
     let trailing_lines = match format {
         Format::T2t if matches!(doc.blocks.last(), Some(Block::Figure(b)) if !b.1.long.is_empty()) => {
             2
@@ -164,8 +166,6 @@ struct State<'a, 'd> {
     columns: usize,
     budget: usize,
     generated: usize,
-    breaks: usize,
-    wrap_prefix_bytes: usize,
     notes: Vec<Note<'d>>,
     list: Vec<&'static str>,
     vim_prefix: String,
@@ -196,8 +196,6 @@ impl<'a, 'd> State<'a, 'd> {
             columns,
             budget,
             generated: 0,
-            breaks: 0,
-            wrap_prefix_bytes: 0,
             notes: Vec::new(),
             list: Vec::new(),
             vim_prefix: String::new(),
@@ -216,41 +214,16 @@ impl<'a, 'd> State<'a, 'd> {
         Ok(())
     }
 
-    fn render_body(&self, doc: &Doc) -> Result<String> {
-        if self.options.wrap_text != WrapOption::WrapAuto
-            || matches!(self.format, Format::Textile | Format::T2t)
-        {
-            return self.render_unwrapped(doc);
-        }
-        // Each breaking space can add one newline and repeat its enclosing prefixes.
-        let allowance = self.breaks.saturating_add(self.wrap_prefix_bytes);
-        let unwrapped_budget = self
-            .budget
-            .checked_sub(allowance)
-            .ok_or_else(output_limit)?;
-        doc.render_limited(unwrapped_budget)
-            .ok_or_else(output_limit)?;
-        let text = doc.render(Some(self.columns));
-        if text.len() > self.budget {
-            return Err(crate::BoxError::from(output_limit()));
-        }
-        Ok(text)
+    /// The layout of the body. Textile and txt2tags never wrap, and the
+    /// text stops at the output budget.
+    fn body_stream(&self) -> layout::Stream {
+        let wrap = self.options.wrap_text == WrapOption::WrapAuto
+            && !matches!(self.format, Format::Textile | Format::T2t);
+        layout::Stream::limited(wrap.then_some(self.columns), self.budget)
     }
 
     fn render_unwrapped(&self, doc: &Doc) -> Result<String> {
         (doc.render_limited(self.budget).ok_or_else(output_limit)).map_err(Into::into)
-    }
-
-    fn breaking_space(&mut self) -> Doc {
-        self.breaks = self.breaks.saturating_add(1);
-        layout::space()
-    }
-
-    fn charge_indent(&mut self, indent: usize, breaks_before: usize) -> Result<()> {
-        self.wrap_prefix_bytes = self
-            .wrap_prefix_bytes
-            .saturating_add(indent.saturating_mul(self.breaks.saturating_sub(breaks_before)));
-        self.charge_generated(indent)
     }
 }
 

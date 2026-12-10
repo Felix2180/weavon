@@ -3,7 +3,7 @@ use weavon_ast::{Attr, Block, ColWidth, Inline};
 use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
 use weavon_layout as layout;
-use weavon_layout::{Doc, literal};
+use weavon_layout::{Doc, Parts, literal};
 
 use super::vimdoc::vim_heading_case;
 use super::{State, html_attribute, textile_attributes};
@@ -11,8 +11,13 @@ use crate::Format;
 
 impl<'a, 'd> State<'a, 'd> {
     pub(super) fn blocks(&mut self, blocks: &'d [Block]) -> Result<Doc> {
-        let top_level = std::mem::take(&mut self.top_level);
         let mut out = Doc::default();
+        self.blocks_into(blocks, &mut out)?;
+        Ok(out)
+    }
+
+    pub(super) fn blocks_into(&mut self, blocks: &'d [Block], out: &mut impl Parts) -> Result<()> {
+        let top_level = std::mem::take(&mut self.top_level);
         let mut previous: Option<&Block> = None;
         let mut skipped_tex = false;
         let mut blocks = blocks.iter().peekable();
@@ -46,7 +51,7 @@ impl<'a, 'd> State<'a, 'd> {
             } else {
                 matches!(previous, Some(Block::Plain(_)))
             };
-            out = if plain && !(self.format == Format::Muse && matches!(block, Block::RawBlock(..)))
+            if plain && !(self.format == Format::Muse && matches!(block, Block::RawBlock(..)))
                 || (self.format == Format::Vimdoc && matches!(previous, Some(Block::CodeBlock(..))))
                 || self.format == Format::Textile
                     && matches!(previous, Some(Block::RawBlock(..)))
@@ -58,7 +63,7 @@ impl<'a, 'd> State<'a, 'd> {
                             | Block::HorizontalRule
                     )
             {
-                out.above(next)
+                out.push_below(next);
             } else {
                 let blanks = match (self.format, previous, block) {
                     (Format::Textile, Some(Block::Para(_)), _) if self.textile_definition => 0,
@@ -104,14 +109,14 @@ impl<'a, 'd> State<'a, 'd> {
                     _ => 1,
                 };
                 if out.is_empty() {
-                    next
+                    out.push(next);
                 } else {
-                    out + layout::blanklines(blanks + extra_blank) + next
+                    out.push(layout::blanklines(blanks + extra_blank) + next);
                 }
-            };
+            }
             previous = Some(block);
         }
-        Ok(out)
+        Ok(())
     }
 
     pub(super) fn block(&mut self, b: &'d Block) -> Result<Doc> {
@@ -187,7 +192,6 @@ impl<'a, 'd> State<'a, 'd> {
                 }
             }
             Block::BlockQuote(blocks) => {
-                let breaks = self.breaks;
                 let body = self.blocks(blocks)?;
                 match f {
                     Textile
@@ -208,7 +212,7 @@ impl<'a, 'd> State<'a, 'd> {
                     }
                     Muse => literal("<quote>").above(body).above(literal("</quote>")),
                     Vimdoc => {
-                        self.charge_indent(2, breaks)?;
+                        self.charge_generated(2)?;
                         layout::nest(2, body)
                     }
                     _ => body,
@@ -488,7 +492,6 @@ impl<'a, 'd> State<'a, 'd> {
             };
             let mut item = Doc::default();
             for (i, block) in blocks.iter().enumerate() {
-                let breaks = self.breaks;
                 let body = self.block(block)?;
                 let nested = matches!(block, Block::BulletList(_) | Block::OrderedList(..));
                 if i == 0 {
@@ -501,7 +504,7 @@ impl<'a, 'd> State<'a, 'd> {
                         let trimmed = rendered.trim_end_matches([' ', '\n']);
                         literal(prefix.as_str()) + literal(trimmed)
                     } else {
-                        self.charge_indent(prefix.len(), breaks)?;
+                        self.charge_generated(prefix.len())?;
                         layout::hang(prefix.len(), literal(prefix.as_str()), body)
                     };
                 } else {
@@ -510,7 +513,7 @@ impl<'a, 'd> State<'a, 'd> {
                     } else {
                         prefix.len()
                     };
-                    self.charge_indent(indent, breaks)?;
+                    self.charge_generated(indent)?;
                     let body = layout::nest(indent, body);
                     item = if self.format == T2t
                         || nested
@@ -584,7 +587,6 @@ impl<'a, 'd> State<'a, 'd> {
             };
             let muse_indent = row.offset();
             for (index, blocks) in definitions.iter().enumerate() {
-                let breaks = self.breaks;
                 if self.format == Format::Muse {
                     self.list.push("");
                 }
@@ -623,7 +625,7 @@ impl<'a, 'd> State<'a, 'd> {
                     Format::Haddock | Format::Vimdoc => 4,
                     _ => 0,
                 };
-                self.charge_indent(indent, breaks)?;
+                self.charge_generated(indent)?;
                 row = match self.format {
                     Format::Textile => {
                         let body = if matches!(
@@ -673,7 +675,6 @@ impl<'a, 'd> State<'a, 'd> {
         let mut index = 0;
         let mut textile_spacing = textile_note_spacing(last_block, false);
         while let Some(&note) = self.notes.get(index) {
-            let breaks = self.breaks;
             let text = if note.compact {
                 let mut doc = Doc::default();
                 for block in note.blocks {
@@ -688,11 +689,11 @@ impl<'a, 'd> State<'a, 'd> {
                 Format::Textile => literal(weavon_data::wrap_u64("fn", (n) as u64, ". ")) + text,
                 Format::Muse => {
                     let marker = weavon_data::wrap_u64("[", (n) as u64, "] ");
-                    self.charge_indent(marker.len(), breaks)?;
+                    self.charge_generated(marker.len())?;
                     layout::hang(marker.len(), literal(marker), text)
                 }
                 Format::Haddock => {
-                    self.charge_indent(4, breaks)?;
+                    self.charge_generated(4)?;
                     layout::hang(
                         4,
                         literal(weavon_data::concat2(&weavon_data::usize_str(n), ".  ")),
