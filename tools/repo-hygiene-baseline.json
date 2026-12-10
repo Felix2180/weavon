@@ -139,13 +139,12 @@
     },
     "ignore-reason": {},
     "helper-copy": {
-      "weavon": 2,
       "weavon-archive": 5,
       "weavon-c": 1,
       "weavon-citeproc": 1,
-      "weavon-cli": 2,
+      "weavon-cli": 1,
       "weavon-core": 1,
-      "weavon-docx": 7,
+      "weavon-docx": 6,
       "weavon-highlight": 3,
       "weavon-highlight-core": 3,
       "weavon-html": 5,
@@ -155,15 +154,10 @@
       "weavon-latex-reader": 2,
       "weavon-latex-reader-core": 2,
       "weavon-markdown-core": 3,
-      "weavon-markdown-writer": 2,
-      "weavon-math": 2,
-      "weavon-odt": 4,
-      "weavon-office": 3,
-      "weavon-org": 1,
-      "weavon-server": 2,
-      "weavon-wasm": 2,
-      "weavon-wiki": 1,
-      "weavon-xmlformats": 1
+      "weavon-markdown-writer": 1,
+      "weavon-odt": 1,
+      "weavon-office": 1,
+      "weavon-wasm": 2
     },
     "test-assert": {},
     "format-string": {
@@ -246,11 +240,6 @@
         "path": "crates/weavon-math/src/svg/boxes.rs",
         "name": "escape",
         "reason": "Other output: a control character gives U+FFFD, and in an attribute a tab gives `&#9;`."
-      },
-      {
-        "path": "crates/weavon-html-core/src/lib.rs",
-        "name": "escape_html",
-        "reason": "Other output: it also clears `all_printable_ascii` for a byte that is not printable ASCII, in the same pass as the escape."
       }
     ]
   }

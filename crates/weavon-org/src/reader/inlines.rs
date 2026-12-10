@@ -387,7 +387,7 @@ impl Parser<'_> {
             let mut expanded = String::with_capacity(size);
             expanded.push_str(before);
             if encode {
-                percent_encode(tag, &mut expanded);
+                weavon_core::shared::percent_encode(tag, b"-._~", &mut expanded);
             } else {
                 expanded.push_str(tag);
             }
@@ -1161,17 +1161,6 @@ fn drive_path(url: &str) -> bool {
 
 fn uri_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)
-}
-
-fn percent_encode(text: &str, output: &mut String) {
-    for b in text.bytes() {
-        if uri_unreserved(b) {
-            output.push(char::from(b));
-        } else {
-            output.push('%');
-            weavon_data::push_hex(output, u64::from(b), 2, true);
-        }
-    }
 }
 
 fn east_asian(c: char) -> bool {

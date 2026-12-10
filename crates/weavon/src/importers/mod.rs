@@ -24,7 +24,7 @@ use weavon_ast::Attr;
 #[cfg(feature = "format-markdown")]
 use weavon_ast::callout::{Callout, CalloutCollapse, CalloutKind};
 use weavon_ast::{Block, MetaValue, Pandoc, Text};
-use weavon_core::shared::sha256_hex;
+use weavon_core::shared::{Quotes, escape_html, sha256_hex};
 use weavon_core::{
     Context, Diagnostic, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
     default_extensions,
@@ -454,26 +454,12 @@ pub(crate) fn is_html_void(lower: &str) -> bool {
     )
 }
 
-fn escape_html(text: &str, quote: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' if quote => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 /// Escapes HTML text content.
 pub(crate) fn escape_html_text(text: &str) -> String {
-    escape_html(text, false)
+    escape_html(text, Quotes::None)
 }
 
 /// Escapes an HTML double-quoted attribute value.
 pub(crate) fn escape_html_attr(text: &str) -> String {
-    escape_html(text, true)
+    escape_html(text, Quotes::Double)
 }

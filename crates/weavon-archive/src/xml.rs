@@ -484,6 +484,22 @@ pub fn escape_xml_text_quot(text: &str, out: &mut String) {
     }
 }
 
+/// Escapes XML text, including `"` as `&quot;` and `'` as `&#39;`, and strips
+/// illegal XML 1.0 control characters.
+pub fn escape_xml_text_apos(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if is_illegal_xml_1_0_char(c) => {}
+            _ => out.push(ch),
+        }
+    }
+}
+
 /// Decodes strict UTF-8 bytes, stripping an optional UTF-8 BOM.
 pub fn decode_utf8(bytes: &[u8]) -> Result<&str, XmlError> {
     let stripped = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
