@@ -1054,6 +1054,67 @@ def _cargo_crate(root: Path, name: str, lib_rs: str) -> None:
 
 
 @unittest.skipIf(shutil.which("cargo") is None, "cargo is not on PATH")
+class BindingLocksTests(GateTestCase):
+    """The binding lock check runs the real `cargo metadata --locked --offline` on small crates."""
+
+    LOCK_WITH_REGISTRY_CRATE = (
+        'version = 4\n\n[[package]]\nname = "b"\nversion = "0.1.0"\ndependencies = ["bitflags"]\n\n'
+        '[[package]]\nname = "bitflags"\nversion = "2.13.2"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        'checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"\n'
+    )
+
+    def _run(self, root: Path) -> gate.Result:
+        return gate.check_binding_locks(gate.GateContext(root=root, profile="precheck"))
+
+    def test_the_lock_files_of_this_repository_are_not_stale(self) -> None:
+        result = self._run(gate.ROOT)
+        self.assertIsNot(result.status, gate.Status.FAIL, result.reason)
+
+    def test_current_lock_file_passes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-binding-locks-") as tmp:
+            root = Path(tmp)
+            _cargo_crate(root / "bindings/x/native", "b", "")
+            self.assertPasses(self._run(root))
+
+    @planted_fault("binding-locks")
+    def test_planted_fault_stale_lock_file_fails_with_the_path_and_the_cargo_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-binding-locks-") as tmp:
+            root = Path(tmp)
+            native = root / "bindings/x/native"
+            _cargo_crate(native, "b", "")
+            manifest = native / "Cargo.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace('"0.1.0"', '"0.2.0"'), encoding="utf-8")
+            reason = self.assertFails(self._run(root))
+            self.assertIn("bindings/x/native/Cargo.toml", reason)
+            self.assertIn("cannot update the lock file", reason)
+
+    @planted_fault("binding-locks")
+    def test_planted_fault_crate_missing_from_the_cargo_cache_skips_and_names_the_fix(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-binding-locks-") as tmp, \
+                tempfile.TemporaryDirectory(prefix="weavon-empty-cargo-home-") as empty_home:
+            root = Path(tmp)
+            native = root / "bindings/x/native"
+            _cargo_crate(native, "b", "")
+            (native / "Cargo.toml").write_text(
+                '[package]\nname = "b"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\nbitflags = "2.13.2"\n\n[workspace]\n',
+                encoding="utf-8",
+            )
+            (native / "Cargo.lock").write_text(self.LOCK_WITH_REGISTRY_CRATE, encoding="utf-8")
+            with mock.patch.dict(gate.os.environ, {"CARGO_HOME": empty_home}):
+                reason = self.assertSkips(self._run(root))
+            self.assertIn("bindings/x/native/Cargo.toml", reason)
+            self.assertIn("cargo fetch --locked --manifest-path bindings/x/native/Cargo.toml", reason)
+
+    @planted_fault("binding-locks")
+    def test_planted_fault_no_lock_file_to_check_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-binding-locks-") as tmp:
+            reason = self.assertFails(self._run(Path(tmp)))
+            self.assertIn("bindings/", reason)
+
+
+@unittest.skipIf(shutil.which("cargo") is None, "cargo is not on PATH")
 class CargoPlantedFaultTests(GateTestCase):
     """Each Cargo check runs its real command on a small crate with a seeded defect."""
 

@@ -1574,6 +1574,52 @@ def check_bindings_native(ctx: GateContext) -> Result:
     return PASSED
 
 
+def binding_manifests(root: Path) -> list[Path]:
+    """Each Cargo.toml under bindings/ that has a Cargo.lock beside it."""
+    found: list[Path] = []
+    for folder, subfolders, files in os.walk(root / "bindings"):
+        subfolders[:] = [name for name in subfolders if name not in {"node_modules", "target"}]
+        if "Cargo.toml" in files and "Cargo.lock" in files:
+            found.append(Path(folder) / "Cargo.toml")
+    return sorted(found)
+
+
+def check_binding_locks(ctx: GateContext) -> Result:
+    """Each binding lock file is current. The command builds nothing and needs no network.
+
+    A stale lock file is a failure. A crate that is missing from the local Cargo cache
+    is a skip with the command that fills the cache, because the lock file is then unproved.
+    """
+    if shutil.which("cargo") is None:
+        return skipped("cargo is not on the PATH")
+    manifests = binding_manifests(ctx.root)
+    if not manifests:
+        return failed("found no Cargo.toml with a Cargo.lock beside it under bindings/")
+    stale: list[str] = []
+    uncached: list[str] = []
+    for manifest in manifests:
+        path = manifest.relative_to(ctx.root).as_posix()
+        argv = ["cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--manifest-path", path]
+        code, output = run_cmd(argv, ctx, capture=True)
+        if code == 0:
+            continue
+        text = output.strip()[:600]
+        if "cannot update the lock file" not in text and "needs to be updated" not in text and "offline" in text.lower():
+            uncached.append(
+                f"{path} needs crates that are not in the Cargo cache, so cargo cannot read it offline. "
+                f"Run cargo fetch --locked --manifest-path {path} and run the check again. Cargo said {text}"
+            )
+        else:
+            stale.append(f"{path} {text}")
+    for message in stale:
+        note(ctx, f"FAIL {message}")
+    if stale:
+        return failed(f"stale or unreadable binding lock file, {stale[0]}")
+    if uncached:
+        return skipped(uncached[0])
+    return PASSED
+
+
 def c_library_name(host: str | None = None) -> str:
     """The file name of the weavon-c shared library on `host` (default: this machine)."""
     return {"macos": "libweavon_c.dylib", "windows": "weavon_c.dll"}.get(host or host_os(), "libweavon_c.so")
@@ -2016,6 +2062,7 @@ def check_container_image(ctx: GateContext) -> Result:
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "quick", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
     Check("rust-fmt", cmd_check(["cargo", "fmt", "--all", "--", "--check"]), ("local", "quick", "ci", "platform", "measure", "precheck"), "Rust formatting"),
+    Check("binding-locks", check_binding_locks, ("precheck",), "Each Cargo.lock under bindings/ is current (cargo metadata --locked --offline)"),
     Check("no-oracle-call", check_no_oracle_call, ("local", "quick", "ci", "platform", "release", "publish", "measure"), "No Pandoc oracle calls in library crates"),
     Check("msrv-metadata", check_msrv_metadata, ("local", "quick", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "quick", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),

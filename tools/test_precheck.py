@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import gate  # noqa: E402
 
-CHECKS = ["rust-fmt", "repo-hygiene", "adr-records", "adr-crates", "site-build", "issues-tidy", "licence-scan"]
+CHECKS = ["rust-fmt", "binding-locks", "repo-hygiene", "adr-records", "adr-crates", "site-build", "issues-tidy", "licence-scan"]
 
 
 def env_without_ci(**changes: str) -> dict[str, str]:
@@ -27,7 +27,7 @@ def env_without_ci(**changes: str) -> dict[str, str]:
 
 
 class PrecheckTests(unittest.TestCase):
-    def test_the_profile_runs_the_seven_checks_in_the_order_of_the_task(self) -> None:
+    def test_the_profile_runs_the_eight_checks_in_the_order_of_the_task(self) -> None:
         names = [check.name for check in gate.checks_for_profile("precheck")]
         self.assertEqual(names, CHECKS)
 
