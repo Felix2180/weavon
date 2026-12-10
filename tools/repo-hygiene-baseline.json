@@ -266,6 +266,7 @@
       "weavon-lua": 1
     },
     "host-call": {},
+    "process-start": {},
     "layer-link": {}
   },
   "allow": {
