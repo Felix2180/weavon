@@ -169,3 +169,63 @@ Hinge | <class name="c">left | right</class>
 Latch | [[up | down]]
 Bolt | <math>a | b</math> | *x | y*
 '''
+
+[[case]]
+id = "raw-tags-span-blank-lines"
+input = '''
+Type <verbatim>gate
+
+post</verbatim> here, then <code>a < b
+
+* not a heading</code> and <math>x
+
+y</math>.
+'''
+
+[[case]]
+id = "raw-tag-spans-table-rows"
+input = '''
+Gate | <code>open | shut
+Post | left</code>
+Hinge | <code>x < y</code>
+'''
+
+[[case]]
+id = "class-spans-a-heading-line"
+input = '''
+Mark <class name="n">the gate
+* post</class> now.
+'''
+
+[[case]]
+id = "comment-ends-a-paragraph"
+input = '''
+The gate is shut.
+; a private note <code>x
+The post is new.
+'''
+
+[[case]]
+id = "unclosed-verbatim-in-a-table"
+input = '''
+Gate | a <verbatim>| b
+'''
+
+[[case]]
+id = "unclosed-code"
+input = '''
+Gate
+
+Post <code>x
+
+Hinge
+'''
+
+[[case]]
+id = "unclosed-class"
+input = '''
+Mark <class name="n">the gate
+and post
+
+Hinge
+'''

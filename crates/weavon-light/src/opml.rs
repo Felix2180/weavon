@@ -381,6 +381,7 @@ fn label_text(text: &str, smart: bool, limit: usize) -> Result<Vec<Inline>> {
         decode_entities: false,
         t2t_macros: None,
         closed: None,
+        scan: None,
     }
     .parse(&adjusted, 0)?;
     if text.starts_with(inline::markup_space) {

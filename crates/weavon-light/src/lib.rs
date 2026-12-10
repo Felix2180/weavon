@@ -103,6 +103,7 @@ pub fn reader(name: &str) -> Option<Reader> {
                     options,
                     &context.limits,
                     macros.as_ref(),
+                    context.compat_mode().is_native(),
                 ))
                 .map_err(Into::into)
             }

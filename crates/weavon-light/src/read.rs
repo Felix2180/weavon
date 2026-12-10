@@ -1,6 +1,7 @@
 mod lists;
 mod metadata;
 mod muse;
+mod spans;
 mod tables;
 
 use crate::CrateResult as Result;
@@ -24,6 +25,7 @@ pub(crate) fn read(
     options: &ReaderOptions,
     limits: &Limits,
     t2t_macros: Option<&T2tMacros>,
+    native: bool,
 ) -> Result<Pandoc> {
     let mut state = State {
         inline: Parser {
@@ -38,6 +40,7 @@ pub(crate) fn read(
             t2t_macros,
             anchor_depth: None,
             closed: None,
+            scan: None,
         },
         ids: IdentifierSet::new(),
         open_lists: 0,
@@ -45,6 +48,9 @@ pub(crate) fn read(
         meta: Meta::default(),
     };
     let mut lines: Vec<_> = input.lines().collect();
+    if format == Format::Muse {
+        lines = spans::join(input, lines, names, options, native)?;
+    }
     let start = state
         .metadata(&lines)
         .map_err(|error| error.into_error(input, names, &lines))?;
@@ -862,6 +868,8 @@ fn paragraph_ends(format: Format, line: &str) -> bool {
                 || muse_region(line.trim()).is_some()
                 || matches!(line.trim(), "</quote>" | "</center>" | "</right>")
                 || line.starts_with("> ")
+                || line.starts_with("; ")
+                || line.trim().starts_with("<comment>")
         }
         _ => false,
     }

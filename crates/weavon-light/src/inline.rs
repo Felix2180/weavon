@@ -65,6 +65,7 @@ struct Opener {
     kind: usize,
     index: usize,
     previous: Option<usize>,
+    at: usize,
     start: usize,
     attr: Attr,
 }
@@ -77,7 +78,8 @@ struct Matches {
     math_closers: [(Vec<usize>, usize); 2],
     raw_closers: [(Vec<usize>, usize); 3],
     muse_literal_closers: (Vec<usize>, usize),
-    muse_math_closers: (Vec<usize>, usize),
+    /// The offsets of the close tags of [`MUSE_RAW_TAGS`].
+    muse_raw_closers: [(Vec<usize>, usize); 3],
 }
 
 fn pos_slot(ch: char) -> Option<usize> {
@@ -118,8 +120,12 @@ impl Matches {
             if format == Format::Muse && ch == '<' && tail.starts_with("/literal>") {
                 matches.muse_literal_closers.0.push(offset);
             }
-            if format == Format::Muse && ch == '<' && tail.starts_with("/math>") {
-                matches.muse_math_closers.0.push(offset);
+            if format == Format::Muse && ch == '<' {
+                for (index, (_, close)) in MUSE_RAW_TAGS.iter().enumerate() {
+                    if close.get(1..).is_some_and(|close| tail.starts_with(close)) {
+                        matches.muse_raw_closers[index].0.push(offset);
+                    }
+                }
             }
             if format == Format::Haddock && ch == '\\' {
                 match input.as_bytes().get(offset + 1) {
@@ -209,27 +215,69 @@ pub(crate) struct Parser<'a> {
     /// The byte ranges of closed inline markup at the top level of the text
     /// that [`Parser::closed_ranges`] reads.
     pub(crate) closed: Option<Vec<(usize, usize)>>,
+    /// The Muse elements that [`muse_scan`] reports, at the top level of the
+    /// text that it reads.
+    pub(crate) scan: Option<MuseScan>,
+}
+
+/// The Muse elements of one text that can run past the end of a line.
+#[derive(Debug, Default)]
+pub(crate) struct MuseScan {
+    /// Each `<verbatim>`, `<code>` or `<math>` tag that has no close tag in
+    /// the text: its byte offset and its index in [`MUSE_RAW_TAGS`].
+    pub(crate) raw: Vec<(usize, usize)>,
+    /// The first `<class>` tag that has no close tag in the text.
+    pub(crate) class: Option<usize>,
+    /// The start of each closed `<class>`, `<verbatim>`, `<code>` or
+    /// `<math>` element and the end of its close tag.
+    pub(crate) pairs: Vec<(usize, usize)>,
+}
+
+/// The Muse tags whose text is not markup, with their close tags. Each runs
+/// to its close tag across blank lines and blocks.
+pub(crate) const MUSE_RAW_TAGS: [(&str, &str); 3] = [
+    ("<verbatim>", "</verbatim>"),
+    ("<code>", "</code>"),
+    ("<math>", "</math>"),
+];
+
+/// Returns the Muse elements of `text` that can run past the end of a line.
+pub(crate) fn muse_scan(text: &str, options: &ReaderOptions) -> MuseScan {
+    let mut parser = Parser::muse(options, text.len());
+    parser.scan = Some(MuseScan::default());
+    let parsed = parser.parse_unresolved(text, 0, true);
+    match (parsed, parser.scan) {
+        (Ok(_), Some(scan)) => scan,
+        _ => MuseScan::default(),
+    }
 }
 
 /// Returns the byte ranges of `line` that closed Muse inline markup covers,
 /// such as `<verbatim>a | b</verbatim>` or `[[a | b]]`.
 pub(crate) fn muse_closed_ranges(line: &str) -> Vec<(usize, usize)> {
-    let options = ReaderOptions::default();
-    let limits = weavon_core::Limits::default();
-    Parser {
-        format: Format::Muse,
-        options: &options,
-        limit: limits.max_nesting_depth,
-        notes: Default::default(),
-        links: Default::default(),
-        active: Default::default(),
-        budget: crate::expansion_budget(line.len(), limits.max_input_size),
-        decode_entities: true,
-        t2t_macros: None,
-        anchor_depth: None,
-        closed: None,
+    Parser::muse(&ReaderOptions::default(), line.len()).closed_ranges(line, 0)
+}
+
+impl<'a> Parser<'a> {
+    /// Returns a Muse parser with the default limits for a text of `size`
+    /// bytes.
+    fn muse(options: &'a ReaderOptions, size: usize) -> Self {
+        let limits = weavon_core::Limits::default();
+        Self {
+            format: Format::Muse,
+            options,
+            limit: limits.max_nesting_depth,
+            notes: Default::default(),
+            links: Default::default(),
+            active: Default::default(),
+            budget: crate::expansion_budget(size, limits.max_input_size),
+            decode_entities: true,
+            t2t_macros: None,
+            anchor_depth: None,
+            closed: None,
+            scan: None,
+        }
     }
-    .closed_ranges(line, 0)
 }
 
 /// Values for the txt2tags macros.
@@ -532,6 +580,12 @@ impl Parser<'_> {
                             if let Some(closed) = closed.as_mut() {
                                 closed.push((stack[index].start, pos));
                             }
+                            if let Some(scan) = self.scan.as_mut().filter(|_| depth == 0)
+                                && self.format == Format::Muse
+                                && stack[index].kind == MUSE_CLASS
+                            {
+                                scan.pairs.push((stack[index].at, pos + size));
+                            }
                             let mut attr = Attr::default();
                             while stack.len() > index {
                                 if let Some(item) = stack.pop() {
@@ -600,6 +654,7 @@ impl Parser<'_> {
                                     kind,
                                     index: tokens.len(),
                                     previous,
+                                    at: pos,
                                     start: end,
                                     attr,
                                 });
@@ -680,6 +735,14 @@ impl Parser<'_> {
             prev = text
                 .get(..pos)
                 .and_then(|prefix| prefix.chars().next_back());
+        }
+        if let Some(scan) = self.scan.as_mut().filter(|_| depth == 0)
+            && self.format == Format::Muse
+        {
+            scan.class = stack
+                .iter()
+                .find(|opener| opener.kind == MUSE_CLASS)
+                .map(|opener| opener.at);
         }
         let mut frames: Vec<(Mark, Attr, usize, Vec<Inline>)> = Vec::new();
         let mut out = Vec::new();
@@ -1553,26 +1616,43 @@ impl Parser<'_> {
                 )));
             }
         }
-        for (prefix, suffix, code) in match self.format {
-            Format::Textile => &[("<tt>", "</tt>", true)][..],
-            Format::Muse => &[
-                ("<code>", "</code>", true),
-                ("<verbatim>", "</verbatim>", false),
-            ][..],
-            _ => &[],
-        } {
-            if let Some(value) = rest.strip_prefix(prefix)
-                && let Some(end) = look.next('<', pos + prefix.len())
-                && weavon_core::shared::str_from(text, end).starts_with(suffix)
-            {
-                let value = weavon_core::shared::str_to(value, end - pos - prefix.len());
-                let xs = if *code {
-                    Inline::code(Attr::default(), weavon_core::shared::text_from(value))
-                } else {
-                    Inline::Str(weavon_core::shared::text_from(value))
-                };
-                return Ok(Some((end + suffix.len(), xs)));
+        if textile
+            && let Some(value) = rest.strip_prefix("<tt>")
+            && let Some(end) = look.next('<', pos + "<tt>".len())
+            && weavon_core::shared::str_from(text, end).starts_with("</tt>")
+        {
+            let value = weavon_core::shared::str_to(value, end - pos - "<tt>".len());
+            return Ok(Some((
+                end + "</tt>".len(),
+                Inline::code(Attr::default(), weavon_core::shared::text_from(value)),
+            )));
+        }
+        if muse
+            && ch == '<'
+            && let Some((index, (open, close))) = MUSE_RAW_TAGS
+                .iter()
+                .enumerate()
+                .find(|(_, (open, _))| rest.starts_with(open))
+        {
+            let (positions, cursor) = &mut look.muse_raw_closers[index];
+            let start = pos + open.len();
+            let Some(end) = advance(positions, cursor, start) else {
+                if let Some(scan) = self.scan.as_mut().filter(|_| depth == 0) {
+                    scan.raw.push((pos, index));
+                }
+                return Ok(None);
+            };
+            if let Some(scan) = self.scan.as_mut().filter(|_| depth == 0) {
+                scan.pairs.push((pos, end + close.len()));
             }
+            let value =
+                weavon_core::shared::text_from(weavon_core::shared::str_range(text, start, end));
+            let x = match *open {
+                "<code>" => Inline::code(Attr::default(), value),
+                "<math>" => Inline::Math(MathType::InlineMath, value),
+                _ => Inline::Str(value),
+            };
+            return Ok(Some((end + close.len(), x)));
         }
         if muse
             && rest.starts_with("<literal")
@@ -1592,16 +1672,6 @@ impl Parser<'_> {
                             close,
                         )),
                     ),
-                )));
-            }
-        }
-        if muse && rest.starts_with("<math>") {
-            let (positions, cursor) = &mut look.muse_math_closers;
-            if let Some(close) = advance(positions, cursor, pos + "<math>".len()) {
-                let tex = weavon_core::shared::str_range(text, pos + "<math>".len(), close);
-                return Ok(Some((
-                    close + "</math>".len(),
-                    Inline::Math(MathType::InlineMath, weavon_core::shared::text_from(tex)),
                 )));
             }
         }

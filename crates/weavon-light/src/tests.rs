@@ -1137,3 +1137,88 @@ fn textile_escapes_double_quotes_in_text_and_math() {
         "<span class=\"math\">a-b+&quot;'—…</span>a&#45;b&#43;&quot;' -- ...\n"
     );
 }
+
+/// Each case is from `pandoc -f muse -t native` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A `<verbatim>`,
+/// `<code>` or `<math>` tag without a close tag stops the reader at the end
+/// of the input, two lines after the last line. A `<class>` tag without a
+/// close tag before a blank line stops the reader at the line after that
+/// blank line.
+#[test]
+fn an_unclosed_muse_element_is_the_parse_error_of_pandoc() {
+    let end =
+        |line: usize| format!("Error at (line {line}, column 1):\nunexpected end of input\n\n^");
+    let class = |line: usize, text: &str| {
+        format!("Error at (line {line}, column 1):\nunexpected '\\n'\n{text}\n^")
+    };
+    let cases = [
+        ("x | a <verbatim>| b\n", end(3)),
+        ("x | <code>a | b\n", end(3)),
+        ("a <math>x y\n", end(3)),
+        ("a <code>x", end(3)),
+        ("a <verbatim>x\n\nb\n\nc\n", end(7)),
+        ("a\n\nb\n\nc <code>x\n\nd\n", end(9)),
+        ("* h <code>x\n\nb\n", end(5)),
+        (" - a <code>x\n\nb\n", end(5)),
+        ("a <code>x\n\n\n\n", end(6)),
+        ("#title T <code>x\n\nb\n", end(5)),
+        ("<verse>\na <code>x\n</verse>\n", end(5)),
+        ("a <class>x <code>y\n", end(3)),
+        ("a <class>x y\n", class(3, "")),
+        ("a <class>x\nb\nc\n", class(5, "")),
+        ("a <class>x\nb\n\nc\nd\n", class(4, "c")),
+        ("a <class>x\nb\n\n\n\nc\n", class(4, "")),
+        ("a <class>x\n\nb</class>\n", class(3, "b</class>")),
+        ("a\n\nc <class>x\n\nd\n", class(5, "d")),
+        ("a <class>x\n \nb\n", class(3, "b")),
+        ("a <class>x\n<example>\ny\n</example>\nz\n", class(7, "")),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(muse_native(input), expected, "{input:?}");
+    }
+}
+
+/// An element whose close tag is in another file is named by the last file,
+/// as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+#[test]
+fn an_unclosed_muse_element_names_the_last_file() {
+    let Some(Reader::Text(reader)) = reader("muse") else {
+        panic!("the muse reader exists");
+    };
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("muse");
+    let source = |name: &str, text: &str| weavon_core::Source {
+        name: name.into(),
+        text: text.into(),
+    };
+    let sources = Sources(vec![
+        source("two.muse", "c <code>x\n\nd\n"),
+        source("six.muse", "a\nb\nc\nd\ne\nf\n"),
+    ]);
+    let error = reader
+        .read(&sources, &options, &mut Context::pure())
+        .expect_err("the code element has no close tag");
+    assert_eq!(
+        error.to_string(),
+        "Error at \"six.muse\" (line 8, column 1):\nunexpected end of input\n\n^"
+    );
+}
+
+/// Native mode keeps an element without a close tag as text.
+#[test]
+fn native_mode_keeps_an_unclosed_muse_element_as_text() {
+    for input in ["x | <code>a | b\n", "a <class>x y\n", "a <math>x\n\nb\n"] {
+        let mut context = Context::pure().with_compat(weavon_core::CompatMode::Native);
+        let doc = read("muse", input, &mut context).expect("native mode reads the text");
+        let tag = input
+            .split_once('<')
+            .map_or("", |(_, rest)| rest)
+            .split('>')
+            .next()
+            .unwrap_or("");
+        assert!(
+            format!("{:?}", doc.blocks).contains(&format!("<{tag}>")),
+            "{input:?}"
+        );
+    }
+}
