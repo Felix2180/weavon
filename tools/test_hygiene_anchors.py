@@ -66,7 +66,7 @@ class ToolAnchorTreeTests(unittest.TestCase):
 
     def test_each_allowed_tool_is_found_without_the_allowance(self) -> None:
         found = hygiene_anchors.unhelped_readers(ROOT, tracked_tools())
-        self.assertEqual(set(hygiene_anchors.ALLOWED) - found, set())
+        self.assertEqual(set(hygiene_anchors.ALLOWED) - found.keys(), set())
 
     def test_each_allowed_tool_has_a_reason(self) -> None:
         self.assertEqual([rel for rel, reason in hygiene_anchors.ALLOWED.items() if not reason.strip()], [])

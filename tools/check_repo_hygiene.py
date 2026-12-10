@@ -20,6 +20,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import check_notices  # noqa: E402
+import hygiene_anchors  # noqa: E402
 import hygiene_paths  # noqa: E402
 import hygiene_weakened  # noqa: E402
 import issues_tidy  # noqa: E402
@@ -725,6 +726,7 @@ CHECKS = {
     "out-dir-env": check_out_dir_env,
     "target-paths": lambda root: hygiene_paths.check_target_paths(root, list_tracked_files(root)),
     "data-folder": lambda root: hygiene_paths.check_data_folder(root, list_tracked_files(root)),
+    "tool-anchors": lambda root: hygiene_anchors.check_tool_anchors(root, list_tracked_files(root)),
 }
 
 

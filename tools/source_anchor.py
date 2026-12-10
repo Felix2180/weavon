@@ -8,7 +8,7 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parent.parent
 
 
-class AnchorMissing(Exception):
+class AnchorMissing(ValueError):
     def __init__(self, tool: str, path: Path, anchor: str) -> None:
         try:
             shown = Path(path).resolve().relative_to(ROOT).as_posix()
