@@ -683,3 +683,154 @@ fn textile_code_block_at_the_end_keeps_the_pandoc_line_ends() {
         "<pre>\na\n\n\n</pre>\n"
     );
 }
+
+fn muse_native(input: &str) -> String {
+    let mut context = Context::pure();
+    match read("muse", input, &mut context) {
+        Ok(doc) => format!("{:?} {:?}", doc.meta, doc.blocks),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn muse_expected(meta: &[(&str, Vec<Inline>)], blocks: Vec<Block>) -> String {
+    let mut map = Meta::default();
+    for (key, value) in meta {
+        map.insert(*key, MetaValue::MetaInlines(value.clone()));
+    }
+    format!("{map:?} {blocks:?}")
+}
+
+fn s(text: &str) -> Inline {
+    Inline::Str(text.into())
+}
+
+/// Each case is from `pandoc -f muse -t native -s` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+#[test]
+fn muse_directives_match_pandoc() {
+    let body = |text: &str| vec![Block::Para(vec![s(text)])];
+    let cases = [
+        (
+            "# Hi\ntext\n",
+            muse_expected(&[("", vec![s("Hi"), Inline::SoftBreak, s("text")])], vec![]),
+        ),
+        (
+            "# \nBody\n",
+            muse_expected(&[("", vec![s("Body")])], vec![]),
+        ),
+        (
+            "#title A\nB\n\nBody\n",
+            muse_expected(
+                &[("title", vec![s("A"), Inline::SoftBreak, s("B")])],
+                body("Body"),
+            ),
+        ),
+        (
+            "#title A\n#author B\nC\n\nBody\n",
+            muse_expected(
+                &[
+                    ("title", vec![s("A")]),
+                    ("author", vec![s("B"), Inline::SoftBreak, s("C")]),
+                ],
+                body("Body"),
+            ),
+        ),
+        (
+            "#title A\n; c\n\nB\n",
+            muse_expected(
+                &[(
+                    "title",
+                    vec![s("A"), Inline::SoftBreak, s(";"), Inline::Space, s("c")],
+                )],
+                body("B"),
+            ),
+        ),
+        (
+            "#title  x  \n  y  \n\nB\n",
+            muse_expected(
+                &[("title", vec![s("x"), Inline::SoftBreak, s("y")])],
+                body("B"),
+            ),
+        ),
+        (
+            "#title A\n\n\n#author B\n\nC\n",
+            muse_expected(
+                &[("title", vec![s("A")]), ("author", vec![s("B")])],
+                body("C"),
+            ),
+        ),
+        (
+            "#title A\n#title B\n\nC\n",
+            muse_expected(&[("title", vec![s("B")])], body("C")),
+        ),
+        (
+            "#ti-tle a\n\nB\n",
+            muse_expected(&[("ti-tle", vec![s("a")])], body("B")),
+        ),
+        (
+            "#é a\n\nB\n",
+            muse_expected(&[("é", vec![s("a")])], body("B")),
+        ),
+        (
+            "\n#title A\n\nB\n",
+            muse_expected(
+                &[],
+                vec![Block::Para(vec![
+                    Inline::span(Attr::new("title", vec![], vec![]), vec![]),
+                    s("A"),
+                ])],
+            ),
+        ),
+        (
+            "#\n\nBody\n",
+            "Error at (line 1, column 2):\nunexpected '\\n'\n#\n ^".to_owned(),
+        ),
+        (
+            "#title\n\nBody\n",
+            "Error at (line 1, column 7):\nunexpected '\\n'\n#title\n      ^".to_owned(),
+        ),
+        (
+            "#title   \n\nB\n",
+            "Error at (line 1, column 10):\nunexpected ()\n#title   \n         ^".to_owned(),
+        ),
+        (
+            "#title \n#author B\n\nC\n",
+            "Error at (line 1, column 8):\nunexpected ()\n#title \n       ^".to_owned(),
+        ),
+        (
+            "#title A\n\n#1x b\n\nC\n",
+            "Error at (line 3, column 2):\nunexpected '1'\n#1x b\n ^".to_owned(),
+        ),
+        (
+            "#t_x a\n\nB\n",
+            "Error at (line 1, column 3):\nunexpected '_'\n#t_x a\n  ^".to_owned(),
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(muse_native(input), expected, "{input:?}");
+    }
+}
+
+#[test]
+fn a_muse_directive_error_names_the_file_and_its_line() {
+    let Some(Reader::Text(reader)) = reader("muse") else {
+        panic!("the muse reader exists");
+    };
+    let mut options = ReaderOptions::default();
+    options.extensions = default_extensions("muse");
+    let source = |name: &str, text: &str| weavon_core::Source {
+        name: name.into(),
+        text: text.into(),
+    };
+    let sources = Sources(vec![
+        source("a.muse", "#title A\n"),
+        source("b.muse", "#\n\nB\n"),
+    ]);
+    let error = reader
+        .read(&sources, &options, &mut Context::pure())
+        .expect_err("the second file has a bad directive");
+    assert_eq!(
+        error.to_string(),
+        "Error at \"b.muse\" (line 1, column 2):\nunexpected '\\n'\n#\n ^"
+    );
+}
