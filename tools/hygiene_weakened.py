@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import tool_missing
+
 ID_RE = re.compile(r"\bLIM-\d+\b|\bI-[A-Z][A-Z0-9]*-\d+\b|\bissues?/\d+\b|\b[Ii]ssue #\d+\b")
 ENTRY_LINES = 4
 NEEDS_ORACLE_REASON = re.compile(
@@ -107,7 +109,7 @@ NUMBER_FILES = (
 
 
 def git(root: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *argv], cwd=root, capture_output=True, text=True)
+    return tool_missing.run(["git", *argv], cwd=root, capture_output=True, text=True)
 
 
 def resolve_base(root: Path, against: str) -> str:

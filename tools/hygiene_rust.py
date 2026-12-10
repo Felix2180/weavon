@@ -15,6 +15,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
+from tool_missing import EXIT_TOOL_MISSING, ToolMissing, run_rule
+
 RUST_RULES = (
     "file-lines",
     "test-file-lines",
@@ -716,6 +718,8 @@ def rule_layer_link(tree: RustTree) -> list[Hit] | None:
     proc = subprocess.run([sys.executable, str(script)], cwd=tree.root, capture_output=True, text=True, check=False)
     if proc.returncode == 0:
         return []
+    if proc.returncode == EXIT_TOOL_MISSING:
+        raise ToolMissing(proc.stderr.strip() or f"{LAYER_CHECK_SCRIPT} exited with {EXIT_TOOL_MISSING}")
     lines = [line for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
     return [(REPO_CRATE, line) for line in lines] or [(REPO_CRATE, f"{LAYER_CHECK_SCRIPT} failed")]
 
@@ -784,7 +788,7 @@ RULE_FUNCTIONS = {
 
 def collect_findings(root: Path, rules: list[str], tracked: list[str]) -> Findings:
     tree = RustTree(root, tracked)
-    return {rule: RULE_FUNCTIONS[rule](tree) for rule in RUST_RULES if rule in rules}
+    return {rule: run_rule(rule, RULE_FUNCTIONS[rule], tree) for rule in RUST_RULES if rule in rules}
 
 
 def count_by_crate(hits: list[Hit]) -> Counter[str]:

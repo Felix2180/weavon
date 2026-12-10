@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -658,6 +659,64 @@ class RustCountTests(unittest.TestCase):
         self.assertEqual(code, 0)
         groups = json.loads(path.read_text(encoding="utf-8"))["checks"]["pandoc-version"]
         self.assertEqual(groups, {"site/": {"count": 1, "owner": "o"}})
+
+
+@contextlib.contextmanager
+def only_programs(folder: Path, *names: str):
+    bin_dir = folder / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in names:
+        found = shutil.which(name)
+        if found is None:
+            raise unittest.SkipTest(f"{name} is not on PATH")
+        os.symlink(found, bin_dir / name)
+    with mock.patch.dict(os.environ, {"PATH": str(bin_dir)}):
+        yield
+
+
+class MissingToolTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="weavon-missing-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = make_clean_repo(self.tmp / "repo")
+
+    def test_the_layer_script_that_reports_a_missing_tool_is_not_a_finding(self) -> None:
+        write(self.root, "tools/adr/check_crates.py", "import sys\nprint('check_crates: cargo is not on PATH', file=sys.stderr)\nsys.exit(77)\n")
+        for argv in (["--no-baseline"], ["--count"]):
+            with self.subTest(argv):
+                code, out, err = run_main("--root", str(self.root), *argv)
+                self.assertEqual((code, out), (77, ""))
+                self.assertEqual(err, "repo-hygiene: rule layer-link did not run (check_crates: cargo is not on PATH)\n")
+
+    def test_a_report_of_two_lines_becomes_one_line(self) -> None:
+        write(self.root, "tools/adr/check_crates.py", "import sys\nprint('check_crates: cargo is not on PATH\\n\\nrun env.sh first', file=sys.stderr)\nsys.exit(77)\n")
+        _, _, err = run_main("--root", str(self.root), "--no-baseline")
+        self.assertEqual(err, "repo-hygiene: rule layer-link did not run (check_crates: cargo is not on PATH run env.sh first)\n")
+
+    def test_the_real_layer_script_without_cargo_exits_with_77(self) -> None:
+        with only_programs(self.tmp, "git"):
+            code, out, err = run_main("--root", str(hygiene.ROOT), "--rule", "layer-link", "--no-baseline")
+        self.assertEqual((code, out), (77, ""))
+        self.assertEqual(err, "repo-hygiene: rule layer-link did not run (check_crates: cargo is not on PATH)\n")
+
+    def test_a_layer_script_failure_stays_a_finding(self) -> None:
+        write(self.root, "tools/adr/check_crates.py", "import sys\nprint('a -> b', file=sys.stderr)\nsys.exit(1)\n")
+        code, _, err = run_main("--root", str(self.root), "--no-baseline")
+        self.assertEqual(code, 1)
+        self.assertIn("[layer-link] a -> b\n", err)
+
+    def test_a_missing_git_names_the_rule_that_needs_it(self) -> None:
+        (self.root / ".git").mkdir()
+        cases = (
+            (("--only", "target-paths"), "target-paths"),
+            (("--rule", "file-lines"), "file-lines"),
+            (("--weakened",), "weakened-checks"),
+        )
+        for argv, rule in cases:
+            with self.subTest(rule), only_programs(self.tmp / rule):
+                code, out, err = run_main("--root", str(self.root), "--no-baseline", *argv)
+            self.assertEqual((code, out), (77, ""))
+            self.assertEqual(err, f"repo-hygiene: rule {rule} did not run (git is not on PATH)\n")
 
 
 if __name__ == "__main__":
