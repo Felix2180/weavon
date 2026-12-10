@@ -618,7 +618,6 @@ class RustCountTests(unittest.TestCase):
 
 @contextlib.contextmanager
 def only_programs(folder: Path, *names: str):
-    """Run with a PATH that holds links to the named programs and nothing else."""
     bin_dir = folder / "bin"
     bin_dir.mkdir(parents=True)
     for name in names:
@@ -631,8 +630,6 @@ def only_programs(folder: Path, *names: str):
 
 
 class MissingToolTests(unittest.TestCase):
-    """A rule that needs a program that is missing reports the program and exits with 77, not 1."""
-
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="weavon-missing-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -645,6 +642,11 @@ class MissingToolTests(unittest.TestCase):
                 code, out, err = run_main("--root", str(self.root), *argv)
                 self.assertEqual((code, out), (77, ""))
                 self.assertEqual(err, "repo-hygiene: rule layer-link did not run (check_crates: cargo is not on PATH)\n")
+
+    def test_a_report_of_two_lines_becomes_one_line(self) -> None:
+        write(self.root, "tools/adr/check_crates.py", "import sys\nprint('check_crates: cargo is not on PATH\\n\\nrun env.sh first', file=sys.stderr)\nsys.exit(77)\n")
+        _, _, err = run_main("--root", str(self.root), "--no-baseline")
+        self.assertEqual(err, "repo-hygiene: rule layer-link did not run (check_crates: cargo is not on PATH run env.sh first)\n")
 
     def test_the_real_layer_script_without_cargo_exits_with_77(self) -> None:
         with only_programs(self.tmp, "git"):

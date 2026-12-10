@@ -1,8 +1,4 @@
-"""One way for a check tool to say that a program it needs is missing.
-
-A check tool exits with EXIT_TOOL_MISSING when a program is not on PATH. The tool does not
-report a failure of its rule, because the rule did not run. `scripts/gate.py` reads this code as a skip.
-"""
+"""The exit code, the error and the process runner for a check that needs a program that is missing."""
 
 from __future__ import annotations
 
@@ -15,9 +11,8 @@ T = TypeVar("T")
 
 
 class ToolMissing(Exception):
-    """A program that a rule needs is not on PATH. The message is one line."""
-
     def __init__(self, detail: str, rule: str | None = None) -> None:
+        detail = " ".join(detail.split())
         self.detail = detail
         self.rule = rule
         super().__init__(f"rule {rule} did not run ({detail})" if rule else detail)
@@ -27,7 +22,6 @@ class ToolMissing(Exception):
 
 
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """`subprocess.run`, with a missing program raised as ToolMissing."""
     try:
         return subprocess.run(argv, **kwargs)
     except FileNotFoundError as error:
@@ -37,7 +31,6 @@ def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
 
 
 def run_rule(rule: str, check: Callable[..., T], *args) -> T:
-    """Call `check`. A ToolMissing that it raises names `rule`."""
     try:
         return check(*args)
     except ToolMissing as error:
