@@ -3,6 +3,8 @@
 //! Both formats are registered exclusively in [`weavon_core::CompatMode::Native`]
 //! and are completely absent in `--compat=pandoc`.
 
+pub(crate) use weavon_core::shared::words_to_inlines;
+
 #[cfg(feature = "format-html")]
 pub mod confluence;
 #[cfg(all(feature = "format-markdown", feature = "format-html"))]
@@ -20,7 +22,7 @@ use weavon_archive::zip::{Archive, ArchiveLimits};
 use weavon_ast::Attr;
 #[cfg(feature = "format-markdown")]
 use weavon_ast::callout::{Callout, CalloutCollapse, CalloutKind};
-use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text};
+use weavon_ast::{Block, MetaValue, Pandoc, Text};
 use weavon_core::shared::sha256_hex;
 use weavon_core::{
     Context, Diagnostic, Error, Extension, MediaItem, Reader, ReaderOptions, Result, Sources,
@@ -379,18 +381,6 @@ pub(crate) fn read_html_fragment(
         return Err(Error::UnknownReader(weavon_core::shared::text_from("html")));
     };
     reader.read(&Sources::from_text(html), &opts, context)
-}
-
-/// Converts a plain string into inline `Str`/`Space` nodes.
-pub(crate) fn words_to_inlines(text: &str) -> Vec<Inline> {
-    let mut inlines = Vec::new();
-    for word in text.split_whitespace() {
-        if !inlines.is_empty() {
-            inlines.push(Inline::Space);
-        }
-        inlines.push(Inline::Str(weavon_core::shared::text_from(word)));
-    }
-    inlines
 }
 
 /// Converts a plain string into inline `Str`/`Space` nodes for metadata values.

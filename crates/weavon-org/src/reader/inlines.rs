@@ -5,6 +5,7 @@ use crate::CrateResult as Result;
 use weavon_ast::{
     Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target, Text,
 };
+use weavon_core::shared::words_to_inlines as plain_words;
 use weavon_core::{Error, Extension};
 
 use self::index::{Index, citation_key_char, pre_char};
@@ -1084,17 +1085,6 @@ fn flush(plain: &mut Text, output: &mut Vec<Inline>) {
     if !plain.is_empty() {
         output.push(Inline::Str(std::mem::take(plain)));
     }
-}
-
-fn plain_words(text: &str) -> Vec<Inline> {
-    let mut output = Vec::new();
-    for word in text.split_whitespace() {
-        if !output.is_empty() {
-            output.push(Inline::Space);
-        }
-        output.push(Inline::Str(weavon_core::shared::text_from(word)));
-    }
-    output
 }
 
 fn scheme_candidate(url: &str) -> bool {

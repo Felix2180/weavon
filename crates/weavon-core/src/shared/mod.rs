@@ -32,6 +32,7 @@ mod emoji;
 mod entities;
 mod flatten;
 mod identifiers;
+mod inlines;
 mod lang;
 pub mod meta_context;
 mod nfc;
@@ -57,6 +58,7 @@ pub use identifiers::{
     is_haskell_alphanum, is_haskell_space,
 };
 
+pub use inlines::{ascii_words_to_inlines, words_to_inlines};
 pub use lang::Bcp47Lang;
 pub use nfc::{is_nfc_quick, nfc, nfc_with_spans};
 pub use schemes::is_uri_scheme;

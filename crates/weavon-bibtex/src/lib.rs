@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use weavon_ast::{Citation, CitationMode, Inline, Meta, MetaValue, Pandoc, Text};
 use weavon_citeproc::filter::BibFormat;
+use weavon_core::shared::ascii_words_to_inlines as words;
 use weavon_core::{
     Context, Error, Limits, Reader, ReaderOptions, Result, Sources, TemplateWriter, Writer,
     WriterOptions,
@@ -165,17 +166,6 @@ fn parse_field(text: &str, options: FieldOptions, limits: &Limits) -> Result<Opt
         Err(Error::Parse(_)) => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn words(text: &str) -> Vec<Inline> {
-    let mut out = Vec::new();
-    for word in text.split_ascii_whitespace() {
-        if !out.is_empty() {
-            out.push(Inline::Space);
-        }
-        out.push(Inline::Str(weavon_core::shared::text_from(word)));
-    }
-    out
 }
 
 fn string(map: &mut Fields, key: &str, value: impl Into<Text>) {
