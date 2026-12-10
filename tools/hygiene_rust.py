@@ -33,6 +33,7 @@ RUST_RULES = (
     "unused-dep",
     "host-call",
     "process-start",
+    "stderr-write",
 )
 FILE_LINES_LIMIT = 1000
 TEST_FILE_LINES_LIMIT = 2000
@@ -70,6 +71,16 @@ PROCESS_START_ALLOW = {
     ("crates/weavon-pdf/src/embedded/latex_boundary.rs", "compile_fragment"): "the host is context.host()",
     ("crates/weavon-lua/src/system.rs", "call"): "pandoc.pipe of a Lua script, which starts what the script names",
 }
+STDERR_WRITE_ALLOW = {
+    ("crates/weavon-core/src/context/native.rs", "show_log_message"): "NativeHost shows a log message of the library through terminal_text",
+    ("crates/weavon-core/src/context/native.rs", "show_process_stderr"): "NativeHost passes on the standard error of a child program unchanged, as Pandoc does",
+    ("crates/weavon-core/src/context/native.rs", "write_standard_stream"): "NativeHost writes the standard error of a script through terminal_bytes",
+    ("crates/weavon-cli/src/stderr.rs", "text"): "the program writes its own text through terminal_text",
+    ("crates/weavon-cli/src/stderr.rs", "report"): "the program writes a report of a weavon renderer, which escapes each control character itself",
+    ("crates/weavon-server/src/server.rs", "run"): "the start line of weavon server holds only a socket address",
+    ("crates/weavon-lua/src/filter.rs", "run_scoped_op"): "a script of full mode writes its warning unchanged, as in Pandoc",
+}
+STDERR_WRITE_EXEMPT = ("crates/weavon-harness/",)
 PROCESS_START_EXEMPT = ("crates/weavon-core/src/context/", "crates/weavon-core/src/context.rs", "crates/weavon-harness/")
 TOOL_SCRIPT_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl"}
 TOOL_DATA_DIRS = {"fixtures", "data", "cases", "golden", "expected", "results", "inputs", "__pycache__", "node_modules"}
@@ -110,6 +121,7 @@ _RUST_KEYWORDS = frozenset(
     "struct true type use where while Some None Ok Err".split()
 )
 _HOST_CALL_RE = re.compile(r"\bstd\s*::\s*(?:fs|env|process)\b|\bstd\s*::\s*\{[^}]*\b(?:fs|env|process)\b[^}]*\}")
+_STDERR_WRITE_RE = re.compile(r"\beprint(?:ln)?\s*!|(?<![.\w])stderr\s*\(\s*\)(?!\s*\.\s*is_terminal\s*\()")
 _PROCESS_START_RE = re.compile(r"\brun_process\w*\s*\(")
 _CONTEXT_HOST_RE = re.compile(r"\.\s*host\s*\(\s*\)\s*\.\s*$")
 _HOST_IMPL_RE = re.compile(r"\bimpl\b[^{;]*\bHost\s+for\b[^{;]*\{")
@@ -720,6 +732,29 @@ def rule_process_start(tree: RustTree) -> list[Hit]:
     return hits
 
 
+def rule_stderr_write(tree: RustTree) -> list[Hit]:
+    hits: list[Hit] = []
+    used: set[tuple[str, str]] = set()
+    for file in tree.files:
+        if file.test_file or file.rel.startswith(STDERR_WRITE_EXEMPT) or file.rel.endswith("/build.rs") or "/examples/" in file.rel:
+            continue
+        for match in _STDERR_WRITE_RE.finditer(file.masked):
+            start = match.start()
+            if file.in_test(start):
+                continue
+            enclosing = [span for span in file.functions if span.open < start < span.close]
+            name = min(enclosing, key=lambda span: span.close - span.open).name if enclosing else ""
+            if (file.rel, name) in STDERR_WRITE_ALLOW:
+                used.add((file.rel, name))
+                continue
+            hits.append((file.crate, f"{file.rel}:{file.line_of(start)}: a write to standard error outside its sinks, in fn {name or '?'}"))
+    known = {file.rel for file in tree.files}
+    for rel, name in sorted(set(STDERR_WRITE_ALLOW) - used):
+        if rel in known:
+            hits.append((rel.split("/")[1], f"{rel}: STDERR_WRITE_ALLOW names fn {name}, which writes nothing to standard error"))
+    return hits
+
+
 def parse_machete(output: str) -> list[Hit]:
     hits: list[Hit] = []
     crate = REPO_CRATE
@@ -832,6 +867,7 @@ RULE_FUNCTIONS = {
     "unused-dep": rule_unused_dep,
     "host-call": rule_host_call,
     "process-start": rule_process_start,
+    "stderr-write": rule_stderr_write,
 }
 
 

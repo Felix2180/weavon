@@ -344,7 +344,7 @@ pub(crate) fn discover(start: &str, host: &mut dyn Host) -> Option<String> {
 }
 
 pub(crate) fn warn(text: &str) {
-    crate::write_stderr_text(&format!("[WARNING] {text}\n"));
+    let _ = crate::stderr::text(&format!("[WARNING] {text}\n"));
 }
 
 /// Applies the values of a project file to the settings. A style sheet

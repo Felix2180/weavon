@@ -3,7 +3,7 @@
 //! model and the structured diagnostics. Compat mode does not call them.
 
 use std::collections::HashSet;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
@@ -348,7 +348,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
                 context.source_map(),
                 std::io::stderr().is_terminal(),
             );
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = crate::stderr::report(&text);
             return;
         }
     };
@@ -365,7 +365,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             context.source_map(),
             std::io::stderr().is_terminal(),
         );
-        let _ = std::io::stderr().write_all(text.as_bytes());
+        let _ = crate::stderr::report(&text);
         return;
     }
     // One JSON document holds the log messages, the diagnostics and the
@@ -387,7 +387,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
     }
     let text = render_machine(&all, context.source_map(), format);
-    let _ = std::io::stderr().write_all(text.as_bytes());
+    let _ = crate::stderr::report(&text);
 }
 
 /// The `--diagnostics` form of the conversion of `weavon FILE...`, when it

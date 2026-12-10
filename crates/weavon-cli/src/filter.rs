@@ -1,8 +1,6 @@
 //! JSON filters: external programs that read the document as JSON on
 //! standard input and write the changed document as JSON on standard output.
 
-use std::io::Write;
-
 use weavon::ast::Pandoc;
 use weavon::search_path::Platform;
 use weavon::{Context, Error, LogMessage, ReaderOptions, Result, Text, TrackChanges, Verbosity};
@@ -277,7 +275,7 @@ pub fn run(
         start_with_variables(&found, args, &input, &variables, context)?
     };
     // The filter shares the standard error of Pandoc.
-    let _ = std::io::stderr().write_all(&output.stderr);
+    crate::stderr::child(&output.stderr);
     if output.exit_code != 0 {
         let mut message = format!("Filter returned error status {}", output.exit_code);
         if context.compat_mode().is_native()
@@ -504,8 +502,7 @@ mod wasm {
             }
             Err(WasmError::Interrupted(error)) => Err(error),
             Err(error) => {
-                use std::io::Write;
-                let _ = std::io::stderr().write_all(&output.stderr);
+                crate::stderr::child(&output.stderr);
                 Err(failure(label, error.to_string()))
             }
         }

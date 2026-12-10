@@ -258,9 +258,11 @@ fn pandoc_system_cputime_reads_the_clock_of_os_clock() {
     );
 }
 
+type StreamWrites = std::sync::Arc<std::sync::Mutex<Vec<(StandardStream, Vec<u8>)>>>;
+
 /// A host that keeps each write to a standard stream.
 #[derive(Default)]
-struct StreamHost(std::sync::Arc<std::sync::Mutex<Vec<(StandardStream, Vec<u8>)>>>);
+struct StreamHost(StreamWrites);
 
 impl Host for StreamHost {
     fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {

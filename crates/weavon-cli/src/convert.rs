@@ -536,7 +536,7 @@ pub(crate) fn run_with(
                         context.source_map(),
                         std::io::stderr().is_terminal(),
                     );
-                    let _ = std::io::stderr().write_all(text.as_bytes());
+                    let _ = crate::stderr::report(&text);
                 }
             }
             finalized?;
@@ -658,7 +658,7 @@ fn emit_loss_report(
                 std::io::stderr().is_terminal(),
                 weavon::WEAVON_VERSION,
             );
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = crate::stderr::report(&text);
             Ok(())
         }
     }
@@ -2159,7 +2159,7 @@ fn write_external_pdf_output(
         weavon_pdf::PdfOptions {
             engine_arguments: &engine_arguments,
             variables,
-            stderr: Some(&mut std::io::stderr()),
+            stderr: Some(&mut crate::stderr::Child),
         },
         |doc, options, context| {
             let output = writer.write(doc, options, context);
@@ -2252,7 +2252,7 @@ fn run_pdf_compliance_gate(
         Some(weavon::DiagnosticFormat::Json | weavon::DiagnosticFormat::Sarif)
     );
     if !machine_diagnostics && settings.verbosity >= Verbosity::Warning {
-        crate::write_stderr_text(&report.format_human());
+        let _ = crate::stderr::text(&report.format_human());
     }
     Ok(())
 }
