@@ -29,6 +29,13 @@ fn filter_output(source: &str) -> String {
     }
 }
 
+fn filter_value(code: &str) -> String {
+    filter_output(&format!(
+        "local result = (function()\n{code}\nend)()\n\
+         function Pandoc() return pandoc.Pandoc({{pandoc.Para({{pandoc.Str(result)}})}}) end"
+    ))
+}
+
 fn run_until_the_deadline(source: &str) -> Error {
     let filter_source = format!("function Pandoc(doc)\n{source}\nend");
     let filter = LuaFilter {
@@ -53,9 +60,7 @@ fn run_until_the_deadline(source: &str) -> Error {
 
 #[test]
 fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
-    let runtime = state(Mode::Full);
-    let refusals = eval(
-        &runtime,
+    let refusals = filter_value(
         r#"
         local str = pandoc.Str 'a'
         local cases = {
@@ -88,8 +93,7 @@ fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
          setuservalue: a userdata keeps its user values\n\
          setlocal: level is a C function"
     );
-    let protected = eval(
-        &runtime,
+    let protected = filter_value(
         "local r = debug.getregistry() r.mine = 1 \
          return tostring(debug.getmetatable(pandoc.Str 'a')) .. ' ' .. type(r) .. ' ' \
          .. tostring(debug.getregistry().mine) .. ' ' .. tostring(r[1]) .. ' ' .. tostring(r[2])",
@@ -99,9 +103,7 @@ fn the_debug_library_refuses_each_change_to_a_value_of_the_host() {
 
 #[test]
 fn a_script_keeps_each_use_of_the_debug_library_on_its_own_values() {
-    let runtime = state(Mode::Full);
-    let uses = eval(
-        &runtime,
+    let uses = filter_value(
         r#"
         local lines = {}
         local function add(...)
@@ -144,7 +146,7 @@ fn a_script_keeps_each_use_of_the_debug_library_on_its_own_values() {
          setupvalue up 2\n\
          upvalueid true\n\
          upvaluejoin 2\n\
-         getinfo main C\n\
+         getinfo Lua C\n\
          getlocal and setlocal a given changed\n\
          setmetatable of a table from mt true\n\
          setmetatable of a number 6\n\
