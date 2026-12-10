@@ -190,6 +190,17 @@ mod unix {
             .ok()
             .flatten()
             .map_or_else(|| meta.gid().to_string(), |group| group.name);
+        let volume = if link { parent(path) } else { path };
+        if network_share(volume)? {
+            return Err(io::Error::other(
+                "the entry is on an SMB network share, and only the server knows who can change it",
+            ));
+        }
+        let acl_writers = if link {
+            Vec::new()
+        } else {
+            acl_writers(path, &group_name)?
+        };
         Ok(EntryAccess::Unix(UnixEntry {
             kind,
             uid: meta.uid(),
@@ -197,8 +208,8 @@ mod unix {
             gid: meta.gid(),
             group_name: group_name.into(),
             mode: meta.mode() & 0o7777,
-            ignores_owners: ignores_owners(if link { parent(path) } else { path })?,
-            acl_writers: if link { Vec::new() } else { acl_writers(path)? },
+            ignores_owners: ignores_owners(volume)?,
+            acl_writers,
         }))
     }
 
@@ -223,8 +234,23 @@ mod unix {
         Ok(false)
     }
 
+    /// `true` for an entry on an SMB or CIFS mount of Linux. The owner and
+    /// the mode that Linux shows there do not show the access rules of the
+    /// server.
+    #[cfg(target_os = "linux")]
+    fn network_share(path: &str) -> io::Result<bool> {
+        const SMB: [u32; 3] = [0x517B, 0xFF53_4D42, 0xFE53_4D42];
+        let volume = nix::sys::statfs::statfs(path)?;
+        Ok(SMB.contains(&(volume.filesystem_type().0 as u32)))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn network_share(_path: &str) -> io::Result<bool> {
+        Ok(false)
+    }
+
     #[cfg(target_os = "macos")]
-    fn acl_writers(path: &str) -> io::Result<Vec<Principal>> {
+    fn acl_writers(path: &str, _group_name: &str) -> io::Result<Vec<Principal>> {
         use exacl::{AclEntryKind, AclOption, Flag, Perm};
         let change = Perm::WRITE
             | Perm::APPEND
@@ -254,32 +280,27 @@ mod unix {
     }
 
     /// Reads the access ACL of `path` from its extended attribute
-    /// `system.posix_acl_access`.
+    /// `system.posix_acl_access`, and the NFSv4 ACL from
+    /// `system.nfs4_acl`.
     #[cfg(target_os = "linux")]
-    fn acl_writers(path: &str) -> io::Result<Vec<Principal>> {
+    fn acl_writers(path: &str, group_name: &str) -> io::Result<Vec<Principal>> {
         use nix::unistd::{Gid, Group, Uid, User};
-        let mut bytes = vec![0; 4 + 8 * 1024];
-        let size = match rustix::fs::lgetxattr(path, "system.posix_acl_access", &mut bytes[..]) {
-            Ok(size) => size,
-            Err(error) if error == rustix::io::Errno::NODATA => return Ok(Vec::new()),
-            Err(error) => {
-                let error = io::Error::from(error);
-                return if no_acl_support(&error) {
-                    Ok(Vec::new())
-                } else {
-                    Err(error)
-                };
-            }
-        };
-        let writers = super::posix_acl_writers(&bytes[..size]).ok_or_else(|| {
+        let unreadable = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{path} has an access control list that Weavon cannot read"),
             )
-        })?;
-        Ok(writers
-            .into_iter()
-            .map(|writer| match writer {
+        };
+        let mut writers = match xattr(path, "system.nfs4_acl")? {
+            Some(bytes) => super::nfs4_acl_writers(&bytes, group_name).ok_or_else(unreadable)?,
+            None => Vec::new(),
+        };
+        let Some(bytes) = xattr(path, "system.posix_acl_access")? else {
+            return Ok(writers);
+        };
+        let posix = super::posix_acl_writers(&bytes).ok_or_else(unreadable)?;
+        writers.extend(posix.into_iter().map(|writer| {
+            match writer {
                 super::AclId::User(id) => Principal::User(
                     User::from_uid(Uid::from_raw(id))
                         .ok()
@@ -294,14 +315,43 @@ mod unix {
                         .map_or_else(|| id.to_string(), |group| group.name)
                         .into(),
                 ),
-            })
-            .collect())
+            }
+        }));
+        Ok(writers)
+    }
+
+    /// Reads the extended attribute `name` of `path` itself, or `None` when
+    /// the entry or its file system has no such attribute.
+    #[cfg(target_os = "linux")]
+    fn xattr(path: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let none = |error: rustix::io::Errno| {
+            let error = io::Error::from(error);
+            if error.raw_os_error() == Some(rustix::io::Errno::NODATA.raw_os_error())
+                || no_acl_support(&error)
+            {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        };
+        let mut empty: [u8; 0] = [];
+        let size = match rustix::fs::lgetxattr(path, name, &mut empty[..]) {
+            Ok(size) => size,
+            Err(error) => return none(error),
+        };
+        let mut bytes = vec![0; size];
+        let size = match rustix::fs::lgetxattr(path, name, &mut bytes[..]) {
+            Ok(size) => size,
+            Err(error) => return none(error),
+        };
+        bytes.truncate(size);
+        Ok(Some(bytes))
     }
 
     /// A Unix system with no ACL support in this build gives an error, so
     /// the rule refuses each program.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    fn acl_writers(path: &str) -> io::Result<Vec<Principal>> {
+    fn acl_writers(path: &str, _group_name: &str) -> io::Result<Vec<Principal>> {
         Err(super::super::files::not_available(path))
     }
 
@@ -330,7 +380,7 @@ mod unix {
                 })
                 .expect("chmod runs");
             assert!(chmod.success(), "{entry}");
-            acl_writers(path).expect("the list is read")
+            acl_writers(path, "staff").expect("the list is read")
         };
         let inherited = writers("everyone allow add_file,only_inherit,directory_inherit");
         let own = writers("everyone allow add_file");
@@ -458,26 +508,9 @@ mod unix {
     /// switch also reads accounts from a source that can have more.
     #[cfg(not(target_os = "macos"))]
     fn local_accounts() -> io::Result<Option<LocalAccounts>> {
-        const LOCAL: &[&str] = &["files", "compat", "systemd", "mymachines", "altfiles"];
         match std::fs::read_to_string("/etc/nsswitch.conf") {
-            Ok(text) => {
-                for line in text.lines() {
-                    let line = line.split('#').next().unwrap_or_default();
-                    let Some((database, sources)) = line.split_once(':') else {
-                        continue;
-                    };
-                    if !matches!(database.trim(), "passwd" | "group") {
-                        continue;
-                    }
-                    let remote = sources
-                        .split_whitespace()
-                        .filter(|source| !source.starts_with('['))
-                        .any(|source| !LOCAL.contains(&source));
-                    if remote {
-                        return Ok(None);
-                    }
-                }
-            }
+            Ok(text) if !super::local_name_service(&text) => return Ok(None),
+            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -513,27 +546,70 @@ mod windows {
 
     use super::{Accounts, EntryAccess, WindowsAccounts};
 
+    /// C# code that reads the owner and the access control list of a link
+    /// itself, as SDDL text: it opens the link with
+    /// `FILE_FLAG_OPEN_REPARSE_POINT` and reads its security by the handle.
+    macro_rules! link {
+        () => {
+            "using System;using System.ComponentModel;using System.Runtime.InteropServices;\
+        using Microsoft.Win32.SafeHandles;\
+        public static class WeavonLink{\
+        [DllImport(~kernel32.dll~,CharSet=CharSet.Unicode,SetLastError=true)]\
+        static extern SafeFileHandle CreateFileW(string n,uint a,uint s,IntPtr p,uint d,uint f,IntPtr t);\
+        [DllImport(~advapi32.dll~)]\
+        static extern uint GetSecurityInfo(SafeFileHandle h,int o,uint i,IntPtr w,IntPtr g,IntPtr d,IntPtr s,out IntPtr sd);\
+        [DllImport(~advapi32.dll~,CharSet=CharSet.Unicode,SetLastError=true)]\
+        static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd,uint r,uint i,out IntPtr s,IntPtr l);\
+        [DllImport(~kernel32.dll~)]\
+        static extern IntPtr LocalFree(IntPtr p);\
+        public static string Sddl(string n){\
+        using(SafeFileHandle h=CreateFileW(n,0x20000,7,IntPtr.Zero,3,0x2200000,IntPtr.Zero)){\
+        if(h.IsInvalid){throw new Win32Exception();}\
+        IntPtr sd;uint e=GetSecurityInfo(h,1,5,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out sd);\
+        if(e!=0){throw new Win32Exception((int)e);}\
+        try{IntPtr s;\
+        if(!ConvertSecurityDescriptorToStringSecurityDescriptorW(sd,1,5,out s,IntPtr.Zero)){throw new Win32Exception();}\
+        try{return Marshal.PtrToStringUni(s);}finally{LocalFree(s);}\
+        }finally{LocalFree(sd);}}}}"
+        };
+    }
+
     /// Each query line holds the paths in UTF-8 and base64, with a comma
     /// between two paths, so no path character can end a string of the
     /// script. The script has no double quote, so the command line keeps it
-    /// as one argument.
-    const SCRIPT: &str = "$ErrorActionPreference='Stop';\
+    /// as one argument; the C# code of `link!` writes `~` for a double quote.
+    ///
+    /// `Get-Acl` reads the target of a link, so the script reads the owner
+    /// and the access control list of a symbolic link or a junction itself
+    /// through `link!`. A NULL access control list gives each account full
+    /// access, so the script writes it as a rule that gives `Everyone` the
+    /// generic all right.
+    const SCRIPT: &str = concat!(
+        "$ErrorActionPreference='Stop';\
         [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
         $t=[System.Security.Principal.SecurityIdentifier];\
         $n=[System.Security.Principal.NTAccount];\
+        $c='",
+        link!(),
+        "';\
         function N($s){try{$s.Translate($n).Value}catch{''}};\
         function W($s){[Console]::Out.WriteLine($s)};\
+        function L($p){if(-not ('WeavonLink' -as [type])){Add-Type -TypeDefinition ($c -replace '~',[char]34)};\
+        $s=New-Object System.Security.AccessControl.FileSecurity;$s.SetSecurityDescriptorSddlForm([WeavonLink]::Sddl($p));$s};\
         W ('U '+[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value);\
         while($null -ne ($l=[Console]::In.ReadLine())){\
         try{foreach($b in $l.Split(',')){\
         $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b));\
         $i=Get-Item -LiteralPath $p -Force;\
-        $k='F';if($i.Attributes -band [IO.FileAttributes]::ReparsePoint){$k='L'}elseif($i.PSIsContainer){$k='D'};\
-        $a=Get-Acl -LiteralPath $p;$o=$a.GetOwner($t);\
+        $k='F';if($i.LinkType -eq 'SymbolicLink' -or $i.LinkType -eq 'Junction'){$k='L'}elseif($i.PSIsContainer){$k='D'};\
+        if($k -eq 'L'){$a=L $p}else{$a=Get-Acl -LiteralPath $p};$o=$a.GetOwner($t);\
         W ('E '+$k+' '+$o.Value+' '+(N $o));\
+        if($a.GetSecurityDescriptorSddlForm('Access') -match 'NO_ACCESS_CONTROL'){\
+        W ('A 0 268435456 0 S-1-1-0 '+(N (New-Object System.Security.Principal.SecurityIdentifier 'S-1-1-0')))};\
         foreach($r in $a.GetAccessRules($true,$true,$t)){\
         W ('A '+$r.AccessControlType.value__+' '+$r.FileSystemRights.value__+' '+$r.PropagationFlags.value__+' '+$r.IdentityReference.Value+' '+(N $r.IdentityReference))}};\
-        W '.'}catch{W ('X '+($_.Exception.Message -replace '\\s+',' '))}}";
+        W '.'}catch{W ('X '+($_.Exception.Message -replace '\\s+',' '))}}"
+    );
 
     /// One PowerShell process for each run of Weavon. It ends when Weavon
     /// closes its input, also when Weavon stops.
@@ -748,6 +824,89 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
     )
 }
 
+/// Returns `true` when the name service switch, from the text of
+/// `/etc/nsswitch.conf`, reads the accounts and the groups only from local
+/// sources. A clause in brackets, such as `[NOTFOUND=return]`, is an action
+/// and not a source. A clause with no closing bracket counts as a remote
+/// source.
+#[cfg_attr(
+    not(all(unix, not(target_os = "macos"))),
+    allow(dead_code, reason = "tested on each system")
+)]
+fn local_name_service(nsswitch: &str) -> bool {
+    const LOCAL: &[&str] = &["files", "compat", "systemd", "mymachines", "altfiles"];
+    nsswitch.lines().all(|line| {
+        let line = line.split('#').next().unwrap_or_default();
+        let Some((database, sources)) = line.split_once(':') else {
+            return true;
+        };
+        if !matches!(database.trim(), "passwd" | "group") {
+            return true;
+        }
+        let mut plain = String::new();
+        let mut in_clause = false;
+        for c in sources.chars() {
+            match c {
+                '[' => in_clause = true,
+                ']' => in_clause = false,
+                c if !in_clause => plain.push(c),
+                _ => {}
+            }
+        }
+        !in_clause
+            && plain
+                .split_whitespace()
+                .all(|source| LOCAL.contains(&source))
+    })
+}
+
+/// Reads the value of the Linux extended attribute `system.nfs4_acl`, in
+/// XDR form: the number of entries, then for each entry its type, its
+/// flags, its access mask and its principal as text, big-endian. Returns
+/// the principal of each allow entry with a right to change the entry.
+/// `OWNER@` is the owner, which the owner row checks, and `GROUP@` is the
+/// group `group_name` of the entry. Returns `None` for a value of another
+/// form.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "tested on each system")
+)]
+fn nfs4_acl_writers(bytes: &[u8], group_name: &str) -> Option<Vec<Principal>> {
+    const ALLOW: u32 = 0;
+    const INHERIT_ONLY: u32 = 0x8;
+    const IDENTIFIER_GROUP: u32 = 0x40;
+    /// Write data or add a file, append data or add a folder, delete a
+    /// child, delete, write the ACL, and write the owner.
+    const CHANGE: u32 = 0x2 | 0x4 | 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000;
+    fn word(rest: &mut &[u8]) -> Option<u32> {
+        let (value, tail) = rest.split_first_chunk::<4>()?;
+        *rest = tail;
+        Some(u32::from_be_bytes(*value))
+    }
+    let mut rest = bytes;
+    let count = word(&mut rest)?;
+    let mut writers = Vec::new();
+    for _ in 0..count {
+        let (kind, flags, mask) = (word(&mut rest)?, word(&mut rest)?, word(&mut rest)?);
+        let length = usize::try_from(word(&mut rest)?).ok()?;
+        let padded = length.checked_next_multiple_of(4)?;
+        let who = std::str::from_utf8(rest.get(..length)?).ok()?;
+        rest = rest.get(padded..)?;
+        if kind != ALLOW || flags & INHERIT_ONLY != 0 || mask & CHANGE == 0 {
+            continue;
+        }
+        writers.push(match who {
+            "OWNER@" => continue,
+            "GROUP@" => Principal::Group(group_name.into()),
+            _ if flags & IDENTIFIER_GROUP != 0 || who == "EVERYONE@" => {
+                Principal::Group(who.into())
+            }
+            _ => Principal::User(who.into()),
+        });
+    }
+    rest.is_empty().then_some(writers)
+}
+
 /// Reads the output of the PowerShell script of the Windows host: one
 /// `E kind sid name` line for each path, and one `A type rights propagation
 /// sid name` line for each rule of its access control list. A deny entry
@@ -840,6 +999,71 @@ mod tests {
         assert_eq!(posix_acl_writers(&posix_acl(&masked)), Some(Vec::new()));
         assert_eq!(posix_acl_writers(&[1, 0, 0, 0]), None);
         assert_eq!(posix_acl_writers(&posix_acl(&base)[..7]), None);
+    }
+
+    #[test]
+    fn a_bracket_clause_of_the_name_service_switch_is_not_a_source() {
+        let local = [
+            "passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n",
+            "passwd: files [SUCCESS=return NOTFOUND=continue] systemd\n",
+            "hosts: files dns\n# passwd: ldap\npasswd:\tcompat\n",
+            "",
+        ];
+        for text in local {
+            assert!(local_name_service(text), "{text}");
+        }
+        let remote = [
+            "passwd: files sss\n",
+            "group: files [NOTFOUND=continue] ldap\n",
+            "passwd: files [SUCCESS=return ldap\n",
+        ];
+        for text in remote {
+            assert!(!local_name_service(text), "{text}");
+        }
+    }
+
+    fn nfs4_acl(entries: &[(u32, u32, u32, &str)]) -> Vec<u8> {
+        let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        let mut bytes = count.to_be_bytes().to_vec();
+        for (kind, flags, mask, who) in entries {
+            for word in [*kind, *flags, *mask, u32::try_from(who.len()).unwrap_or(0)] {
+                bytes.extend(word.to_be_bytes());
+            }
+            bytes.extend(who.as_bytes());
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_nfs4_parse_keeps_each_allow_entry_that_can_change_the_entry() {
+        const READ: u32 = 0x1;
+        const WRITE: u32 = 0x2;
+        let acl = nfs4_acl(&[
+            (0, 0, READ | WRITE, "OWNER@"),
+            (0, 0, WRITE, "GROUP@"),
+            (0, 0, READ, "EVERYONE@"),
+            (1, 0, WRITE, "EVERYONE@"),
+            (0, 0x8, WRITE, "bob@example.org"),
+            (0, 0, 0x4_0000, "carol@example.org"),
+            (0, 0x40, 0x40, "staff@example.org"),
+            (0, 0, 0x1_0000, "EVERYONE@"),
+        ]);
+        assert_eq!(
+            nfs4_acl_writers(&acl, "alice"),
+            Some(vec![
+                Principal::Group("alice".into()),
+                Principal::User("carol@example.org".into()),
+                Principal::Group("staff@example.org".into()),
+                Principal::Group("EVERYONE@".into()),
+            ])
+        );
+        assert_eq!(nfs4_acl_writers(&nfs4_acl(&[]), "alice"), Some(Vec::new()));
+        assert_eq!(nfs4_acl_writers(&acl[..acl.len() - 1], "alice"), None);
+        assert_eq!(nfs4_acl_writers(&[0, 0, 0, 9], "alice"), None);
+        let mut extra = nfs4_acl(&[(0, 0, READ, "OWNER@")]);
+        extra.push(0);
+        assert_eq!(nfs4_acl_writers(&extra, "alice"), None);
     }
 
     #[test]

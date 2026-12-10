@@ -1012,8 +1012,10 @@ mod tests {
         assert_eq!(PathStyle::POSIX.parent("u.lua"), (".", "u.lua"));
     }
 
+    #[cfg(unix)]
     struct Order(Vec<&'static str>);
 
+    #[cfg(unix)]
     impl Host for Order {
         fn read_regular_file(
             &mut self,

@@ -1,7 +1,9 @@
 //! The programs of a trusted project file: a JSON filter and a
 //! `pdf-engine`.
 
-use super::{Work, converts};
+use super::Work;
+#[cfg(unix)]
+use super::converts;
 
 #[cfg(unix)]
 fn executable(work: &Work, name: &str, text: &str) {
@@ -433,4 +435,75 @@ fn a_folder_that_everyone_can_change_stops_trust() {
         "{}",
         trust.stderr
     );
+}
+
+#[cfg(windows)]
+fn refused_on_windows(work: &Work, entry: &str) {
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(
+        trust.stderr.contains(&format!("{entry} is writable by "))
+            && trust.stderr.contains("through its access control list."),
+        "{}",
+        trust.stderr
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_link_that_everyone_can_change_stops_trust() {
+    let work = Work::new("open-link-windows");
+    work.write("p/weavon.yaml", "filters: [bin/link.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    std::os::windows::fs::symlink_file(
+        work.path("p").join("bin").join("filter.exe"),
+        work.path("p").join("bin").join("link.exe"),
+    )
+    .expect("the link is made");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin").join("link.exe"))
+        .args(["/grant", "*S-1-1-0:(M)", "/L"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    refused_on_windows(&work, r"\p\bin\link.exe");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_where_everyone_can_add_a_file_next_to_the_program_stops_trust() {
+    let work = Work::new("add-file-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin"))
+        .args(["/grant", "*S-1-1-0:(WD)"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    refused_on_windows(&work, r"\p\bin");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_with_no_access_control_list_stops_trust() {
+    let work = Work::new("null-dacl-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let program = work.path("p").join("bin").join("filter.exe");
+    let script = format!(
+        "$a=Get-Acl -LiteralPath '{0}';$a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL');Set-Acl -LiteralPath '{0}' -AclObject $a",
+        program.display()
+    );
+    let set = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
+        .output()
+        .expect("PowerShell runs");
+    assert!(set.status.success(), "{set:?}");
+    refused_on_windows(&work, r"\p\bin\filter.exe");
 }

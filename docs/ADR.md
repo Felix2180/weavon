@@ -1397,13 +1397,21 @@ and the [local licence](../third_party/licences/typst-codex.txt).
     users cannot write the entry, except in a folder with the sticky bit. A
     group can write the entry only when it is an administrator group or the
     private group of the user, which the system proves from its local
-    account files. An ACL gives write access only to these accounts. A
-    macOS volume that ignores owners passes only when the Mac has no other
-    login account and no directory binding.
+    account files. An ACL gives write access only to these accounts. On
+    Linux the check reads the POSIX ACL and the NFSv4 ACL
+    (`system.nfs4_acl`). A macOS volume that ignores owners passes only
+    when the Mac has no other login account and no directory binding. A
+    Linux SMB or CIFS mount fails, because only the server knows its
+    access rules.
   - Windows: the owner and each account with a right that can replace the
     entry is the user, `SYSTEM`, `Administrators`, or `TrustedInstaller`.
     On a folder, the rights to add a file or a folder do not count, because
-    the root of a drive gives them to `Authenticated Users`.
+    the root of a drive gives them to `Authenticated Users`. The folder
+    that holds the program is the exception: Windows loads a library from
+    it before the folders of the system, so the right to add a file counts
+    there. The check walks the path one entry at a time and follows each
+    symbolic link and junction, as on Unix. A link has the rights of a file
+    and of a folder. An entry with a NULL DACL fails.
   The facts come through `Host::entry_access` and `Host::accounts`, so a
   sandboxed or embedded host refuses the check and no program starts.
 - **Candidates studied.** For the ACL of a file: `exacl` 0.13.0 (MIT) reads
@@ -1412,8 +1420,12 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   already in the tree, has no extended attribute call. `rustix` 1.1.6 reads
   the extended attribute `system.posix_acl_access` through the system call,
   with no C library. The facts of the Windows ACL come from `Get-Acl` of
-  Windows PowerShell, which each Windows system has. A direct call of the
-  Win32 security functions needs `unsafe`. `windows-permissions` 0.2.4
+  Windows PowerShell, which each Windows system has. `Get-Acl` reads the
+  target of a link, so for a link the PowerShell session compiles a small
+  C# class with `Add-Type` that opens the link itself with
+  `FILE_FLAG_OPEN_REPARSE_POINT` and reads its security by the handle. The
+  class compiles only when a path has a link. A direct call of the
+  Win32 security functions from Rust needs `unsafe`. `windows-permissions` 0.2.4
   (MIT) has a safe interface for them, but it panics on some results of the
   system (`expect` in `Acl::len`, `Acl::get_ace` and `Acl::revision_level`),
   and its last release is from 2021.

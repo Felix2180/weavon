@@ -697,6 +697,7 @@ fn a_named_project_file_that_is_not_a_regular_file_stops_with_a_message() {
     assert!(work.records().is_empty());
 }
 
+#[cfg(unix)]
 fn skipped_warning(work: &Work) -> String {
     let folder = std::fs::canonicalize(work.path("p")).expect("the folder exists");
     format!(

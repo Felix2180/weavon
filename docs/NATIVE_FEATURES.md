@@ -452,9 +452,11 @@ JSON filters and `pdf-engine` programs of the project run from their path. Weavo
 - On Linux and macOS, the owner of each entry is you, root, or a member of an administrator group. An administrator group is `admin` on macOS, and `sudo`, `wheel`, or `admin` on Linux.
 - Other users cannot write an entry. A folder with the sticky bit, for example `/tmp`, is an exception, because other users cannot remove or rename your entries in it.
 - A group can write an entry only when it is an administrator group or your private group. A private group has your name, and no other account has it.
-- An access control list gives write access only to you, root, an administrator group, or your private group.
+- An access control list gives write access only to you, root, an administrator group, or your private group. On Linux, the check reads the POSIX access control list and the NFSv4 access control list.
 - On a macOS volume that ignores the owners of files, for example an external drive, the check passes only when the Mac has no other login account and no directory binding.
-- On Windows, the owner of each entry and each account with write access is you, `SYSTEM`, `Administrators`, or `TrustedInstaller`. The right to add a file or a folder to a folder is not write access.
+- On Linux, a program on an SMB or CIFS network share fails the check, because only the server knows who can change it.
+- On Windows, the owner of each entry and each account with write access is you, `SYSTEM`, `Administrators`, or `TrustedInstaller`. The check reads the owner and the access control list of a symbolic link or a junction itself, and then follows it. An entry with no access control list fails, because each account can change it.
+- On Windows, the right to add a file or a folder to a folder is not write access, with one exception. No other account can add a file to the folder that holds the program, because Windows loads a library from that folder before the folders of the system.
 
 When the check fails, the message names the first entry that another person can change, the cause, and the fix:
 
