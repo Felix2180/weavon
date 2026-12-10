@@ -521,3 +521,6 @@ mod tests {
 
 #[cfg(test)]
 mod shadow_tests;
+
+#[cfg(test)]
+mod part_paths_tests;
