@@ -52,12 +52,11 @@ fn an_id_of_a_different_builder_is_refused() {
     let mut two = builder();
     let body = one.body();
     let story = two.header().unwrap();
-    let d = two.current_defaults();
+    let d = one.current_defaults();
     assert_eq!(
         one.para(story, Paragraph::new(d.para, d.run)),
         Err(SceneError::ForeignId)
     );
-    let d = one.current_defaults();
     let foreign = two
         .revision(Revision::new(RevisionKind::Insert, "A".into()))
         .unwrap();
@@ -109,6 +108,68 @@ fn a_text_box_chain_with_a_cycle_or_two_predecessors_drops_the_link() {
     assert_eq!(built.scene.next_text_box(x), Some(y));
     assert_eq!(built.scene.next_text_box(y), None);
     assert_eq!(built.scene.next_text_box(z), None);
+}
+
+#[test]
+fn a_link_from_or_to_a_drawing_that_is_not_a_text_box_is_dropped() {
+    let mut b = builder();
+    let body = b.body();
+    let text = text_box(&mut b, body);
+    let content = DrawingContent::Picture {
+        src: "a.png".into(),
+    };
+    let floating = DrawingPlacement::Floating {
+        floating: Floating::default(),
+    };
+    let picture = b
+        .drawing(body, Drawing::new(floating, Extent::default(), content))
+        .unwrap()
+        .0;
+    b.link_text_boxes(text, picture).unwrap();
+    b.link_text_boxes(picture, text).unwrap();
+    let built = b.finish(&doc(vec![]));
+    let names: Vec<&str> = built.warnings.iter().map(|w| w.name).collect();
+    assert_eq!(names, ["scene-text-box-link", "scene-text-box-link"]);
+    assert_eq!(built.scene.next_text_box(text), None);
+    assert_eq!(built.scene.next_text_box(picture), None);
+}
+
+#[test]
+fn each_scene_error_names_its_cause() {
+    let mut b = builder();
+    let para = b.para(
+        b.body(),
+        Paragraph::new(b.current_defaults().para, b.current_defaults().run),
+    );
+    let para = para.unwrap();
+    let path = TreePath::top(2).child(Slot::Blocks, 1);
+    let cases = [
+        (SceneError::ForeignId, "an id of a different scene builder"),
+        (
+            SceneError::NoSuchPath { path: path.clone() },
+            "no tree node at",
+        ),
+        (
+            SceneError::AttachKind { path },
+            "the attach does not fit the node at",
+        ),
+        (SceneError::RunsOutside { para }, "runs outside paragraph 0"),
+        (
+            SceneError::PiecesOverlap { para },
+            "two pieces of paragraph 0 overlap",
+        ),
+        (
+            SceneError::CellOutside { cell: 3 },
+            "cell 3 is outside its table",
+        ),
+        (
+            SceneError::Budget { max_bytes: 9 },
+            "the scene is above 9 bytes",
+        ),
+    ];
+    for (error, text) in cases {
+        assert!(error.to_string().starts_with(text), "{error}");
+    }
 }
 
 #[test]
