@@ -1,10 +1,10 @@
 //! Conversions in child processes of the `weavon` program.
 //!
 //! A child starts as `weavon __weavon-worker KIND LIMIT`. The parent writes
-//! frames to its standard input: one settings frame, then one frame for
-//! each job. The child writes one reply frame for each job to its standard
-//! output and ends at the end of its input. A frame is a little-endian
-//! `u64` length and the payload.
+//! one settings frame to its standard input, then one frame for each job.
+//! The child writes one reply frame for each job to its standard output and
+//! ends at the end of its input. A frame is a little-endian `u64` length and
+//! the payload.
 //!
 //! The child watches its live heap during each job (see `weavon-cli`). Over
 //! the limit it ends with [`MEMORY_EXIT_CODE`]. Over two times the limit its
@@ -34,8 +34,6 @@ pub trait Guard {
     fn rest(&self);
 }
 
-/// The work of one kind of child. It gets the payload of each job and
-/// gives the payload of its reply.
 pub(crate) trait Job {
     fn run(&mut self, payload: &[u8]) -> Vec<u8>;
 }
@@ -59,8 +57,8 @@ pub fn serve_child(kind: &str, guard: &dyn Guard) -> io::Result<()> {
         guard.arm();
         let reply = job.run(&payload);
         let Some(peak) = guard.finish() else {
-            // The watcher ends the process.
             loop {
+                // The watcher ends the process.
                 std::thread::park();
             }
         };
@@ -86,44 +84,28 @@ pub enum Isolation {
     Children(PathBuf),
 }
 
-/// The end of one job in a child process.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The child sent its reply.
-    Reply {
-        /// The reply of the job.
-        payload: Vec<u8>,
-        /// The peak live heap of the child during the job, in bytes.
-        peak: u64,
-    },
-    /// The child stopped at its memory limit.
+    Reply { payload: Vec<u8>, peak: u64 },
     MemoryStop,
-    /// The deadline passed or the caller stopped the job, and the parent
-    /// stopped the child.
     Stopped,
-    /// The child did not start, or it ended with no reply.
     Failed(String),
 }
 
 impl Outcome {
-    /// Returns `true` when the child can take a next job.
     pub(crate) fn keeps_child(&self, max_peak: u64) -> bool {
         matches!(self, Outcome::Reply { peak, .. } if *peak <= max_peak)
     }
 }
 
-/// The bytes of standard error that the parent keeps from a child.
 const STDERR_TAIL: usize = 4096;
 
 /// The start of the message of the standard library when an allocation
 /// fails, that is, above the ceiling of the allocator.
 const ALLOCATION_FAILURE: &str = "memory allocation of";
 
-/// The time between two checks of the stop condition of a job.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
-/// A child process that serves jobs one at a time. The drop stops the
-/// process.
 pub(crate) struct Child {
     process: process::Child,
     stdin: Option<ChildStdin>,
@@ -132,8 +114,6 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    /// Starts a child of `kind` of `program` with the memory limit `limit`
-    /// and sends it the settings frame.
     pub(crate) fn start(
         program: &Path,
         limit: MemoryLimit,
@@ -192,9 +172,6 @@ impl Child {
         stdin.flush()
     }
 
-    /// Runs one job. The parent stops the child when `deadline` passes or
-    /// `stop` returns `true`. After an outcome other than
-    /// [`Outcome::Reply`], the child is gone.
     pub(crate) fn run(
         &mut self,
         job: &[u8],
@@ -243,12 +220,8 @@ impl Child {
         }
     }
 
-    /// Stops the child, waits for its end, and returns its exit status and
-    /// the tail of its standard error.
     fn end(&mut self) -> (io::Result<ExitStatus>, Vec<u8>) {
         drop(self.stdin.take());
-        // A child that already ended gives an error here, which changes
-        // nothing.
         let _ = self.process.kill();
         let status = self.process.wait();
         let stderr = self
@@ -268,7 +241,6 @@ impl Drop for Child {
     }
 }
 
-/// Runs one job in a new child process of `kind` and waits for its end.
 pub(crate) fn run_once(
     program: &Path,
     limit: MemoryLimit,
@@ -283,8 +255,6 @@ pub(crate) fn run_once(
     }
 }
 
-/// Returns `true` when a child that ended with `code` (`None` for an end by
-/// a signal) and `stderr` stopped at its memory limit.
 fn is_memory_stop(code: Option<i32>, stderr: &[u8]) -> bool {
     code == Some(MEMORY_EXIT_CODE)
         || stderr
@@ -292,7 +262,6 @@ fn is_memory_stop(code: Option<i32>, stderr: &[u8]) -> bool {
             .any(|window| window == ALLOCATION_FAILURE.as_bytes())
 }
 
-/// Returns the error of a child that ended with no reply.
 fn failure(status: io::Result<ExitStatus>, stderr: &[u8]) -> String {
     let last_line = String::from_utf8_lossy(stderr)
         .lines()
@@ -312,7 +281,6 @@ fn failure(status: io::Result<ExitStatus>, stderr: &[u8]) -> String {
     }
 }
 
-/// Reads `stream` to its end and returns its last [`STDERR_TAIL`] bytes.
 fn read_tail(mut stream: impl Read) -> Vec<u8> {
     let mut tail = Vec::new();
     let mut buffer = [0_u8; 1024];
@@ -331,13 +299,11 @@ fn read_tail(mut stream: impl Read) -> Vec<u8> {
     tail
 }
 
-/// Writes one frame.
 pub(crate) fn write_frame(output: &mut dyn Write, payload: &[u8]) -> io::Result<()> {
     output.write_all(&(payload.len() as u64).to_le_bytes())?;
     output.write_all(payload)
 }
 
-/// Reads one frame, or `None` at the end of the input before a frame.
 pub(crate) fn read_frame(input: &mut dyn BufRead) -> io::Result<Option<Vec<u8>>> {
     if input.fill_buf()?.is_empty() {
         return Ok(None);
@@ -358,7 +324,6 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// Writes the fields of a payload.
 #[derive(Default)]
 pub(crate) struct Encoder(pub(crate) Vec<u8>);
 
@@ -381,7 +346,6 @@ impl Encoder {
     }
 }
 
-/// Reads the fields of a payload in the order of the [`Encoder`].
 pub(crate) struct Decoder<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Decoder<'a> {

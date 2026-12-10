@@ -1,4 +1,4 @@
-//! The memory limit of one conversion: the watcher, the ceiling of the
+//! The memory limit of one conversion, with the watcher, the ceiling of the
 //! allocator and the child process.
 
 #![allow(
@@ -16,7 +16,6 @@ use weavon_cli::memory::{OnStop, Watcher};
 const MIB: u64 = 1 << 20;
 const PROBE: &str = "WEAVON_MEMORY_PROBE";
 
-/// Runs [`probe`] in a new process of this test binary, in `mode`.
 fn run_probe(mode: &str) -> std::process::Output {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "probe", "--nocapture", "--test-threads=1"])
@@ -83,7 +82,6 @@ fn an_allocation_above_the_ceiling_stops_the_process() {
     );
 }
 
-/// Writes one frame of the child protocol.
 fn frame(out: &mut Vec<u8>, payload: &[u8]) {
     out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     out.extend_from_slice(payload);
@@ -94,10 +92,8 @@ fn field(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// The settings frame of a `weavon mcp` child in sandbox mode.
 fn mcp_settings() -> Vec<u8> {
     let mut settings = Vec::new();
-    // No root, an empty root text, no writes, no network.
     settings.extend_from_slice(&0_u64.to_le_bytes());
     field(&mut settings, b"");
     settings.extend_from_slice(&0_u64.to_le_bytes());
@@ -109,7 +105,6 @@ fn mcp_settings() -> Vec<u8> {
     out
 }
 
-/// The job frame of a `convert` call of `markdown` to `to`.
 fn convert_job(markdown: &str, to: &str) -> Vec<u8> {
     let params = serde_json::json!({
         "name": "convert",
@@ -137,8 +132,6 @@ fn child(limit: u64) -> std::process::Child {
         .unwrap()
 }
 
-/// Returns the number of threads of the process `pid`, or `None` on a
-/// system that the test does not read.
 fn thread_count(pid: u32) -> Option<usize> {
     if cfg!(target_os = "linux") {
         return std::fs::read_dir(format!("/proc/{pid}/task"))
@@ -247,8 +240,6 @@ fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
     assert!(output.stdout.is_empty());
 }
 
-/// Runs `weavon` in a new folder with `big.md` and returns the output and the
-/// folder.
 fn cli(name: &str, args: &[&str]) -> (std::process::Output, std::path::PathBuf) {
     cli_with(name, args, None)
 }

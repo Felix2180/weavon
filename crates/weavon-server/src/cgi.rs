@@ -32,8 +32,6 @@ pub fn run_cgi(isolation: &Isolation) -> io::Result<()> {
     let response = if timeout == 0 {
         Response::empty(503)
     } else if let Isolation::Children(program) = isolation {
-        // The child has the deadline, and the parent stops it after the
-        // deadline.
         handle(method, deadline, Some(program))
     } else {
         let (send, receive) = channel::bounded(1);
@@ -57,8 +55,6 @@ fn number(name: &str) -> Option<u64> {
     env::var(name).ok()?.trim().parse().ok()
 }
 
-/// Reads the request and routes it, in a child of `program` when it is
-/// given.
 fn handle(method: String, deadline: Deadline, program: Option<&Path>) -> Response {
     let limits = ServerLimits::default();
     let length = number("CONTENT_LENGTH").unwrap_or(0);

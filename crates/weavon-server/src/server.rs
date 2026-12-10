@@ -28,8 +28,6 @@ const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MIN_WRITE_TIME: Duration = Duration::from_secs(5);
 const CONVERSION_WORKERS: usize = 4;
 const WRITE_GRACE: Duration = Duration::from_millis(100);
-/// The longest wait of [`ServerHandle::shutdown`] for the connection that
-/// wakes the accept loop.
 const WAKE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PREPARATION_WAIT: Duration = Duration::from_secs(5);
 /// The largest number of requests on one persistent connection (`I-SERVER-02`).
@@ -390,14 +388,6 @@ impl Service {
         }
     }
 
-    /// Accepts connections until `stop` is set or the listener fails.
-    ///
-    /// While no connection waits for its first byte, the accept blocks, so
-    /// a new connection gets a worker with no wait. While fewer than
-    /// [`MAX_ACTIVE_FOR_KEEP_ALIVE`] connections have a worker, a new
-    /// connection gets a worker at once, and the worker waits for its first
-    /// byte. Other connections wait in `pending` without a worker, so idle
-    /// connections cannot hold all workers.
     fn accept_until(
         &self,
         listener: &TcpListener,
@@ -416,8 +406,6 @@ impl Service {
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
-                        // The rest of the batch takes only the connections
-                        // that are already there.
                         listener.set_nonblocking(true)?;
                         made_progress = true;
                         let accepted = Instant::now();
@@ -672,8 +660,6 @@ struct Connection {
     stream: TcpStream,
     deadline: Deadline,
     accepted: Instant,
-    /// The time by which the first byte of a connection that the accept
-    /// loop did not peek must come. `None` when the first byte is there.
     first_byte: Option<Instant>,
 }
 
@@ -803,7 +789,6 @@ fn serve_connection(connection: Connection, shared: &Shared, jobs: &SyncSender<C
     if let Some(first_byte) = first_byte {
         let wait = first_byte.saturating_duration_since(Instant::now());
         if !reader.wait_for_request(wait, &shared.stopping) {
-            // A client that closes before it sends a byte gets no response.
             if Instant::now() >= first_byte {
                 shared.metrics.timeout();
                 shared.metrics.respond(504);
@@ -1401,7 +1386,6 @@ mod tests {
             .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .unwrap();
         let (stream, _) = listener.accept().unwrap();
-        // The connection was accepted before its lifetime.
         let connection = Connection::new(
             stream,
             Deadline::new(Duration::from_secs(5)),

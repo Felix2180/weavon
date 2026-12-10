@@ -304,9 +304,6 @@ fn max_input_must_be_a_positive_number_of_mebibytes_that_fits() {
     assert_eq!(largest.replies[0]["result"], json!({}));
 }
 
-/// Each tool call runs in a child process with the memory limit. A call
-/// over the limit gets the named error as a tool error, and the same server
-/// process answers the next call.
 #[test]
 fn a_call_over_the_memory_limit_gets_the_named_error_and_the_next_call_converts() {
     let work = Work::new("memory");

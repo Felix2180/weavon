@@ -140,7 +140,6 @@ pub(crate) fn busy() -> Response {
     response
 }
 
-/// The JSON error response for a conversion that the memory limit stopped.
 pub(crate) fn memory_stop(message: String) -> Response {
     Failure::new(413, message).response()
 }

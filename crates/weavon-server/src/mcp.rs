@@ -195,7 +195,6 @@ impl Default for McpConfig {
 pub struct McpServer {
     config: McpConfig,
     root: Option<String>,
-    /// The child processes that run now.
     children: AtomicUsize,
 }
 
@@ -342,7 +341,6 @@ impl McpServer {
         }
     }
 
-    /// Runs the tool call with the parameters `params`.
     fn call_tool(
         &self,
         params: Option<JsonValue<'_>>,

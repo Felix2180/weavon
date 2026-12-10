@@ -107,7 +107,7 @@ pub struct NativeSettings {
     pub jobs: Option<usize>,
     /// `--keep-going`.
     pub keep_going: bool,
-    /// `--max-memory=MIB`: the memory limit of the conversion.
+    /// `--max-memory=MIB` sets the memory limit of the conversion.
     pub max_memory: Option<weavon::memory::MemoryLimit>,
     /// `--emit-llms-txt`.
     pub emit_llms_txt: bool,

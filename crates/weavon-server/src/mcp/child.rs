@@ -1,5 +1,3 @@
-//! Tool calls in child processes of the `weavon` program.
-
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,18 +14,13 @@ use crate::worker::{self, Decoder, Encoder, Isolation, Outcome};
 /// The largest number of child processes of one server at one time.
 pub const MAX_CHILDREN: usize = 4;
 
-/// The time that a child gets after the deadline of its call to send its
-/// own deadline error, before the parent stops it.
 const KILL_GRACE: Duration = Duration::from_secs(1);
 
-/// One place of [`MAX_CHILDREN`]. The place is free again when the value
-/// is dropped.
 struct ChildPlace<'a>(&'a AtomicUsize);
 
 impl<'a> ChildPlace<'a> {
     fn take(active: &'a AtomicUsize) -> Option<Self> {
         let before = active.fetch_add(1, Ordering::AcqRel);
-        // A refused place is dropped here and gives its count back.
         let place = Self(active);
         (before < MAX_CHILDREN).then_some(place)
     }
@@ -40,7 +33,6 @@ impl Drop for ChildPlace<'_> {
 }
 
 impl McpServer {
-    /// Runs the tool call in a new child process of `program`.
     pub(super) fn call_in_child(
         &self,
         program: &Path,
@@ -72,9 +64,6 @@ impl McpServer {
     }
 }
 
-/// The tool calls of `weavon mcp` in a child process. The settings frame
-/// holds the [`McpConfig`] without its token. Each job holds the time left
-/// of the call and its parameters as JSON.
 pub(crate) struct ChildJob(McpServer);
 
 impl ChildJob {
@@ -95,8 +84,6 @@ impl ChildJob {
         McpServer::new(config).map(Self)
     }
 
-    /// Returns the settings frame of a child of a server with `config` and
-    /// the canonical root `root`.
     fn settings(config: &McpConfig, root: Option<&str>) -> Vec<u8> {
         let mut settings = Encoder::default();
         settings.flag(root.is_some());
@@ -108,7 +95,6 @@ impl ChildJob {
         settings.0
     }
 
-    /// Returns the payload of a job.
     fn job(time_left: Duration, params: &str) -> Vec<u8> {
         let mut job = Encoder::default();
         job.u64(u64::try_from(time_left.as_millis()).unwrap_or(u64::MAX));
@@ -116,7 +102,6 @@ impl ChildJob {
         job.0
     }
 
-    /// Reads the reply of a job.
     fn reply(payload: &[u8]) -> io::Result<Result<String, Fail>> {
         let mut reply = Decoder(payload);
         Ok(if reply.flag()? {

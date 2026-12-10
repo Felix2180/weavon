@@ -3345,8 +3345,6 @@ fn run_conversion_batch_inner(
             "weavon: --loss-report-file needs one output file, not --output-dir. Use --loss-report to write the report of each file to standard error.",
         ));
     }
-    // The workers run in one process, and the memory limit is for one
-    // conversion.
     if settings.native.max_memory.is_some() {
         return Err(crate::opt_err(
             "weavon: --max-memory needs one output file, not --output-dir.",

@@ -1,4 +1,4 @@
-//! The memory limit of `weavon server`: each conversion runs in a worker
+//! The memory limit of `weavon server`. Each conversion runs in a worker
 //! process, a conversion over the limit gets `413` with the named error, and
 //! the server goes on.
 
@@ -26,7 +26,6 @@ impl Drop for Server {
     }
 }
 
-/// Starts `weavon server` with `options` and returns it with its address.
 fn start(options: &[&str]) -> (Server, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .args(["server", "--port", "0"])
@@ -50,7 +49,6 @@ fn start(options: &[&str]) -> (Server, String) {
     (Server(child), address)
 }
 
-/// Sends one request and returns the status and the body.
 fn post(address: &str, target: &str, content_type: &str, body: &[u8]) -> (u16, String) {
     let mut stream = TcpStream::connect(address).expect("the server accepts");
     write!(

@@ -1,13 +1,3 @@
-//! The conversions of `weavon server` and `pandoc-server.cgi` in child
-//! processes of the `weavon` program.
-//!
-//! The parent reads the HTTP request and sends it to a child as one job.
-//! The child routes it as the server process does in [`Isolation::InProcess`]
-//! mode and sends the response back. The parent does not decode the
-//! document.
-//!
-//! [`Isolation::InProcess`]: crate::worker::Isolation::InProcess
-
 use std::borrow::Cow;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,7 +13,6 @@ use crate::routes::{self, Scope};
 use crate::worker::{Child, Decoder, Encoder, Job, Outcome};
 use crate::{ServerConfig, ServerLimits, v1};
 
-/// The worker kind of an HTTP child.
 const KIND: &str = "http";
 
 /// A child whose peak live heap passed this value during a request is
@@ -34,14 +23,12 @@ const REPLACE_AFTER_PEAK: u64 = 32 << 20;
 /// its own timeout response, before the parent stops it.
 const KILL_GRACE: Duration = Duration::from_millis(250);
 
-/// The routes of an HTTP child, with the settings of its server.
 pub(crate) struct HttpJob {
     config: ServerConfig,
     limits: ServerLimits,
 }
 
 impl HttpJob {
-    /// Reads the settings frame of an HTTP child.
     pub(crate) fn new(settings: &[u8]) -> io::Result<Self> {
         let mut settings = Decoder(settings);
         let compat = if settings.flag()? {
@@ -79,8 +66,6 @@ impl HttpJob {
         })
     }
 
-    /// Returns the settings frame of a child of a server with `config` and
-    /// `limits`.
     fn settings(config: &ServerConfig, limits: ServerLimits) -> Vec<u8> {
         let mut settings = Encoder::default();
         settings.flag(config.compat.is_native());
@@ -192,19 +177,15 @@ fn decode_response(payload: &[u8]) -> io::Result<Response> {
     })
 }
 
-/// The children of one server, each with the memory limit of the server.
-/// A conversion thread takes an idle child for each request.
 pub(crate) struct Pool {
     program: PathBuf,
     limit: MemoryLimit,
-    /// `true` for a native server, which has `/v1/` and `--max-memory`.
     native: bool,
     settings: Vec<u8>,
     idle: Mutex<Vec<Child>>,
 }
 
 impl Pool {
-    /// Starts `count` children of `program`.
     pub(crate) fn start(
         program: &Path,
         limit: MemoryLimit,
@@ -229,9 +210,6 @@ impl Pool {
         Child::start(&self.program, self.limit, KIND, &self.settings)
     }
 
-    /// Runs `request` in a child and gives the response to `respond`. A
-    /// child that stopped, or whose peak live heap passed
-    /// [`REPLACE_AFTER_PEAK`], is replaced after the response.
     pub(crate) fn run(
         &self,
         request: &Request,
@@ -267,7 +245,6 @@ impl Pool {
         }
     }
 
-    /// Returns the response for the outcome of a request.
     fn response(&self, outcome: Outcome, structured: bool) -> Response {
         match outcome {
             Outcome::Reply { payload, .. } => {
@@ -287,8 +264,6 @@ impl Pool {
     }
 }
 
-/// Returns an error response with no details. A `/v1/` request gets a
-/// JSON body.
 fn error_response(status: u16, structured: bool) -> Response {
     if structured {
         v1::read_error(status)
@@ -297,8 +272,6 @@ fn error_response(status: u16, structured: bool) -> Response {
     }
 }
 
-/// Returns the `413` response of a conversion that the memory limit
-/// stopped.
 fn memory_response(message: String, structured: bool) -> Response {
     if structured {
         v1::memory_stop(message)
@@ -307,8 +280,6 @@ fn memory_response(message: String, structured: bool) -> Response {
     }
 }
 
-/// Runs one CGI request in a new child of `program` and returns the
-/// response. The CGI service is always in compat mode.
 pub(crate) fn run_cgi_request(
     program: &Path,
     request: &Request,

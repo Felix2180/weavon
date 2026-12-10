@@ -253,7 +253,6 @@ fn a_new_connection_for_each_request_has_no_poll_wait() {
         assert_eq!(reply.status, 200);
     }
     if std::env::var_os("WEAVON_TIMING").is_some() {
-        // A poll wait for each connection makes the requests take longer than the limit.
         assert!(
             started.elapsed() < Duration::from_millis(250),
             "{REQUESTS} requests took {:?}",

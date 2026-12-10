@@ -140,9 +140,6 @@ fn cgi_path_info_is_decoded_once_more() -> io::Result<()> {
     Ok(())
 }
 
-/// A CGI conversion runs in a child process with the memory limit of a
-/// server worker. Each `*a* ` of the input is three inline elements, so the
-/// document tree needs more memory than 32 times the body.
 #[test]
 fn a_cgi_conversion_over_the_memory_limit_gets_413() -> io::Result<()> {
     let text = "*a* ".repeat(3_900_000);
