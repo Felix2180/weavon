@@ -1,8 +1,4 @@
-"""Compare the advance widths of each Office font with its open replacement.
-
-Exit codes: 0 when each selected pair and style has equal widths on all test
-strings, 1 when one differs or cannot be measured, 2 for a tool error.
-"""
+"""Compare the advance widths of each Office font with its open replacement."""
 
 from __future__ import annotations
 
