@@ -19,6 +19,7 @@ struct FakeHost {
     cwd: String,
     entries: BTreeMap<String, EntryAccess>,
     links: BTreeMap<String, String>,
+    account_reads: usize,
 }
 
 impl FakeHost {
@@ -28,6 +29,7 @@ impl FakeHost {
             cwd: "/home/alice".to_owned(),
             entries: BTreeMap::new(),
             links: BTreeMap::new(),
+            account_reads: 0,
         };
         host.put("/", folder(0, 0, 0o755));
         host
@@ -53,7 +55,15 @@ impl FakeHost {
 
 impl Host for FakeHost {
     fn accounts(&mut self) -> io::Result<Accounts> {
+        self.account_reads += 1;
         Ok(self.accounts.clone())
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        match &self.accounts {
+            Accounts::Unix(accounts) => Ok(accounts.uid),
+            Accounts::Windows(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {
@@ -197,6 +207,16 @@ fn each_row_refuses_the_entry_that_another_person_can_change() {
             ("/opt/tools".to_owned(), cause)
         );
     }
+}
+
+#[test]
+fn the_accounts_of_the_system_are_read_only_for_an_entry_that_the_user_and_root_cannot_prove() {
+    let mut host = tools();
+    assert_eq!(check("/opt/tools/run", &mut host), Ok(()));
+    assert_eq!(host.account_reads, 0);
+    host.put("/opt/tools", folder(OPS, ADMIN, 0o775));
+    assert_eq!(check("/opt/tools/run", &mut host), Ok(()));
+    assert_eq!(host.account_reads, 1);
 }
 
 #[test]
@@ -476,6 +496,7 @@ fn windows_tools() -> FakeHost {
         cwd: r"C:\Users\alice".to_owned(),
         entries: BTreeMap::new(),
         links: BTreeMap::new(),
+        account_reads: 0,
     };
     host.entries.insert(
         r"C:\".to_owned(),

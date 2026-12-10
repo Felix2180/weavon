@@ -47,38 +47,45 @@ pub enum Cause {
 /// The number of symbolic links that the check follows, as Linux does.
 const MAX_LINKS: usize = 40;
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Refusal {
+    /// The entry and the cause as one clause, for a message about a program
+    /// or about a trust record.
+    pub fn fact(&self) -> String {
         let entry = &self.entry;
         match &self.cause {
-            Cause::Owner(owner) => write!(
-                f,
-                "{entry} is owned by {owner}. Move the program to a folder that only you or an administrator can change."
-            ),
-            Cause::OtherUsers => write!(
-                f,
-                "{entry} is writable by all users. Remove that permission, for example with 'chmod o-w', or move the program."
-            ),
-            Cause::Group(group) => write!(
-                f,
-                "{entry} is writable by group {group}. Remove the write permission of the group, for example with 'chmod g-w', or move the program."
-            ),
-            Cause::Acl(account) => write!(
-                f,
-                "{entry} is writable by {account} through its access control list. Remove that entry of the list, or move the program."
-            ),
-            Cause::IgnoredOwners => write!(
-                f,
-                "{entry} is on a volume that ignores the owners of files, and this computer has another login account or a directory binding. Move the program to a volume with owners."
-            ),
-            Cause::Unknown(error) => {
-                write!(f, "Weavon cannot check who can change {entry}: {error}")
+            Cause::Owner(owner) => format!("{entry} is owned by {owner}"),
+            Cause::OtherUsers => format!("{entry} is writable by all users"),
+            Cause::Group(group) => format!("{entry} is writable by group {group}"),
+            Cause::Acl(account) => {
+                format!("{entry} is writable by {account} through its access control list")
             }
-            Cause::Links => write!(
-                f,
-                "{entry} has more than {MAX_LINKS} symbolic links in its path."
+            Cause::IgnoredOwners => format!(
+                "{entry} is on a volume that ignores the owners of files, and this computer has another login account or a directory binding"
             ),
+            Cause::Unknown(error) => format!("Weavon cannot check who can change {entry}: {error}"),
+            Cause::Links => format!("{entry} has more than {MAX_LINKS} symbolic links in its path"),
         }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let fix = match &self.cause {
+            Cause::Owner(_) => {
+                " Move the program to a folder that only you or an administrator can change."
+            }
+            Cause::OtherUsers => {
+                " Remove that permission, for example with 'chmod o-w', or move the program."
+            }
+            Cause::Group(_) => {
+                " Remove the write permission of the group, for example with 'chmod g-w', or move the program."
+            }
+            Cause::Acl(_) => " Remove that entry of the list, or move the program.",
+            Cause::IgnoredOwners => " Move the program to a volume with owners.",
+            Cause::Unknown(_) => return f.write_str(&self.fact()),
+            Cause::Links => "",
+        };
+        write!(f, "{}.{fix}", self.fact())
     }
 }
 
@@ -228,10 +235,16 @@ fn windows_grants(entry: &WindowsEntry, accounts: &WindowsAccounts) -> Option<Ca
 ///
 /// The refusal names the entry and the cause.
 pub fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
-    let accounts = host.accounts().map_err(|error| unknown(file, &error))?;
     let cwd = host
         .working_directory()
         .map_err(|error| unknown(file, &error))?;
+    if let Ok(uid) = host.user_id() {
+        let path = PathStyle::POSIX.joined(file, cwd.as_str());
+        if check_unix(&path, &user_and_root(uid), host).is_ok() {
+            return Ok(());
+        }
+    }
+    let accounts = host.accounts().map_err(|error| unknown(file, &error))?;
     match accounts {
         Accounts::Unix(accounts) => check_unix(
             &PathStyle::POSIX.joined(file, cwd.as_str()),
@@ -239,6 +252,21 @@ pub fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
             host,
         ),
         Accounts::Windows(accounts) => check_windows(file, cwd.as_str(), &accounts, host),
+    }
+}
+
+/// The user and root, with no other account. Each account fact can only
+/// let the rule pass more entries, so a path that passes with these accounts
+/// passes with the accounts of the system, and the check needs no account
+/// lookup for it. The lookup costs a start of `dscl` on macOS.
+fn user_and_root(uid: u32) -> UnixAccounts {
+    UnixAccounts {
+        uid,
+        name: uid.to_string().into(),
+        admin_groups: Vec::new(),
+        admins: vec![0],
+        private_group: None,
+        sole_account: false,
     }
 }
 
