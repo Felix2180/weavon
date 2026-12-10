@@ -358,7 +358,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn messages_match_pandoc_3_13() {
+    fn messages_match_pandoc() {
         // Each expected string is the standard error output of Pandoc.
         assert_eq!(
             Error::NoTemplate("w.lua".into()).to_string(),

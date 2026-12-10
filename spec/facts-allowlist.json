@@ -925,12 +925,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-citeproc/tests/loader.rs",
-      "text": "//! The expected exit codes and texts come from Pandoc 3.13 (`pandoc",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
-    },
-    {
       "path": "crates/weavon-citeproc/tests/replay.rs",
       "text": "// The program runs on a thread with a 1 GiB stack (docs/ARCHITECTURE.md).",
       "class": "not-a-fact",
@@ -1939,13 +1933,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/shared.rs",
+      "path": "crates/weavon-core/src/shared/dimension.rs",
       "text": "/// A length from an image attribute such as `width=\"50%\"`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-html/src/shared.rs",
+      "path": "crates/weavon-core/src/shared/dimension.rs",
       "text": "/// Returns the CSS form of the length, for example `50.0%` or `2.5in`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1978,12 +1972,6 @@
       "path": "crates/weavon-html/tools/classes.py",
       "text": "\"width-twice\": [div([\"\", [w], [[\"width\", \"50%\"], [\"width\", \"20%\"]]], [PARA])],",
       "class": "not-a-fact",
-      "reason": "source code, header, or tool constant, limit, or example"
-    },
-    {
-      "path": "crates/weavon-html/tools/classes.py",
-      "text": "# The result of `screen` on Pandoc 3.13: each name whose oracle output differs",
-      "class": "record",
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
@@ -2279,12 +2267,6 @@
       "text": "/// [`TemplateContext`] (16 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-lua/src/tests/classic.rs",
-      "text": "//! `pandoc.cli.repl`. Each expected text comes from Pandoc 3.13: the output",
-      "class": "record",
-      "reason": "recorded Pandoc 3.13 oracle provenance or compatibility note in Rust comment"
     },
     {
       "path": "crates/weavon-lua/src/tests/document_limits.rs",
