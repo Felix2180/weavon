@@ -894,6 +894,40 @@ fn muse_table_rows_match_pandoc() {
 }
 
 /// Each case is from `pandoc -f muse -t json` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A separator inside
+/// closed inline markup does not end a cell, and a line whose only separators
+/// are inside closed markup is not a table row.
+#[test]
+fn muse_separators_inside_closed_markup_stay_in_the_cell() {
+    let row = |cells: &[&str]| vec![('B', cells.iter().map(|c| c.to_string()).collect())];
+    for input in [
+        "x | <verbatim>a | b</verbatim>\n",
+        "x | =a | b=\n",
+        "x | <code>a | b</code>\n",
+        "x | *a | b*\n",
+        "x | <em>a | b</em>\n",
+        "x | **a | b**\n",
+        "x | <literal>a | b</literal>\n",
+        "x | <class name=\"c\">a | b</class>\n",
+        "x | [[u][a | b]]\n",
+    ] {
+        let rows = muse_rows(input);
+        assert_eq!(rows.len(), 1, "{input:?}");
+        assert_eq!(rows[0].1.len(), 2, "{input:?}: {rows:?}");
+    }
+    assert_eq!(muse_rows("x | [[a | b]]\n"), row(&["x", "a | b"]));
+    assert_eq!(
+        muse_rows("x | <em>a | <strong>b | c</strong></em>\n"),
+        row(&["x", "a | b | c"])
+    );
+    assert_eq!(muse_rows("a *b | c* d | e\n"), row(&["a b | c d", "e"]));
+    assert_eq!(muse_rows("x | *a | b* | c\n"), row(&["x", "a | b", "c"]));
+    assert_eq!(muse_rows("x | *a | b\n"), row(&["x", "*a", "b"]));
+    assert_eq!(muse_rows("x *a | b*\n"), vec![('P', vec![])]);
+    assert_eq!(muse_rows("para\nx =a | b= c\n"), vec![('P', vec![])]);
+}
+
+/// Each case is from `pandoc -f muse -t json` of
 /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. Each header row goes
 /// to the table head, wherever it is in the table.
 #[test]
