@@ -18,9 +18,9 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 66895,
-      "total": 66920,
-      "byteIdentical": 66768,
+      "passing": 66963,
+      "total": 66988,
+      "byteIdentical": 66830,
       "skipped": 0,
       "deliberate": 25,
       "regressions": 0
@@ -274,8 +274,8 @@
       "checks": [
         {
           "kind": "read",
-          "passing": 7,
-          "total": 7
+          "passing": 8,
+          "total": 8
         }
       ]
     },
@@ -394,8 +394,8 @@
         },
         {
           "kind": "read",
-          "passing": 7701,
-          "total": 7701
+          "passing": 7730,
+          "total": 7730
         }
       ]
     },
@@ -498,8 +498,8 @@
       "checks": [
         {
           "kind": "read",
-          "passing": 24,
-          "total": 24
+          "passing": 38,
+          "total": 38
         }
       ]
     },
@@ -509,13 +509,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 1355,
-          "total": 1355
+          "passing": 1358,
+          "total": 1358
         },
         {
           "kind": "read",
-          "passing": 796,
-          "total": 796
+          "passing": 799,
+          "total": 799
         }
       ]
     },
@@ -1685,13 +1685,13 @@
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 8,
-          "total": 8
+          "passing": 11,
+          "total": 11
         },
         {
           "kind": "write",
-          "passing": 8,
-          "total": 8
+          "passing": 11,
+          "total": 11
         }
       ]
     },
@@ -3777,8 +3777,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 105,
-          "total": 106
+          "passing": 114,
+          "total": 115
         }
       ]
     },

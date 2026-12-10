@@ -39,7 +39,7 @@ NEEDS_ORACLE_REASON = re.compile(
     r'\bignore\s*=\s*"(?:requires|needs|uses)\b[^"]*(?:\b(?:oracle|pandoc)\b|WEAVON_ORACLE_PANDOC|WEAVON_PANDOC_SRC)',
     re.IGNORECASE,
 )
-ORACLE_IGNORE_MARK_COUNT = 113
+ORACLE_IGNORE_MARK_COUNT = 114
 
 
 @dataclass(frozen=True)
