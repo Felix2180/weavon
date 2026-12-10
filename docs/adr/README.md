@@ -24,15 +24,19 @@ The line under the title of each record starts with `Status.` and one of two val
 - **Proposed.** The record states the decision, but the owner must accept it before it binds. A record that holds a public name, an output promise or a licence rule starts as proposed.
 - **Accepted.** The decision binds. A change to the decision needs a new record or a change of this record.
 
+An accepted record that uses a name or a rule of a proposed record says so in its status line.
+
 ## Checks
 
 Two scripts check that the records and the workspace agree. Each script needs no compile.
 
 - `python3 tools/check_adrs.py` checks the records. It fails in these cases.
-  - This index names a missing file, or a record is not in this index.
-  - A record has no `Status.` line, or a status other than `Proposed` and `Accepted`.
-  - A record has no `## Decision` section or no `## Rejected options` section.
+  - This index names a missing file, or a record has no row in the table of this index.
+  - A file in this folder has a name that is not a record name, `README.md` or `review-sheet.md`.
+  - The first line with text under the title of a record is not `Status. Proposed.` or `Status. Accepted.`, with more text after it when necessary.
+  - A record has no `## Context`, `## Decision`, `## Reasons` or `## Rejected options` section.
   - [0008](0008-storage-modes.md) has no section for one of the three storage modes.
+  - A row of the test vectors of [0002](0002-locators.md) has no result, or two results, or the same input as a different row.
 - `python3 tools/adr/check_crates.py` compares the tables of [0006](0006-crates.md) and [0005](0005-four-planes.md) with `cargo metadata --format-version 1 --no-deps`. It fails in these cases.
   - A crate has no row, or a planned crate has no row in the layer table.
   - A dependency goes up a layer. Normal, build and dev dependencies all count.

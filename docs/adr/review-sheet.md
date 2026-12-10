@@ -28,6 +28,14 @@ Give the part of the document that each locator selects, or the error and its re
 | L18 | Which pages does `--pages 1,3,5-7` select? |
 | L19 | A chunk of `report.pdf` starts on page 4 and ends on page 5. Which page fields does the chunk have, and with which values? |
 | L20 | A user types `weavon read report.pdf#p12` in zsh with the option `EXTENDED_GLOB`. What must the user change? |
+| L21 | `notes.md#b12` |
+| L22 | A chunk of `notes.docx` starts at the 40th top-level block. What is its `address`? |
+| L23 | A chunk of `report.pdf` starts at block 7 of page 4 and ends on page 5. What are its `address`, `page` and `page_end`? |
+| L24 | `book.xlsx#Q1#2026/A1:B2`. How does a user name the range `A1:B2` on the sheet `Q1#2026`? |
+| L25 | `report.pdf#page=12&zoom=50`. Which locator does Weavon print? |
+| L26 | `book.xlsx#p1/b2` |
+| L27 | `contract.pdf#hA.1`, for an appendix heading that shows "A.1" |
+| L28 | `notes.docx#h1.1`, in a file with two headings that show "1.1". What does the error list? |
 
 ## Placement questions
 
