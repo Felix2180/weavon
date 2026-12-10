@@ -676,6 +676,7 @@ fn a_stored_unit_with_another_fingerprint_is_a_stale_record() {
         super::records::stale_units(&fixture.root).unwrap(),
         [
             "s/f/a#read (the stored fingerprint is not the fingerprint of the case)",
+            "s/f/a#write:html (the stored fingerprint is not the fingerprint of the case)",
             "s/f/z#read (no case has this unit)",
         ]
     );
