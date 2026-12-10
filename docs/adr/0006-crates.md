@@ -165,3 +165,4 @@ When the folder of a crate in this table exists, its `clippy.toml` has a `disall
 - **A layer for each split crate of its own.** The split is temporary. It must not change the place of the code in the layers.
 - **"Not decided" for the dependencies of a planned crate.** The author of the first code would decide alone.
 - **Different names for the planned crates.** The owner settled the names on 2026-12-08.
+- **A search of the source text for a banned name.** A comment that holds the name fails, and a call of the same method by a different path passes. Clippy resolves the path of each call.
