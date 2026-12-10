@@ -246,6 +246,7 @@ pub struct SceneDoc {
     pub(crate) leaves: HashMap<NodeIx, LeafSource>,
     pub(crate) cells: HashMap<(NodeIx, PandocCell), u32>,
     pub(crate) meta_roots: HashMap<Text, NodeIx>,
+    pub(crate) table_rows: HashMap<NodeIx, Vec<u32>>,
 }
 
 impl SceneDoc {
@@ -291,6 +292,11 @@ impl SceneDoc {
         self.section_ranges[id.index()].clone()
     }
 
+    /// Each story, in the order the builder made them.
+    pub fn story_ids(&self) -> impl Iterator<Item = StoryId> + '_ {
+        (0..self.stories.len() as u32).map(|ix| StoryId { tag: self.tag, ix })
+    }
+
     /// A story.
     pub fn story(&self, id: StoryId) -> &Story {
         &self.stories[id.index()]
@@ -329,6 +335,12 @@ impl SceneDoc {
     /// The Word cell of a Pandoc cell of a table node.
     pub fn cell_source(&self, table: NodeIx, cell: PandocCell) -> Option<u32> {
         self.cells.get(&(table, cell)).copied()
+    }
+
+    /// The number of cells of each row of the table at `table`, in the order
+    /// of [`Slot::Cell`]. Empty for a node that is not a table.
+    pub fn table_rows(&self, table: NodeIx) -> &[u32] {
+        self.table_rows.get(&table).map_or(&[], Vec::as_slice)
     }
 
     /// A drawing.

@@ -185,6 +185,7 @@ impl SceneBuilder {
             leaves: HashMap::new(),
             cells: HashMap::new(),
             meta_roots: HashMap::new(),
+            table_rows: HashMap::new(),
         };
         let mut builder = Self {
             doc,
@@ -811,6 +812,16 @@ impl SceneBuilder {
             }
         }
         for (i, node) in nodes.iter().enumerate() {
+            if let NodeRef::Block(Block::Table(table)) = node.node {
+                let rows: Vec<u32> = tree::table_rows(table)
+                    .map(|row| row.cells.len() as u32)
+                    .collect();
+                if self.charge(size_of_val(rows.as_slice())).is_err() {
+                    self.warn("scene-budget", "the table shapes are above the budget");
+                    return self.built(faults);
+                }
+                self.doc.table_rows.insert(NodeIx(i as u32), rows);
+            }
             if node.parent.is_none()
                 && let Slot::Meta { key } = node.slot
                 && let Some(name) = doc.meta.0.keys().nth(key as usize)
