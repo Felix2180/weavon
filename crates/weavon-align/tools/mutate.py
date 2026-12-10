@@ -240,6 +240,14 @@ MUTANTS = [
         "                out.push((s, t, How::Edited));",
         "weavon-align",
     ),
+    (
+        "X15",
+        "a table with only empty cells pairs its cells",
+        f"{ALIGN}/linker.rs",
+        "if node.end > t + 1 || matches!(node.node, NodeRef::Block(Block::Table(_))) {",
+        "if node.end > t + 1 {",
+        "weavon-align",
+    ),
 ]
 
 
