@@ -37,8 +37,9 @@ impl Writer<'_> {
         if !titleblock.is_empty() {
             fields.insert("titleblock", Val::Simple(titleblock));
         }
-        let body = self.render_blocks(&doc.blocks, 0, true)?;
-        fields.insert("body", Val::Simple(self.append_definitions(body)?));
+        let mut body = self.render_blocks(&doc.blocks, 0, true)?;
+        self.append_definitions(&mut body)?;
+        fields.insert("body", Val::Simple(body));
         if self.raw_tex {
             fields.insert("rawtex", Val::Bool(true));
         }

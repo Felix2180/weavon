@@ -2,7 +2,7 @@ use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
-use weavon_layout::{Doc, hang, literal, nest, nowrap, prefixed, real_length, vcat};
+use weavon_layout::{Doc, Parts, hang, literal, nest, nowrap, prefixed, real_length, vcat};
 
 use super::Writer;
 use super::inlines::image_options;
@@ -31,8 +31,19 @@ impl Writer<'_> {
         depth: usize,
         compact_headings: bool,
     ) -> Result<Doc> {
-        self.check_depth(depth)?;
         let mut out = Doc::default();
+        self.render_blocks_into(blocks, depth, compact_headings, &mut out)?;
+        Ok(out)
+    }
+
+    pub(super) fn render_blocks_into(
+        &mut self,
+        blocks: &[Block],
+        depth: usize,
+        compact_headings: bool,
+        out: &mut impl Parts,
+    ) -> Result<()> {
+        self.check_depth(depth)?;
         let mut prev = None;
         let mut section_levels = Vec::new();
         for block in blocks {
@@ -50,7 +61,7 @@ impl Writer<'_> {
             if matches!(block, Block::BlockQuote(_)) && prev.is_some_and(takes_indent) {
                 doc = literal("..").above_blank(doc);
             }
-            out = if matches!(prev, Some(Block::Plain(_)))
+            if matches!(prev, Some(Block::Plain(_)))
                 && !matches!(
                     block,
                     Block::BulletList(_)
@@ -61,13 +72,13 @@ impl Writer<'_> {
                 )
                 && !matches!(block, Block::CodeBlock(b) if code_language(&b.0).is_some())
             {
-                out.above(doc)
+                out.push_below(doc);
             } else {
-                out.above_blank(doc)
-            };
+                out.push_below_blank(doc);
+            }
             prev = Some(block);
         }
-        Ok(out)
+        Ok(())
     }
 
     fn block(&mut self, block: &Block, depth: usize, heading_level: Option<i64>) -> Result<Doc> {

@@ -6,7 +6,7 @@ mod tables;
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Pandoc, Text};
 use weavon_core::{Context, Error, WrapOption, WriterOptions};
-use weavon_layout::{Doc, literal, nest, vcat, vsep};
+use weavon_layout::{Doc, Parts, Stream, literal, nest, vcat, vsep};
 
 struct Writer<'a> {
     options: &'a WriterOptions,
@@ -47,7 +47,7 @@ impl Writer<'_> {
             .flatten()
     }
 
-    fn append_definitions(&mut self, body: Doc) -> Result<Doc> {
+    fn append_definitions(&mut self, out: &mut impl Parts) -> Result<()> {
         let mut notes = Vec::new();
         while notes.len() < self.notes.len() {
             let number = notes.len() + 1;
@@ -63,12 +63,10 @@ impl Writer<'_> {
             );
         }
         self.notes.clear();
-        Ok(vsep([
-            body,
-            vsep(notes),
-            vcat(std::mem::take(&mut self.links)),
-            vcat(std::mem::take(&mut self.images)),
-        ]))
+        out.push_below_blank(vsep(notes));
+        out.push_below_blank(vcat(std::mem::take(&mut self.links)));
+        out.push_below_blank(vcat(std::mem::take(&mut self.images)));
+        Ok(())
     }
 }
 
@@ -89,8 +87,10 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
     if options.template.is_some() {
         writer.standalone(doc).map(Text::from)
     } else {
-        let body = writer.blocks(&doc.blocks, 0)?;
-        let mut output = writer.append_definitions(body)?.render(writer.width());
+        let mut out = Stream::new(writer.width());
+        writer.render_blocks_into(&doc.blocks, 0, false, &mut out)?;
+        writer.append_definitions(&mut out)?;
+        let mut output = out.finish();
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
