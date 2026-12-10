@@ -7,6 +7,7 @@
 )]
 
 use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -110,7 +111,9 @@ fn convert_job(markdown: &str, to: &str) -> Vec<u8> {
         "name": "convert",
         "arguments": {"input": markdown, "from": "markdown", "to": to},
     });
-    let mut job = 60_000_u64.to_le_bytes().to_vec();
+    // The job number, then the time left in milliseconds.
+    let mut job = 1_u64.to_le_bytes().to_vec();
+    job.extend_from_slice(&60_000_u64.to_le_bytes());
     field(&mut job, params.to_string().as_bytes());
     let mut out = Vec::new();
     frame(&mut out, &job);
@@ -122,14 +125,24 @@ fn markdown(paragraphs: usize) -> String {
         .repeat(paragraphs)
 }
 
-fn child(limit: u64) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_weavon"))
+/// Starts a worker of `weavon mcp` with `limit` and returns it with its
+/// channel.
+fn child(limit: u64) -> (std::process::Child, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let child = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .args(["__weavon-worker", "mcp", &limit.to_string()])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .env("WEAVON_WORKER_CHANNEL", format!("{port} key"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap()
+        .unwrap();
+    let (mut channel, _) = listener.accept().unwrap();
+    let mut key = [0_u8; 3];
+    channel.read_exact(&mut key).unwrap();
+    assert_eq!(&key, b"key");
+    (child, channel)
 }
 
 fn thread_count(pid: u32) -> Option<usize> {
@@ -168,11 +181,9 @@ fn thread_count(pid: u32) -> Option<usize> {
 /// during a conversion.
 #[test]
 fn a_child_converts_with_one_allocating_thread() {
-    let mut child = child(2048 * MIB);
+    let (mut child, mut channel) = child(2048 * MIB);
     let pid = child.id();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(&mcp_settings()).unwrap();
-    stdin.flush().unwrap();
+    channel.write_all(&mcp_settings()).unwrap();
     // The child is ready when its watcher runs, with three threads on Unix. The
     // test waits a fixed time where it does not know the threads of the
     // system loader (Windows).
@@ -190,16 +201,16 @@ fn a_child_converts_with_one_allocating_thread() {
         idle = thread_count(pid);
     }
     let idle = idle.expect("the test reads the threads of a process");
-    let mut stdout = child.stdout.take().unwrap();
+    let mut replies = channel.try_clone().unwrap();
     let reader = std::thread::spawn(move || {
         let mut reply = Vec::new();
-        stdout.read_to_end(&mut reply).unwrap();
+        replies.read_to_end(&mut reply).unwrap();
         reply
     });
-    stdin
+    channel
         .write_all(&convert_job(&markdown(40_000), "docx"))
         .unwrap();
-    drop(stdin);
+    channel.shutdown(Shutdown::Write).unwrap();
     let started = Instant::now();
     let mut busiest = idle;
     let mut samples = 0;
@@ -223,13 +234,14 @@ fn a_child_converts_with_one_allocating_thread() {
 
 #[test]
 fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
-    let mut child = child(32 * MIB);
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(&mcp_settings()).unwrap();
-    stdin
+    let (child, mut channel) = child(32 * MIB);
+    channel.write_all(&mcp_settings()).unwrap();
+    channel
         .write_all(&convert_job(&markdown(40_000), "native"))
         .unwrap();
-    drop(stdin);
+    channel.shutdown(Shutdown::Write).unwrap();
+    let mut reply = Vec::new();
+    channel.read_to_end(&mut reply).unwrap();
     let output = child.wait_with_output().unwrap();
     assert_eq!(
         output.status.code(),
@@ -237,7 +249,7 @@ fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty());
+    assert!(reply.is_empty());
 }
 
 fn cli(name: &str, args: &[&str]) -> (std::process::Output, std::path::PathBuf) {

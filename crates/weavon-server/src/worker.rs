@@ -1,19 +1,24 @@
 //! Conversions in child processes of the `weavon` program.
 //!
-//! A child starts as `weavon __weavon-worker KIND LIMIT`. The parent writes
-//! one settings frame to its standard input, then one frame for each job.
-//! The child writes one reply frame for each job to its standard output and
-//! ends at the end of its input. A frame is a little-endian `u64` length and
-//! the payload.
+//! A child starts as `weavon __weavon-worker KIND LIMIT`. Its standard input
+//! and output are empty, so a filter, a script or a library that writes to
+//! them reaches no reader. The parent listens on a loopback port and gives
+//! the port and a one-time key in [`CHANNEL_VARIABLE`]. The child connects
+//! and sends the key. On that connection the parent writes one settings
+//! frame, then one frame for each job, and the child writes one reply frame
+//! for each job. A frame is a little-endian `u64` length and the payload.
+//! A job and its reply start with the same job number.
 //!
 //! The child watches its live heap during each job (see `weavon-cli`). Over
 //! the limit it ends with [`MEMORY_EXIT_CODE`]. Over two times the limit its
 //! allocator aborts with the message of the standard library on standard
 //! error. The parent gives the same error for both.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{self, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{self, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -22,6 +27,18 @@ use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 
 /// The first argument of a child process.
 pub const WORKER_ARGUMENT: &str = "__weavon-worker";
+
+/// The environment variable that gives a child the loopback port of its
+/// parent and the key that the child sends first.
+pub const CHANNEL_VARIABLE: &str = "WEAVON_WORKER_CHANNEL";
+
+/// The time that a new child has to connect to its parent.
+const CONNECT_TIME: Duration = Duration::from_secs(10);
+
+/// The time that a connection has to send the key.
+const KEY_TIME: Duration = Duration::from_secs(1);
+
+const ACCEPT_POLL: Duration = Duration::from_millis(1);
 
 /// The memory watch of a child process, which the program gives.
 pub trait Guard {
@@ -60,27 +77,94 @@ pub fn serve_child(kind: &str, guard: &dyn Guard) -> io::Result<()> {
 type NewJob<'a> = dyn FnMut(&[u8]) -> io::Result<Box<dyn Job>> + 'a;
 
 fn serve(new_job: &mut NewJob<'_>, guard: &dyn Guard) -> io::Result<()> {
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    let settings = read_frame(&mut input)?.ok_or_else(|| invalid("no settings frame"))?;
+    let channel = connect()?;
+    let mut input = BufReader::new(channel.try_clone()?);
+    let mut output = BufWriter::new(channel);
+    let settings =
+        read_frame(&mut input, MAX_SETTINGS)?.ok_or_else(|| invalid("no settings frame"))?;
     let mut job = new_job(&settings)?;
-    while let Some(payload) = read_frame(&mut input)? {
+    while let Some(frame) = read_frame(&mut input, u64::MAX)? {
+        let mut fields = Decoder(&frame);
+        let number = fields.u64()?;
         guard.arm();
-        let reply = job.run(&payload);
+        let reply = job.run(fields.0);
         let Some(peak) = guard.finish() else {
             loop {
                 // The watcher ends the process.
                 std::thread::park();
             }
         };
-        let mut frame = Encoder::default();
-        frame.u64(peak);
-        frame.bytes(&reply);
-        write_frame(&mut output, &frame.0)?;
+        write_frame(
+            &mut output,
+            &[&number.to_le_bytes(), &peak.to_le_bytes(), &reply],
+        )?;
         output.flush()?;
         guard.rest();
     }
     Ok(())
+}
+
+/// The largest settings frame. The settings hold the Lua filters of a
+/// server, each of at most 64 KiB.
+const MAX_SETTINGS: u64 = 64 << 20;
+
+/// Connects a child to the channel that [`CHANNEL_VARIABLE`] names.
+fn connect() -> io::Result<TcpStream> {
+    let value = std::env::var(CHANNEL_VARIABLE).map_err(|_| invalid("no channel variable"))?;
+    let (port, key) = value
+        .split_once(' ')
+        .ok_or_else(|| invalid("a bad channel variable"))?;
+    let port = port
+        .parse::<u16>()
+        .map_err(|_| invalid("a bad channel port"))?;
+    let mut channel = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    channel.set_nodelay(true)?;
+    channel.write_all(key.as_bytes())?;
+    Ok(channel)
+}
+
+/// Returns a key that only this process knows: two SipHash values with the
+/// random keys of a new [`RandomState`].
+fn new_key() -> String {
+    let state = RandomState::new();
+    format!("{:016x}{:016x}", state.hash_one(1_u8), state.hash_one(2_u8))
+}
+
+/// Accepts the connection of `process` that sends `key`, and refuses each
+/// other connection.
+fn accept(
+    listener: &TcpListener,
+    key: &str,
+    process: &mut process::Child,
+) -> io::Result<TcpStream> {
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + CONNECT_TIME;
+    loop {
+        match listener.accept() {
+            Ok((mut channel, _)) => {
+                channel.set_nonblocking(false)?;
+                channel.set_read_timeout(Some(KEY_TIME))?;
+                let mut sent = vec![0_u8; key.len()];
+                if channel.read_exact(&mut sent).is_ok() && sent == key.as_bytes() {
+                    channel.set_read_timeout(None)?;
+                    channel.set_nodelay(true)?;
+                    return Ok(channel);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if let Some(status) = process.try_wait()? {
+                    return Err(io::Error::other(format!(
+                        "the conversion process ended before it connected: {status}"
+                    )));
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                thread::sleep(ACCEPT_POLL);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Where a server runs the conversion of a request.
@@ -115,9 +199,11 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 
 pub(crate) struct Child {
     process: process::Child,
-    stdin: Option<ChildStdin>,
-    replies: Receiver<io::Result<Option<Vec<u8>>>>,
+    channel: Option<BufWriter<TcpStream>>,
+    replies: Option<Receiver<io::Result<Option<Vec<u8>>>>>,
     tail: Option<JoinHandle<Vec<u8>>>,
+    /// The number of the last job.
+    job: u64,
 }
 
 impl Child {
@@ -127,56 +213,63 @@ impl Child {
         kind: &str,
         settings: &[u8],
     ) -> io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let key = new_key();
+        let port = listener.local_addr()?.port();
         let mut process = Command::new(program)
             .args([WORKER_ARGUMENT, kind, &limit.bytes().to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .env(CHANNEL_VARIABLE, format!("{port} {key}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
-        let (Some(stdin), Some(stdout), Some(stderr)) = (
-            process.stdin.take(),
-            process.stdout.take(),
-            process.stderr.take(),
-        ) else {
-            let _ = process.kill();
-            let _ = process.wait();
-            return Err(io::Error::other("the conversion process has no pipes"));
+        let stderr = process.stderr.take();
+        let mut child = Self {
+            process,
+            channel: None,
+            replies: None,
+            tail: None,
+            job: 0,
         };
+        let stderr =
+            stderr.ok_or_else(|| io::Error::other("the conversion process has no pipe"))?;
+        child.tail = Some(
+            thread::Builder::new()
+                .name("weavon-child-stderr".into())
+                .stack_size(64 << 10)
+                .spawn(move || read_tail(stderr))?,
+        );
+        let channel = accept(&listener, &key, &mut child.process)?;
+        drop(listener);
+        let mut reader = BufReader::new(channel.try_clone()?);
+        // The child cannot hold a larger reply.
+        let max_reply = limit.ceiling();
         let (sender, replies) = mpsc::channel();
         thread::Builder::new()
             .name("weavon-child-reply".into())
             .stack_size(64 << 10)
             .spawn(move || {
-                let mut stdout = BufReader::new(stdout);
                 loop {
-                    let frame = read_frame(&mut stdout);
+                    let frame = read_frame(&mut reader, max_reply);
                     let end = !matches!(frame, Ok(Some(_)));
                     if sender.send(frame).is_err() || end {
                         break;
                     }
                 }
             })?;
-        let tail = thread::Builder::new()
-            .name("weavon-child-stderr".into())
-            .stack_size(64 << 10)
-            .spawn(move || read_tail(stderr))?;
-        let mut child = Self {
-            process,
-            stdin: Some(stdin),
-            replies,
-            tail: Some(tail),
-        };
-        child.write(settings)?;
+        child.replies = Some(replies);
+        child.channel = Some(BufWriter::new(channel));
+        child.write(&[settings])?;
         Ok(child)
     }
 
-    fn write(&mut self, frame: &[u8]) -> io::Result<()> {
-        let stdin = self
-            .stdin
+    fn write(&mut self, parts: &[&[u8]]) -> io::Result<()> {
+        let channel = self
+            .channel
             .as_mut()
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        write_frame(stdin, frame)?;
-        stdin.flush()
+        write_frame(channel, parts)?;
+        channel.flush()
     }
 
     pub(crate) fn run(
@@ -185,16 +278,20 @@ impl Child {
         deadline: Option<Instant>,
         stop: &dyn Fn() -> bool,
     ) -> Outcome {
-        // A child that stopped early closed its input, so a write error
+        self.job += 1;
+        // A child that stopped early closed its channel, so a write error
         // tells nothing that its exit does not tell.
-        let _ = self.write(job);
+        let _ = self.write(&[&self.job.to_le_bytes(), job]);
+        let Some(replies) = &self.replies else {
+            return Outcome::Failed("the conversion process has no channel".to_owned());
+        };
         let frame = loop {
             let wait = deadline.map_or(STOP_POLL, |deadline| {
                 deadline
                     .saturating_duration_since(Instant::now())
                     .min(STOP_POLL)
             });
-            match self.replies.recv_timeout(wait) {
+            match replies.recv_timeout(wait) {
                 Ok(frame) => break frame.ok().flatten(),
                 Err(RecvTimeoutError::Disconnected) => break None,
                 Err(RecvTimeoutError::Timeout) => {
@@ -205,12 +302,10 @@ impl Child {
                 }
             }
         };
-        let fields = frame.as_deref().map(|frame| {
-            let mut fields = Decoder(frame);
-            (fields.u64(), fields.bytes().map(<[u8]>::to_vec))
-        });
-        match fields {
-            Some((Ok(peak), Ok(payload))) => Outcome::Reply { payload, peak },
+        match frame.map(split_reply) {
+            Some(Some((number, peak, payload))) if number == self.job => {
+                Outcome::Reply { payload, peak }
+            }
             Some(_) => {
                 let _ = self.end();
                 Outcome::Failed("the conversion process sent a bad reply".to_owned())
@@ -228,7 +323,7 @@ impl Child {
     }
 
     fn end(&mut self) -> (io::Result<ExitStatus>, Vec<u8>) {
-        drop(self.stdin.take());
+        drop(self.channel.take());
         let _ = self.process.kill();
         let status = self.process.wait();
         let stderr = self
@@ -242,7 +337,7 @@ impl Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if self.tail.is_some() {
+        if self.channel.is_some() || self.tail.is_some() {
             let _ = self.end();
         }
     }
@@ -260,6 +355,15 @@ pub(crate) fn run_once(
         Ok(mut child) => child.run(job, deadline, &|| false),
         Err(error) => Outcome::Failed(format!("the conversion process did not start: {error}")),
     }
+}
+
+/// Splits a reply frame into the job number, the peak and the payload.
+fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, Vec<u8>)> {
+    let mut fields = Decoder(&frame);
+    let number = fields.u64().ok()?;
+    let peak = fields.u64().ok()?;
+    frame.drain(..16);
+    Some((number, peak, frame))
 }
 
 fn is_memory_stop(code: Option<i32>, stderr: &[u8]) -> bool {
@@ -306,19 +410,26 @@ fn read_tail(mut stream: impl Read) -> Vec<u8> {
     tail
 }
 
-pub(crate) fn write_frame(output: &mut dyn Write, payload: &[u8]) -> io::Result<()> {
-    output.write_all(&(payload.len() as u64).to_le_bytes())?;
-    output.write_all(payload)
+/// Writes one frame with the payload `parts`.
+pub(crate) fn write_frame(output: &mut dyn Write, parts: &[&[u8]]) -> io::Result<()> {
+    let length: usize = parts.iter().map(|part| part.len()).sum();
+    output.write_all(&(length as u64).to_le_bytes())?;
+    parts.iter().try_for_each(|part| output.write_all(part))
 }
 
-pub(crate) fn read_frame(input: &mut dyn BufRead) -> io::Result<Option<Vec<u8>>> {
+/// Reads one frame of at most `max` bytes, or `None` at the end of `input`.
+pub(crate) fn read_frame(input: &mut dyn BufRead, max: u64) -> io::Result<Option<Vec<u8>>> {
     if input.fill_buf()?.is_empty() {
         return Ok(None);
     }
     let mut length = [0_u8; 8];
     input.read_exact(&mut length)?;
-    let length = usize::try_from(u64::from_le_bytes(length))
-        .map_err(|_| invalid("a frame is larger than the address space"))?;
+    let length = u64::from_le_bytes(length);
+    if length > max {
+        return Err(invalid("a frame is larger than its limit"));
+    }
+    let length =
+        usize::try_from(length).map_err(|_| invalid("a frame is larger than the address space"))?;
     let mut payload = Vec::new();
     input.take(length as u64).read_to_end(&mut payload)?;
     if payload.len() != length {
@@ -404,10 +515,10 @@ mod tests {
             fake.u64(0);
             fake.bytes(b"a reply that the job wrote");
             let mut stdout = io::stdout();
-            let _ = write_frame(&mut stdout, &fake.0);
+            let _ = write_frame(&mut stdout, &[&fake.0]);
             let _ = stdout.write_all(b"printed text\n");
             let _ = stdout.flush();
-            let _ = write_frame(&mut io::stderr(), &fake.0);
+            let _ = write_frame(&mut io::stderr(), &[&fake.0]);
             payload.to_vec()
         }
     }
@@ -471,25 +582,26 @@ mod tests {
         encoder.flag(true);
         encoder.bytes(&[]);
         let mut stream = Vec::new();
-        write_frame(&mut stream, &encoder.0).unwrap();
-        write_frame(&mut stream, b"second").unwrap();
+        write_frame(&mut stream, &[&encoder.0]).unwrap();
+        write_frame(&mut stream, &[b"sec", b"ond"]).unwrap();
         let mut input = stream.as_slice();
-        let first = read_frame(&mut input).unwrap().unwrap();
+        let first = read_frame(&mut input, u64::MAX).unwrap().unwrap();
         let mut decoder = Decoder(&first);
         assert_eq!(decoder.u64().unwrap(), 7);
         assert_eq!(decoder.str().unwrap(), "ü");
         assert!(decoder.flag().unwrap());
         assert_eq!(decoder.bytes().unwrap(), b"");
         assert!(decoder.u64().is_err());
-        assert_eq!(read_frame(&mut input).unwrap().unwrap(), b"second");
-        assert!(read_frame(&mut input).unwrap().is_none());
+        assert_eq!(read_frame(&mut input, 6).unwrap().unwrap(), b"second");
+        assert!(read_frame(&mut input, 6).unwrap().is_none());
     }
 
     #[test]
     fn a_frame_cut_in_two_is_an_error() {
         let mut stream = Vec::new();
-        write_frame(&mut stream, b"payload").unwrap();
+        write_frame(&mut stream, &[b"payload"]).unwrap();
+        assert!(read_frame(&mut stream.as_slice(), 6).is_err());
         stream.truncate(stream.len() - 1);
-        assert!(read_frame(&mut stream.as_slice()).is_err());
+        assert!(read_frame(&mut stream.as_slice(), u64::MAX).is_err());
     }
 }

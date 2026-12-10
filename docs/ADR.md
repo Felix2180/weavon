@@ -1388,7 +1388,10 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   2. A conversion for a different party runs in a child process of the
      same program (`weavon __weavon-worker KIND LIMIT`,
      `crates/weavon-server/src/worker.rs`). The child has one allocating
-     thread.
+     thread. Jobs and replies go on a loopback connection that the child
+     opens with a one-time key from its parent. The standard input and
+     output of the child are empty, so a filter, a script or a library that
+     writes to them cannot reach a reply.
   3. A watcher thread in the child reads the live heap during a job. Above
      the limit it ends the child with exit code 251, the code of a Pandoc
      heap stop. The watcher does not allocate.
