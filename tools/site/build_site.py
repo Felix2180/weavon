@@ -6,7 +6,7 @@ Usage:
     python3 tools/site/build_site.py --check          exit 1 when a generated file or repo fact is stale
     python3 tools/site/build_site.py --check-facts    check repository facts only
     python3 tools/site/build_site.py --list-facts     list every place that states each fact
-    python3 tools/site/build_site.py --png            render site/assets/og-card.png
+    python3 tools/site/build_site.py --png            render site/assets/og-card.png again
 
 The script writes each HTML page, CNAME, data files, crawler files, and SVG
 assets of the site. `styles.css` and the `*.js` files are hand-written. The
@@ -17,13 +17,16 @@ so visible FAQ text and JSON-LD cannot drift apart.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from html import escape
 from pathlib import Path
 
@@ -2231,6 +2234,9 @@ def repo_outputs() -> dict[str, str]:
     }
 
 
+SVG_STAMP = b"weavon-svg-sha256"
+
+
 def render_png(svg: Path, out: Path, width: int, height: int) -> None:
     if not Path(CHROME).exists():
         raise SystemExit(f"Chrome is not at {CHROME}")
@@ -2249,7 +2255,23 @@ def render_png(svg: Path, out: Path, width: int, height: int) -> None:
         )
         if not shot.is_file():
             raise SystemExit(f"Chrome did not render {svg}")
-        shutil.copyfile(shot, out)
+        data = shot.read_bytes()
+    text = SVG_STAMP + b"\0" + hashlib.sha256(svg.read_bytes()).hexdigest().encode("ascii")
+    chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+    out.write_bytes(data[:33] + chunk + data[33:])
+
+
+def png_stamp(path: Path) -> str | None:
+    """Returns the SHA-256 of the SVG that `render_png` made the PNG from."""
+    data = path.read_bytes() if path.is_file() else b""
+    position = 8
+    while position + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[position:position + 8])
+        key, _, value = data[position + 8:position + 8 + length].partition(b"\0")
+        if kind == b"tEXt" and key == SVG_STAMP:
+            return value.decode("ascii")
+        position += 12 + length
+    return None
 
 
 def render_pngs() -> None:
@@ -2279,7 +2301,8 @@ def main() -> int:
             cli_args.append("--require-recorded")
         return check_facts.main(cli_args)
     stale = []
-    targets = [(SITE, relative, content) for relative, content in outputs().items()]
+    site_files = outputs()
+    targets = [(SITE, relative, content) for relative, content in site_files.items()]
     targets += [(ASSETS, relative, content) for relative, content in repo_outputs().items()]
     for base, relative, content in sorted(targets, key=lambda item: (str(item[0]), item[1])):
         path = base / relative
@@ -2291,6 +2314,12 @@ def main() -> int:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+    card = SITE / "assets/og-card.png"
+    if png_stamp(card) != hashlib.sha256(site_files["assets/og-card.svg"].encode("utf-8")).hexdigest():
+        if args.check:
+            stale.append(f"{card.relative_to(ROOT)} (it needs Chrome)")
+        else:
+            args.png = True
     if stale:
         print("These files differ from the generator. Run tools/site/build_site.py:", *stale, sep="\n  ")
         return 1
