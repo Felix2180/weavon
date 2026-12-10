@@ -1882,13 +1882,12 @@ def _check_generated_site(root: Path, repo: dict) -> tuple[set[str], list[Findin
 # =============================================================================
 
 
-# A place that shows the first fact must also show the second, which gives its scope.
-SCOPED_FACTS: tuple[tuple[str, str], ...] = (("pandoc_testsuite_of", "pandoc_testsuite_units"),)
+SCOPE_OF: dict[str, str] = {"pandoc_testsuite_of": "pandoc_testsuite_units"}
 
 
 def _scope_findings(rel: str, text: str, tokens: dict[str, FactToken]) -> list[Finding]:
     findings: list[Finding] = []
-    for shown_key, scope_key in SCOPED_FACTS:
+    for shown_key, scope_key in SCOPE_OF.items():
         shown, scope = tokens[shown_key].value, tokens[scope_key].value
         positions = [text.find(form) for form in (shown, shown.replace(" of ", " / ")) if form in text]
         if positions and scope not in text:
