@@ -31,6 +31,7 @@ mod digest;
 mod emoji;
 mod entities;
 mod flatten;
+mod fx_hash;
 mod identifiers;
 mod inlines;
 mod lang;
@@ -53,6 +54,7 @@ pub use digest::{sha256, sha256_hex, sha256_parts};
 pub use emoji::{alias_from_emoji, emoji_from_alias, replace_emoji_with_aliases};
 pub use entities::{entity_name, named_entity, numeric_entity};
 pub use flatten::blocks_to_inlines;
+pub use fx_hash::{FastHashMap, FastHashSet, FxHasher};
 pub use identifiers::{
     CommonmarkIdentifierSet, IdentifierSet, auto_identifier, commonmark_auto_identifier,
     is_haskell_alphanum, is_haskell_space,
