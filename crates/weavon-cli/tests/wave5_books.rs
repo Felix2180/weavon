@@ -64,8 +64,14 @@ struct Run {
     stderr: String,
 }
 
-fn trust_state() -> PathBuf {
-    std::env::temp_dir().join(format!("weavon-trust-state-{}", std::process::id()))
+/// The trust folder of a run in `dir`: `.state` in the work folder that
+/// holds `dir`, so the `Drop` of the work folder removes it.
+fn trust_state(dir: &Path) -> PathBuf {
+    let temp = std::env::temp_dir();
+    dir.ancestors()
+        .find(|folder| folder.parent() == Some(temp.as_path()))
+        .unwrap_or(dir)
+        .join(".state")
 }
 
 fn run_in(dir: &Path, args: &[&str]) -> Run {
@@ -75,8 +81,8 @@ fn run_in(dir: &Path, args: &[&str]) -> Run {
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", dir.join(".home"))
-        .env("XDG_STATE_HOME", trust_state())
-        .env("LOCALAPPDATA", trust_state())
+        .env("XDG_STATE_HOME", trust_state(dir))
+        .env("LOCALAPPDATA", trust_state(dir))
         .output()
         .expect("run weavon binary");
     Run {
