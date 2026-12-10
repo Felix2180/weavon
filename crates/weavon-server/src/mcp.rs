@@ -873,6 +873,38 @@ mod tests {
     }
 
     #[test]
+    fn each_document_argument_of_each_tool_gets_the_input_limit() {
+        let short = ["path", "from", "to", "math", "format", "mode"];
+        let server = McpServer::new(McpConfig {
+            max_input: MIB,
+            ..McpConfig::default()
+        })
+        .unwrap();
+        let big = "a".repeat(usize::try_from(MIB).unwrap() + 1);
+        for (tool, _, props, _) in mcp_tool_rows() {
+            let strings: Vec<&str> = props
+                .split(',')
+                .filter_map(|prop| prop.strip_suffix(":string"))
+                .collect();
+            for key in strings.iter().filter(|key| !short.contains(key)) {
+                let args: Vec<String> = strings
+                    .iter()
+                    .filter(|other| !short.contains(other))
+                    .map(|other| {
+                        let value = if other == key { big.as_str() } else { "a" };
+                        format!("{}:{}", q(other), q(value))
+                    })
+                    .collect();
+                let reply = call(&server, tool, &format!("{{{}}}", args.join(",")));
+                assert!(
+                    reply.contains("is larger than 1048576 bytes, the limit that --max-input 1 sets"),
+                    "{tool} {key}: {reply:.300}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn initializes_and_lists_eight_tools() {
         let server = McpServer::new(McpConfig::default()).unwrap();
         let init = server
