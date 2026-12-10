@@ -1,6 +1,42 @@
 {
   "entries": [
     {
+      "path": "CHANGELOG.md",
+      "text": "- `weavon mcp` sends a response that is larger than 16 MiB. The response limit is now 12 times `--max-input` and 1 MiB, so a response holds an output of the largest size.",
+      "class": "not-a-fact",
+      "reason": "the old fixed response limit and the new rule of weavon mcp, code constants (FRAME_BYTES_PER_INPUT_BYTE, FRAME_ROOM)"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "- The DOCX reader drops an empty paragraph while it reads, when the paragraph changes no output. A `document.xml` of 12 million empty paragraphs now converts with a peak of 76 MiB, not 2,318 MiB.",
+      "class": "record",
+      "reason": "measured peak memory of one input in a release note; empty_paragraph_memory checks the bound"
+    },
+    {
+      "path": "tools/check_ooxml_package.py",
+      "text": "The tool reads no entry above 64 MiB and no entry above 1 MiB with a",
+      "class": "not-a-fact",
+      "reason": "limit constant of the package check tool"
+    },
+    {
+      "path": "tools/test_check_ooxml_package.py",
+      "text": "        self.assertTrue(any(f.startswith(\"word/big.xml: 8388608 bytes, above\") for f in faults), faults)",
+      "class": "not-a-fact",
+      "reason": "test input size"
+    },
+    {
+      "path": "crates/weavon-docx/src/writer/media_type_tests.rs",
+      "text": "/// A placeable WMF header: 1440 by 720 units at 1440 units for each inch.",
+      "class": "not-a-fact",
+      "reason": "test fixture dimensions"
+    },
+    {
+      "path": "crates/weavon-docx/src/xml.rs",
+      "text": "/// byte. The shortest element, `<a/>`, is 4 bytes and charges",
+      "class": "not-a-fact",
+      "reason": "length of a literal XML element in a code comment"
+    },
+    {
       "path": ".claude/skills/verify/SKILL.md",
       "text": "`cleanup` sends `SIGTERM` (then `SIGKILL` after 3 seconds) strictly to PIDs recorded under `<work-dir>/services/*.json`. It never kills processes by name. It deletes `--work-dir` and never deletes `--evidence-dir`, so proof artifacts survive teardown. Running `cleanup` more than once is safe.",
       "class": "not-a-fact",
@@ -447,12 +483,6 @@
     {
       "path": "crates/weavon-archive/src/xml.rs",
       "text": "/// Default maximum size of a single attribute value in bytes (16 MiB).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-archive/src/xml.rs",
-      "text": "/// Default maximum total allocated DOM string bytes in one document (64 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -1503,12 +1533,6 @@
     {
       "path": "crates/weavon-docx/src/numbering.rs",
       "text": "// Fast path for `<w:num w:numId=\"...\">` (99%+ of top-level children in large numbering.xml).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-docx/src/numbering.rs",
-      "text": "// `max_dom_bytes`: every element is >= 4 bytes and charges at most ~18x its raw size.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -4856,7 +4880,7 @@
     },
     {
       "path": "docs/SERVER.md",
-      "text": "Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory.",
+      "text": "Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory. The XML trees of one document can use 16 MiB of memory, summed over all parts of a package.",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
     },
@@ -6491,6 +6515,36 @@
       "text": "self.assertIn(\"the sleeper ran longer than 1 s\", str(stop.exception))",
       "class": "not-a-fact",
       "reason": "planted output or time limit in a same-behaviour kit test"
+    },
+    {
+      "path": "docs/SERVER.md",
+      "text": "`weavon mcp` serves the files of one user on the same computer, so it uses a different limit profile. The largest input document is 64 MiB, for a file path and for inline input, and `--max-input MIB` changes it. A message can be 6 times the input limit and 1 MiB, so it holds an inline document of the largest size. A larger message gets an error reply, and the session goes on. A response can be 12 times the input limit and 1 MiB, so it holds an output of the largest size. The output can be 2 times as large as the input limit, and a package such as a DOCX file can unpack to 4 times as large. Its XML trees can also use 4 times the input limit in memory. A package that unpacks past its limit is refused before Weavon inflates it.",
+      "class": "not-a-fact",
+      "reason": "default input limit of weavon mcp, a code constant (LOCAL_SERVER_INPUT)"
+    },
+    {
+      "path": "tools/test_check_ooxml_package.py",
+      "text": "self.assertEqual(lines[-1], \"check_ooxml_package: 1 of 2 packages pass\")",
+      "class": "not-a-fact",
+      "reason": "expected output of a unit test"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "- `weavon mcp` converts a long DOCX file that it refused before with \"DOCX XML DOM allocation exceeded limit\". The XML limit is now a memory budget for each document, `Limits::max_xml_memory`, and not a node count for each part. A reader charges each XML element, attribute and text node at its size in memory, and all parts of one document share the budget. The budget is 1 GiB on the command line, 16 MiB in `weavon server` and 4 times `--max-input` in `weavon mcp`.",
+      "class": "not-a-fact",
+      "reason": "XML memory budgets of the three limit profiles, code constants (Limits::max_xml_memory)"
+    },
+    {
+      "path": "crates/weavon-server/src/mcp.rs",
+      "text": "/// JSON escape, and 1 MiB for the other members.",
+      "class": "not-a-fact",
+      "reason": "frame room of weavon mcp, a code constant (FRAME_ROOM)"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "text": "- `weavon mcp --max-input MIB` sets the largest input document in mebibytes, for a file path and for inline input. The default value is 64. The output limit is 2 times this value, and a package can unpack to 4 times this value. A message can be 6 times this value and 1 MiB, and a larger message gets an error reply. The library gives this profile as `Limits::local_server`.",
+      "class": "not-a-fact",
+      "reason": "frame room of weavon mcp, a code constant (FRAME_ROOM)"
     },
     {
       "path": "docs/ISSUES.md",

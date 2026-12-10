@@ -2,14 +2,13 @@ use weavon::ast::{Block, Inline, Meta, MetaValue, Pandoc};
 use weavon::{Context, Error, LogMessage, Result, Verbosity};
 
 use super::input::{
-    extension_formats, extension_of, format_spec, guess_format, input_files, keeps_tabs,
-    utf8_error_offset,
+    extension_of, format_spec, guess_format, input_files, keeps_tabs, utf8_error_offset,
 };
 use super::metadata::{apply_metadata, group_by_key};
 use super::{
-    Captures, clean_template, convert, decode, expand_tabs, format_from_extension,
-    is_binary_format, is_html_format, log_text, remove_east_asian_line_breaks, run, shift_headings,
-    supports_embed_resources, write_log,
+    Captures, clean_template, convert, decode, expand_tabs, is_binary_format, is_html_format,
+    log_text, remove_east_asian_line_breaks, run, shift_headings, supports_embed_resources,
+    write_log,
 };
 use crate::settings::{Eol, Filter, Settings};
 
@@ -180,50 +179,7 @@ fn tabs_expand_to_the_next_stop() {
 }
 
 #[test]
-fn extensions_select_formats() {
-    assert_eq!(format_from_extension("a.JSON"), Some("json"));
-    assert_eq!(format_from_extension("d.d/a.md"), Some("markdown"));
-    assert_eq!(format_from_extension("a.1"), Some("man"));
-    assert_eq!(format_from_extension("a.x"), None);
-    assert_eq!(format_from_extension("a.12"), None);
-    // A sample of the table, each checked with the oracle.
-    for (file, format) in [
-        ("a.adoc", "asciidoc"),
-        ("a.bib", "biblatex"),
-        ("a.ctx", "context"),
-        ("a.db", "docbook"),
-        ("a.dj", "djot"),
-        ("a.XHTML", "html"),
-        ("a.ltx", "latex"),
-        ("a.mdown", "markdown"),
-        ("a.roff", "ms"),
-        ("a.texi", "texinfo"),
-        ("a.typ", "typst"),
-        ("a.wiki", "mediawiki"),
-        ("a.xml", "xml"),
-        ("a.xlsx", "xlsx"),
-        ("a.pdf", "pdf"),
-    ] {
-        assert_eq!(format_from_extension(file), Some(format), "{file}");
-    }
-    let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
-    for (ext, format) in extension_formats() {
-        assert_eq!(format_from_extension(&format!("x.{ext}")), Some(format));
-        for byte in ext
-            .bytes()
-            .chain([0xFF])
-            .chain(format.bytes())
-            .chain([0xFF])
-        {
-            fp = (fp ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    assert_eq!(fp, 0xfff4_d1e2_1582_d451);
-    assert_eq!(format_from_extension("a.ris"), Some("ris"));
-    assert_eq!(format_from_extension("a.fodt"), Some("fodt"));
-    assert_eq!(format_from_extension("a.mdtxt"), None);
-    assert_eq!(format_from_extension("a.xyz"), None);
-    assert_eq!(format_from_extension("noextension"), None);
+fn extension_of_gives_the_last_extension_of_the_file_name() {
     assert_eq!(extension_of("dir.x/out"), "");
     assert_eq!(extension_of("out.md.gz"), ".gz");
 }
