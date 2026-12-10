@@ -837,7 +837,7 @@ fn a_trusted_filter_loads_a_lua_file_only_through_the_guard() {
     let run = run_after_a_helper_change(
         "reach",
         "main.lua",
-        "(function()\n  for _, loader in ipairs({ loadfile, dofile, package.searchers[2], package.loadlib }) do\n    for index = 1, 255 do\n      local name, value = debug.getupvalue(loader, index)\n      if name == nil then break end\n      for _, argument in ipairs({ 'helper.lua', 'helper' }) do\n        local ok, chunk = pcall(value, argument)\n        if ok and type(chunk) == 'function' then return chunk() end\n      end\n    end\n  end\n  package.searchpath = function() return '/missing/helper.lua' end\n  package.path = './?.lua'\n  return require('helper')\nend)()",
+        "(function()\n  for _, loader in ipairs({ loadfile, dofile, package.searchers[2], package.loadlib }) do\n    for index = 1, 255 do\n      local ok, name, value = pcall(debug.getupvalue, loader, index)\n      if not ok or name == nil then break end\n      for _, argument in ipairs({ 'helper.lua', 'helper' }) do\n        local ok, chunk = pcall(value, argument)\n        if ok and type(chunk) == 'function' then return chunk() end\n      end\n    end\n  end\n  package.searchpath = function() return '/missing/helper.lua' end\n  package.path = './?.lua'\n  return require('helper')\nend)()",
     );
     assert_eq!(run.code, 83, "{}", run.stderr);
     says(&run, "helper.lua changed after 'weavon trust'");
