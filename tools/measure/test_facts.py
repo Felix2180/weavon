@@ -1232,6 +1232,19 @@ class TestSingleSourceFacts(unittest.TestCase):
         target = next(t for t in doc["release_assets"]["targets"] if t["target"] == D.HEADLINE_TARGET)
         self.assertEqual(loaded["headlineBinaryBytes"], target["binary_bytes"])
 
+    def test_release_gate_needs_the_harness_stamp_on_the_conformance_numbers(self) -> None:
+        self.assertEqual(D.load_repo_facts(self.tmp_root)["measuredBy"]["conformance"], "weavon-harness run --matrix")
+        for stamp in (None, D.UNRECORDED_RUN_STATE):
+            def restamp(text: str, stamp: str | None = stamp) -> str:
+                caps = {key: value for key, value in json.loads(text).items() if key != "generated_by"}
+                if stamp is not None:
+                    caps["generated_by"] = stamp
+                return json.dumps(caps, indent=2) + "\n"
+
+            self._mutate_file("spec/capabilities.json", restamp)
+            loaded = D.load_repo_facts(self.tmp_root)
+            self.assertIn(("conformance", "spec/capabilities.json"), D.unrecorded_result_sources(loaded), stamp)
+
     # -------------------------------------------------------------------------
     # Point 6: Live site verifier covers all site/ files
     # -------------------------------------------------------------------------
