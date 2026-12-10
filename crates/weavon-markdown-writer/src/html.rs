@@ -8,6 +8,7 @@ use weavon_core::{Context, Extension, Result, WrapOption};
 use weavon_layout::{Doc, literal, space};
 
 use crate::W;
+use weavon_core::shared::{Quotes, escape_html};
 
 impl W<'_> {
     /// Renders blocks with the HTML writer, for example a table that no
@@ -181,32 +182,17 @@ pub(crate) fn html_open_tag(tag: &str, parts: &[String]) -> Doc {
     open + literal(">")
 }
 
-/// Escapes text for an HTML attribute value or HTML content.
-pub(crate) fn escape_html(text: &str) -> Text {
-    let mut out = Text::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 /// Returns each HTML attribute as `name="value"`, using `className` in JSX (`x_mdx_safe`).
 fn html_attr_parts_with_class(attr: &Attr, mdx_safe: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !attr.id.is_empty() {
-        out.push(format!("id=\"{}\"", escape_html(&attr.id)));
+        out.push(format!("id=\"{}\"", escape_html(&attr.id, Quotes::Double)));
     }
     if !attr.classes.is_empty() {
         let class_attr = if mdx_safe { "className" } else { "class" };
         out.push(format!(
             "{class_attr}=\"{}\"",
-            escape_html(&attr.classes.join(" "))
+            escape_html(&attr.classes.join(" "), Quotes::Double)
         ));
     }
     for (key, value) in &attr.attributes {
@@ -215,7 +201,7 @@ fn html_attr_parts_with_class(attr: &Attr, mdx_safe: bool) -> Vec<String> {
         } else {
             format!("data-{key}")
         };
-        out.push(format!("{name}=\"{}\"", escape_html(value)));
+        out.push(format!("{name}=\"{}\"", escape_html(value, Quotes::Double)));
     }
     out
 }
@@ -258,7 +244,7 @@ pub(crate) fn mark_last_open_tag(text: &str) -> Option<Text> {
             for c in decode_entities(value).chars() {
                 match c {
                     '\'' => out.push_str("&#39;"),
-                    c => out.push_str(&escape_html(c.encode_utf8(&mut [0; 4]))),
+                    c => out.push_str(&escape_html(c.encode_utf8(&mut [0; 4]), Quotes::Double)),
                 }
             }
             out.push('"');

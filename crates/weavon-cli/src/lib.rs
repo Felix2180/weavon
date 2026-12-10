@@ -55,17 +55,7 @@ pub(crate) fn opt_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
     Error::Option(std::fmt::format(args).into())
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn app_err(msg: &str) -> Error {
-    Error::App(msg.into())
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn app_err_fmt(args: std::fmt::Arguments<'_>) -> Error {
-    Error::App(std::fmt::format(args).into())
-}
+pub(crate) use weavon::error::{app_err, app_err_fmt};
 
 #[cold]
 #[inline(never)]
