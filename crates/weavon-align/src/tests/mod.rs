@@ -1,5 +1,3 @@
-//! Tests of the link: a small builder of source and filtered documents.
-
 mod cases;
 mod docx;
 mod generator;
@@ -12,7 +10,6 @@ use weavon_scene::*;
 
 use crate::{Format, Linked, StoryRef, StorySpan, TreeIx, link};
 
-/// The kind of a block of a test document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Para,
@@ -20,7 +17,6 @@ pub(super) enum Kind {
     Rule,
 }
 
-/// A top-level block of a test document.
 #[derive(Debug, Clone)]
 pub(super) struct S {
     pub(super) text: String,
@@ -133,16 +129,12 @@ pub(super) fn floating_box(b: &mut SceneBuilder, owner: StoryId) -> (DrawingId, 
     (id, story.unwrap())
 }
 
-/// A source document, its scene and the names of its parts.
 pub(super) struct Fixture {
     pub(super) built: Built,
     pub(super) texts: Vec<String>,
     pub(super) boxes: Vec<DrawingId>,
 }
 
-/// Builds the scene of `blocks`: one paragraph for each block, the body
-/// paragraphs in sections, and the paragraphs of each text box in its
-/// story, anchored at the body paragraph before its first paragraph.
 pub(super) fn source(blocks: &[S]) -> Fixture {
     let mut b = builder();
     let body = b.body();
@@ -204,7 +196,6 @@ pub(super) fn source(blocks: &[S]) -> Fixture {
     }
 }
 
-/// The result of one top-level tree block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Res {
     pub(super) text: String,
@@ -244,7 +235,6 @@ impl Fixture {
         }
     }
 
-    /// One row for each top-level block of the link of `tree`.
     pub(super) fn rows(&self, linked: &Linked<'_, '_>) -> Vec<Res> {
         let mut out = Vec::new();
         for (i, node) in linked.nodes().iter().enumerate() {
@@ -281,7 +271,6 @@ pub(super) fn plain(inlines: &[Inline]) -> String {
     out
 }
 
-/// Links `tree` to the scene of `src` and returns one row for each block.
 pub(super) fn run(src: &[S], tree_blocks: &[S]) -> Vec<Res> {
     let fixture = source(src);
     let filtered = tree(tree_blocks);

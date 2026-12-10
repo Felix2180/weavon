@@ -110,9 +110,10 @@ impl SignedLength {
     }
 }
 
+const _: () = assert!(MAX_EMU * 2 <= i64::MAX as u64);
+
 impl From<Length> for SignedLength {
     fn from(length: Length) -> Self {
-        // The bound of `Length` fits in an `i64`.
         Self(length.0 as i64)
     }
 }
@@ -381,9 +382,9 @@ pub enum ThemeColor {
     Accent5,
     /// Accent 6.
     Accent6,
-    /// Hyperlink.
+    /// The colour of a hyperlink (`hyperlink`).
     Hyperlink,
-    /// Followed hyperlink.
+    /// The colour of a visited hyperlink (`followedHyperlink`).
     FollowedHyperlink,
 }
 
@@ -403,9 +404,9 @@ pub enum ColorRef {
     Theme {
         /// The theme colour.
         theme: ThemeColor,
-        /// The tint.
+        /// The tint (`w:themeTint`), which makes the colour lighter.
         tint: u8,
-        /// The shade.
+        /// The shade (`w:themeShade`), which makes the colour darker.
         shade: u8,
     },
 }
@@ -414,9 +415,9 @@ pub enum ColorRef {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Extent {
-    /// The width.
+    /// The size along the x axis.
     pub width: Length,
-    /// The height.
+    /// The size along the y axis.
     pub height: Length,
 }
 

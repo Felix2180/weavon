@@ -1,7 +1,3 @@
-//! The random generator. It makes source documents with each block kind,
-//! text boxes, headers and footers, and each document family, then trees
-//! with random edits. Each link must keep the invariants of [`check`].
-
 use std::collections::{HashMap, HashSet};
 
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
@@ -184,7 +180,6 @@ impl Gen {
     }
 }
 
-/// A source document, its scene, and the parts that no tree node holds.
 struct Source {
     doc: Pandoc,
     built: Built,
@@ -319,7 +314,6 @@ fn note_count(node: &tree::TreeNode<'_>) -> u32 {
     })
 }
 
-/// Builds the scene of a new random document of `family`.
 fn source(gen_: &mut Gen, family: Family) -> Source {
     let document = gen_.document();
     let mut m = SceneMaker {
@@ -641,7 +635,6 @@ fn filtered(g: &mut Gen, source: &Pandoc) -> Pandoc {
     out
 }
 
-/// The invariants of each link.
 fn check(src: &Source, linked: &Linked<'_, '_>, label: &str) {
     let nodes = linked.nodes();
     assert!(
@@ -743,8 +736,6 @@ fn check(src: &Source, linked: &Linked<'_, '_>, label: &str) {
     }
 }
 
-/// The link of the source tree itself: each leaf keeps its own source and
-/// each paragraph that no node holds is a ghost.
 fn check_same(src: &Source, label: &str) {
     let linked = link(&src.built.scene, &src.doc, 1 << 30);
     check(src, &linked, label);

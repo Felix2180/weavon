@@ -7,7 +7,6 @@ use weavon_scene::{LeafSource, RunFormatId, SceneDoc, SectionId};
 use crate::chain::MYERS_CAP;
 use crate::{InlineLink, InlineSpan, Restyle, RunRange, SectionChange, TokenRange};
 
-/// Links the tokens of a tree leaf to the runs of its source leaf.
 pub(crate) fn link_leaf(
     scene: &SceneDoc,
     tree: &LeafTokens,
@@ -85,7 +84,6 @@ pub(crate) fn link_leaf(
     }
 }
 
-/// For each tree token, the source token that it matched.
 fn match_tokens(
     tree: &LeafTokens,
     source: &LeafTokens,
@@ -147,9 +145,6 @@ fn restyle(
     })
 }
 
-/// The format of typed text between the source tokens `before` and
-/// `after`: the first replaced run, else the run before, else the run
-/// after.
 fn typed_format(
     scene: &SceneDoc,
     runs: &[RunToken],

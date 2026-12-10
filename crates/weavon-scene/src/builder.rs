@@ -26,13 +26,13 @@ use crate::tree::{self, MetaPath, NodeRef, PandocCell, PathIndex, Slot, TreePath
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct Built {
-    /// The scene.
+    /// The layout model of the source document.
     pub scene: SceneDoc,
     /// The source facts that the builder normalized.
     pub warnings: Vec<SceneWarning>,
     /// The faults of the calling code that `finish` found: an attach to a
     /// path that does not exist or to a node of the wrong kind. `finish`
-    /// drops each such attach. A test build counts each one as a failure.
+    /// drops each such attach.
     pub faults: Vec<SceneError>,
 }
 
@@ -42,7 +42,7 @@ pub struct Built {
 pub struct SceneWarning {
     /// The name, for example `scene-style-duplicate`.
     pub name: &'static str,
-    /// The detail.
+    /// A description of the fact, for a person.
     pub detail: Text,
 }
 
@@ -55,17 +55,17 @@ pub enum SceneError {
     ForeignId,
     /// A tree path that does not exist in the document of `finish`.
     NoSuchPath {
-        /// The path.
+        /// The tree path that has no node.
         path: TreePath,
     },
     /// A meta path that does not exist in the document of `finish`.
     NoSuchMeta {
-        /// The path.
+        /// The meta path that has no value.
         path: MetaPath,
     },
     /// An attach of a kind that does not fit the node at its path.
     AttachKind {
-        /// The path.
+        /// The tree path of the node that the attach does not fit.
         path: TreePath,
     },
     /// A run range outside its paragraph.
@@ -112,8 +112,6 @@ impl fmt::Display for SceneError {
 
 impl std::error::Error for SceneError {}
 
-/// The caps of the search that aligns the tokens of a source leaf with the
-/// tokens of its runs.
 const SOURCE_MAP: SearchLimits = SearchLimits {
     max_edit_distance: 64,
     max_work: usize::MAX,
@@ -874,7 +872,6 @@ impl SceneBuilder {
         Ok(at)
     }
 
-    /// Sets the section of each paragraph that a body item holds.
     fn place_sections(&mut self) {
         let mut body_section = Vec::with_capacity(self.doc.stories[0].items.len());
         for (s, range) in self.doc.section_ranges.iter().enumerate() {
@@ -913,8 +910,6 @@ impl SceneBuilder {
         }
     }
 
-    /// Makes the tokens and the source map of each leaf with a paragraph
-    /// source.
     fn leaf_sources(&mut self, nodes: &[tree::TreeNode<'_>]) -> Result<(), SceneError> {
         for (i, node) in nodes.iter().enumerate() {
             let Some(Attach::Paras { pieces }) = &self.doc.mirror[i].attach else {
@@ -954,7 +949,6 @@ impl SceneBuilder {
     }
 }
 
-/// `true` when an attach of this kind fits the node.
 fn fits(node: &tree::TreeNode<'_>, attach: &Attach) -> bool {
     match attach {
         Attach::Paras { .. } => node.is_leaf(),
@@ -966,9 +960,6 @@ fn fits(node: &tree::TreeNode<'_>, attach: &Attach) -> bool {
     }
 }
 
-/// Aligns the tokens of a leaf with the tokens of its runs: the common
-/// prefix and suffix, then a Myers search with an edit distance of at most
-/// 64. A middle that the search does not finish has no run tokens.
 pub(crate) fn source_map(
     tokens: &[crate::tokens::Token],
     runs: &[crate::tokens::RunToken],

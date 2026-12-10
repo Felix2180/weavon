@@ -65,7 +65,7 @@ impl Table {
         &self.grid
     }
 
-    /// The rows.
+    /// The rows, from the top.
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -85,7 +85,7 @@ impl Table {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Row {
-    /// The height.
+    /// The height rule of the row (`w:trHeight`).
     pub height: RowHeight,
     /// A header row that repeats on each page (`w:tblHeader`).
     pub header: bool,
@@ -126,7 +126,7 @@ pub struct Cell {
     pub rows: NonZeroU32,
     /// The number of grid columns.
     pub cols: NonZeroU32,
-    /// The cell format.
+    /// The format of the cell (`w:tcPr`).
     pub format: CellFormat,
 }
 
@@ -151,7 +151,7 @@ pub struct TableFormat {
     pub width: Width,
     /// The indent from the margin.
     pub indent: SignedLength,
-    /// The borders.
+    /// The borders of the table (`w:tblBorders`).
     pub borders: TableBorders,
     /// The default cell margins.
     pub cell_margins: Insets,
@@ -163,9 +163,9 @@ pub struct TableFormat {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TableBorders {
-    /// The top border.
+    /// The border above the table or the cell.
     pub top: Option<Border>,
-    /// The bottom border.
+    /// The border below the table or the cell.
     pub bottom: Option<Border>,
     /// The border at the start.
     pub start: Option<Border>,
@@ -183,9 +183,9 @@ pub struct TableBorders {
 pub struct CellFormat {
     /// The preferred width.
     pub width: Width,
-    /// The borders.
+    /// The borders of the cell (`w:tcBorders`).
     pub borders: TableBorders,
-    /// The shading.
+    /// The background of the cell (`w:shd`).
     pub shading: Option<Shading>,
     /// The vertical alignment of the content.
     pub vertical_align: CellAlign,
@@ -220,7 +220,7 @@ pub struct Insets {
     pub end: Length,
 }
 
-/// A drawing.
+/// A picture, a text box, a shape or a group.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawing {
@@ -228,11 +228,11 @@ pub struct Drawing {
     pub placement: DrawingPlacement,
     /// The size.
     pub extent: Extent,
-    /// The rotation.
+    /// The rotation around the centre.
     pub rotation: Rotation,
-    /// The flips.
+    /// The horizontal and vertical flips.
     pub flip: Flip,
-    /// The content.
+    /// The picture, the text box, the shape or the group.
     pub content: DrawingContent,
 }
 
@@ -263,7 +263,7 @@ pub enum DrawingPlacement {
     },
     /// A child of a group drawing.
     InGroup {
-        /// The group.
+        /// The group drawing that holds this drawing.
         group: DrawingId,
         /// The offset in the group.
         offset: Extent,
@@ -276,7 +276,7 @@ pub enum DrawingPlacement {
 pub struct Floating {
     /// What the drawing is anchored to.
     pub anchor: FloatAnchor,
-    /// The position.
+    /// The horizontal and vertical position.
     pub position: Position,
     /// The text wrap.
     pub wrap: Wrap,
@@ -297,7 +297,7 @@ pub enum FloatAnchor {
     Run,
     /// A section, for a drawing of a header or a slide.
     Section {
-        /// The section.
+        /// The section that the drawing belongs to.
         section: SectionId,
     },
 }
@@ -391,19 +391,19 @@ pub enum HRef {
     /// The text column.
     #[default]
     Column,
-    /// The page.
+    /// The edge of the page (`page`).
     Page,
-    /// The margin.
+    /// The page margins (`margin`).
     Margin,
-    /// The character.
+    /// The character of the anchor (`character`).
     Character,
-    /// The left margin.
+    /// The left margin (`leftMargin`).
     LeftMargin,
-    /// The right margin.
+    /// The right margin (`rightMargin`).
     RightMargin,
-    /// The inside margin.
+    /// The inside margin (`insideMargin`).
     InsideMargin,
-    /// The outside margin.
+    /// The outside margin (`outsideMargin`).
     OutsideMargin,
 }
 
@@ -411,22 +411,22 @@ pub enum HRef {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VRef {
-    /// The paragraph.
+    /// The paragraph of the anchor (`paragraph`).
     #[default]
     Paragraph,
-    /// The page.
+    /// The edge of the page (`page`).
     Page,
-    /// The margin.
+    /// The page margins (`margin`).
     Margin,
-    /// The line.
+    /// The line of the anchor (`line`).
     Line,
-    /// The top margin.
+    /// The top margin (`topMargin`).
     TopMargin,
-    /// The bottom margin.
+    /// The bottom margin (`bottomMargin`).
     BottomMargin,
-    /// The inside margin.
+    /// The inside margin (`insideMargin`).
     InsideMargin,
-    /// The outside margin.
+    /// The outside margin (`outsideMargin`).
     OutsideMargin,
 }
 
@@ -434,16 +434,16 @@ pub enum VRef {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HAlign {
-    /// Left.
+    /// At the left edge of the reference (`left`).
     #[default]
     Left,
     /// Centre.
     Center,
-    /// Right.
+    /// At the right edge of the reference (`right`).
     Right,
-    /// Inside.
+    /// At the inside edge of the reference (`inside`).
     Inside,
-    /// Outside.
+    /// At the outside edge of the reference (`outside`).
     Outside,
 }
 
@@ -451,16 +451,16 @@ pub enum HAlign {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VAlign {
-    /// Top.
+    /// At the top edge of the reference (`top`).
     #[default]
     Top,
     /// Centre.
     Center,
-    /// Bottom.
+    /// At the bottom edge of the reference (`bottom`).
     Bottom,
-    /// Inside.
+    /// At the inside edge of the reference (`inside`).
     Inside,
-    /// Outside.
+    /// At the outside edge of the reference (`outside`).
     Outside,
 }
 
@@ -496,7 +496,7 @@ pub struct ZOrder {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rotation {
-    /// The angle.
+    /// The clockwise angle (`rot`).
     pub angle: i32,
 }
 
@@ -514,7 +514,7 @@ pub struct Flip {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawingContent {
-    /// A picture.
+    /// A picture (`pic:pic`).
     Picture {
         /// The path of the media file, as the tree `Image` shows it.
         src: Text,
@@ -539,7 +539,7 @@ pub enum DrawingContent {
 pub struct TextBoxFormat {
     /// The inner margins.
     pub insets: Insets,
-    /// The fill.
+    /// The background of the box, or `None` for no fill.
     pub fill: Option<Fill>,
     /// The outline.
     pub line: Option<Line>,
@@ -553,13 +553,13 @@ pub struct TextBoxFormat {
 pub struct ShapeFormat {
     /// The preset geometry, for example `rect`.
     pub geometry: Text,
-    /// The fill.
+    /// The inside colour of the shape, or `None` for no fill.
     pub fill: Option<Fill>,
     /// The outline.
     pub line: Option<Line>,
 }
 
-/// A fill.
+/// A fill of one colour.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Fill {
@@ -571,7 +571,7 @@ pub struct Fill {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Line {
-    /// The width.
+    /// The thickness of the outline.
     pub width: Length,
     /// The colour.
     pub color: ColorRef,

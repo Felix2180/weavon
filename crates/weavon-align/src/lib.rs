@@ -277,12 +277,12 @@ pub struct Placed {
 pub enum Format {
     /// The node is equal to a source node.
     Unchanged {
-        /// The source node.
+        /// The source node that is equal to this node.
         source: NodeIx,
     },
     /// The node is an edited source node.
     Edited {
-        /// The source node.
+        /// The source node that this node is an edit of.
         source: NodeIx,
     },
     /// The node has no source.
@@ -308,9 +308,9 @@ impl Format {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct At {
-    /// The sections.
+    /// The first and the last section that hold the node.
     pub sections: SectionSpan,
-    /// The stories.
+    /// The story that holds the node, or `Mixed`.
     pub stories: StorySpan,
 }
 
@@ -318,9 +318,9 @@ pub struct At {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SectionSpan {
-    /// The first section.
+    /// The first section that holds the node.
     pub first: SectionId,
-    /// The last section.
+    /// The last section that holds the node.
     pub last: SectionId,
 }
 
@@ -344,7 +344,7 @@ impl SectionSpan {
 pub enum StorySpan {
     /// One story.
     One {
-        /// The story.
+        /// The story that holds all paragraphs of the node.
         story: StoryRef,
     },
     /// Paragraphs of more than one story.
@@ -357,9 +357,9 @@ pub enum StorySpan {
 pub enum StoryRef {
     /// The main text.
     Body,
-    /// A text box.
+    /// The story of a text box.
     TextBox {
-        /// The drawing.
+        /// The drawing that holds the text box.
         drawing: DrawingId,
     },
 }
@@ -389,16 +389,16 @@ impl InlineLink {
 pub enum InlineSpan {
     /// Tree tokens that matched source tokens.
     Kept {
-        /// The tree tokens.
+        /// The tree tokens that match the source tokens in `source`.
         tree: TokenRange,
-        /// The source runs.
+        /// The source runs that hold the matched source tokens.
         source: RunRange,
         /// The markup of the tree, where it differs from the source.
         restyle: Option<Restyle>,
     },
     /// New tree tokens.
     Typed {
-        /// The tree tokens.
+        /// The tree tokens that match no source token.
         tree: TokenRange,
         /// The run format that Word gives typed text at this place.
         format: RunFormatId,
@@ -406,7 +406,7 @@ pub enum InlineSpan {
     /// Source run content that the tree does not hold, in an unchanged
     /// stretch.
     SourceOnly {
-        /// The source runs.
+        /// The source runs that the tree does not hold.
         source: RunRange,
     },
 }
@@ -427,7 +427,7 @@ pub struct TokenRange {
 pub struct RunRange {
     /// The paragraph.
     pub para: ParaId,
-    /// The start.
+    /// The position of the first byte.
     pub start: RunPos,
     /// The end, after the last byte.
     pub end: RunPos,
@@ -480,9 +480,9 @@ pub struct Gap {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Drawn {
-    /// The drawing.
+    /// The floating drawing.
     pub drawing: DrawingId,
-    /// Its anchor.
+    /// The block, the ghost paragraph or the section that the drawing is anchored to.
     pub anchor: AnchorAt,
 }
 
@@ -526,14 +526,14 @@ pub enum Step<'a, 't> {
     Block {
         /// The node.
         ix: TreeIx,
-        /// The block.
+        /// The block of the filtered document at `ix`.
         block: &'t Block,
         /// Its format and place.
         placed: &'a Placed,
     },
-    /// A ghost.
+    /// A source paragraph or table that no tree block holds.
     Ghost {
-        /// The ghost.
+        /// The content of the ghost and its gap.
         ghost: &'a Ghost,
     },
     /// A meta value. The blocks of a `MetaBlocks` value follow it.

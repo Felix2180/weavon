@@ -51,23 +51,23 @@ pub struct Markup {
 }
 
 impl Markup {
-    /// `Strong`.
+    /// The token is in a `Strong`.
     pub const STRONG: u16 = 1;
-    /// `Emph`.
+    /// The token is in an `Emph`.
     pub const EMPH: u16 = 1 << 1;
-    /// `Underline`.
+    /// The token is in an `Underline`.
     pub const UNDERLINE: u16 = 1 << 2;
-    /// `Strikeout`.
+    /// The token is in a `Strikeout`.
     pub const STRIKEOUT: u16 = 1 << 3;
-    /// `Superscript`.
+    /// The token is in a `Superscript`.
     pub const SUPERSCRIPT: u16 = 1 << 4;
-    /// `Subscript`.
+    /// The token is in a `Subscript`.
     pub const SUBSCRIPT: u16 = 1 << 5;
     /// `SmallCaps`.
     pub const SMALL_CAPS: u16 = 1 << 6;
     /// `Code` or `RawInline`.
     pub const CODE: u16 = 1 << 7;
-    /// `Link`.
+    /// The token is in a `Link`.
     pub const LINK: u16 = 1 << 8;
 }
 
@@ -75,11 +75,11 @@ impl Markup {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
-    /// The kind.
+    /// A word, a space or another kind of token.
     pub kind: TokenKind,
     /// The text of the token in [`LeafTokens::text`].
     pub text: Range<u32>,
-    /// The markup.
+    /// The inline markup around the token.
     pub markup: Markup,
     key: u64,
 }
@@ -105,7 +105,7 @@ impl LeafTokens {
         &self.text
     }
 
-    /// The tokens.
+    /// The tokens of the leaf, in order.
     pub fn tokens(&self) -> &[Token] {
         &self.tokens
     }
@@ -158,9 +158,6 @@ fn kind_key(kind: TokenKind) -> u64 {
     }
 }
 
-/// Splits a text stream into tokens. A word stays open across two calls of
-/// [`Tokenizer::text`], so a word split over two `Str` elements or two runs
-/// is one token.
 struct Tokenizer {
     out: LeafTokens,
     word: Option<(usize, Markup)>,
@@ -253,8 +250,6 @@ pub fn inline_tokens(inlines: &[Inline]) -> LeafTokens {
     tokenizer.finish()
 }
 
-/// One level of the walk over the inlines: the rest of the list, the markup
-/// of the level, and the text that closes it.
 struct Level<'a> {
     rest: std::slice::Iter<'a, Inline>,
     markup: Markup,
@@ -321,8 +316,6 @@ fn add_inlines(t: &mut Tokenizer, inlines: &[Inline], markup: Markup) {
     }
 }
 
-/// The children, the added flags, the opening and closing text, and the
-/// style index of a nested inline.
 fn nested<'a>(
     inline: &'a Inline,
     styles: &mut Vec<Text>,
@@ -407,7 +400,7 @@ pub fn leaf_tokens(block: &Block) -> Option<LeafTokens> {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RunPos {
-    /// The run.
+    /// The index of the run in the paragraph.
     pub run: u32,
     /// The byte offset in the text of the run. Zero for a run with no text.
     pub offset: u32,
@@ -428,13 +421,13 @@ pub enum RunTokenKind {
     Word,
     /// One or more spaces.
     Space,
-    /// A tab.
+    /// A tab character.
     Tab,
     /// A positional tab. No tree token matches it.
     PositionalTab,
-    /// A break.
+    /// A break run.
     Break {
-        /// The kind of break.
+        /// A line, page, column or text wrapping break.
         kind: BreakKind,
     },
     /// The end of a paragraph inside a leaf from more than one paragraph.
@@ -454,11 +447,11 @@ pub enum RunTokenKind {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunToken {
-    /// The kind.
+    /// A word, a space or another kind of run token.
     pub kind: RunTokenKind,
     /// The paragraph.
     pub para: ParaId,
-    /// The start.
+    /// The position of the first byte.
     pub start: RunPos,
     /// The end, after the last byte.
     pub end: RunPos,
@@ -482,7 +475,6 @@ impl RunToken {
     }
 }
 
-/// Splits runs into tokens.
 pub(crate) struct RunTokenizer<'f> {
     pub(crate) out: Vec<RunToken>,
     word: Option<(ParaId, RunPos, String, RunPos)>,
@@ -532,7 +524,6 @@ impl<'f> RunTokenizer<'f> {
         });
     }
 
-    /// Adds the runs `range` of a paragraph.
     pub(crate) fn runs(&mut self, para: ParaId, runs: &[Run], range: Range<u32>) {
         for index in range {
             let Some(run) = runs.get(index as usize) else {
@@ -612,7 +603,6 @@ impl<'f> RunTokenizer<'f> {
         }
     }
 
-    /// Ends a paragraph of a leaf from more than one paragraph.
     pub(crate) fn para_end(&mut self, para: ParaId, at: RunPos) {
         self.close();
         self.out.push(RunToken {

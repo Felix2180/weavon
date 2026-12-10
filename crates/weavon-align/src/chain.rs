@@ -4,14 +4,10 @@ use std::collections::HashMap;
 
 use weavon_ast::align::{Budget, Edit, SearchLimits, myers};
 
-/// The largest edit distance of the search in one gap.
 pub(crate) const MYERS_CAP: usize = 64;
 
-/// A pair of a source index and a tree index.
 pub(crate) type Pair = (u32, u32);
 
-/// The longest chain of `pairs` with a source index that does not decrease
-/// and a tree index that increases. `pairs` is sorted by source, then tree.
 pub(crate) fn lis(pairs: &[Pair], budget: &mut Budget<'_>) -> Vec<Pair> {
     let mut tails: Vec<u32> = Vec::new();
     let mut tail_ix: Vec<usize> = Vec::new();
@@ -38,11 +34,6 @@ pub(crate) fn lis(pairs: &[Pair], budget: &mut Budget<'_>) -> Vec<Pair> {
     out
 }
 
-/// The pairs of equal keys of `a` (source) and `b` (tree) that keep their
-/// order. First the common prefix and suffix, then patience anchors (keys
-/// that occur one time on each side) over the whole rest, then in each gap
-/// between anchors a prefix and suffix, a Myers search up to
-/// [`MYERS_CAP`] edits, and on the cap a pairing by rank. Nothing recurses.
 pub(crate) fn chain(a: &[u64], b: &[u64], budget: &mut Budget<'_>) -> Vec<Pair> {
     let mut out = Vec::new();
     let (a0, a1, b0, b1, tail) = trim(a, b, (0, a.len()), (0, b.len()), &mut out, budget);
@@ -150,8 +141,6 @@ fn same_pairs(edits: &[Edit]) -> Vec<Pair> {
     out
 }
 
-/// Pairs the k-th copy of a key on one side with the k-th copy on the other,
-/// counted from the start or from the end, and keeps the longest chain.
 fn rank_pairs(a: &[u64], b: &[u64], from_end: bool, budget: &mut Budget<'_>) -> Vec<Pair> {
     let order = |n: usize| -> Box<dyn Iterator<Item = usize>> {
         if from_end {

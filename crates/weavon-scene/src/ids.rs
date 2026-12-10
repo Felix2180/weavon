@@ -2,8 +2,6 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The tag of the next builder. Each builder gets its own tag, so an id of
-/// one builder is refused by a different builder.
 static NEXT_TAG: AtomicU32 = AtomicU32::new(1);
 
 pub(crate) fn next_tag() -> u32 {
@@ -43,7 +41,7 @@ id!(
     ParaId
 );
 id!(
-    /// A table.
+    /// A table of a story.
     TableId
 );
 id!(
@@ -55,7 +53,7 @@ id!(
     NoteId
 );
 id!(
-    /// A comment.
+    /// A comment (`w:comment`).
     CommentId
 );
 id!(

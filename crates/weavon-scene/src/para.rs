@@ -22,7 +22,7 @@ pub struct Paragraph {
     pub mark: RunFormatId,
     /// The list label, when the paragraph is in a list.
     pub list: Option<ListMark>,
-    /// The runs.
+    /// The runs of the paragraph, in order.
     pub runs: Vec<Run>,
     /// The tracked change of the paragraph mark.
     pub revision: Option<RevisionId>,
@@ -50,7 +50,7 @@ pub struct ParaFormat {
     pub space_before: Space,
     /// The space after the paragraph.
     pub space_after: Space,
-    /// The line spacing.
+    /// The space between lines (`w:spacing/@w:line` and `@w:lineRule`).
     pub line: LineSpacing,
     /// No space between paragraphs of the same style (`w:contextualSpacing`).
     pub contextual_spacing: bool,
@@ -64,7 +64,7 @@ pub struct ParaFormat {
     pub align: Align,
     /// The direction of the text.
     pub direction: Direction,
-    /// The tab stops.
+    /// The custom tab stops (`w:tabs`).
     pub tabs: TabStops,
     /// Keep with the next paragraph (`w:keepNext`).
     pub keep_next: bool,
@@ -74,11 +74,11 @@ pub struct ParaFormat {
     pub page_break_before: bool,
     /// Prevent a single line at the top or bottom of a page.
     pub widow_control: bool,
-    /// The borders.
+    /// The borders of the paragraph (`w:pBdr`).
     pub borders: ParaBorders,
-    /// The shading.
+    /// The background of the paragraph (`w:shd`).
     pub shading: Option<Shading>,
-    /// The outline level.
+    /// The outline level of the paragraph (`w:outlineLvl`).
     pub outline_level: Option<OutlineLevel>,
 }
 
@@ -180,15 +180,15 @@ pub enum TabLeader {
     /// No leader.
     #[default]
     None,
-    /// Dots.
+    /// A line of dots (`dot`).
     Dot,
-    /// Hyphens.
+    /// A line of hyphens (`hyphen`).
     Hyphen,
     /// An underline.
     Underscore,
     /// A heavy line.
     Heavy,
-    /// Middle dots.
+    /// A line of middle dots (`middleDot`).
     MiddleDot,
 }
 
@@ -196,9 +196,9 @@ pub enum TabLeader {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ParaBorders {
-    /// The top border.
+    /// The border above the paragraph.
     pub top: Option<Border>,
-    /// The bottom border.
+    /// The border below the paragraph.
     pub bottom: Option<Border>,
     /// The border at the start of the line.
     pub start: Option<Border>,
@@ -239,7 +239,7 @@ pub enum BorderStyle {
     Thick,
     /// Three lines.
     Triple,
-    /// A wave.
+    /// A wavy line (`wave`).
     Wave,
     /// Dots and dashes.
     DotDash,
@@ -275,7 +275,7 @@ pub enum BasicBorder {
     Dashed,
 }
 
-/// A shading.
+/// A background fill (`w:shd`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Shading {
@@ -310,12 +310,12 @@ impl Run {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunKind {
-    /// Text.
+    /// Text of the run (`w:t`).
     Text {
-        /// The text.
+        /// The characters of the run.
         text: Text,
     },
-    /// A tab.
+    /// A tab character (`w:tab`).
     Tab,
     /// A tab at a position relative to a margin or an indent (`w:ptab`).
     PositionalTab {
@@ -323,19 +323,19 @@ pub enum RunKind {
         align: PtabAlign,
         /// The base of the position.
         relative_to: PtabBase,
-        /// The leader.
+        /// The characters that fill the space before the tab position.
         leader: TabLeader,
     },
-    /// A break.
+    /// A break (`w:br`).
     Break {
-        /// The kind of break.
+        /// A line, page, column or text wrapping break.
         kind: BreakKind,
     },
     /// The start of a field. The result runs follow [`RunKind::FieldSeparate`].
     FieldBegin {
         /// The field instruction.
         instruction: Text,
-        /// The kind of field.
+        /// The field type that the instruction names.
         kind: FieldKind,
     },
     /// The end of a field instruction and the start of its result.
@@ -344,29 +344,29 @@ pub enum RunKind {
     FieldEnd,
     /// The start of a hyperlink.
     HyperlinkStart {
-        /// The target.
+        /// The URL or the bookmark that the hyperlink goes to.
         target: LinkTarget,
     },
     /// The end of a hyperlink.
     HyperlinkEnd,
     /// The start of a bookmark.
     BookmarkStart {
-        /// The name.
+        /// The bookmark name.
         name: Text,
     },
     /// The end of a bookmark.
     BookmarkEnd {
-        /// The name.
+        /// The bookmark name.
         name: Text,
     },
     /// The reference mark of a footnote or an endnote.
     NoteRef {
-        /// The note.
+        /// The note that the mark refers to.
         note: NoteId,
     },
     /// An inline drawing, or the anchor point of a floating drawing.
     Drawing {
-        /// The drawing.
+        /// The drawing at this run.
         drawing: DrawingId,
     },
     /// An equation (OMML).
@@ -378,17 +378,17 @@ pub enum RunKind {
     },
     /// The start of a comment range.
     CommentStart {
-        /// The comment.
+        /// The comment that the range belongs to.
         comment: CommentId,
     },
     /// The end of a comment range.
     CommentEnd {
-        /// The comment.
+        /// The comment that the range belongs to.
         comment: CommentId,
     },
     /// A point comment, or the reference mark at the end of a range.
     CommentRef {
-        /// The comment.
+        /// The comment that the mark refers to.
         comment: CommentId,
     },
 }
@@ -410,10 +410,10 @@ pub enum PtabAlign {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PtabBase {
-    /// The margin.
+    /// The position is relative to the margin (`margin`).
     #[default]
     Margin,
-    /// The indent.
+    /// The position is relative to the paragraph indent (`indent`).
     Indent,
 }
 
@@ -446,7 +446,7 @@ pub enum FieldKind {
     Toc,
     /// A cross-reference.
     Ref,
-    /// A hyperlink.
+    /// A `HYPERLINK` field.
     Hyperlink,
     /// Another field.
     #[default]
@@ -459,7 +459,7 @@ pub enum FieldKind {
 pub enum LinkTarget {
     /// A URL.
     External {
-        /// The URL.
+        /// The address of the target.
         url: Text,
     },
     /// A bookmark of the document.
@@ -475,7 +475,7 @@ pub enum LinkTarget {
 pub struct RunFormat {
     /// The character style (`w:rStyle`).
     pub style: Option<StyleId>,
-    /// The fonts.
+    /// The font of each script class.
     pub fonts: FontSet,
     /// The font size.
     pub size: PositiveLength,
@@ -485,9 +485,9 @@ pub struct RunFormat {
     pub color: ColorRef,
     /// The highlight colour.
     pub highlight: Option<Color>,
-    /// Bold.
+    /// Bold text (`w:b`).
     pub bold: bool,
-    /// Italic.
+    /// Italic text (`w:i`).
     pub italic: bool,
     /// All capitals.
     pub caps: bool,
@@ -495,7 +495,7 @@ pub struct RunFormat {
     pub small_caps: bool,
     /// Strikethrough.
     pub strike: Strike,
-    /// Underline.
+    /// The line under the text (`w:u`), or `None` for no line.
     pub underline: Option<Underline>,
     /// Superscript or subscript.
     pub baseline: Baseline,
@@ -555,7 +555,7 @@ pub struct FontSet {
     pub cs: Option<FontId>,
 }
 
-/// A font face.
+/// A font of the document font table (`w:font`).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct FontFace {
@@ -588,7 +588,7 @@ pub enum Strike {
     Double,
 }
 
-/// An underline.
+/// A line under text (`w:u`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Underline {
@@ -615,7 +615,7 @@ pub enum UnderlineStyle {
     Dotted,
     /// Dashes.
     Dash,
-    /// A wave.
+    /// A wavy line (`wave`).
     Wave,
 }
 

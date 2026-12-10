@@ -12,8 +12,6 @@ use weavon_scene::{
 
 use crate::{AnchorAt, Drawn, Gap, Ghost, Linked, MetaPlaced, Step, TreeIx, Walk};
 
-/// For each item of a story, the nearest drawn item at or before it and at
-/// or after it: its index in the story and its tree block.
 struct Nearest {
     before: Vec<Option<(u32, u32)>>,
     after: Vec<Option<(u32, u32)>>,
@@ -40,8 +38,6 @@ impl Nearest {
         Self { before, after }
     }
 
-    /// The gap after the nearest drawn item before `i`, else before the
-    /// nearest drawn item after `i`.
     fn gap(&self, i: u32, linked: &Linked<'_, '_>) -> Option<Gap> {
         let i = i as usize;
         let before = i
@@ -54,7 +50,6 @@ impl Nearest {
         after.map(|(_, t)| gap_at(linked, t, 0))
     }
 
-    /// The drawn item nearest to `i`, the earlier one on a tie.
     fn nearest(&self, i: u32) -> Option<u32> {
         let at = i as usize;
         let before = self.before.get(at).copied().flatten();
@@ -86,7 +81,6 @@ fn attach_paras(scene: &SceneDoc, attach: &Attach, out: &mut Vec<ParaId>) {
     }
 }
 
-/// Builds the ghosts, the drawn drawings and the drawn meta values.
 pub(crate) fn finish(
     linked: &mut Linked<'_, '_>,
     cells: &HashMap<(TableId, u32), (u32, Slot)>,
@@ -243,7 +237,6 @@ pub(crate) fn finish(
     );
 }
 
-/// The note of the `n`-th `Note` of source leaf `s`.
 fn nth_note(scene: &SceneDoc, s: u32, n: u32) -> Option<NoteId> {
     let Some(Attach::Paras { pieces }) = &scene.mirror().get(s as usize)?.attach else {
         return None;
@@ -376,8 +369,6 @@ enum Item {
 
 type GapKey = (Option<u32>, Slot);
 
-/// The draw order: each tree block in preorder, with each ghost and meta
-/// value at its gap.
 pub(crate) fn walk<'a, 't>(linked: &'a Linked<'_, 't>) -> Walk<'a, 't> {
     let meta_start = linked
         .nodes

@@ -1,5 +1,3 @@
-//! The cases of the model of the rules.
-
 use weavon_ast::{Attr, Block, Inline};
 use weavon_scene::tokens::RunTokenKind;
 use weavon_scene::tree::{PandocCell, Slot, TreePath};

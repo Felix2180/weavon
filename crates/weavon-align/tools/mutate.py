@@ -5,11 +5,7 @@ Each mutant breaks one rule with one text change. The script applies one
 mutant, runs the tests of its crate, and restores the file. A mutant that
 the tests do not find is a rule without a test.
 
-The first twelve mutants break the rules of the twelve code changes of
-the 2026-12-09 scene review (finding F09), in the new code. The others
-break the rules of the link.
-
-Usage, from the repository root, after `. env/env.sh`:
+Usage, from the repository root:
 
     python3 -B crates/weavon-align/tools/mutate.py            # all mutants
     python3 -B crates/weavon-align/tools/mutate.py M01 X02    # some mutants
@@ -25,7 +21,6 @@ from pathlib import Path
 SCENE = "crates/weavon-scene/src"
 ALIGN = "crates/weavon-align/src"
 
-# (name, rule, file, old text, new text, crate)
 MUTANTS = [
     (
         "M01",

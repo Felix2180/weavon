@@ -35,7 +35,6 @@ SEED = 20261210
 
 
 def spaceless(ch):
-    """The script ranges of weavon_ast::align::is_spaceless_script_char."""
     cp = ord(ch)
     return cp >= 0x0E00 and (
         0x0E00 <= cp <= 0x0EFF or 0x1000 <= cp <= 0x109F or 0x1780 <= cp <= 0x17FF
@@ -44,12 +43,10 @@ def spaceless(ch):
 
 
 def normalize(word):
-    """Lower case with no punctuation: the similarity form of a word."""
     return "".join(c for c in word.lower() if c.isalnum())
 
 
 def tokens(text):
-    """The token set of a text, as weavon-align makes it."""
     out = set()
     for raw in text.split():
         word = normalize(raw)
@@ -78,9 +75,6 @@ def tokens(text):
             out.add(pieces[0])
     return out
 
-
-# --------------------------------------------------------------------------
-# The corpus
 
 def strip_markdown(line):
     line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", line)
@@ -137,12 +131,7 @@ def cjk_documents():
     return docs
 
 
-# --------------------------------------------------------------------------
-# Scores
-
 class Weights:
-    """The rarity of each token in one source document."""
-
     def __init__(self, texts):
         self.n = len(texts)
         self.df = Counter(t for text in texts for t in tokens(text))
@@ -151,7 +140,6 @@ class Weights:
         return math.log2(1 + self.n / max(self.df.get(tok, 0), 1))
 
 
-# Common English function words. The link gives them no weight.
 STOP_WORDS = frozenset("""
 a about above after again against all am an and any are as at be because been before being
 below between both but by can could did do does doing down during each few for from further
@@ -164,8 +152,6 @@ your yours
 
 
 class NoStopWords:
-    """A weight that is zero for a function word."""
-
     def __init__(self, weights):
         self.weights = weights
 
@@ -198,14 +184,11 @@ def dice(a, b, w=None):
 
 
 def share_in(part, whole, w=None):
-    """The share of `part` that lies in `whole`."""
     whole_part = total(part, w)
     return total(part & whole, w) / whole_part if whole_part else 0.0
 
 
 def split_ok(parts, whole, w, coverage):
-    """Rule 5, split: each part has 80 % of its tokens in `whole`, and the
-    parts together hold `coverage` of `whole`."""
     if not all(share_in(p, whole, w) >= 0.8 for p in parts):
         return False
     union = set().union(*parts)
@@ -213,8 +196,6 @@ def split_ok(parts, whole, w, coverage):
 
 
 def join_ok(joined, sources, w):
-    """Rule 5, join: the tree block holds at least half of the own tokens of
-    each of two or more sources."""
     hits = 0
     for i, s in enumerate(sources):
         others = set().union(*(o for j, o in enumerate(sources) if j != i))
@@ -223,9 +204,6 @@ def join_ok(joined, sources, w):
             hits += 1
     return hits >= 2
 
-
-# --------------------------------------------------------------------------
-# Pairs
 
 def words_of(text):
     return text.split()
@@ -262,8 +240,6 @@ def halves(text):
 
 
 def short_insert(text, rng):
-    """Two words of `text`, or four characters of a text with no spaces: a
-    short new paragraph whose words all occur in a deleted paragraph."""
     words = words_of(text)
     if len(words) >= 4:
         i = rng.randrange(len(words) - 1)

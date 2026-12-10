@@ -5,12 +5,9 @@ use weavon_ast::align::Budget;
 use crate::chain::{Pair, chain};
 use crate::similar::{Bag, How, Rarity, Side, Units, pair_gap};
 
-/// The pairs of one sequence.
 #[derive(Debug, Default)]
 pub(crate) struct Alignment {
-    /// For each tree unit, its source unit and how it was found.
     pub(crate) pairs: Vec<Option<(u32, How)>>,
-    /// The positional pairs, sorted by tree unit.
     pub(crate) positional: Vec<Pair>,
 }
 
@@ -19,7 +16,6 @@ struct Gap {
     tree: Vec<u32>,
 }
 
-/// Aligns `tree` with `src`.
 pub(crate) fn align(
     src: &Units<'_>,
     tree: &Units<'_>,
@@ -85,7 +81,6 @@ pub(crate) fn align(
     Alignment { pairs, positional }
 }
 
-/// Records the pairs of a gap and removes the paired units from it.
 fn take(
     got: &[(u32, u32, How)],
     pairs: &mut [Option<(u32, How)>],
@@ -112,9 +107,6 @@ fn take(
     gap.tree.retain(|t| used_tree.binary_search(t).is_err());
 }
 
-/// The chain of `pairs` with the most pairs, a source that does not
-/// decrease and a tree unit that increases. On a tie it has the most chain
-/// pairs. `pairs` is sorted.
 fn heaviest(pairs: &[(Pair, bool)], budget: &mut Budget<'_>) -> Vec<Pair> {
     let n = pairs.len() as u64 + 1;
     let size = pairs

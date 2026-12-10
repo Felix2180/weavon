@@ -35,7 +35,7 @@ impl TreePath {
         self
     }
 
-    /// The steps.
+    /// The steps from the top of the document to the node.
     pub fn steps(&self) -> &[TreeStep] {
         &self.0
     }
@@ -69,14 +69,14 @@ pub enum Slot {
     Blocks,
     /// An item of a list, or an item of a `MetaList` value.
     Item {
-        /// The item.
+        /// The index of the item in the list.
         item: u32,
     },
     /// A cell of a table. `row` counts the rows of the head, of each body
     /// (its head rows, then its body rows) and of the foot in order. `col`
     /// is the index in `Row.cells`, not a grid column.
     Cell {
-        /// The row.
+        /// The index of the row in the table.
         row: u32,
         /// The cell of the row.
         col: u32,
@@ -85,19 +85,19 @@ pub enum Slot {
     Caption,
     /// The term of a definition list item. It holds one term node.
     Term {
-        /// The item.
+        /// The index of the item in the definition list.
         item: u32,
     },
     /// A definition of a definition list item.
     Definition {
-        /// The item.
+        /// The index of the item in the definition list.
         item: u32,
         /// The definition.
         def: u32,
     },
     /// The body of the `note`-th `Note` of a leaf, in inline order.
     Note {
-        /// The note.
+        /// The index of the `Note` in the leaf, from 0.
         note: u32,
     },
     /// A meta value: a root of `doc.meta`, or an entry of a `MetaMap`, at
@@ -112,7 +112,7 @@ pub enum Slot {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PandocCell {
-    /// The row.
+    /// The index of the row, as [`Slot::Cell`] counts it.
     pub row: u32,
     /// The index in `Row.cells`.
     pub col: u32,
@@ -157,17 +157,17 @@ impl MetaPath {
 pub enum MetaStep {
     /// An item of a `MetaList`.
     Index {
-        /// The index.
+        /// The index of the item in the `MetaList`.
         index: u32,
     },
     /// An entry of a `MetaMap`.
     Key {
-        /// The key.
+        /// The key of the entry in the `MetaMap`.
         key: Text,
     },
     /// A block of a `MetaBlocks` value, or a child of such a block.
     Block {
-        /// The step.
+        /// The step from the `MetaBlocks` value or from its block.
         step: TreeStep,
     },
 }
@@ -175,7 +175,7 @@ pub enum MetaStep {
 /// What a node of the preorder is.
 #[derive(Debug, Clone, Copy)]
 pub enum NodeRef<'a> {
-    /// A block.
+    /// A block of the document.
     Block(&'a Block),
     /// The term of a definition list item.
     Term(&'a [Inline]),
@@ -187,7 +187,7 @@ pub enum NodeRef<'a> {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeKind {
-    /// A block.
+    /// A block of the document.
     Block,
     /// The term of a definition list item.
     Term,
@@ -198,7 +198,7 @@ pub enum NodeKind {
 /// A node of the preorder.
 #[derive(Debug, Clone)]
 pub struct TreeNode<'a> {
-    /// The node.
+    /// The block, the term or the meta value.
     pub node: NodeRef<'a>,
     /// The index of the parent node.
     pub parent: Option<u32>,
@@ -210,7 +210,7 @@ pub struct TreeNode<'a> {
     pub end: u32,
     /// The key of the subtree.
     pub key: BlockKey,
-    /// The role.
+    /// The kind of source format that fits the node.
     pub role: Role,
     /// The `custom-style` attribute of a `Div`.
     pub custom_style: Option<&'a str>,
@@ -288,7 +288,6 @@ pub fn custom_style(attributes: &[(Text, Text)]) -> Option<&str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// A child to visit: the node, its parent, its slot and its index.
 type Pending<'a> = (NodeRef<'a>, Option<u32>, Slot, u32, Role);
 
 /// Each block, term and meta value of `doc` in preorder: the blocks first,
@@ -473,8 +472,6 @@ fn note_bodies<'a>(inlines: &'a [Inline], me: u32, out: &mut Vec<Pending<'a>>) {
     note_bodies_from(inlines, me, 0, out);
 }
 
-/// Pushes the blocks of each `Note` of `inlines`, in inline order, with no
-/// descent into a note body. Returns the next note number.
 fn note_bodies_from<'a>(
     inlines: &'a [Inline],
     me: u32,
@@ -529,7 +526,6 @@ pub fn inline_children(inline: &Inline) -> Option<&[Inline]> {
     }
 }
 
-/// Adds the fields of a node that are not child nodes.
 fn own_hash(node: &TreeNode<'_>, state: &mut KeyHasher) {
     node.kind().hash(state);
     match node.node {
@@ -611,7 +607,6 @@ fn own_hash(node: &TreeNode<'_>, state: &mut KeyHasher) {
     }
 }
 
-/// Finds a node by its parent, slot and index.
 pub(crate) struct PathIndex(HashMap<(u32, Slot, u32), u32>);
 
 impl PathIndex {

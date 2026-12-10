@@ -36,7 +36,6 @@ use crate::{
     TableFoot, TableHead,
 };
 
-/// The number of steps between two calls of the check of a [`Budget`].
 const CHECK_INTERVAL: usize = 1 << 16;
 
 /// The work budget of one task, shared by all its searches.
@@ -140,8 +139,6 @@ pub fn myers(
     mut eq: impl FnMut(usize, usize) -> bool,
 ) -> Option<Vec<Edit>> {
     let max_d = (n + m).min(limits.max_edit_distance);
-    // Row `d` of the trace starts at `d * d` and holds the furthest `x` of
-    // each diagonal `k` in `-d..=d`, at index `k + d`.
     let mut trace: Vec<u32> = Vec::new();
     let mut work = 0usize;
     let row = |trace: &[u32], d: usize, k: isize| -> usize {
@@ -214,9 +211,6 @@ pub fn myers(
     edits.reverse();
     Some(edits)
 }
-
-// ---------------------------------------------------------------------------
-// Structural keys
 
 /// What the key of a `Note` holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,9 +486,6 @@ impl StructuralHash for Block {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Spaceless script tokenization (CJK & Southeast Asian scripts)
-
 fn is_spaceless_script_char(ch: char) -> bool {
     let cp = ch as u32;
     if cp < 0x0E00 {
@@ -502,20 +493,13 @@ fn is_spaceless_script_char(ch: char) -> bool {
     }
     matches!(
         cp,
-        // Thai, Lao
         0x0E00..=0x0EFF
-            // Myanmar
             | 0x1000..=0x109F
-            // Khmer
             | 0x1780..=0x17FF
-            // CJK Symbols & Punctuation, Hiragana, Katakana, Bopomofo, Kanbun, CJK Ext A, CJK Unified
             | 0x3000..=0x312F
             | 0x3190..=0x9FFF
-            // CJK Compatibility Ideographs
             | 0xF900..=0xFAFF
-            // Fullwidth Forms
             | 0xFF00..=0xFFEF
-            // CJK Extensions B..F & Compatibility Supplement
             | 0x20000..=0x2FA1F
     )
 }
@@ -619,9 +603,6 @@ impl<'a> Iterator for SpacelessTokens<'a> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Words
-
 /// The minimum word similarity of a pair in [`crate::diff`], in percent.
 pub const MIN_SIMILARITY_PERCENT: usize = 40;
 
@@ -673,7 +654,6 @@ pub fn add_words(text: &str, mut token: impl FnMut(u64)) -> usize {
     count
 }
 
-/// Collects the words of the text nodes that a walk visits.
 struct Words<F: FnMut(u64)> {
     count: usize,
     token: F,

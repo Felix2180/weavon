@@ -5,7 +5,7 @@ The inputs are in tests/data/docx-inputs.zip. The script reads each input
 with the oracle Pandoc (WEAVON_ORACLE_PANDOC) and writes one line for each
 input to tests/data/docx-oracle.tsv: the name, a tab and the JSON tree.
 
-Usage, from the repository root, after `. env/env.sh`:
+Usage, from the repository root, with `WEAVON_ORACLE_PANDOC` set:
 
     python3 -B crates/weavon-align/tools/record_docx_oracle.py
 """

@@ -119,7 +119,7 @@ pub enum SectionStart {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColumnLayout {
-    /// The columns.
+    /// The number and the widths of the columns.
     pub columns: Columns,
     /// A line between the columns (`w:sep`).
     pub separator: bool,
@@ -138,7 +138,7 @@ pub enum Columns {
     },
     /// Columns of their own widths.
     Custom {
-        /// The columns.
+        /// The columns (`w:col`), in source order.
         columns: NonEmpty<Column>,
     },
 }
@@ -156,7 +156,7 @@ impl Default for Columns {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Column {
-    /// The width.
+    /// The width of the text of the column.
     pub width: PositiveLength,
     /// The gap after the column.
     pub gap_after: Length,
@@ -242,7 +242,7 @@ impl PageSetup {
         self.size
     }
 
-    /// The margins.
+    /// The page margins (`w:pgMar`).
     pub fn margins(&self) -> &PageMargins {
         &self.margins
     }
@@ -306,9 +306,9 @@ impl Default for PageSetup {
 pub enum BodyArea {
     /// The margins leave an area.
     Fits {
-        /// The width.
+        /// The page width minus the left margin, the right margin and a side gutter.
         width: PositiveLength,
-        /// The height.
+        /// The page height minus the top margin, the bottom margin and a top gutter.
         height: PositiveLength,
     },
     /// The margins leave no area. The layout crate uses the margins of a new
@@ -320,9 +320,9 @@ pub enum BodyArea {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageSize {
-    /// The width.
+    /// The width of the page.
     pub width: PositiveLength,
-    /// The height.
+    /// The height of the page.
     pub height: PositiveLength,
 }
 
@@ -350,7 +350,7 @@ pub struct PageMargins {
     pub header: Length,
     /// The distance from the bottom edge to the footer.
     pub footer: Length,
-    /// The gutter.
+    /// The added margin for binding, at `gutter_edge`.
     pub gutter: Length,
     /// The edge that holds the gutter.
     pub gutter_edge: GutterEdge,
@@ -390,10 +390,10 @@ pub enum GutterEdge {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Orientation {
-    /// Portrait.
+    /// `portrait`.
     #[default]
     Portrait,
-    /// Landscape.
+    /// `landscape`.
     Landscape,
 }
 
@@ -409,9 +409,9 @@ pub struct DocSettings {
     pub mirror_margins: bool,
     /// The distance of the default tab stops (`w:defaultTabStop`).
     pub default_tab: Length,
-    /// The footnote settings.
+    /// The settings of footnotes (`w:footnotePr`).
     pub footnotes: NoteSettings,
-    /// The endnote settings.
+    /// The settings of endnotes (`w:endnotePr`).
     pub endnotes: NoteSettings,
 }
 
@@ -445,7 +445,7 @@ pub struct NoteSettings {
 pub struct DocDefaults {
     /// The paragraph format.
     pub para: ParaFormatId,
-    /// The run format.
+    /// The run format of a run that has no style.
     pub run: RunFormatId,
 }
 

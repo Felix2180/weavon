@@ -1,6 +1,3 @@
-//! Step counts of the link: four times the input takes at most five times
-//! the steps, for each input kind that the reviews named.
-
 use super::*;
 use crate::link;
 
@@ -59,7 +56,6 @@ fn first_and_last(n: usize) -> (Vec<S>, Vec<S>) {
     (words((0..n).map(|i| format!("w{i}"))), words(tree))
 }
 
-/// The quadratic input of the review: `2n + 1` source blocks.
 fn reviewer(n: usize) -> (Vec<S>, Vec<S>) {
     let k = n / 2;
     let mut src = Vec::new();
@@ -98,8 +94,6 @@ fn join_fanout(n: usize) -> (Vec<S>, Vec<S>) {
     (src, tree)
 }
 
-/// The inputs of the scaling tests and of the bench: the four input kinds
-/// of the first review, its quadratic input, and the two join inputs.
 const INPUTS: [(&str, Make); 7] = [
     ("half_removed", half_removed),
     ("all_changed", all_changed),
@@ -117,10 +111,8 @@ fn each_input_scales_linearly() {
     }
 }
 
-/// The release bench. Run it with
-/// `WEAVON_ALIGN_BENCH=<input or all>:<blocks> cargo test --release -p weavon-align --lib bench -- --ignored --nocapture`.
 #[test]
-#[ignore = "a release bench that runs by hand"]
+#[ignore = "release bench: WEAVON_ALIGN_BENCH=<input or all>:<blocks> cargo test --release -p weavon-align --lib bench -- --ignored --nocapture"]
 fn bench() {
     let spec = std::env::var("WEAVON_ALIGN_BENCH").unwrap_or_else(|_| "all:100000".into());
     let (only, blocks) = spec.split_once(':').unwrap();

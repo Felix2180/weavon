@@ -31,7 +31,6 @@ fn the_shared_budget_stops_each_later_search() {
     assert!(!shared.stopped());
 }
 
-/// Checks the Myers script against a table of longest common subsequences.
 #[test]
 fn myers_finds_a_shortest_edit_script() {
     let mut seed: u64 = 7;

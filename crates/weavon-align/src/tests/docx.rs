@@ -1,8 +1,5 @@
-//! The 26 DOCX inputs of the scene review. Each test builds the scene of
-//! one input from the facts of its file and links the tree that the oracle
-//! Pandoc reads from it (`tests/data/docx-oracle.tsv`). No fact of a file gives a
-//! [`SceneError`] or a fault, and each token of each attached leaf keeps
-//! its source run.
+//! The DOCX cases. `tools/record_docx_oracle.py` records the Pandoc tree of each input in
+//! `tests/data/docx-inputs.zip` to `tests/data/docx-oracle.tsv`.
 
 use std::num::{NonZeroU16, NonZeroU32};
 use std::ops::Range;
@@ -33,7 +30,6 @@ fn cell(row: u32, col: u32) -> Slot {
 
 const NOTE: Slot = Slot::Note { note: 0 };
 
-/// A scene under construction, with short names for the builder calls.
 struct Doc {
     b: SceneBuilder,
     body: StoryId,
@@ -162,7 +158,6 @@ impl Doc {
         self.b.table(story, grid).unwrap()
     }
 
-    /// Attaches the table at `path` and its cells: `(row, col, word cell)`.
     fn attach_table(&mut self, path: &TreePath, table: TableId, cells: &[(u32, u32, u32)]) {
         self.b
             .attach(path.clone(), Attach::Table { table })
@@ -194,8 +189,6 @@ impl Doc {
             .unwrap()
     }
 
-    /// Ends the scene and links `name` to it. `ghosts` is the number of
-    /// source paragraphs that no tree leaf holds and that are drawn.
     fn check(mut self, name: &str, ghosts: usize, sections: &[usize]) {
         self.sec(WordSection::default());
         let doc = oracle(name);

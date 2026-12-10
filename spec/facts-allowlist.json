@@ -739,12 +739,6 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast/src/diff.rs",
-      "text": "/// 1024 squared entries (4 MiB).",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
       "path": "crates/weavon-ast/src/json.rs",
       "text": "// 2 MB is the stack of a test thread. 1.25 MB asks for a margin of 1.6:",
       "class": "not-a-fact",
@@ -6971,12 +6965,6 @@
       "text": "//! | The same, weighted, no function words | 0.1 % | 1.9 % | 0.3 % |",
       "class": "not-a-fact",
       "reason": "calibration result of the similarity rule from tools/calibrate.py, stated only in the crate documents"
-    },
-    {
-      "path": "crates/weavon-align/tools/calibrate.py",
-      "text": "\"\"\"Rule 5, split: each part has 80 % of its tokens in `whole`, and the",
-      "class": "not-a-fact",
-      "reason": "constant of the split rule (rule 5) in the calibration model"
     }
   ],
   "classes": [

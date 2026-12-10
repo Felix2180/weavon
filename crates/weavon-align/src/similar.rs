@@ -6,26 +6,16 @@ use std::sync::OnceLock;
 use weavon_ast::align::{Budget, add_words};
 use weavon_scene::Role;
 
-/// The Dice score that pairs an edited block with a source, in percent.
 pub(crate) const THRESHOLD_PERCENT: u64 = 40;
-/// The share of a split part that lies in its source, in percent.
 pub(crate) const SPLIT_IN_PERCENT: u64 = 80;
-/// The share of a source that the parts of a split hold together, in
-/// percent.
 pub(crate) const SPLIT_COVER_PERCENT: u64 = 50;
-/// The share of a source that only it gives to a join, in percent.
 pub(crate) const JOIN_OWN_PERCENT: u64 = 50;
-/// A token in more sources of a gap than this finds no candidate.
 pub(crate) const POSTING_CAP: usize = 32;
 
-/// The similarity tokens of a block: sorted, with no duplicate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Bag(Vec<u64>);
 
 impl Bag {
-    /// The tokens of `text`: each word folded to lower case with no
-    /// character that is not a letter or a digit, then the tokens of
-    /// [`add_words`].
     pub(crate) fn of_text(text: &str, budget: &mut Budget<'_>) -> Self {
         let mut tokens = Vec::new();
         Self::add_text(text, &mut tokens);
@@ -71,8 +61,6 @@ impl Bag {
     }
 }
 
-/// Common English function words. They weigh nothing, because a short
-/// document cannot show how common they are.
 const FUNCTION_WORDS: &str = "a about above after again against all am an and any are as at be \
     because been before being below between both but by can could did do does doing down during \
     each few for from further had has have having he her here hers him his how i if in into is it \
@@ -92,10 +80,6 @@ fn function_words() -> &'static HashSet<u64> {
     })
 }
 
-/// The weight of a token: zero for a function word, else how rare it is
-/// in the source document, as `log2(1 + n / df)` in units of 1/65,536. `n`
-/// is the number of source leaves and `df` the number of source leaves
-/// that hold the token, at least one.
 #[derive(Debug, Default)]
 pub(crate) struct Rarity {
     leaves: u64,
@@ -127,7 +111,6 @@ impl Rarity {
     }
 }
 
-/// `log2(x)` in units of 1/65,536, by integer squaring.
 fn log2_q16(x: u64) -> u64 {
     let x = x.max(1);
     let int = u64::from(63 - x.leading_zeros());
@@ -143,7 +126,6 @@ fn log2_q16(x: u64) -> u64 {
     (int << 16) | frac
 }
 
-/// How a tree block found its source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum How {
     /// A pair of the chain of rule 2.
@@ -154,16 +136,15 @@ pub(crate) enum How {
     Edited,
 }
 
-/// One side of a gap: the keys, roles and bags of its blocks.
 pub(crate) struct Units<'a> {
     pub(crate) keys: &'a [u64],
     pub(crate) roles: &'a [Role],
 }
 
-/// The pairs of one gap: rule 3 in the gap, then rule 4 by position when
-/// the counts are equal and `by_position` is set, then the joins and splits
-/// of rule 5, then the Dice score of rule 4.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the two unit lists, the two gaps, the position flag, the bag source, the rarity and the budget are separate inputs"
+)]
 pub(crate) fn pair_gap(
     src: &Units<'_>,
     tree: &Units<'_>,
@@ -331,12 +312,9 @@ struct Scored {
     dice: Option<(u32, u64, u64)>,
 }
 
-/// A side of an alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
-    /// The source document.
     Source,
-    /// The filtered document.
     Tree,
 }
 

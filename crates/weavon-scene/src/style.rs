@@ -28,7 +28,7 @@ impl ListDef {
 pub struct LevelDef {
     /// The first number.
     pub start: u32,
-    /// The number format.
+    /// The number format of the label (`w:numFmt`).
     pub number_format: NumberFormat,
     /// The label pattern (`w:lvlText`), for example `%1.`.
     pub pattern: Text,
@@ -84,7 +84,7 @@ pub enum NumberFormat {
     None,
     /// Another format, by its `ST_NumberFormat` name.
     Other {
-        /// The name.
+        /// The `ST_NumberFormat` value, for example `chineseCounting`.
         name: Text,
     },
 }
@@ -93,12 +93,12 @@ pub enum NumberFormat {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LabelSuffix {
-    /// A tab.
+    /// A tab character (`tab`).
     #[default]
     Tab,
-    /// A space.
+    /// A space character (`space`).
     Space,
-    /// Nothing.
+    /// No character (`nothing`).
     Nothing,
 }
 
@@ -128,7 +128,7 @@ impl ListInstance {
 pub struct ListRef {
     /// The list instance.
     pub list: ListId,
-    /// The level.
+    /// The level in the list, from 0.
     pub level: ListLevel,
 }
 
@@ -183,19 +183,19 @@ pub enum StyleBody {
     Paragraph {
         /// The paragraph format.
         para: ParaFormatId,
-        /// The run format.
+        /// The run format of the paragraph text.
         run: RunFormatId,
         /// The list of the style.
         list: Option<ListRef>,
     },
     /// A character style.
     Character {
-        /// The run format.
+        /// The run format of the text with the style.
         run: RunFormatId,
     },
     /// A table style.
     Table {
-        /// The table format.
+        /// The format of a table with this style.
         table: Box<TableFormat>,
         /// The paragraph format of the cells.
         para: ParaFormatId,
@@ -213,7 +213,7 @@ pub enum StyleBody {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Note {
-    /// The kind.
+    /// A footnote or an endnote.
     pub kind: NoteKind,
     /// The mark of the reference, when it is not a number
     /// (`w:customMarkFollows`).
@@ -234,22 +234,22 @@ impl Note {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum NoteKind {
-    /// A footnote.
+    /// A note at the bottom of the page (`w:footnote`).
     #[default]
     Footnote,
-    /// An endnote.
+    /// A note at the end of the section or the document (`w:endnote`).
     Endnote,
 }
 
-/// A comment.
+/// A comment (`w:comment`). Its content is the story of the comment.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Comment {
-    /// The author.
+    /// The name of the person who wrote the comment.
     pub author: Text,
-    /// The initials.
+    /// The initials of the author.
     pub initials: Option<Text>,
-    /// The date.
+    /// The date and the time of the comment, as the file gives it.
     pub date: Option<Text>,
     /// The comment is resolved.
     pub done: bool,
@@ -259,11 +259,11 @@ pub struct Comment {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {
-    /// The kind.
+    /// An insert, a delete, a move or a format change.
     pub kind: RevisionKind,
-    /// The author.
+    /// The name of the person who made the change.
     pub author: Text,
-    /// The date.
+    /// The date and the time of the change, as the file gives it.
     pub date: Option<Text>,
 }
 
@@ -302,44 +302,44 @@ pub enum Role {
     Body,
     /// A heading. Pandoc gives any level, also 0 and levels above 9.
     Heading {
-        /// The level.
+        /// The `Header` level.
         level: i64,
     },
-    /// The title.
+    /// A block of the `title` meta value.
     Title,
-    /// The subtitle.
+    /// A block of the `subtitle` meta value.
     Subtitle,
-    /// An author.
+    /// A block of the `author` meta value.
     Author,
-    /// The date.
+    /// A block of the `date` meta value.
     Date,
-    /// The abstract.
+    /// A block of the `abstract` meta value.
     Abstract,
     /// A code block.
     Code,
     /// A block quote.
     Quote,
-    /// A line block.
+    /// A `LineBlock`.
     LineBlock,
     /// A raw block.
     Raw,
     /// A horizontal rule.
     Rule,
-    /// A bullet list.
+    /// A `BulletList`.
     BulletList,
-    /// An ordered list.
+    /// An `OrderedList`.
     OrderedList,
-    /// A definition list.
+    /// A `DefinitionList`.
     DefinitionList,
-    /// A table.
+    /// A `Table`.
     Table,
     /// A table cell.
     TableCell,
-    /// A figure.
+    /// A `Figure`.
     Figure,
     /// A caption.
     Caption,
-    /// A `Div`.
+    /// A `Div`, with or without a `custom-style`.
     Div,
     /// A note.
     Note,

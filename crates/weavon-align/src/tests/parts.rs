@@ -1,6 +1,3 @@
-//! The four parts that the review of the sketch left open, and the
-//! reviewer's inputs for them.
-
 use weavon_ast::{Attr, Block, MetaValue, Pandoc};
 use weavon_scene::tree::{MetaPath, PandocCell, Slot, TreePath};
 use weavon_scene::*;
@@ -201,7 +198,6 @@ fn a_paragraph_that_no_leaf_holds_goes_to_its_cell_when_the_cell_has_no_drawn_bl
     );
 }
 
-/// Paragraphs full of function words, as a real document has them.
 const FILLER: [&str; 6] = [
     "The plan of the team is in the report and in the notes of the meeting.",
     "In the first part of the year the work on the site was slow.",
@@ -270,8 +266,6 @@ fn a_short_edit_pairs_by_position_alone_and_by_score_among_others() {
     }
 }
 
-/// A scene with a body paragraph "Body0" that anchors a text box, the
-/// paragraphs of `box_text` in the box, and two more body paragraphs.
 fn boxed(box_text: &[&str]) -> (Pandoc, Built, DrawingId) {
     let mut b = builder();
     let body = b.body();

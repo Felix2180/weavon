@@ -197,15 +197,10 @@ fn run(
 // ---------------------------------------------------------------------------
 // Alignment
 
-/// The caps of each search of a diff. The trace of a search holds at most
-/// 1024 squared entries (4 MiB).
 const SEARCH: SearchLimits = SearchLimits {
     max_edit_distance: 1024,
     max_work: 20_000_000,
 };
-/// The maximum number of steps of all searches of one diff. Each search has
-/// its own limit of `SEARCH.max_work`, so this limit stops a diff with many
-/// large searches.
 const TOTAL_WORK: usize = 200_000_000;
 /// The number of new items that the pairing examines for each old item.
 const PAIR_WINDOW: usize = 4;

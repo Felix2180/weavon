@@ -54,30 +54,30 @@ impl Story {
 pub enum StoryKind {
     /// The main text.
     Body,
-    /// A header.
+    /// A page header (`w:hdr`).
     Header,
-    /// A footer.
+    /// A page footer (`w:ftr`).
     Footer,
     /// The content of a text box.
     TextBox {
-        /// The drawing.
+        /// The drawing that holds the text box.
         drawing: DrawingId,
     },
     /// The content of a table cell.
     Cell {
-        /// The table.
+        /// The table that holds the cell.
         table: TableId,
         /// The index in [`Table::cells`].
         cell: u32,
     },
     /// The content of a note.
     Note {
-        /// The note.
+        /// The note that holds the content.
         note: NoteId,
     },
     /// The content of a comment.
     Comment {
-        /// The comment.
+        /// The comment that holds the content.
         comment: CommentId,
     },
 }
@@ -91,9 +91,9 @@ pub enum Content {
         /// The paragraph.
         para: ParaId,
     },
-    /// A table.
+    /// A table of the story.
     Table {
-        /// The table.
+        /// The table at this item.
         table: TableId,
     },
 }
@@ -102,7 +102,7 @@ pub enum Content {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParaPlace {
-    /// The story.
+    /// The story that holds the paragraph.
     pub story: StoryId,
     /// The index in the items of the story.
     pub index: u32,
@@ -123,14 +123,14 @@ pub enum Attach {
         /// The pieces, in order.
         pieces: NonEmpty<ParaPiece>,
     },
-    /// A table.
+    /// A source table, for a `Table` node.
     Table {
-        /// The table.
+        /// The source table of the node.
         table: TableId,
     },
     /// A drawing: a `HorizontalRule` or a `Para` from a shape fallback.
     Drawing {
-        /// The drawing.
+        /// The source drawing of the node.
         drawing: DrawingId,
     },
 }
@@ -141,7 +141,7 @@ pub enum Attach {
 pub struct ParaPiece {
     /// The paragraph.
     pub para: ParaId,
-    /// The runs.
+    /// The indexes of the runs in `Paragraph::runs`.
     pub runs: Range<u32>,
 }
 
@@ -159,11 +159,11 @@ impl ParaPiece {
 pub struct SourceNode {
     /// The key of the subtree.
     pub key: BlockKey,
-    /// The role.
+    /// The kind of source format that fits the node.
     pub role: Role,
-    /// The kind of node.
+    /// A block, a term or a meta value.
     pub kind: NodeKind,
-    /// The parent node.
+    /// The parent node in the mirror, or `None` for a root.
     pub parent: Option<NodeIx>,
     /// The slot of the parent that holds the node.
     pub slot: Slot,
@@ -255,7 +255,7 @@ impl SceneDoc {
         self.family
     }
 
-    /// The settings.
+    /// The document settings (`settings.xml`).
     pub fn settings(&self) -> &DocSettings {
         &self.settings
     }
@@ -278,11 +278,12 @@ impl SceneDoc {
         })
     }
 
-    /// A section.
+    /// The section of `id`.
     ///
     /// # Panics
     ///
-    /// Panics when `id` is from a different scene.
+    /// Panics when the index of `id` is outside the sections of this scene.
+    /// An id of a different scene with a smaller index gives a wrong section.
     pub fn section(&self, id: SectionId) -> &Section {
         &self.sections[id.index()]
     }
@@ -297,7 +298,7 @@ impl SceneDoc {
         (0..self.stories.len() as u32).map(|ix| StoryId { tag: self.tag, ix })
     }
 
-    /// A story.
+    /// The story of `id`.
     pub fn story(&self, id: StoryId) -> &Story {
         &self.stories[id.index()]
     }
@@ -317,7 +318,7 @@ impl SceneDoc {
         self.para_places[id.index()]
     }
 
-    /// A table.
+    /// The table of `id`.
     pub fn table(&self, id: TableId) -> &Table {
         &self.tables[id.index()]
     }
@@ -343,7 +344,7 @@ impl SceneDoc {
         self.table_rows.get(&table).map_or(&[], Vec::as_slice)
     }
 
-    /// A drawing.
+    /// The drawing of `id`.
     pub fn drawing(&self, id: DrawingId) -> &Drawing {
         &self.drawings[id.index()]
     }
@@ -373,7 +374,7 @@ impl SceneDoc {
         self.next_box[id.index()]
     }
 
-    /// A note.
+    /// The note of `id`.
     pub fn note(&self, id: NoteId) -> &Note {
         &self.notes[id.index()]
     }
@@ -383,7 +384,7 @@ impl SceneDoc {
         self.note_stories[id.index()]
     }
 
-    /// A comment.
+    /// The comment of `id`.
     pub fn comment(&self, id: CommentId) -> &Comment {
         &self.comments[id.index()]
     }
@@ -403,7 +404,7 @@ impl SceneDoc {
         &self.revisions[id.index()]
     }
 
-    /// A style.
+    /// The style of `id`.
     pub fn style(&self, id: StyleId) -> &NamedStyle {
         &self.styles[id.index()]
     }
@@ -443,7 +444,7 @@ impl SceneDoc {
         &self.fonts[id.index()]
     }
 
-    /// A run format.
+    /// The run format of `id`.
     pub fn run_format(&self, id: RunFormatId) -> &RunFormat {
         &self.run_formats[id.index()]
     }
@@ -493,7 +494,7 @@ impl SceneDoc {
         self.para_places[id.index()].section
     }
 
-    /// The first section.
+    /// The id of the first section in body order.
     pub fn first_section(&self) -> SectionId {
         SectionId {
             tag: self.tag,
