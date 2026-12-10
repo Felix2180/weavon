@@ -59,7 +59,7 @@ fn write(
     };
     let (chapters, headings) =
         chapters::split(doc.blocks.clone(), &metadata.title_inlines, options, depth)?;
-    let mut resources = Resources::new(context.limits.max_archive_size);
+    let mut resources = Resources::new(context.limits.max_archive_size, context.compat_mode());
     let css_var = options.variables.get("css");
     let css_meta = doc.meta.get("css").map(|value| {
         Val::from_meta_value(
@@ -653,7 +653,7 @@ fn embed_markup(
             .next()
             .unwrap_or_default()
             .trim_end_matches('/');
-        if matches!(name, "img" | "audio" | "video" | "source") {
+        if matches!(name, "img" | "audio" | "video" | "source" | "embed") {
             let mut start = 0;
             for (index, _) in tag.match_indices(['"', '\'']) {
                 if index < start {
@@ -730,7 +730,7 @@ mod tests {
     #[test]
     fn embed_markup_scales_linearly_with_unterminated_comments() {
         let mut context = Context::pure();
-        let mut resources = Resources::new(1_000_000);
+        let mut resources = Resources::new(1_000_000, weavon_core::CompatMode::Native);
         let mut run = |count| {
             let input = "<!-- > ".repeat(count);
             let start = Instant::now();

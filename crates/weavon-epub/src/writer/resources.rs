@@ -5,8 +5,9 @@ use crate::CrateResult as Result;
 use weavon_archive::media::{
     decode_data_uri, extension_for_mime, image_size_and_mime, mime_from_extension,
 };
+use weavon_archive::mime;
 use weavon_core::error::io_error;
-use weavon_core::{Context, Error, LogMessage, MediaItem};
+use weavon_core::{CompatMode, Context, Error, LogMessage, MediaItem};
 use weavon_templates::Val;
 
 use crate::path;
@@ -22,14 +23,16 @@ pub(super) struct Resources {
     pub media: Vec<Resource>,
     mapped: HashMap<String, String>,
     remaining: u64,
+    mode: CompatMode,
 }
 
 impl Resources {
-    pub fn new(limit: u64) -> Self {
+    pub fn new(limit: u64, mode: CompatMode) -> Self {
         Self {
             media: Vec::new(),
             mapped: HashMap::new(),
             remaining: limit,
+            mode,
         }
     }
 
@@ -65,12 +68,19 @@ impl Resources {
 
     pub fn add_media(&mut self, source: &str, item: MediaItem) -> Result<()> {
         self.charge(item.contents.len())?;
-        let extension = extension_for_mime(&item.mime_type).or_else(|| {
-            let (_, ext) = path::basename(source).rsplit_once('.')?;
-            ext.bytes()
-                .all(|c| c.is_ascii_alphanumeric())
-                .then_some(ext)
-        });
+        // Pandoc 3.14 names the file from the type alone, for example
+        // `file0.so` for `application/octet-stream`.
+        let preferred = (!self.mode.is_native())
+            .then(|| mime::preferred_extension(&item.mime_type))
+            .flatten();
+        let extension = preferred
+            .or_else(|| extension_for_mime(&item.mime_type))
+            .or_else(|| {
+                let (_, ext) = path::basename(source).rsplit_once('.')?;
+                ext.bytes()
+                    .all(|c| c.is_ascii_alphanumeric())
+                    .then_some(ext)
+            });
         let n = self.media.len();
         let (id, href) = match extension {
             Some(ext) => (
@@ -143,13 +153,14 @@ pub(super) fn fetch(source: &str, context: &mut Context) -> Result<MediaItem> {
         (local(&decoded, context)?, None)
     };
     check_size(source, contents.len(), limit)?;
+    // Pandoc 3.14 names the type of a local file from its extension.
+    let sniffed = || match context.compat_mode().is_native() {
+        true => image_size_and_mime(&contents, Some(source)).1,
+        false => None,
+    };
     let mime_type = mime
         .map(|mime| mime.split(';').next().unwrap_or_default().trim().to_owned())
-        .or_else(|| {
-            image_size_and_mime(&contents, Some(source))
-                .1
-                .map(str::to_owned)
-        })
+        .or_else(|| sniffed().map(str::to_owned))
         .or_else(|| mime_from_extension(source).map(str::to_owned))
         .unwrap_or_else(|| "application/octet-stream".into());
     Ok(MediaItem {
