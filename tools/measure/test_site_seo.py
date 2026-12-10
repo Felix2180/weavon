@@ -1018,7 +1018,9 @@ class SiteSeoTests(unittest.TestCase):
                         "## Embedded PDF engine", "## PDF reader", "## Bindings and embedding", "## WebAssembly",
                         "## Benchmarks", "## Safety", "## Install", "## Differences from Pandoc that a user can see"):
             self.assertIn(heading, full)
-        for caveat in ("weavon setup --fonts", "units differ on purpose", "15 other units are deliberate",
+        units = load_repo("spec/capabilities.json")["summary"]["units"]
+        deliberate = f"{units['total'] - units['passing']} units differ on purpose"
+        for caveat in ("weavon setup --fonts", deliberate, "15 other units are deliberate",
                        "install.sh | sh", "brew install weavon/tap/weavon", "weavon mcp", "weavon lsp"):
             self.assertIn(caveat, full)
         self.assertIn("weavon setup --fonts", short)

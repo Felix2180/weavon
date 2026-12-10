@@ -6788,7 +6788,7 @@
     },
     {
       "path": "tools/measure/test_site_seo.py",
-      "text": "for caveat in (\"weavon setup --fonts\", \"units differ on purpose\", \"15 other units are deliberate\",",
+      "text": "for caveat in (\"weavon setup --fonts\", deliberate, \"15 other units are deliberate\",",
       "class": "not-a-fact",
       "reason": "site or measurement test assertion or fixture"
     },

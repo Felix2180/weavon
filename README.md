@@ -616,9 +616,10 @@ the units that use these defaults, so these units compare the rest of the
 output.
 
 - **15 units print GHC stack traces on OS file errors.** When a file path is
-  missing, unreadable, or a directory, Pandoc prints raw Haskell `HasCallStack`
-  and `withBinaryFile` lines. Weavon prints a short error message without a
-  Haskell backtrace.
+  missing, unreadable, or a directory, both programs print the same error line,
+  for example `a.json: createDirectory: already exists (File exists)`, and
+  exit with the same code. Pandoc adds the prefix `pandoc: ` to that line and
+  prints a `HasCallStack backtrace:` block after it. Weavon prints neither.
 - **6 units crash Pandoc on extreme JSON numbers.** On three negative-exponent
   JSON number cases (read and end-to-end), <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> aborts inside Haskell's
   `scientific` library with `magnitude: with negative argument`. Weavon handles
