@@ -1,4 +1,5 @@
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc};
+use weavon_core::shared::stringify_blocks;
 use weavon_core::{Context, Reader, ReaderOptions, Sources, WriterOptions, default_extensions};
 use weavon_templates::Template;
 
@@ -836,4 +837,98 @@ fn a_muse_directive_error_names_the_file_and_its_line() {
         error.to_string(),
         "Error at \"b.muse\" (line 1, column 2):\nunexpected '\\n'\n#\n ^"
     );
+}
+
+fn muse_rows(input: &str) -> Vec<(char, Vec<String>)> {
+    let mut context = Context::pure();
+    let doc = read("muse", input, &mut context).expect("Cannot read Muse.");
+    let mut rows = Vec::new();
+    for block in &doc.blocks {
+        let Block::Table(table) = block else {
+            rows.push(('P', vec![]));
+            continue;
+        };
+        let mut push = |kind, row: &weavon_ast::Row| {
+            let cells = row
+                .cells
+                .iter()
+                .map(|c| stringify_blocks(&c.content).to_string());
+            rows.push((kind, cells.collect()));
+        };
+        table.head.rows.iter().for_each(|row| push('H', row));
+        for body in &table.bodies {
+            body.body.iter().for_each(|row| push('B', row));
+        }
+        table.foot.rows.iter().for_each(|row| push('F', row));
+    }
+    rows
+}
+
+/// Each case is from `pandoc -f muse -t json` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A cell separator is
+/// white space, one to three bars, then white space or the line end.
+#[test]
+fn muse_table_rows_match_pandoc() {
+    let cases: [(&str, char, &[&str]); 16] = [
+        ("| a | b |\n", 'B', &["| a", "b", ""]),
+        (" | a | b |\n", 'B', &["", "a", "b", ""]),
+        ("   | a | b\n", 'B', &["", "a", "b"]),
+        (" | #a | b |\n", 'B', &["", "#a", "b", ""]),
+        ("a | b\n", 'B', &["a", "b"]),
+        ("a  |  b\n", 'B', &["a", "b"]),
+        ("a |b\n", 'P', &[]),
+        ("a| b\n", 'P', &[]),
+        ("a || b\n", 'H', &["a", "b"]),
+        (" || a || b ||\n", 'H', &["", "a", "b", ""]),
+        ("a | b ||\n", 'H', &["a | b", ""]),
+        ("a | b || c\n", 'H', &["a | b", "c"]),
+        (" |a | b\n", 'B', &["|a", "b"]),
+        ("a |\n", 'B', &["a", ""]),
+        ("| a\n", 'P', &[]),
+        (" | a\n", 'B', &["", "a"]),
+    ];
+    for (input, kind, cells) in cases {
+        let expected: Vec<String> = cells.iter().map(|c| c.to_string()).collect();
+        assert_eq!(muse_rows(input), vec![(kind, expected)], "{input:?}");
+    }
+}
+
+/// Each case is from `pandoc -f muse -t native` of
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. An anchor starts at
+/// the first column of a source line.
+#[test]
+fn muse_anchors_start_at_the_first_column() {
+    let para = |xs: Vec<Inline>| Block::Para(xs);
+    let words = || vec![s("#a"), Inline::Space, s("b")];
+    let anchor = || {
+        vec![
+            Inline::Span(Box::new((Attr::new("a", vec![], vec![]), vec![]))),
+            s("b"),
+        ]
+    };
+    let x = || para(vec![s("x")]);
+    let cases = [
+        ("x\n\n#a b\n", vec![x(), para(anchor())]),
+        ("x\n\n #a b\n", vec![x(), para(words())]),
+        (
+            "x\n\n  #a b\n",
+            vec![x(), Block::BlockQuote(vec![para(words())])],
+        ),
+        (
+            "x\n\n  y\n  #a b\n",
+            vec![
+                x(),
+                Block::BlockQuote(vec![para(
+                    [vec![s("y"), Inline::SoftBreak], words()].concat(),
+                )]),
+            ],
+        ),
+        (
+            "x\n\n<quote>\n#a b\n</quote>\n",
+            vec![x(), Block::BlockQuote(vec![para(anchor())])],
+        ),
+    ];
+    for (input, blocks) in cases {
+        assert_eq!(muse_native(input), muse_expected(&[], blocks), "{input:?}");
+    }
 }
