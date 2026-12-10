@@ -124,15 +124,18 @@ fn a_paragraph_equally_like_two_sources_takes_the_later() {
 }
 
 #[test]
-fn the_leaves_of_nested_transparent_divs_keep_their_source() {
+fn the_edited_leaves_of_nested_transparent_divs_keep_their_source() {
     let src = [
-        p("First kept paragraph"),
-        p("Second kept paragraph"),
+        p("First kept paragraph of the report"),
+        p("Second kept paragraph of the report"),
         p("Last one"),
     ];
     let inner = Block::Div(Box::new((
         Attr::default(),
-        vec![block(&src[0]), block(&src[1])],
+        vec![
+            block(&p("First kept paragraph of the memo")),
+            block(&p("Second kept paragraph of the memo")),
+        ],
     )));
     let outer = Block::Div(Box::new((Attr::default(), vec![inner])));
     let filtered = doc(vec![outer, block(&src[2])]);
