@@ -1649,6 +1649,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     /// as Pandoc prints it for `\ref`: from the chapter when a chapter was
     /// counted, else from the section (`0.1` for a first `\subsection`).
     /// A part has no number.
+    #[doc(hidden)]
     pub fn count_section(&mut self, unit: i64) -> Option<Text> {
         let unit = usize::try_from(unit).ok()?.min(self.sections.len() - 1);
         self.sections[unit] = self.sections[unit].saturating_add(1);
@@ -2775,6 +2776,7 @@ pub fn push_extracting_spaces_from(
     }
 }
 
+#[doc(hidden)]
 #[inline]
 pub fn sectioning_level(name: &str) -> Option<i64> {
     if !matches!(name.as_bytes().first(), Some(b'p' | b'c' | b's')) {
