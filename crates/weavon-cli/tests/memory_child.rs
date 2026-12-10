@@ -200,3 +200,20 @@ fn a_memory_stop_leaves_no_output_file_and_no_media_folder() {
     assert!(!dir.join("out").exists(), "an output folder stays");
     assert!(dir.join("in.md").exists());
 }
+
+#[test]
+fn a_file_named_like_a_child_marker_converts_as_a_file() {
+    let dir = folder("marker-files");
+    for name in ["__weavon-worker", "__weavon-limited"] {
+        std::fs::write(dir.join(name), "# Hi\n").unwrap();
+        let output = weavon(&dir, &[name, "-t", "html"], b"");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "<h1 id=\"hi\">Hi</h1>\n",
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

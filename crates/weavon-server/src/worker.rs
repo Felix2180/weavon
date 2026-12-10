@@ -28,6 +28,14 @@ use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 /// The first argument of a child process.
 pub const WORKER_ARGUMENT: &str = "__weavon-worker";
 
+/// Returns `true` when `first`, the first argument, starts a child process.
+/// The argument counts only with [`CHANNEL_VARIABLE`], so a file with the
+/// same name converts as a file.
+#[must_use]
+pub fn is_worker_start(first: &str) -> bool {
+    first == WORKER_ARGUMENT && std::env::var_os(CHANNEL_VARIABLE).is_some()
+}
+
 /// The environment variable that gives a child the loopback port of its
 /// parent and the key that the child sends first.
 pub const CHANNEL_VARIABLE: &str = "WEAVON_WORKER_CHANNEL";

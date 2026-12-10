@@ -21,6 +21,8 @@ use std::sync::OnceLock;
 use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 
 /// The first argument of a child: `weavon __weavon-limited PROGRAM tty|pipe ARGS...`.
+/// The marker counts only with [`RECORD_VARIABLE`], so a file with the same
+/// name converts as a file.
 const CHILD_ARGUMENT: &str = "__weavon-limited";
 
 /// The environment variable that names the record of the output paths.
@@ -37,7 +39,7 @@ enum Role {
     Parent { args: Vec<String> },
     Child {
         stderr_terminal: bool,
-        record: Option<PathBuf>,
+        record: PathBuf,
     },
 }
 
@@ -47,10 +49,10 @@ static ROLE: OnceLock<Role> = OnceLock::new();
 /// Sets the role of the `weavon` program from its arguments, and returns the
 /// arguments of the conversion: those of a child without the child marker.
 pub fn enter(args: Vec<String>) -> Vec<String> {
-    let (role, args) = match child_args(&args) {
-        Some((stderr_terminal, child_args)) => {
+    let record = std::env::var_os(RECORD_VARIABLE).map(PathBuf::from);
+    let (role, args) = match record.and_then(|record| Some((record, child_args(&args)?))) {
+        Some((record, (stderr_terminal, child_args))) => {
             end_with_parent();
-            let record = std::env::var_os(RECORD_VARIABLE).map(PathBuf::from);
             (
                 Role::Child {
                     stderr_terminal,
@@ -106,11 +108,7 @@ pub(crate) fn stderr_is_terminal() -> bool {
 /// Records `path` and each of its folders that does not exist yet. A child
 /// calls it before it makes an output file or folder.
 pub(crate) fn record_output(path: &Path) {
-    let Some(Role::Child {
-        record: Some(record),
-        ..
-    }) = ROLE.get()
-    else {
+    let Some(Role::Child { record, .. }) = ROLE.get() else {
         return;
     };
     let Ok(path) = std::path::absolute(path) else {

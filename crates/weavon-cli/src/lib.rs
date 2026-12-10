@@ -192,7 +192,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
     let rest = args.get(1..).unwrap_or_default();
     #[cfg(feature = "server")]
     if let Some((first, arguments)) = rest.split_first()
-        && first == weavon_server::worker::WORKER_ARGUMENT
+        && weavon_server::worker::is_worker_start(first)
     {
         let arguments = arguments.to_vec();
         return on_conversion_thread(move || memory::serve_child(&arguments));
