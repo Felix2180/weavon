@@ -209,6 +209,22 @@ fn a_script_of_a_restricted_mode_cannot_load_a_binary_chunk() {
     }
 }
 
+/// `pandoc.cli.repl` reads the standard input and writes to the terminal of
+/// the process, so a script of a restricted mode gets a Lua error.
+#[test]
+fn a_script_of_a_restricted_mode_cannot_start_the_repl() {
+    for mode in PROMISE_MODES {
+        assert_eq!(
+            eval(
+                &filter_state(mode),
+                "return select(2, pcall(pandoc.cli.repl))"
+            ),
+            "pandoc.cli.repl needs the io library of full mode",
+            "{mode:?}"
+        );
+    }
+}
+
 fn doc_with_text(text: &str) -> Pandoc {
     Pandoc {
         blocks: vec![Block::Para(vec![Inline::Str(Text::from(text))])],

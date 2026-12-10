@@ -273,6 +273,31 @@ fn os_functions_use_the_host() {
     );
 }
 
+/// The host of `sandbox_context` has no processor clock. `os.clock` then
+/// gives 0, as the clock of `PureHost` gives time 0, and reads no clock of
+/// the process.
+#[test]
+fn os_clock_gives_zero_when_the_host_has_no_processor_clock() {
+    assert_eq!(run("return os.clock()"), "0.0");
+}
+
+/// With no `TMPDIR`, `TEMP` or `TMP` from the host, `os.tmpname` makes its
+/// file in `/tmp` through the host on each platform, and reads no folder
+/// from the process.
+#[test]
+fn os_tmpname_takes_its_folder_only_from_the_host() {
+    let policy = CapabilityPolicy::deny_all()
+        .allow_read_root("/tmp")
+        .allow_write_root("/tmp");
+    let mut context = Context::new(Box::new(PolicyHost::new(
+        MemoryHost(PureHost::default()),
+        policy,
+    )));
+    let name = sandboxed("return os.tmpname()", &mut context).unwrap();
+    assert!(name.starts_with("/tmp/lua_"), "{name}");
+    assert!(context.host().file_exists(&name));
+}
+
 #[test]
 fn no_function_escapes_the_host() {
     for (code, expected) in [

@@ -451,14 +451,6 @@ fn repl_rejects_an_environment_that_is_not_a_table() {
 }
 
 #[test]
-fn repl_needs_the_io_library_of_full_mode() {
-    assert_eq!(
-        probe(Mode::Restricted, "return select(2, pcall(pandoc.cli.repl))"),
-        "pandoc.cli.repl needs the io library of full mode"
-    );
-}
-
-#[test]
 fn write_classic_calls_captioned_image_for_single_image_para() {
     let code = r#"
         local order = {}

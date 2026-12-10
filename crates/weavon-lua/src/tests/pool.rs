@@ -469,3 +469,39 @@ fn a_document_that_sets_a_hook_leaves_the_limits_for_the_next_document() {
         "{error}"
     );
 }
+
+/// A document changes the character locale of the process and then fails.
+/// The next document of the filter starts in the locale from before the
+/// change, with the pool and without it. Each run of
+/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC FILE -t plain --lua-filter` starts in
+/// the locale of the environment, so for 2 files Pandoc gives the same.
+#[test]
+fn a_document_after_a_failed_change_of_the_locale_sees_the_first_locale() {
+    let filter = LuaFilter {
+        path: "locale.lua",
+        source: br"
+        function Pandoc(doc)
+          if pandoc.utils.stringify(doc) == 'write' then
+            local start = os.setlocale(nil, 'ctype')
+            local other = start == 'C'
+              and (os.setlocale('C.UTF-8', 'ctype') or os.setlocale('en_US.UTF-8', 'ctype'))
+              or os.setlocale('C', 'ctype')
+            error('changed ' .. tostring(other ~= nil and other ~= start))
+          end
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(os.setlocale(nil, 'ctype')) }) })
+        end",
+    };
+    for pooled in [true, false] {
+        let _guard = pooled.then(enable_thread_pool);
+        let env = FilterEnvironment::new("html");
+        let mut ctx = Context::pure();
+        let mut before = doc_with_text("read");
+        apply_filter(&mut before, &filter, &env, &mut ctx).unwrap();
+        let mut failing = doc_with_text("write");
+        let error = apply_filter(&mut failing, &filter, &env, &mut ctx).unwrap_err();
+        assert!(error.to_string().contains("changed true"), "{error}");
+        let mut after = doc_with_text("read");
+        apply_filter(&mut after, &filter, &env, &mut ctx).unwrap();
+        assert_eq!(first_str(&after), first_str(&before), "pooled {pooled}");
+    }
+}
