@@ -536,6 +536,7 @@ local document_installed = false
 local warn_installed = false
 local convert_installed = false
 local system_installed = false
+local warnings_on = false
 
 -- `warn` of Lua, which Pandoc also reports as a scripting warning at the
 -- position of the caller. `@on` and `@off` turn the text `Lua warning: ...`
@@ -544,7 +545,7 @@ function native.install_warn(report)
   active_report = report
   if warn_installed then return end
   warn_installed = true
-  local select, type, concat, on = select, type, table.concat, false
+  local select, type, concat = select, type, table.concat
   function warn(...)
     local count = select('#', ...)
     for index = 1, math.max(count, 1) do
@@ -555,11 +556,15 @@ function native.install_warn(report)
     end
     local message = concat({ ... })
     if count == 1 and message:sub(1, 1) == '@' then
-      if message == '@on' then on = true elseif message == '@off' then on = false end
+      if message == '@on' then warnings_on = true elseif message == '@off' then warnings_on = false end
     else
-      active_report(message, on)
+      active_report(message, warnings_on)
     end
   end
+end
+-- A new state starts with the `Lua warning` text off.
+function native.turn_warnings_off()
+  warnings_on = false
 end
 function native.convert_functions(read, write, readers, writers)
   slots.read = read
@@ -590,6 +595,7 @@ function native.system_functions(system_call)
   for key, value in pairs(pandoc.List) do filepath_list[key] = value end
   filepath_list.__name = 'FilePath list'
   filepath_list.__index = filepath_list
+  native.metatables['FilePath list'] = filepath_list
   for _, name in ipairs {
     'command', 'copy', 'cputime', 'environment', 'get_working_directory', 'make_directory',
     'read_file', 'remove', 'remove_directory', 'rename', 'times', 'write_file',
@@ -718,6 +724,7 @@ function native.system_functions(system_call)
       return 'Error running ' .. e.command .. ' (error code ' .. e.error_code .. '): ' .. output
     end,
   }
+  native.metatables['pandoc pipe error'] = pipe_error
   local run_pipe = op('pipe')
   function pandoc.pipe(...)
     local command = ...

@@ -19,5 +19,10 @@
   new state for the next document.
 - A Lua filter that changes the character locale and then fails no longer
   changes the locale of the next document.
+- A Lua filter that `weavon build` runs on more than one document now has
+  `warn`, `pandoc.read`, `pandoc.write`, `pandoc.utils.citeproc`,
+  `pandoc.template.compile`, the system functions, `pandoc.pipe` and
+  `pandoc.path.exists` for each document. Each document starts with the
+  `Lua warning` text off.
 - With `--sandbox`, `os.clock` gives 0.0 when the host has no processor
   clock, and `os.tmpname` takes its folder only from the host.

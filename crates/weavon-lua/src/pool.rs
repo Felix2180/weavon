@@ -215,9 +215,11 @@ local function reset(tainted)
     end
   end
 
-  -- 4. A new random seed, as a new state has, and the garbage collector in
-  --    incremental mode with the default parameters of Lua 5.4.8.
+  -- 4. A new random seed and the `Lua warning` text off, as a new state
+  --    has, and the garbage collector in incremental mode with the default
+  --    parameters of Lua 5.4.8.
   raw_randomseed()
+  native.turn_warnings_off()
   raw_pcall(raw_collectgarbage, "restart")
   raw_pcall(raw_collectgarbage, "incremental", 200, 100, 13)
 
@@ -396,7 +398,7 @@ pub(crate) fn apply_pooled(
         Some(state) => (state, true),
         None => {
             POOL.with(|pool| pool.borrow_mut().record_miss());
-            let state = create_pooled_state(key, filter, environment, globals)?;
+            let state = create_pooled_state(key, filter, environment, globals, context)?;
             (state, false)
         }
     };
@@ -438,6 +440,7 @@ fn create_pooled_state(
     filter: &LuaFilter,
     environment: &FilterEnvironment,
     globals: Globals,
+    context: &mut Context,
 ) -> Peek<PooledState> {
     let runtime = LuaRuntime::with_limits(Mode::Full, key.limits)
         .map_err(|error| PeekError::throw(error.to_string()))?;
@@ -469,13 +472,19 @@ fn create_pooled_state(
     let chunk = filter::load_chunk(&cx, filter.path, filter.source, Mode::Full)?;
     lua.set_named_registry_value(POOL_CHUNK, chunk)?;
 
-    let native: Table = lua.named_registry_value(module::NATIVE)?;
-    let tracked_files = crate::bridge::track_files(lua)?;
-    let reset_fn: Function = lua
-        .load(POOL_CONTROL_LUA)
-        .set_name("=[weavon pool]")
-        .call((native, sample_table, tracked_files))?;
-    lua.set_named_registry_value(POOL_RESET, reset_fn)?;
+    // The scope installs `warn` and the functions that use the context, so
+    // the snapshot holds them and each reset keeps them.
+    filter::in_scope(&runtime, environment, context, |cx| {
+        let native: Table = cx.lua.named_registry_value(module::NATIVE)?;
+        let tracked_files = crate::bridge::track_files(cx.lua)?;
+        let reset_fn: Function = cx
+            .lua
+            .load(POOL_CONTROL_LUA)
+            .set_name("=[weavon pool]")
+            .call((native, sample_table, tracked_files))?;
+        cx.lua.set_named_registry_value(POOL_RESET, reset_fn)?;
+        Ok(())
+    })?;
 
     // Reset limits so the setup/snapshot instructions do not count against doc 1.
     runtime.reset_limits(key.limits)?;
