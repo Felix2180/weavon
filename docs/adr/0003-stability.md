@@ -11,9 +11,17 @@ Today, on `origin/main`, the outputs have these forms.
 | Output | Root today | Version today |
 | --- | --- | --- |
 | `weavon chunk`, `weavon extract` with chunks | One JSON object on each line, with the keys `index`, `heading_path`, `markdown`, `token_estimate`, `char_count`, `block_start`, `block_end` and `metadata` | None |
-| `weavon lint --format json`, `weavon check --format json`, `--diagnostics=json` | A JSON array of diagnostics | None |
+| `weavon lint --diagnostics json`, `weavon check --format json`, `--diagnostics=json` | A JSON array of diagnostics | None |
 | `weavon audit --format json` | A JSON object | `"version": 1`, a JSON integer |
+| `weavon inspect --json` | A JSON object | None |
+| `weavon extract --format json` | A JSON object | None |
+| `weavon redact --report json` | A JSON object | None |
+| `weavon doctor --json` | A JSON object | None |
+| `weavon merge --json` | A JSON object | None |
+| `weavon build --diagnostics json`, and a conversion with `--output-dir` | A JSON object, the summary of the batch | None |
+| `weavon diff -t json`, and a conversion with `-t json` | Pandoc JSON | `pandoc-api-version` |
 | The result of a `weavon mcp` tool | `{"content": [...], "isError": ...}`, with the output as text in `content` | None |
+| `weavon lsp` | The messages of the Language Server Protocol | The protocol version |
 
 No output has a box, `coord_origin` or a page height yet. Each rule below is the target.
 
@@ -25,6 +33,7 @@ No output has a box, `coord_origin` or a page height yet. Each rule below is the
    - Pandoc JSON (`-t json`, the JSON that `--filter` sends and receives, and the Lua API), because compat mode must give the same bytes as Pandoc
    - SARIF output, because SARIF has its own `version` field
    - the input schema of an MCP tool, because it describes the input
+   - the messages of `weavon lsp`, because the Language Server Protocol defines them
 
 ### Root and version
 
@@ -36,6 +45,14 @@ No output has a box, `coord_origin` or a page height yet. Each rule below is the
    | Chunks | `"weavon.chunk"` | Rule 6 |
    | Diagnostics of `lint`, `check` and `--diagnostics=json` | `"weavon.diagnostics"` | The root array becomes the field `diagnostics` of the root object. Each diagnostic keeps its keys. |
    | `weavon audit` | `"weavon.audit"` | The two fields are added. `"version": 1` stays, with the same meaning as the major version, until major version 2. |
+   | `weavon inspect --json` | `"weavon.inspect"` | The two fields are added |
+   | `weavon extract --format json` | `"weavon.extract"` | The two fields are added |
+   | `weavon redact --report json` | `"weavon.redact"` | The two fields are added |
+   | `weavon doctor --json` | `"weavon.doctor"` | The two fields are added |
+   | `weavon merge --json` | `"weavon.merge"` | The two fields are added |
+   | The batch summary of `build` and `--output-dir` | `"weavon.batch"` | The two fields are added |
+
+   [0001](0001-commands.md) gives the new command of each old name. The `schema` of an output stays the same when its command gets a new name.
 
 4. Each schema has its own version. A new version of one schema does not change the version of a different schema.
 5. A minor version can add a field or a value of an enum field. These changes need a new major version: the removal or the new name of a field, a new JSON type of a field, and a new meaning of a field or of a value. A program ignores an unknown field, and treats an unknown enum value as unknown. For example, a new `severity` value or a new `audit` code can come in a minor version.
@@ -54,6 +71,9 @@ No output has a box, `coord_origin` or a page height yet. Each rule below is the
 7. From version `"1.0"` of a schema, an optional new field with no value is absent. It is never `null`. For example, a chunk of a format with no fixed pages has no `page` field. A field that prints `null` on `origin/main` today keeps that form until the next major version of its schema. These fields are:
    - `location`, `help` and `suggestion` of a diagnostic, and `location` of each item of its `secondary` list
    - `subject`, `node_path`, `node_kind` and `location` of an event of `weavon audit`
+   - `config` and `sniffed` of `weavon inspect --json`
+   - `language` of each item of `code_blocks` of `weavon extract --format json`
+   - `config`, `pandoc_on_path` and each value of `pdf_engines` of `weavon doctor --json`
 
    A program treats an absent field and `null` in the same way.
 8. The tables of [0002](0002-locators.md) and of this record give the JSON type of each field. `schema`, `schema_version`, `coord_origin`, `id`, `text` and `address` are strings. `page`, `page_end` and `tokens` are integers. `bbox` is an array of 4 numbers. `page_width` and `page_height` are numbers.
