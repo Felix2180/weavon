@@ -94,6 +94,11 @@ pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32
     }
 }
 
+/// Returns `true` in the child process of a conversion with a limit.
+pub(crate) fn in_child() -> bool {
+    matches!(ROLE.get(), Some(Role::Child { .. }))
+}
+
 /// Returns `true` when the standard error of the conversion is a terminal:
 /// in a child, the standard error of the parent.
 pub(crate) fn stderr_is_terminal() -> bool {

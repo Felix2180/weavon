@@ -136,10 +136,9 @@ pub fn try_fast_version() -> Option<i32> {
     }
     let arg0 = arg0.to_string_lossy();
     let program = fast_version_program(&arg0)?;
-    let mode = resolve_fast_version_mode(program)?;
+    let mode = resolve_fast_version_mode(program).filter(|mode| memory::rts::no_options(*mode))?;
     let display_program = if mode.is_native() { "weavon" } else { program };
-    let dir = default_user_data_dir();
-    let text = info::version_text(display_program, &dir);
+    let text = info::version_text(display_program, &default_user_data_dir());
     Some(exit_code(write_stdout_text(&text).map(|()| 0), None))
 }
 
@@ -187,16 +186,19 @@ fn resolve_fast_version_mode(program: &str) -> Option<CompatMode> {
 /// Runs the program with the given arguments and returns the exit code.
 ///
 /// The first argument is the program name.
-pub fn main_with_args(args: Vec<String>) -> i32 {
+pub fn main_with_args(mut args: Vec<String>) -> i32 {
     let program = program_name(&args);
-    let rest = args.get(1..).unwrap_or_default();
     #[cfg(feature = "server")]
-    if let Some((first, arguments)) = rest.split_first()
+    if let Some((first, arguments)) = args.get(1..).unwrap_or_default().split_first()
         && weavon_server::worker::is_worker_start(first)
     {
         let arguments = arguments.to_vec();
         return on_conversion_thread(move || memory::serve_child(&arguments));
     }
+    if let Some(code) = memory::rts::apply(&program, &mut args) {
+        return code;
+    }
+    let rest = args.get(1..).unwrap_or_default();
     if is_main_thread_info_request(&program, rest) {
         if matches!(rest, [flag] if flag == "--version" || flag == "-v")
             && let Some(mode) = resolve_fast_version_mode(&program)
@@ -390,14 +392,11 @@ fn run(args: &[String]) -> i32 {
         return exit_code(lua_interpreter("pandoc lua", arguments).map(|()| 0), None);
     }
     let variable = std::env::var(native::COMPAT_VARIABLE).ok();
-    let (mode, mut rest, compat_explicit) =
+    let (mode, rest, compat_explicit) =
         match native::resolve_mode_with_origin(rest, variable.as_deref(), program) {
             Ok(resolved) => resolved,
             Err(error) => return exit_code(Err(error), None),
         };
-    if let Some(code) = memory::rts::apply(program, mode, &mut rest) {
-        return code;
-    }
     let result = run_checked(program, mode, compat_explicit, &rest);
     exit_code(result, mode.is_native().then_some(rest.as_slice()))
 }

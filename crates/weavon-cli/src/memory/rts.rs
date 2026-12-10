@@ -7,13 +7,17 @@
 
 use std::io::Write;
 
-use weavon::CompatMode;
 use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
 
 const OPTION_EXIT_CODE: i32 = 1;
 
-/// The smallest heap limit that Pandoc accepts, in bytes.
+/// The smallest heap limit that Pandoc accepts, in bytes. Pandoc rounds a
+/// limit down to a multiple of this size.
 const MIN_HEAP: u64 = 4096;
+
+/// Under this heap limit Pandoc warns that the limit is smaller than its
+/// allocation area.
+const MIN_ALLOCATION_AREA: u64 = 8 << 20;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -21,20 +25,41 @@ struct Options {
     max_heap: Option<u64>,
 }
 
-pub(crate) fn apply(program: &str, mode: CompatMode, args: &mut Vec<String>) -> Option<i32> {
+/// Returns `true` when no run time system option can apply before the
+/// command line: in native mode, and in compat mode without `GHCRTS`. An
+/// error in `GHCRTS` comes before `--version`.
+pub(crate) fn no_options(mode: weavon::CompatMode) -> bool {
+    mode.is_native() || std::env::var_os("GHCRTS").is_none()
+}
+
+/// Reads the run time system options of `args`, the program name and its
+/// arguments, in compat mode. Removes them from `args` and bounds the
+/// conversion by `-M`. Returns the exit code when the program must stop.
+pub(crate) fn apply(program: &str, args: &mut Vec<String>) -> Option<i32> {
+    let variable = std::env::var(crate::native::COMPAT_VARIABLE).ok();
+    let rest = args.get(1..).unwrap_or_default();
+    let (mode, ..) =
+        crate::native::resolve_mode_with_origin(rest, variable.as_deref(), program).ok()?;
     if mode.is_native() {
         return None;
     }
     let ghcrts = std::env::var("GHCRTS").ok();
-    let options = match read(program, args, ghcrts.as_deref()) {
+    let options = match read(program, rest, ghcrts.as_deref()) {
         Ok(options) => options,
         Err(message) => {
             let _ = std::io::stderr().write_all(message.as_bytes());
             return Some(OPTION_EXIT_CODE);
         }
     };
-    *args = options.args;
+    args.truncate(1);
+    args.extend(options.args);
     let bytes = options.max_heap?;
+    if bytes < MIN_ALLOCATION_AREA && !super::child::in_child() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "{program}: maximum heap size (-M) is smaller than minimum alloc area size (-A)"
+        );
+    }
     let report = heap_message(program, bytes);
     match super::child::limit(MemoryLimit::from_bytes(bytes), report.clone()) {
         Ok(code) => code,
@@ -69,28 +94,39 @@ fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options,
         })
     };
     let mut max_heap = None;
+    let mut errors = String::new();
     for option in ghcrts.unwrap_or_default().split_whitespace() {
-        if let Some(size) = option.strip_prefix("-M") {
-            max_heap = Some(heap_option(option, size)?);
+        match option {
+            "--RTS" => errors.push_str(&format!("{program}: unknown RTS option: --RTS\n")),
+            option if option.starts_with("-M") => {
+                max_heap = Some(heap_option(option, &option[2..])?);
+            }
+            option => errors.push_str(&rts_error(program, option)),
         }
     }
     let mut rest = Vec::with_capacity(args.len());
-    let mut errors = String::new();
     let mut in_rts = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--RTS" if !in_rts => {
+            // Both end the options of the run time system, and `--` stays
+            // for the program.
+            "--RTS" => {
+                rest.extend(words.cloned());
+                break;
+            }
+            "--" => {
+                rest.push(word.clone());
                 rest.extend(words.cloned());
                 break;
             }
             "+RTS" => in_rts = true,
-            "-RTS" if in_rts => in_rts = false,
+            "-RTS" => in_rts = false,
             option if in_rts => {
                 if let Some(size) = option.strip_prefix("-M") {
                     max_heap = Some(heap_option(option, size)?);
-                } else if !option.starts_with('-') {
-                    errors.push_str(&format!("{program}: unexpected RTS argument: {option}\n"));
+                } else {
+                    errors.push_str(&rts_error(program, option));
                 }
             }
             _ => rest.push(word.clone()),
@@ -106,47 +142,135 @@ fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options,
     }
 }
 
-/// Reads the size of `-M<size>`, which is a number with an optional fraction
-/// and an optional unit `k`, `m` or `g` (either case). Returns the bytes, or
-/// `None` for a bad size or a size under [`MIN_HEAP`].
+/// Returns the error of an option of the run time system other than `-M`:
+/// a word that is not an option, and a profiling option `-R`. Weavon
+/// ignores each other option, so the error is empty.
+fn rts_error(program: &str, option: &str) -> String {
+    if !option.starts_with('-') {
+        format!("{program}: unexpected RTS argument: {option}\n")
+    } else if option.starts_with("-R") {
+        format!("{program}: the flag {option} requires the program to be built with -prof\n")
+    } else {
+        String::new()
+    }
+}
+
+/// Reads the size of `-M<size>`: a number as the C function `strtod`
+/// reads it, times the unit that the last character gives. The units are
+/// `k`, `m`, `g` and `t` (either case) and `w`, a word of 8 bytes. Each other
+/// last character leaves the number in bytes. Returns the bytes, rounded
+/// down to a page of [`MIN_HEAP`] bytes, or `None` for a size under
+/// [`MIN_HEAP`]. A size above `u64::MAX` gives `u64::MAX`.
 fn heap_size(text: &str) -> Option<u64> {
-    let (number, scale) = match text.char_indices().last()? {
-        (index, letter) if letter.is_ascii_alphabetic() => {
-            let scale: u64 = match letter.to_ascii_lowercase() {
-                'k' => 1 << 10,
-                'm' => 1 << 20,
-                'g' => 1 << 30,
-                _ => return None,
-            };
-            (&text[..index], scale)
-        }
-        _ => (text, 1),
+    let scale = match text.bytes().last().map(|byte| byte.to_ascii_lowercase()) {
+        Some(b'k') => 1024.0,
+        Some(b'm') => 1_048_576.0,
+        Some(b'g') => 1_073_741_824.0,
+        Some(b't') => 1_099_511_627_776.0,
+        Some(b'w') => 8.0,
+        _ => 1.0,
     };
-    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
-    if whole.is_empty() && fraction.is_empty()
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|byte| byte.is_ascii_digit())
-    {
+    let bytes = c_number(text) * scale;
+    if bytes.is_nan() || bytes < MIN_HEAP as f64 {
         return None;
     }
-    let whole: u64 = if whole.is_empty() {
-        0
-    } else {
-        whole.parse().ok()?
+    // The cast gives `u64::MAX` for a larger number.
+    let bytes = bytes as u64;
+    Some(bytes - bytes % MIN_HEAP)
+}
+
+/// Reads the number at the start of `text` as `strtod` does: a decimal
+/// number with an optional exponent, a hexadecimal number with an optional
+/// binary exponent, `inf` or `nan`. Returns 0 when no number starts `text`.
+fn c_number(text: &str) -> f64 {
+    let text = text.trim_start();
+    let (sign, body) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
     };
-    let fraction = fraction.get(..fraction.len().min(18)).unwrap_or_default();
-    let numerator: u128 = if fraction.is_empty() {
-        0
+    let lower = body.get(..8).unwrap_or(body).to_ascii_lowercase();
+    let magnitude = if lower.starts_with("inf") {
+        f64::INFINITY
+    } else if lower.starts_with("nan") {
+        f64::NAN
+    } else if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        hex_number(hex)
     } else {
-        fraction.parse().ok()?
+        decimal_number(body)
     };
-    let part = numerator * u128::from(scale) / 10u128.pow(u32::try_from(fraction.len()).ok()?);
-    let bytes = whole
-        .checked_mul(scale)?
-        .checked_add(u64::try_from(part).ok()?)?;
-    (bytes >= MIN_HEAP).then_some(bytes)
+    sign * magnitude
+}
+
+fn decimal_number(text: &str) -> f64 {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| {
+        bytes
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+    let whole = digits(0);
+    let mut end = whole;
+    if bytes.get(end) == Some(&b'.') {
+        end += 1 + digits(end + 1);
+    }
+    // A number needs a digit before or after the point.
+    if whole == 0 && end <= 1 {
+        return 0.0;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent = digits(end + 1 + sign);
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    text.get(..end)
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(0.0)
+}
+
+fn hex_number(text: &str) -> f64 {
+    let mut value = 0.0;
+    let mut scale = 1.0;
+    let mut fraction = false;
+    let mut digits = 0;
+    let mut rest = text;
+    while let Some(byte) = rest.as_bytes().first() {
+        if *byte == b'.' && !fraction {
+            fraction = true;
+        } else if let Some(digit) = char::from(*byte).to_digit(16) {
+            digits += 1;
+            if fraction {
+                scale /= 16.0;
+                value += f64::from(digit) * scale;
+            } else {
+                value = value * 16.0 + f64::from(digit);
+            }
+        } else {
+            break;
+        }
+        rest = &rest[1..];
+    }
+    if digits == 0 {
+        return 0.0;
+    }
+    if let Some(exponent) = rest.strip_prefix(['p', 'P']) {
+        let (sign, digits) = match exponent.as_bytes().first() {
+            Some(b'-') => (-1, &exponent[1..]),
+            Some(b'+') => (1, &exponent[1..]),
+            _ => (1, exponent),
+        };
+        let count = digits.bytes().take_while(u8::is_ascii_digit).count();
+        if count > 0 {
+            let power: i32 = digits[..count].parse().unwrap_or(i32::MAX);
+            value *= 2f64.powi(sign * power);
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -186,24 +310,89 @@ mod tests {
     }
 
     #[test]
-    fn heap_sizes_have_the_units_of_the_oracle() {
+    fn heap_sizes_have_the_units_and_the_rounding_of_the_oracle() {
+        let max = u64::MAX - (MIN_HEAP - 1);
         for (text, bytes) in [
             ("3g", 3 << 30),
             ("100m", 100 << 20),
             ("100M", 100 << 20),
             ("200000k", 200_000 << 10),
-            ("200000000", 200_000_000),
+            ("200000000", 199_999_488),
             ("1G", 1 << 30),
             ("1.5g", 3 << 29),
             ("4096", 4096),
+            ("5000b", 4096),
+            ("100000000B", 99_999_744),
+            ("100000000p", 99_999_744),
+            ("1t", 1 << 40),
+            ("1T", 1 << 40),
+            ("1250000w", 9_998_336),
+            ("10000000.9", 9_998_336),
+            ("1e7", 9_998_336),
+            ("0x989680", 9_998_336),
+            ("0x1p20", 1 << 20),
+            (" 100m", 100 << 20),
+            ("+5m", 5 << 20),
+            ("5 m", 5 << 20),
+            (".5g", 1 << 29),
+            ("5.g", 5 << 30),
+            ("18446744073709551616", max),
+            ("99999999999999999999999g", max),
+            ("inf", max),
         ] {
             assert_eq!(heap_size(text), Some(bytes), "{text}");
         }
         for text in [
-            "1k", "0", "", "abc", "4095", "1.2.3m", "12x", "-5m", ".", "5000b",
+            "1k", "0", "", "abc", "4095", "12x", "-5m", ".", "1.5", "nan", "-inf", "5e-3k", "0.5k",
+            "m5", "5mb", "1t1",
         ] {
             assert_eq!(heap_size(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn rts_options_end_where_the_oracle_ends_them() {
+        let html = ["-f", "markdown", "-t", "html"];
+        assert_eq!(
+            rest(&["+RTS", "--RTS", "-f", "markdown", "-t", "html"], None).0,
+            args(&html)
+        );
+        assert_eq!(
+            rest(&["-RTS", "-f", "markdown", "-t", "html"], None).0,
+            args(&html)
+        );
+        assert_eq!(
+            rest(
+                &["+RTS", "+RTS", "-RTS", "-f", "markdown", "-t", "html"],
+                None
+            )
+            .0,
+            args(&html)
+        );
+        let after = ["-f", "markdown", "--", "+RTS", "-M1k", "-RTS"];
+        assert_eq!(rest(&after, None), (args(&after), None));
+        assert_eq!(
+            rest(&["+RTS", "--", "-RTS", "-t"], None).0,
+            args(&["--", "-RTS", "-t"])
+        );
+    }
+
+    #[test]
+    fn ghcrts_gives_the_errors_of_the_oracle() {
+        let error = |ghcrts| read("pandoc", &args(&["in.md"]), Some(ghcrts)).unwrap_err();
+        assert_eq!(
+            error("foo -M100m"),
+            "pandoc: unexpected RTS argument: foo\n"
+        );
+        assert_eq!(
+            error("+RTS -M100m -RTS"),
+            "pandoc: unexpected RTS argument: +RTS\npandoc: the flag -RTS requires the program to be built with -prof\n"
+        );
+        assert_eq!(error("--RTS"), "pandoc: unknown RTS option: --RTS\n");
+        assert_eq!(
+            read("pandoc", &args(&["+RTS", "-Rfoo", "-RTS"]), None).unwrap_err(),
+            "pandoc: the flag -Rfoo requires the program to be built with -prof\n"
+        );
     }
 
     #[test]
