@@ -161,3 +161,18 @@ fn a_refused_filter_that_is_not_executable_starts_in_no_interpreter() {
         );
     }
 }
+
+#[test]
+fn a_refused_webassembly_filter_is_not_loaded() {
+    let work = Work::new("refused-wasm");
+    write_mode(&work, "p/filt.wasm", "\0asm\u{1}\0\0\0", 0o644);
+    work.write("p/doc.md", "word\n");
+    work.write("p/weavon.yaml", "filters: [./filt.wasm]\nto: plain\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    apply(&work, "filt.wasm", Change::Mode);
+    let run = work.run("p", &["doc.md"]);
+    assert_ne!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.contains("writable"), "{}", run.stderr);
+    assert!(!run.stderr.contains("WebAssembly"), "{}", run.stderr);
+}
