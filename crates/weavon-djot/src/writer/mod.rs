@@ -9,7 +9,7 @@ use weavon_core::{
     Context, Result, WrapOption, WriterOptions,
     shared::{meta_context::meta_to_context, stringify},
 };
-use weavon_layout::{self as layout, Doc};
+use weavon_layout::{self as layout, Doc, Measured, Parts, Stream};
 use weavon_templates::Val;
 
 use crate::{depth_error, identifier, size_error};
@@ -29,8 +29,16 @@ pub(crate) fn write(
 }
 
 fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result<String> {
+    let width = if options.wrap_text == WrapOption::WrapAuto {
+        usize::try_from(options.columns)
+            .ok()
+            .filter(|&width| width > 0)
+    } else {
+        None
+    };
     let mut render = Render::new(options, context);
-    let body = render.blocks(&doc.blocks, 0)?;
+    let mut body = Measured::new(Stream::new(width));
+    render.blocks_into(&doc.blocks, 0, &mut body)?;
     let mut notes = Vec::new();
     let mut index = 0;
     while let Some(&(blocks, depth)) = render.notes.get(index) {
@@ -43,20 +51,15 @@ fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Re
         notes.push(layout::hang(4, layout::literal(label), note_doc));
     }
     let references = layout::vcat(std::mem::take(&mut render.references));
-    let references = if references.is_empty() {
-        references
-    } else {
-        references + layout::blankline()
-    };
-    let body = layout::vcat([body, references, layout::vsep(notes)]);
-    let width = if options.wrap_text == WrapOption::WrapAuto {
-        usize::try_from(options.columns)
-            .ok()
-            .filter(|&width| width > 0)
-    } else {
-        None
-    };
-    let doc = if let Some(template) = &options.template {
+    if !references.is_empty() {
+        body.push_below(references + layout::blankline());
+    }
+    body.push_below(layout::vsep(notes));
+    if options.template.is_none() && body.size > render.budget {
+        return Err(size_error());
+    }
+    let text = body.parts.finish();
+    if let Some(template) = &options.template {
         let mut fields = meta_to_context(
             &doc.meta,
             &options.variables,
@@ -69,19 +72,14 @@ fn write_doc(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Re
             &mut |inlines| Render::new(options, context).inlines(inlines, 0),
         )?;
         if fields.get("body").is_none() {
-            fields.insert("body", Val::Simple(layout::literal(body.render(width))));
+            fields.insert("body", Val::Simple(layout::literal(text)));
         }
         let budget = render.budget;
         return template
             .render_limited(&fields, budget, budget)
             .ok_or_else(size_error);
-    } else {
-        body
-    };
-    if doc.estimated_size() > render.budget {
-        return Err(size_error());
     }
-    let mut text = doc.render(width);
+    let mut text = text;
     // A trailing hard line break already ends its line.
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -156,16 +154,26 @@ impl<'a> Render<'a> {
     }
 
     fn blocks(&mut self, blocks: &'a [Block], depth: usize) -> Result<Doc> {
+        let mut out = Doc::default();
+        self.blocks_into(blocks, depth, &mut out)?;
+        Ok(out)
+    }
+
+    fn blocks_into(
+        &mut self,
+        blocks: &'a [Block],
+        depth: usize,
+        out: &mut impl Parts,
+    ) -> Result<()> {
         self.depth(depth)?;
         let saved_tail = self.in_tight_tail;
-        let mut out = Vec::with_capacity(blocks.len());
         let last = blocks.len().saturating_sub(1);
         for (index, block) in blocks.iter().enumerate() {
             self.in_tight_tail = saved_tail && index == last;
-            out.push(self.block(block, depth)?);
+            out.push_below(self.block(block, depth)?);
         }
         self.in_tight_tail = saved_tail;
-        Ok(layout::vcat(out))
+        Ok(())
     }
 
     fn block(&mut self, block: &'a Block, depth: usize) -> Result<Doc> {
