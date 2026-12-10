@@ -780,7 +780,10 @@ pub(super) fn compile_fragment(
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     reasons.push(format!("{program} is not installed"));
                 }
-                Err(error) => reasons.push(format!("{program}: {error}")),
+                Err(error) => {
+                    let error = error.to_string();
+                    reasons.push(format!("{program}: {}", error.trim_end_matches('.')));
+                }
             }
         }
         Err(reasons.join("; "))

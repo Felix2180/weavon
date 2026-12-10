@@ -275,7 +275,8 @@ fn a_program_in_the_project_that_trust_did_not_record_does_not_start() {
         let absolute = work.run_with_path("p", args, &path_with(&work, "p/bin"));
         assert!(!work.path("RAN").exists(), "{name}: {}", absolute.stderr);
         assert!(
-            absolute.stderr.contains("Run 'weavon trust' to record it."),
+            absolute.stderr.contains("Run 'weavon trust' to record it")
+                && !absolute.stderr.contains("record it.."),
             "{name}: {}",
             absolute.stderr
         );
