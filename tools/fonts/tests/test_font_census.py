@@ -38,13 +38,19 @@ class FontCensusTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
-        manifest = {"open_fonts": {"carlito": {"family": "Carlito", "usable": True}, "draft": {"usable": False}}}
+        manifest = {"open_fonts": {
+            "Carlito": {"usable": True},
+            "Draft": {"usable": False},
+            "Copied": {"usable": False},
+            "Tamarack": {"usable": True},
+        }}
         (self.dir / "open_fonts.json").write_text(json.dumps(manifest))
         rows = [
             result("Calibri", "Carlito", 1000),
             result("Calibri", "Carlito", 1000, status="no reference font"),
             result("Arial", "Liberation Sans", 999),
             result("Aptos", "Draft", 1000, usable=False),
+            result("Verdana", "Copied", 1000),
             result("Tahoma", "Tamarack", 1000),
             result("Tahoma", "Tamarack", 0, status="no open face"),
         ]
@@ -91,6 +97,13 @@ class FontCensusTest(unittest.TestCase):
         self.assertIn("Carlito\t1\t1\t0\t0\tCarlito", lines)
         self.assertIn("Draft\t1\t1\t0\t0\t", lines)
         self.assertIn("Tahoma\t1\t1\t0\t0\t", lines)
+        self.assertIn("# files whose Latin fonts all have a proved open font\t0 of 1", lines)
+
+    def test_the_manifest_and_not_an_old_result_row_decides_usable(self) -> None:
+        path = self.docx("verdana.docx", {"word/document.xml": styles('<w:rFonts w:ascii="Verdana"/>')})
+        run, lines = self.census(path)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Verdana\t1\t1\t0\t0\tno stand-in", lines)
         self.assertIn("# files whose Latin fonts all have a proved open font\t0 of 1", lines)
 
     def test_a_file_that_is_not_a_docx_is_an_error_and_the_others_count(self) -> None:

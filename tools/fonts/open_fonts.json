@@ -227,7 +227,8 @@
     "Intos": {
       "version": "1.000",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "Intos copies the kerning of Aptos from the Microsoft font. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/muglug/intos",
       "files": [
         {"url": "https://media.githubusercontent.com/media/muglug/intos/fef9315c14da9e4b23b4c3cac8e718998d4e4736/fonts/Intos-Regular.ttf", "sha256": "4de204b6414d30f9f49b9375dc9b71ccea1683e55ac37de6c8d541abbc760eea"},
@@ -239,7 +240,8 @@
     "Celeborn CF": {
       "version": "6.27.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/celeborn-cf/files/CelebornCF-Regular.ttf", "sha256": "31ea577e816abe33ac68a931c974bba166d1d9e6fe8ae4daf5429bd921b1fd16"},
@@ -251,7 +253,8 @@
     "Caladea CF": {
       "version": "6.99.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-cf/files/CaladeaCF-Regular.ttf", "sha256": "c74857c67e190ee5cbcb74e8caa63a41bf7c333b2c3afb44b13345e300a0334b"},
@@ -263,7 +266,8 @@
     "Caladea Math CF": {
       "version": "6.99.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/caladea-math-cf/files/CaladeaMathCF-Regular.ttf", "sha256": "392443c4f23f2f98b8b642a2740e4a697090ec188edae6c86425de473ea7dab6"}
@@ -272,7 +276,8 @@
     "Gelasio CF": {
       "version": "5.59.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/gelasio-cf/files/GelasioCF-Regular.ttf", "sha256": "bafea24f8680420101c0352d309795e2c10961a3460e1ca5cf4e813821a60f5b"},
@@ -284,7 +289,8 @@
     "Intos CF": {
       "version": "2.01.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/intos-cf/files/IntosCF-Regular.ttf", "sha256": "dbf46881a176be9b05b747da4e8567feab1d9f4ce5f9fad305ea2a09fa3417aa"},
@@ -296,7 +302,8 @@
     "Tulkas CF": {
       "version": "7.05.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/tulkas-cf/files/TulkasCF-Regular.ttf", "sha256": "c00c0a9e3fc55c650bfed0c79b69c6ff96b0fe69b533a937c80876bdc523f2a3"},
@@ -306,7 +313,8 @@
     "Varda CF": {
       "version": "5.33.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/varda-cf/files/VardaCF-Regular.ttf", "sha256": "22923f284dd67842af71c2951f58f92f4454e550390fd450cb8fec8769fcab65"},
@@ -318,7 +326,8 @@
     "Arimo Narrow CF": {
       "version": "2.40.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/arimo-narrow-cf/files/ArimoNarrowCF-Regular.ttf", "sha256": "36f83da3d43d3f37930bd7e3b63352ba66823e94b78e66d9cfd1068e4b559245"},
@@ -330,7 +339,8 @@
     "Sindar CF": {
       "version": "5.71.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/sindar-cf/files/SindarCF-Regular.ttf", "sha256": "11b99330b1b96c968fd0bf5985e4cd5091cf46c8e80b7edf48bf0b118ae5e856"},
@@ -342,7 +352,8 @@
     "Noto Symbols CF": {
       "version": "1.00.1",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "compatifont builds the font from the Microsoft font files and copies each layout value. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/osolmaz/compatifont",
       "files": [
         {"url": "https://raw.githubusercontent.com/osolmaz/compatifont/ccb45c7e7b8bd22527ac6a973b78f2932c7e2f9f/fonts/noto-symbols-cf/files/NotoSymbolsCF-Regular.ttf", "sha256": "991574542352b074d60df6aa973468405bf3eeff50f5e1d779ed8bc2d16c176a"}
@@ -351,7 +362,8 @@
     "Morrow Sans": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/morrow-sans-1.2.0.zip", "sha256": "1a79578094dc5961b8386693b12c6e2789666e0f89c21a7a508ccfd57379ef50"}
@@ -360,7 +372,8 @@
     "Tamarack": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/tamarack-1.2.0.zip", "sha256": "ed8f1e5388666d2ecfefd0fb3482a3f335fd81427bf8822cb6997837c1501e86"}
@@ -369,7 +382,8 @@
     "Glade": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/glade-1.2.0.zip", "sha256": "def281c23feedc4b4eb03274814725612b8c5b4f6433c830fdc4bab4b702a8e3"}
@@ -378,7 +392,8 @@
     "Compass": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/compass-1.2.0.zip", "sha256": "db836020c87bec80b6693ef56c261cfd3380c015830a5f544094e5570fb6c1a2"}
@@ -387,7 +402,8 @@
     "Balm Mono": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/balm-mono-1.2.0.zip", "sha256": "ab2cac77e27dabdf9b31dbfbdc83bd16e68cea660b405d604373cd47ab57f798"}
@@ -396,7 +412,8 @@
     "Vernier Light": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/vernier-1.2.0.zip", "sha256": "27b704bda7236ab7a590a2cdbb8cbd14612df838644fe5651c790eb2683fe52a"}
@@ -405,7 +422,8 @@
     "Vellum": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/vellum-1.2.0.zip", "sha256": "bba05d30e2068e2decb1a361bcd77d925e8e9a3bba2d44ddf77fcf6f7ea7da0b"}
@@ -414,7 +432,8 @@
     "Countersign": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/countersign-1.2.0.zip", "sha256": "03b81a8c30c28051add388774f498217b0507a8f8e67a4b548cae6fb667d9ab4"}
@@ -423,7 +442,8 @@
     "Shearwater": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/shearwater-1.2.0.zip", "sha256": "28ba56661e6c1cacec26333b030cb81cee60b2e03260237f81bb960cb6e124e5"}
@@ -432,7 +452,8 @@
     "Shearwater 2": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/shearwater-2-1.2.0.zip", "sha256": "677cd3e4218ba9b3b597410dd89a7265bd212be3b2eef6666857e4bfc5512174"}
@@ -441,7 +462,8 @@
     "Casement": {
       "version": "1.200",
       "licence": "OFL-1.1",
-      "usable": true,
+      "usable": false,
+      "not_usable": "open-metric-fonts is one of the three 2026 projects with the Microsoft widths, and two of them copy layout values from the Microsoft font files. Weavon measures the font only, and does not ship or download it.",
       "home": "https://github.com/open-metric-fonts/open-metric-fonts",
       "files": [
         {"url": "https://github.com/open-metric-fonts/open-metric-fonts/releases/download/v1.2.0/casement-1.2.0.zip", "sha256": "88df59a19b8295de2466ca8d36b14216ce6cff33a74f8f25484ad81a5303f50f"}
@@ -452,6 +474,7 @@
       "version": "macOS 27",
       "licence": "Microsoft",
       "usable": false,
+      "not_usable": "The Microsoft font of the local system. Weavon measures the font only, and does not ship or download it.",
       "home": "/System/Library/Fonts/Supplemental",
       "dir": "/System/Library/Fonts/Supplemental"
     },
@@ -460,6 +483,7 @@
       "version": "macOS 27",
       "licence": "Microsoft",
       "usable": false,
+      "not_usable": "The Microsoft font of the local system. Weavon measures the font only, and does not ship or download it.",
       "home": "/System/Library/Fonts/Supplemental",
       "dir": "/System/Library/Fonts/Supplemental"
     }

@@ -583,7 +583,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -624,7 +624,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Calibri Light Bold in the searched folders"
@@ -635,7 +635,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -670,7 +670,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Calibri Light Bold Italic in the searched folders"
@@ -681,7 +681,7 @@
    "style": "Regular",
    "version": "6.99.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -778,7 +778,7 @@
    "style": "Bold",
    "version": "6.99.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Cambria Math Bold in the searched folders"
@@ -789,7 +789,7 @@
    "style": "Italic",
    "version": "6.99.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Cambria Math Italic in the searched folders"
@@ -800,7 +800,7 @@
    "style": "Bold Italic",
    "version": "6.99.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Cambria Math Bold Italic in the searched folders"
@@ -4007,7 +4007,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4042,7 +4042,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4077,7 +4077,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Tahoma Italic in the searched folders"
@@ -4088,7 +4088,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Tahoma Bold Italic in the searched folders"
@@ -4099,7 +4099,7 @@
    "style": "Regular",
    "version": "7.05.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -4134,7 +4134,7 @@
    "style": "Bold",
    "version": "7.05.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -4169,7 +4169,7 @@
    "style": "Italic",
    "version": "7.05.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Tahoma Italic in the searched folders"
@@ -4180,7 +4180,7 @@
    "style": "Bold Italic",
    "version": "7.05.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Tahoma Bold Italic in the searched folders"
@@ -4191,7 +4191,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4268,7 +4268,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4309,7 +4309,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4391,7 +4391,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4437,7 +4437,7 @@
    "style": "Regular",
    "version": "5.33.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -4514,7 +4514,7 @@
    "style": "Bold",
    "version": "5.33.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -4555,7 +4555,7 @@
    "style": "Italic",
    "version": "5.33.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -4637,7 +4637,7 @@
    "style": "Bold Italic",
    "version": "5.33.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -4683,7 +4683,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4718,7 +4718,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4753,7 +4753,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4788,7 +4788,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4823,7 +4823,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4858,7 +4858,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4893,7 +4893,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4928,7 +4928,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4963,7 +4963,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -4998,7 +4998,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -5033,7 +5033,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -5068,7 +5068,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -5103,7 +5103,7 @@
    "style": "Regular",
    "version": "2.40.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -5138,7 +5138,7 @@
    "style": "Bold",
    "version": "2.40.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -5173,7 +5173,7 @@
    "style": "Italic",
    "version": "2.40.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -5208,7 +5208,7 @@
    "style": "Bold Italic",
    "version": "2.40.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -5243,7 +5243,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -5467,7 +5467,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Symbol Bold in the searched folders"
@@ -5478,7 +5478,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Symbol Italic in the searched folders"
@@ -5489,7 +5489,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Symbol Bold Italic in the searched folders"
@@ -5500,7 +5500,7 @@
    "style": "Regular",
    "version": "1.00.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "measured",
    "reference": {
@@ -5708,7 +5708,7 @@
    "style": "Bold",
    "version": "1.00.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Symbol Bold in the searched folders"
@@ -5719,7 +5719,7 @@
    "style": "Italic",
    "version": "1.00.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Symbol Italic in the searched folders"
@@ -5730,7 +5730,7 @@
    "style": "Bold Italic",
    "version": "1.00.1",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/osolmaz/compatifont",
    "status": "no reference font",
    "reason": "no Symbol Bold Italic in the searched folders"
@@ -5741,7 +5741,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -5968,7 +5968,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Wingdings Bold in the searched folders"
@@ -5979,7 +5979,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Wingdings Italic in the searched folders"
@@ -5990,7 +5990,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Wingdings Bold Italic in the searched folders"
@@ -6001,7 +6001,7 @@
    "style": "Regular",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "measured",
    "reference": {
@@ -6222,7 +6222,7 @@
    "style": "Bold",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Wingdings 2 Bold in the searched folders"
@@ -6233,7 +6233,7 @@
    "style": "Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Wingdings 2 Italic in the searched folders"
@@ -6244,7 +6244,7 @@
    "style": "Bold Italic",
    "version": "1.200",
    "licence": "OFL-1.1",
-   "usable": true,
+   "usable": false,
    "home": "https://github.com/open-metric-fonts/open-metric-fonts",
    "status": "no reference font",
    "reason": "no Wingdings 2 Bold Italic in the searched folders"

@@ -96,11 +96,8 @@ def proved_open_fonts(results: list[Path], manifest: Path) -> dict[str, str]:
         open_fonts = json.loads(manifest.read_text(encoding="utf-8"))["open_fonts"]
     except (OSError, ValueError, KeyError) as error:
         raise CensusError(f"{manifest}: cannot read the manifest: {error}") from error
-    proved = {
-        entry.get("family", name): entry.get("family", name)
-        for name, entry in open_fonts.items()
-        if entry["usable"]
-    }
+    usable = {name for name, entry in open_fonts.items() if entry["usable"]}
+    proved = {open_fonts[name].get("family", name): open_fonts[name].get("family", name) for name in usable}
     rows_by_pair: dict[tuple[str, str], list[dict]] = {}
     for result in results:
         try:
@@ -108,7 +105,7 @@ def proved_open_fonts(results: list[Path], manifest: Path) -> dict[str, str]:
         except (OSError, ValueError, KeyError) as error:
             raise CensusError(f"{result}: cannot read the result: {error}") from error
         for row in rows:
-            if row["usable"]:
+            if row["open"] in usable:
                 rows_by_pair.setdefault((row["office"], row["open"]), []).append(row)
     for (office, open_font), rows in rows_by_pair.items():
         if pair_is_proved(rows):
