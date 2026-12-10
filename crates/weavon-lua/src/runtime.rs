@@ -83,6 +83,10 @@ impl RuntimeLimits {
 /// The number of VM instructions between two checks of the budget.
 const HOOK_INTERVAL: u32 = 1000;
 
+/// The registry key of the functions of the `debug` library with no guard,
+/// for the code of the crate (`debug_guard.c`).
+pub(crate) const RAW_DEBUG: &str = "weavon.debug.raw";
+
 /// The message of the error that stops a script at the instruction limit.
 pub const INSTRUCTION_LIMIT_MESSAGE: &str = "the script reached the Lua instruction limit";
 
@@ -452,17 +456,22 @@ pub(crate) fn load_code<'a>(lua: &'a Lua, mode: Mode, source: &'a [u8]) -> mlua:
 fn full_state() -> Lua {
     // SAFETY: `Lua::unsafe_new_with` is `unsafe` because the libraries
     // `debug` and `package` let Lua code break the invariants of `mlua`:
-    // `debug` can change the metatable of a userdata value, and
-    // `package.loadlib` loads C code. Pandoc gives each filter these
-    // libraries, and `Lua::new_with` refuses them, so no safe call gives
-    // the state of Pandoc. The argument for this call has three parts.
-    // 1. The Lua code of full mode is a script that the user of the
+    // `debug` can change the upvalue of a Rust function and the metatable
+    // of a userdata value, and `package.loadlib` loads C code. Pandoc gives
+    // each filter these libraries, and `Lua::new_with` refuses them, so no
+    // safe call gives the state of Pandoc. The argument for this call has
+    // four parts.
+    // 1. The `debug` library of this crate (`debug_guard.c`) refuses each
+    //    change of the upvalues of a C function, of the metatable or the
+    //    user values of a userdata, and of a local of a C frame. It gives a
+    //    script a table of its own in place of the registry.
+    // 2. The Lua code of full mode is a script that the user of the
     //    program names on the command line. It has the trust of the
     //    program, as a filter of Pandoc has. A document is data: no
     //    function of this crate runs text of a document as Lua code.
-    // 2. A caller that runs scripts from another source must use
+    // 3. A caller that runs scripts from another source must use
     //    `Mode::Restricted`, which calls the safe `Lua::new_with`.
-    // 3. The call itself has no precondition on its arguments. The values
+    // 4. The call itself has no precondition on its arguments. The values
     //    `StdLib::ALL` and `LuaOptions::default()` are constants.
     unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
 }
@@ -475,6 +484,8 @@ fn full_state() -> Lua {
 /// without invoking `xpcall` message handlers, `__close` metamethods, or letting
 /// `pcall`/`coroutine.resume` swallow the stop. Neither this hook nor
 /// `weavon_poll_interrupt` ever calls `lua_sethook` on the running thread.
+/// A script hook of `debug.sethook` runs after this hook and does not
+/// replace it (`debug_guard.c`).
 fn set_instruction_hook(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),

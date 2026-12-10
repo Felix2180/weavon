@@ -377,8 +377,10 @@ This entry records the previous parser.
   `mlua-sys` are `cc`, `cfg-if` and `pkg-config` (MIT OR Apache-2.0).
 - **Consequences.** Full mode needs an exception to the workspace rule that
   forbids `unsafe`, for one `unsafe` call. Full mode is not a
-  security boundary, as in the oracle: a filter can call `debug.sethook()`
-  and remove the instruction limit. The instruction limit does not bound
+  security boundary, as in the oracle: a filter can read each file and
+  start each program that the user can. A hook of `debug.sethook` runs
+  after the hook of the program, so the instruction limit stays (I-LUA-36).
+  The instruction limit does not bound
   one long C function, for example a pattern match of `string.find`; the
   memory limit bounds only its allocation. In a probe, `string.find` with
   the pattern `("a?"):rep(n) .. ("a"):rep(n) .. "b"` took 1.7 s for

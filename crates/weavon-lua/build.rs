@@ -599,6 +599,40 @@ fn generate_instrumented_c(lua_dir: &Path, lpeg_dir: &Path, out: &Path) -> std::
     }
     std::fs::write(out.join("ldo_inst.c"), ldo)?;
 
+    // 11. ldblib.c: the guards of `src/debug_guard.c` take the place of each
+    //     function that can change the state of a Rust function or of `mlua`.
+    //     The guards go in last, because their table of raw functions has
+    //     the same lines as the table of `ldblib.c`.
+    let mut ldblib = read_utf8_lf(&lua_dir.join("ldblib.c"))?;
+    let guards = read_utf8_lf(Path::new("src/debug_guard.c"))?;
+    let table = format!("{guards}\n\nstatic const luaL_Reg dblib[] = {{\n");
+    let mut patches = vec![(
+        "  luaL_newlib(L, dblib);\n  return 1;\n".to_owned(),
+        "  luaL_newlib(L, dblib);\n  weavon_debug_raw(L);\n  return 1;\n".to_owned(),
+    )];
+    for name in [
+        "gethook",
+        "getregistry",
+        "getmetatable",
+        "getupvalue",
+        "upvalueid",
+        "setuservalue",
+        "sethook",
+        "setlocal",
+        "setmetatable",
+        "setupvalue",
+    ] {
+        patches.push((
+            format!("  {{\"{name}\", db_{name}}},\n"),
+            format!("  {{\"{name}\", weavon_db_{name}}},\n"),
+        ));
+    }
+    patches.push(("static const luaL_Reg dblib[] = {\n".to_owned(), table));
+    for (needle, replacement) in &patches {
+        ldblib = patch_once(&ldblib, "ldblib.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("ldblib_inst.c"), ldblib)?;
+
     Ok(())
 }
 
@@ -785,7 +819,7 @@ fn main() -> std::io::Result<()> {
         "#include \"lauxlib.c\"\n",
         "#include \"lbaselib_inst.c\"\n",
         "#include \"lcorolib_inst.c\"\n",
-        "#include \"ldblib.c\"\n",
+        "#include \"ldblib_inst.c\"\n",
         "#include \"liolib.c\"\n",
         "#include \"lmathlib.c\"\n",
         "#include \"loadlib.c\"\n",
@@ -814,6 +848,7 @@ fn main() -> std::io::Result<()> {
     build.include(lpeg);
     build.file(&lpeg_one);
     println!("cargo:rerun-if-changed=src/bridge.c");
+    println!("cargo:rerun-if-changed=src/debug_guard.c");
     build.file("src/bridge.c");
     optimize_for_size(&mut build);
     // rustc puts the archive directly after the rlib of this crate, before

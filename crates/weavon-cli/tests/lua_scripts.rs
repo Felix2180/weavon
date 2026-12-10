@@ -972,3 +972,39 @@ end
         .unwrap_or_else(|_| got_curdir.to_owned());
     assert_eq!(got_canon, expected_cwd);
 }
+
+/// Each script changes a value that the program reads with no type check
+/// through `debug` or a `__gc` function, and gets a Lua error or a usable
+/// value. The program does not stop with a signal.
+#[test]
+fn a_script_gets_an_error_for_a_change_to_a_value_of_the_program() {
+    let folder = Folder::new("lua-debug-guards");
+    for (script, expected) in [
+        (
+            "print(pcall(debug.setupvalue, math.random, 1, 0))",
+            "false\tbad argument #1 to 'debug.setupvalue' (Lua function expected)\n",
+        ),
+        (
+            "print(pcall(debug.getupvalue, math.random, 1))",
+            "false\tbad argument #1 to 'debug.getupvalue' (Lua function expected)\n",
+        ),
+        (
+            "print(pcall(debug.setmetatable, pandoc.Str 'x', nil))",
+            "false\tbad argument #1 to 'debug.setmetatable' (a userdata keeps its metatable)\n",
+        ),
+        (
+            "print(pcall(debug.setuservalue, pandoc.Str 'x', {}, 1))",
+            "false\tbad argument #1 to 'debug.setuservalue' (a userdata keeps its user values)\n",
+        ),
+        (
+            "print(pcall(debug.setlocal, 1, 1, nil))",
+            "false\tbad argument #1 to 'debug.setlocal' (level is a C function)\n",
+        ),
+        (
+            "print(debug.getmetatable(pandoc.Str 'x'), debug.getregistry()[1])",
+            "false\tnil\n",
+        ),
+    ] {
+        assert_eq!(folder.run(&["lua", "-"], script), ok(expected), "{script}");
+    }
+}
