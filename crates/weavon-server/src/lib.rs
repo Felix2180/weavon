@@ -22,6 +22,7 @@ pub mod rpc;
 mod server;
 pub mod sse;
 mod v1;
+pub mod worker;
 pub mod ws;
 
 pub use cgi::run_cgi;

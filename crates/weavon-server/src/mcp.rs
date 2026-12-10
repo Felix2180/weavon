@@ -28,6 +28,7 @@ use weavon::{
 use weavon_archive::media::{base64_decode, base64_encode};
 
 use crate::rpc::{self, Call, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
+use crate::worker::{Decoder, Encoder};
 mod transport;
 
 pub use transport::{bind_mcp_http, run_mcp_stdio, serve_stream};
@@ -311,8 +312,17 @@ impl McpServer {
     }
 
     fn tools_call(&self, call: Call<'_>, deadline: Option<Instant>) -> Result<String, Fail> {
-        let name = call
-            .param("name")
+        self.call_tool(call.params, deadline)
+    }
+
+    /// Runs the tool call with the parameters `params`.
+    fn call_tool(
+        &self,
+        params: Option<JsonValue<'_>>,
+        deadline: Option<Instant>,
+    ) -> Result<String, Fail> {
+        let param = |key: &str| params.and_then(|params| params.lookup(key));
+        let name = param("name")
             .and_then(|name| name.as_str())
             .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
         let (_, _, props_spec, req_spec) = mcp_tool_rows()
@@ -323,7 +333,7 @@ impl McpServer {
                     weavon_data::concat2("unknown tool: ", &*name),
                 )
             })?;
-        let raw_args = call.param("arguments");
+        let raw_args = param("arguments");
         validate_tool_args(props_spec, req_spec, raw_args)?;
         let a = Args(raw_args);
         let mut cx = self.context(deadline);
@@ -578,6 +588,50 @@ impl McpServer {
             list(&mut missing.iter().copied()),
             list(&mut cited.iter().filter(persistent))
         )))
+    }
+}
+
+/// The tool calls of `weavon mcp` in a child process. The settings frame
+/// holds the [`McpConfig`] without its token. Each job holds the time left
+/// of the call and its parameters as JSON.
+pub(crate) struct ChildJob(McpServer);
+
+impl ChildJob {
+    pub(crate) fn new(settings: &[u8]) -> io::Result<Self> {
+        let mut settings = Decoder(settings);
+        let has_root = settings.flag()?;
+        let root = settings.str()?;
+        let config = McpConfig {
+            root: has_root.then(|| root.into()),
+            allow_write: settings.flag()?,
+            allow_network: settings.flag()?,
+            token: None,
+            timeout: Duration::from_millis(settings.u64()?),
+            max_input: settings.u64()?,
+        };
+        McpServer::new(config).map(Self)
+    }
+}
+
+impl crate::worker::Job for ChildJob {
+    fn run(&mut self, payload: &[u8]) -> Vec<u8> {
+        let result = (|| {
+            let mut job = Decoder(payload);
+            let deadline = Instant::now().checked_add(Duration::from_millis(job.u64().ok()?));
+            let tape = rpc::parse(job.bytes().ok()?).ok()?;
+            Some(self.0.call_tool(Some(tape.root()), deadline))
+        })()
+        .unwrap_or_else(|| Err((INVALID_PARAMS, "a bad job frame".to_owned())));
+        let mut reply = Encoder::default();
+        reply.flag(result.is_ok());
+        match result {
+            Ok(text) => reply.str(&text),
+            Err((code, message)) => {
+                reply.u64(code.cast_unsigned());
+                reply.str(&message);
+            }
+        }
+        reply.0
     }
 }
 

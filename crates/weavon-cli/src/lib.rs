@@ -19,6 +19,7 @@ pub mod defaults;
 mod filter;
 pub mod info;
 mod lua;
+pub mod memory;
 pub mod native;
 mod node;
 pub mod opts;
@@ -189,6 +190,13 @@ fn resolve_fast_version_mode(program: &str) -> Option<CompatMode> {
 pub fn main_with_args(args: Vec<String>) -> i32 {
     let program = program_name(&args);
     let rest = args.get(1..).unwrap_or_default();
+    #[cfg(feature = "server")]
+    if let Some((first, arguments)) = rest.split_first()
+        && first == weavon_server::worker::WORKER_ARGUMENT
+    {
+        let arguments = arguments.to_vec();
+        return on_conversion_thread(move || memory::serve_child(&arguments));
+    }
     if is_main_thread_info_request(&program, rest) {
         if matches!(rest, [flag] if flag == "--version" || flag == "-v")
             && let Some(mode) = resolve_fast_version_mode(&program)
@@ -222,9 +230,15 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             None => {}
         }
     }
+    on_conversion_thread(move || run(&args))
+}
+
+/// Runs `work` on a thread with [`CONVERSION_STACK_BYTES`] of stack and
+/// returns its exit code.
+fn on_conversion_thread(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
     let worker = std::thread::Builder::new()
         .stack_size(CONVERSION_STACK_BYTES)
-        .spawn(move || run(&args));
+        .spawn(work);
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
         // The thread did not start or it panicked. Pandoc uses 62 for an internal error.

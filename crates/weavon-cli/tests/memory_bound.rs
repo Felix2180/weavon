@@ -1,0 +1,244 @@
+//! The memory limit of one conversion: the watcher, the ceiling of the
+//! allocator and the child process.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a failed step stops the test with a panic"
+)]
+
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
+use weavon_cli::memory::{OnStop, Watcher};
+
+const MIB: u64 = 1 << 20;
+const PROBE: &str = "WEAVON_MEMORY_PROBE";
+
+/// Runs [`probe`] in a new process of this test binary, in `mode`.
+fn run_probe(mode: &str) -> std::process::Output {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "probe", "--nocapture", "--test-threads=1"])
+        .env(PROBE, mode)
+        .output()
+        .unwrap()
+}
+
+/// The work of a probe process. The test binary uses the allocator of
+/// `weavon-cli`, so a probe has the allocator of the `weavon` program and one
+/// allocating thread, as a child.
+#[test]
+fn probe() {
+    let Ok(mode) = std::env::var(PROBE) else {
+        return;
+    };
+    let limit = MemoryLimit::from_bytes(64 * MIB);
+    match mode.as_str() {
+        "grow" => {
+            let watcher = Watcher::start(
+                limit,
+                OnStop::Report(b"stopped by the watcher\n".to_vec().into()),
+            )
+            .unwrap();
+            watcher.arm();
+            let mut bytes = Vec::new();
+            loop {
+                bytes.extend_from_slice(&[1_u8; 4096]);
+                std::hint::black_box(&bytes);
+            }
+        }
+        "burst" => {
+            let watcher = Watcher::start(limit, OnStop::Exit).unwrap();
+            watcher.arm();
+            let bytes = Vec::<u8>::with_capacity(512 << 20);
+            std::hint::black_box(&bytes);
+        }
+        _ => unreachable!("unknown probe {mode}"),
+    }
+}
+
+#[test]
+fn a_growing_vec_gives_the_exit_of_the_watcher_and_not_an_abort() {
+    for _ in 0..6 {
+        let output = run_probe("grow");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{stderr}");
+        assert!(stderr.contains("stopped by the watcher"), "{stderr}");
+    }
+}
+
+#[test]
+fn an_allocation_above_the_ceiling_stops_the_process() {
+    let output = run_probe("burst");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("memory allocation of 536870912 bytes failed"),
+        "{stderr}"
+    );
+}
+
+/// Writes one frame of the child protocol.
+fn frame(out: &mut Vec<u8>, payload: &[u8]) {
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(payload);
+}
+
+fn field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// The settings frame of a `weavon mcp` child in sandbox mode.
+fn mcp_settings() -> Vec<u8> {
+    let mut settings = Vec::new();
+    // No root, an empty root text, no writes, no network.
+    settings.extend_from_slice(&0_u64.to_le_bytes());
+    field(&mut settings, b"");
+    settings.extend_from_slice(&0_u64.to_le_bytes());
+    settings.extend_from_slice(&0_u64.to_le_bytes());
+    settings.extend_from_slice(&60_000_u64.to_le_bytes());
+    settings.extend_from_slice(&(64 * MIB).to_le_bytes());
+    let mut out = Vec::new();
+    frame(&mut out, &settings);
+    out
+}
+
+/// The job frame of a `convert` call of `markdown` to `to`.
+fn convert_job(markdown: &str, to: &str) -> Vec<u8> {
+    let params = serde_json::json!({
+        "name": "convert",
+        "arguments": {"input": markdown, "from": "markdown", "to": to},
+    });
+    let mut job = 60_000_u64.to_le_bytes().to_vec();
+    field(&mut job, params.to_string().as_bytes());
+    let mut out = Vec::new();
+    frame(&mut out, &job);
+    out
+}
+
+fn markdown(paragraphs: usize) -> String {
+    "Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
+        .repeat(paragraphs)
+}
+
+fn child(limit: u64) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .args(["__weavon-worker", "mcp", &limit.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Returns the number of threads of the process `pid`, or `None` on a
+/// system that the test does not read.
+fn thread_count(pid: u32) -> Option<usize> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_dir(format!("/proc/{pid}/task"))
+            .ok()
+            .map(Iterator::count);
+    }
+    let output = if cfg!(target_os = "macos") {
+        Command::new("ps")
+            .args(["-M", "-p", &pid.to_string()])
+            .output()
+    } else if cfg!(windows) {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-Process -Id {pid}).Threads.Count"),
+            ])
+            .output()
+    } else {
+        return None;
+    };
+    let text = String::from_utf8(output.ok()?.stdout).ok()?;
+    if cfg!(windows) {
+        text.trim().parse().ok()
+    } else {
+        // `ps -M` writes a header line and one line for each thread.
+        Some(text.lines().count().saturating_sub(1)).filter(|count| *count > 0)
+    }
+}
+
+/// The race of the counting allocator needs two threads that allocate at
+/// the same time. A child has three threads. The main thread waits for the
+/// conversion thread, and the watcher does not allocate. No thread starts
+/// during a conversion.
+#[test]
+fn a_child_converts_with_one_allocating_thread() {
+    let mut child = child(2048 * MIB);
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&mcp_settings()).unwrap();
+    stdin.flush().unwrap();
+    // The child is ready when its watcher runs, with three threads on Unix. The
+    // test waits a fixed time where it does not know the threads of the
+    // system loader (Windows).
+    let started = Instant::now();
+    let mut idle = thread_count(pid);
+    while cfg!(unix)
+        && idle.is_some_and(|count| count < 3)
+        && started.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+        idle = thread_count(pid);
+    }
+    if cfg!(windows) {
+        std::thread::sleep(Duration::from_secs(2));
+        idle = thread_count(pid);
+    }
+    let idle = idle.expect("the test reads the threads of a process");
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut reply = Vec::new();
+        stdout.read_to_end(&mut reply).unwrap();
+        reply
+    });
+    stdin
+        .write_all(&convert_job(&markdown(40_000), "docx"))
+        .unwrap();
+    drop(stdin);
+    let started = Instant::now();
+    let mut busiest = idle;
+    let mut samples = 0;
+    while !reader.is_finished() && started.elapsed() < Duration::from_secs(120) {
+        if let Some(count) = thread_count(pid) {
+            busiest = busiest.max(count);
+            samples += 1;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reply = reader.join().unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+    assert!(reply.len() > 16, "no reply");
+    assert!(samples > 0, "the conversion ended before a sample");
+    assert_eq!(busiest, idle, "a thread started during the conversion");
+    if cfg!(unix) {
+        assert_eq!(idle, 3);
+    }
+}
+
+#[test]
+fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
+    let mut child = child(32 * MIB);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&mcp_settings()).unwrap();
+    stdin
+        .write_all(&convert_job(&markdown(40_000), "native"))
+        .unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(MEMORY_EXIT_CODE),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+}

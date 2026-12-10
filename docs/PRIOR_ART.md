@@ -117,6 +117,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
 | `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
+| `cap` | 0.1.2 | MIT OR Apache-2.0 | Run time | `weavon-cli` (the counting allocator of the `weavon` program, no features; ADR 39) |
 
 ## Candidates to study
 

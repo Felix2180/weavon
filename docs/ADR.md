@@ -1372,3 +1372,45 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   bytes. It checks each INDEX size before it allocates. The fuzz target
   `cff_subset` covers the parser. A short CJK document now gives a PDF of 16
   to 22 KB.
+
+## ADR 39: A memory limit for each conversion with `cap` 0.1.2 (2026-12-10)
+
+- **Context.** A small input can make a reader or a writer build a large
+  document tree, so the input limits alone do not bound the memory of one
+  conversion. `weavon mcp` and `weavon server` convert documents of other
+  parties, so one request must not take the memory of the machine, and the
+  server must keep running when one conversion stops.
+- **Decision.**
+  1. `cap` 0.1.2 is the global allocator of the `weavon` program
+     (`crates/weavon-cli/src/memory.rs`), with no features. It counts the
+     live heap of the process with two atomic operations for each
+     allocation.
+  2. A conversion for a different party runs in a child process of the
+     same program (`weavon __weavon-worker KIND LIMIT`,
+     `crates/weavon-server/src/worker.rs`). The child has one allocating
+     thread.
+  3. A watcher thread in the child reads the live heap during a job. Above
+     the limit it ends the child with exit code 251, the code of a Pandoc
+     heap stop. The watcher does not allocate.
+  4. The ceiling of `cap` is two times the limit. It refuses an allocation
+     that is faster than the watcher, and the child aborts. The parent gives
+     the same error for the exit code and for the abort.
+  5. The limit is 32 times the input limit, or the value of `--max-memory`.
+- **Why.** A limit in the server process stops the whole process, because
+  an allocation failure aborts a Rust program. The memory limits of the
+  operating system do not work on macOS (`RLIMIT_AS`, `RLIMIT_DATA` and
+  `RLIMIT_RSS` give `EINVAL`). A counting allocator of our own needs
+  `unsafe impl GlobalAlloc`, which the workspace forbids outside the FFI
+  crates. `cap` keeps the `unsafe` code out of the workspace. The `cap`
+  limit can let an allocation through when two threads allocate at the
+  same time, so the child has one allocating thread and the watcher is the
+  stop at the limit.
+- **Licence.** MIT OR Apache-2.0. The licence text is in
+  [`third_party/licences/cap.txt`](../third_party/licences/cap.txt) and
+  recorded in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). No code
+  is copied.
+- **Consequences.** `crates/weavon-cli/tests/memory_bound.rs` proves the
+  exit of the watcher for a growing `Vec`, the abort above the ceiling, and
+  that no thread starts in a child during a conversion. The C ABI, the
+  bindings and the WebAssembly module do not link `weavon-cli`; they keep
+  the cooperative limits of `Limits`.
