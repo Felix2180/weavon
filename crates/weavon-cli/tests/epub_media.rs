@@ -122,3 +122,40 @@ fn a_native_epub_holds_each_local_resource() {
         "{two}"
     );
 }
+
+fn chapter_item(mode: &str) -> String {
+    let dir =
+        std::env::temp_dir().join(format!("weavon-epub-script-{mode}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("in.md"), "a\n\n<script>x()</script>\n").unwrap();
+    let out = Command::new(WEAVON)
+        .args([mode, "in.md", "-o", "out.epub"])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let package = text(&fs::read(dir.join("out.epub")).unwrap(), "EPUB/content.opf");
+    let _ = fs::remove_dir_all(&dir);
+    package
+        .lines()
+        .find(|line| line.contains(r#"id="ch001_xhtml""#))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn only_a_native_chapter_with_a_script_is_scripted() {
+    assert_eq!(
+        chapter_item("--compat=pandoc-3.14"),
+        r#"<item id="ch001_xhtml" href="text/ch001.xhtml" media-type="application/xhtml+xml" />"#
+    );
+    assert!(chapter_item("--from=markdown").contains(r#"properties="scripted""#));
+}
