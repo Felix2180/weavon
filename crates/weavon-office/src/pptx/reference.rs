@@ -54,8 +54,35 @@ impl Layout {
         Self::Blank,
     ];
 
+    /// The order in which Pandoc looks up the layouts, and so the order of
+    /// the warnings for the layouts that a reference lacks.
+    const LOOKUP: [Self; 7] = [
+        Self::Title,
+        Self::Section,
+        Self::Content,
+        Self::Columns,
+        Self::Comparison,
+        Self::Caption,
+        Self::Blank,
+    ];
+
     fn index(self) -> usize {
         self as usize
+    }
+
+    /// Reports each layout of `missing` in the order of [`Layout::LOOKUP`].
+    fn report_missing(missing: &[Self], context: &mut Context) {
+        for layout in Self::LOOKUP {
+            if missing.iter().any(|other| other.index() == layout.index()) {
+                context.report(LogMessage::PowerpointTemplateWarning(
+                    weavon_core::shared::text_owned(weavon_data::wrap_debug_str(
+                        "Couldn't find layout named ",
+                        layout.name(),
+                        " in provided reference doc. Falling back to the default included with pandoc.",
+                    )),
+                ));
+            }
+        }
     }
 
     fn name(self) -> &'static str {
@@ -580,15 +607,7 @@ impl Reference {
                 deck
             }
         };
-        for layout in Layout::ALL {
-            context.report(LogMessage::PowerpointTemplateWarning(
-                weavon_core::shared::text_owned(weavon_data::wrap_debug_str(
-                    "Couldn't find layout named ",
-                    layout.name(),
-                    " in provided reference doc. Falling back to the default included with pandoc.",
-                )),
-            ));
-        }
+        Layout::report_missing(&Layout::ALL, context);
         Ok(joined)
     }
 
@@ -1040,14 +1059,8 @@ impl Reference {
             let theme = reference.unused_path("ppt/theme/weavonTheme", "xml");
             let fallback = reference.add_master(&master, &theme, &missing, "weavonLayout");
             reference.register_master(&master, &package.xml_limits)?;
+            Layout::report_missing(&missing, context);
             for (layout, part) in missing.into_iter().zip(fallback) {
-                context.report(LogMessage::PowerpointTemplateWarning(
-                    weavon_core::shared::text_owned(weavon_data::wrap_debug_str(
-                        "Couldn't find layout named ",
-                        layout.name(),
-                        " in provided reference doc. Falling back to the default included with pandoc.",
-                    )),
-                ));
                 let key = layout.name();
                 if let Some((_, existing)) = layouts.iter_mut().find(|(k, _)| k == key) {
                     *existing = part;
