@@ -16,13 +16,11 @@ use weavon_server::{
     CompatMode, ServerConfig, ServerHandle, ServerLimits, bind_server, bind_server_with_limits,
 };
 
-/// The CGI entry points: `run_cgi` keeps its signature of 0.3.0.
-#[test]
-fn the_cgi_entry_points_keep_their_signatures() {
-    let _: fn() -> std::io::Result<()> = weavon_server::run_cgi;
-    let _: fn(&weavon_server::worker::Isolation) -> std::io::Result<()> =
-        weavon_server::run_cgi_with_isolation;
-}
+/// `run_cgi` keeps its signature of 0.3.0. A change stops the build of
+/// this test.
+const _: fn() -> std::io::Result<()> = weavon_server::run_cgi;
+const _: fn(&weavon_server::worker::Isolation) -> std::io::Result<()> =
+    weavon_server::run_cgi_with_isolation;
 
 fn config(timeout_secs: u64) -> ServerConfig {
     ServerConfig {

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::io::{self, Write};
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -279,7 +279,7 @@ impl Pool {
             Outcome::MemoryStop => {
                 if self.native {
                     let hint = self.limit.message(LimitOptions::Memory);
-                    let _ = writeln!(io::stderr(), "weavon server: {hint}");
+                    worker::log(&format!("weavon server: {hint}\n"));
                 }
                 memory_response(self.limit.message(LimitOptions::None), structured)
             }

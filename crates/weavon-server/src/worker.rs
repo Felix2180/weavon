@@ -246,10 +246,9 @@ impl Child {
         settings: &[u8],
     ) -> io::Result<Self> {
         Self::spawn(program, limit, kind, settings).inspect_err(|error| {
-            let _ = writeln!(
-                io::stderr(),
-                "weavon: a conversion process did not start: {error}"
-            );
+            log(&format!(
+                "weavon: a conversion process did not start: {error}\n"
+            ));
         })
     }
 
@@ -411,6 +410,12 @@ pub(crate) fn run_once(
         Ok(mut child) => child.run(job, deadline, &|| false),
         Err(error) => Outcome::Failed(format!("the conversion process did not start: {error}")),
     }
+}
+
+/// Writes a message for the operator to standard error, with each control
+/// character as a picture.
+pub(crate) fn log(message: &str) {
+    let _ = io::stderr().write_all(weavon::terminal_text(message).as_bytes());
 }
 
 /// Returns `false` for a job that is larger than `limit`. Such a job gets

@@ -157,7 +157,7 @@ pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Opt
     report.push('\n');
     match child::limit(limit, report.clone()) {
         Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
-            let _ = io::stderr().write_all(report.as_bytes());
+            let _ = crate::stderr::text(&report);
             Ok(Some(MEMORY_EXIT_CODE))
         }
         result => result.map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}"))),
@@ -209,14 +209,11 @@ pub(crate) fn child_isolation() -> weavon::Result<weavon_server::worker::Isolati
 #[cfg(feature = "server")]
 pub(crate) fn serve_child(arguments: &[String]) -> i32 {
     let [kind, limit] = arguments else {
-        let _ = writeln!(io::stderr(), "weavon: a worker needs a kind and a limit");
+        let _ = crate::stderr::text("weavon: a worker needs a kind and a limit\n");
         return 2;
     };
     let Ok(limit) = limit.parse::<u64>() else {
-        let _ = writeln!(
-            io::stderr(),
-            "weavon: the limit of a worker is not a number"
-        );
+        let _ = crate::stderr::text("weavon: the limit of a worker is not a number\n");
         return 2;
     };
     let served = Watcher::start(MemoryLimit::from_bytes(limit), OnStop::Mark)
@@ -225,7 +222,7 @@ pub(crate) fn serve_child(arguments: &[String]) -> i32 {
         Ok(()) => 0,
         Err(error) if error.kind() == io::ErrorKind::OutOfMemory => MEMORY_EXIT_CODE,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "weavon: worker: {error}");
+            let _ = crate::stderr::text(&format!("weavon: worker: {error}\n"));
             1
         }
     }

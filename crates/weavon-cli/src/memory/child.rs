@@ -72,6 +72,7 @@ pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32
         Some(Role::Parent { args }) => run_child(args, &report).map(Some),
         Some(Role::Child { .. }) => super::start_watch(limit, OnStop::Mark).map(|()| None),
         None => {
+            let report = weavon::terminal_text(&report).into_owned();
             super::start_watch(limit, OnStop::Report(report.into_bytes().into())).map(|()| None)
         }
     }
@@ -167,7 +168,6 @@ struct Held {
 
 fn forward(stderr: ChildStderr) -> Held {
     let mut reader = BufReader::new(stderr);
-    let mut out = io::stderr().lock();
     let mut line = Vec::new();
     let mut held = Held::default();
     while matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
@@ -177,7 +177,7 @@ fn forward(stderr: ChildStderr) -> Held {
         {
             held.marked = true;
         } else if held.lines.is_empty() && !line.starts_with(ALLOCATION_FAILURE.as_bytes()) {
-            let _ = out.write_all(&line);
+            crate::stderr::child(&line);
         } else if held.lines.len() < HELD_STDERR_BYTES {
             held.lines.extend_from_slice(&line);
         }
@@ -187,13 +187,12 @@ fn forward(stderr: ChildStderr) -> Held {
 }
 
 fn exit_code(status: ExitStatus, held: &Held, report: &str) -> i32 {
-    let mut out = io::stderr();
     let watcher_stop = status.code() == Some(MEMORY_EXIT_CODE) && held.marked;
     if watcher_stop || (!held.lines.is_empty() && aborted(status)) {
-        let _ = out.write_all(report.as_bytes());
+        let _ = crate::stderr::text(report);
         return MEMORY_EXIT_CODE;
     }
-    let _ = out.write_all(&held.lines);
+    crate::stderr::child(&held.lines);
     status.code().unwrap_or_else(|| signal_exit_code(status))
 }
 

@@ -656,7 +656,9 @@ fn emit_loss_report(
         }
         None => {
             let _ = if format == weavon::DiagnosticFormat::Human {
-                crate::stderr::styled(&report.render_terminal(crate::memory::child::stderr_is_terminal()))
+                crate::stderr::styled(
+                    &report.render_terminal(crate::memory::child::stderr_is_terminal()),
+                )
             } else {
                 crate::stderr::text(&report.render(format, false, weavon::WEAVON_VERSION))
             };
