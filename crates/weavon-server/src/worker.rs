@@ -193,6 +193,7 @@ fn read_version(channel: &mut TcpStream) -> io::Result<Vec<u8>> {
 
 /// Where a server runs the conversion of a request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Isolation {
     /// In the server process, with the limits of `Limits` only.
     #[default]

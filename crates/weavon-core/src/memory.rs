@@ -25,6 +25,7 @@ pub struct MemoryLimit(NonZeroU64);
 /// The options that change a memory limit, as one entry point names them
 /// in its error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LimitOptions {
     /// `--max-memory` and `--max-input` (`weavon mcp`).
     MemoryAndInput,

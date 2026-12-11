@@ -37,6 +37,7 @@ pub fn live_bytes() -> usize {
 }
 
 /// What the watcher writes to standard error before it stops the process.
+#[non_exhaustive]
 pub enum OnStop {
     /// [`STOP_MARK`], for the parent process.
     Mark,
