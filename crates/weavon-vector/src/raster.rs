@@ -7,6 +7,7 @@
 //! with a built-in ASCII vector stroke fallback.
 
 use std::f64::consts::PI;
+use std::ops::ControlFlow;
 
 use crate::scene::{
     ClipPath, Color, FillRule, GradientUnits, Item, LineCap, LineJoin, LinearGradient, Paint,
@@ -943,43 +944,75 @@ fn pat_val(pattern: &[f64], i: usize) -> f64 {
     pattern.get(i).copied().unwrap_or(0.0)
 }
 
-/// Advances dash phase `(idx, rem, drawing)` forward by `dist` in O(`pattern.len()`).
-fn advance_dash_phase(
-    pattern: &[f64],
-    cycle: f64,
-    idx: &mut usize,
-    rem: &mut f64,
-    drawing: &mut bool,
-    dist: f64,
-) {
-    if !dist.is_finite() || dist <= 0.0 || pattern.is_empty() {
-        return;
+/// How a dash array applies to one stroke.
+enum Dashing {
+    /// The dash array is not usable, so the stroke has no dashes.
+    Solid,
+    /// The transform collapses the stroke, so nothing is drawn.
+    Hidden,
+    Dashed {
+        pattern: Vec<f64>,
+        cycle: f64,
+        dev_scale: f64,
+    },
+}
+
+fn dashing(dash_array: &[f64], full_xform: Transform) -> Dashing {
+    // Reject/ignore any dash array containing negative or non-finite values.
+    if dash_array.is_empty() || dash_array.iter().any(|d| !d.is_finite() || *d < 0.0) {
+        return Dashing::Solid;
     }
-    let mut skip = dist.rem_euclid(cycle);
-    if !skip.is_finite() {
-        *idx = 0;
-        *rem = pat_val(pattern, 0);
-        *drawing = true;
-        return;
+    let mut pattern: Vec<f64> = dash_array.to_vec();
+    if pattern.len() % 2 == 1 {
+        pattern.extend_from_within(..);
     }
-    if skip < *rem {
-        *rem -= skip;
-        return;
+    let mut cycle: f64 = pattern.iter().sum();
+    if !cycle.is_finite() || cycle <= 0.0 {
+        return Dashing::Solid;
     }
-    skip -= *rem;
-    let len = pattern.len();
-    for _ in 0..=len {
-        *idx = if *idx + 1 >= len { 0 } else { *idx + 1 };
-        let val = pat_val(pattern, *idx);
-        if skip <= val {
-            *rem = (val - skip).max(0.0);
-            *drawing = idx.is_multiple_of(2);
-            return;
+
+    let [a, b, c, d, _, _] = full_xform.0;
+    let dev_scale = a.hypot(b).max(c.hypot(d));
+    if !dev_scale.is_finite() || dev_scale <= 1e-12 {
+        return Dashing::Hidden;
+    }
+
+    // Clamp dash cycle length to a sensible minimum in device space so tiny
+    // periods cannot trigger millions of sub-pixel iterations.
+    let min_user_cycle = (MIN_DEVICE_DASH_CYCLE / dev_scale).max(1e-6);
+    if cycle < min_user_cycle {
+        let scale_up = min_user_cycle / cycle;
+        for entry in &mut pattern {
+            *entry *= scale_up;
         }
-        skip -= val;
+        cycle = pattern.iter().sum();
+        if !cycle.is_finite() || cycle <= 0.0 {
+            return Dashing::Solid;
+        }
     }
-    *rem = pat_val(pattern, *idx);
-    *drawing = idx.is_multiple_of(2);
+    Dashing::Dashed {
+        pattern,
+        cycle,
+        dev_scale,
+    }
+}
+
+/// Padded device-space viewport for pre-dash culling/clipping.
+fn dash_clip_rect(
+    hw: f64,
+    dev_scale: f64,
+    miter_limit: f64,
+    width: u32,
+    height: u32,
+) -> (f64, f64, f64, f64) {
+    let max_pad = (f64::from(width.max(height)) * 2.0 + 64.0).min(8192.0);
+    let pad_px = (hw * dev_scale * miter_limit.clamp(1.0, 10.0) + 4.0).clamp(4.0, max_pad);
+    (
+        -pad_px,
+        -pad_px,
+        f64::from(width) + pad_px,
+        f64::from(height) + pad_px,
+    )
 }
 
 #[allow(
@@ -996,61 +1029,52 @@ fn apply_dash_pattern(
     width: u32,
     height: u32,
 ) -> Vec<Subpath> {
-    // Reject/ignore any dash array containing negative or non-finite values.
-    if dash_array.is_empty() || dash_array.iter().any(|d| !d.is_finite() || *d < 0.0) {
-        return clone_subpaths(subpaths);
-    }
-    let mut pattern: Vec<f64> = dash_array.to_vec();
-    if pattern.len() % 2 == 1 {
-        pattern.extend_from_within(..);
-    }
-    let mut cycle: f64 = pattern.iter().sum();
-    if !cycle.is_finite() || cycle <= 0.0 {
-        return clone_subpaths(subpaths);
-    }
-
-    let [a, b, c, d, _, _] = full_xform.0;
-    let dev_scale = a.hypot(b).max(c.hypot(d));
-    if !dev_scale.is_finite() || dev_scale <= 1e-12 {
-        return Vec::new();
-    }
-
-    // Clamp dash cycle length to a sensible minimum in device space so tiny
-    // periods cannot trigger millions of sub-pixel iterations.
-    let min_user_cycle = (MIN_DEVICE_DASH_CYCLE / dev_scale).max(1e-6);
-    if cycle < min_user_cycle {
-        let scale_up = min_user_cycle / cycle;
-        for entry in &mut pattern {
-            *entry *= scale_up;
-        }
-        cycle = pattern.iter().sum();
-        if !cycle.is_finite() || cycle <= 0.0 {
-            return clone_subpaths(subpaths);
-        }
-    }
-
-    let safe_offset = if dash_offset.is_finite() {
-        dash_offset
-    } else {
-        0.0
+    let (pattern, cycle, dev_scale) = match dashing(dash_array, full_xform) {
+        Dashing::Solid => return clone_subpaths(subpaths),
+        Dashing::Hidden => return Vec::new(),
+        Dashing::Dashed {
+            pattern,
+            cycle,
+            dev_scale,
+        } => (pattern, cycle, dev_scale),
     };
-
-    // Padded device-space viewport for pre-dash culling/clipping.
-    let max_pad = (f64::from(width.max(height)) * 2.0 + 64.0).min(8192.0);
-    let pad_px = (hw * dev_scale * miter_limit.clamp(1.0, 10.0) + 4.0).clamp(4.0, max_pad);
-    let clip_rect = (
-        -pad_px,
-        -pad_px,
-        f64::from(width) + pad_px,
-        f64::from(height) + pad_px,
-    );
-
-    let mut out = Vec::new();
-    let mut iterations = 0usize;
-
+    let mut dasher = Dasher {
+        pattern: &pattern,
+        cycle,
+        offset: if dash_offset.is_finite() {
+            dash_offset
+        } else {
+            0.0
+        },
+        xform: full_xform,
+        clip_rect: dash_clip_rect(hw, dev_scale, miter_limit, width, height),
+        out: Vec::new(),
+        iterations: 0,
+    };
     for sp in subpaths {
+        if dasher.subpath(sp).is_break() {
+            break;
+        }
+    }
+    dasher.out
+}
+
+/// Cuts subpaths into dashes, within the iteration and output limits.
+struct Dasher<'a> {
+    pattern: &'a [f64],
+    cycle: f64,
+    offset: f64,
+    xform: Transform,
+    clip_rect: (f64, f64, f64, f64),
+    out: Vec<Subpath>,
+    iterations: usize,
+}
+
+impl Dasher<'_> {
+    #[inline(always)]
+    fn subpath(&mut self, sp: &Subpath) -> ControlFlow<()> {
         if sp.pts.len() < 2 {
-            continue;
+            return ControlFlow::Continue(());
         }
         let mut pts = sp.pts.clone();
         if sp.closed
@@ -1060,22 +1084,7 @@ fn apply_dash_pattern(
             pts.push(first);
         }
 
-        // Advance pattern to initial normalized offset (bounded to `pattern.len()` steps).
-        let mut offset = safe_offset.rem_euclid(cycle);
-        let mut idx = 0usize;
-        let plen = pattern.len();
-        for _ in 0..plen {
-            let val = pat_val(&pattern, idx);
-            if offset <= val {
-                break;
-            }
-            offset -= val;
-            idx = if idx + 1 >= plen { 0 } else { idx + 1 };
-        }
-        let mut rem = (pat_val(&pattern, idx) - offset).max(0.0);
-        let mut drawing = idx.is_multiple_of(2);
-        let mut cur_dash: Vec<(f64, f64)> = Vec::new();
-
+        let mut dash = DashState::start(self.pattern, self.cycle, self.offset);
         for w in pts.windows(2) {
             let &[p0, p1] = w else { continue };
             if !(p0.0.is_finite() && p0.1.is_finite() && p1.0.is_finite() && p1.1.is_finite()) {
@@ -1086,47 +1095,24 @@ fn apply_dash_pattern(
                 continue;
             }
 
-            let da = full_xform.apply(p0.0, p0.1);
-            let db = full_xform.apply(p1.0, p1.1);
-            let Some((t0, t1)) = clip_segment_liang_barsky(da, db, clip_rect) else {
+            let da = self.xform.apply(p0.0, p0.1);
+            let db = self.xform.apply(p1.0, p1.1);
+            let Some((t0, t1)) = clip_segment_liang_barsky(da, db, self.clip_rect) else {
                 // Entire segment lies outside the padded viewport: cull in O(1).
-                if drawing && cur_dash.len() >= 2 {
-                    out.push(Subpath {
-                        pts: std::mem::take(&mut cur_dash),
-                        closed: false,
-                    });
-                } else {
-                    cur_dash.clear();
-                }
-                advance_dash_phase(&pattern, cycle, &mut idx, &mut rem, &mut drawing, raw_len);
+                dash.skip(&mut self.out, raw_len);
                 continue;
             };
 
             if t0 > 0.0 {
-                if drawing && cur_dash.len() >= 2 {
-                    out.push(Subpath {
-                        pts: std::mem::take(&mut cur_dash),
-                        closed: false,
-                    });
-                } else {
-                    cur_dash.clear();
-                }
-                advance_dash_phase(
-                    &pattern,
-                    cycle,
-                    &mut idx,
-                    &mut rem,
-                    &mut drawing,
-                    raw_len * t0,
-                );
+                dash.skip(&mut self.out, raw_len * t0);
             }
 
-            let mut ax = if t0 == 0.0 {
+            let ax = if t0 == 0.0 {
                 p0.0
             } else {
                 p0.0 + (p1.0 - p0.0) * t0
             };
-            let mut ay = if t0 == 0.0 {
+            let ay = if t0 == 0.0 {
                 p0.1
             } else {
                 p0.1 + (p1.1 - p0.1) * t0
@@ -1141,105 +1127,187 @@ fn apply_dash_pattern(
             } else {
                 p0.1 + (p1.1 - p0.1) * t1
             };
-
-            let mut seg_len = (bx - ax).hypot(by - ay);
-            if seg_len.is_finite() && seg_len > 1e-12 {
-                if drawing && cur_dash.is_empty() {
-                    cur_dash.push((ax, ay));
-                }
-                while seg_len > 1e-12 {
-                    iterations += 1;
-                    if iterations > MAX_DASH_ITERATIONS || out.len() >= MAX_DASH_SUBPATHS {
-                        if drawing && cur_dash.len() >= 2 && out.len() < MAX_DASH_SUBPATHS {
-                            out.push(Subpath {
-                                pts: cur_dash,
-                                closed: false,
-                            });
-                        }
-                        return out;
-                    }
-                    if rem <= 1e-12 {
-                        if drawing && cur_dash.len() >= 2 {
-                            out.push(Subpath {
-                                pts: std::mem::take(&mut cur_dash),
-                                closed: false,
-                            });
-                        } else {
-                            cur_dash.clear();
-                        }
-                        idx = if idx + 1 >= plen { 0 } else { idx + 1 };
-                        drawing = idx.is_multiple_of(2);
-                        rem = pat_val(&pattern, idx);
-                        if drawing {
-                            cur_dash.push((ax, ay));
-                        }
-                        continue;
-                    }
-                    if seg_len < rem {
-                        rem -= seg_len;
-                        if drawing {
-                            cur_dash.push((bx, by));
-                        }
-                        seg_len = 0.0;
-                    } else {
-                        let frac = rem / seg_len;
-                        let nx = ax + (bx - ax) * frac;
-                        let ny = ay + (by - ay) * frac;
-                        if drawing {
-                            cur_dash.push((nx, ny));
-                            if cur_dash.len() >= 2 {
-                                out.push(Subpath {
-                                    pts: std::mem::take(&mut cur_dash),
-                                    closed: false,
-                                });
-                            } else {
-                                cur_dash.clear();
-                            }
-                        }
-                        ax = nx;
-                        ay = ny;
-                        let next_len = seg_len - rem;
-                        if !next_len.is_finite() || next_len >= seg_len {
-                            break;
-                        }
-                        seg_len = next_len;
-                        idx = if idx + 1 >= plen { 0 } else { idx + 1 };
-                        drawing = idx.is_multiple_of(2);
-                        rem = pat_val(&pattern, idx);
-                        if drawing {
-                            cur_dash.push((ax, ay));
-                        }
-                    }
-                }
-            }
+            self.segment(&mut dash, (ax, ay), (bx, by))?;
 
             if t1 < 1.0 {
-                if drawing && cur_dash.len() >= 2 {
-                    out.push(Subpath {
-                        pts: std::mem::take(&mut cur_dash),
-                        closed: false,
-                    });
-                } else {
-                    cur_dash.clear();
-                }
-                advance_dash_phase(
-                    &pattern,
-                    cycle,
-                    &mut idx,
-                    &mut rem,
-                    &mut drawing,
-                    raw_len * (1.0 - t1),
-                );
+                dash.skip(&mut self.out, raw_len * (1.0 - t1));
             }
         }
-        if drawing && cur_dash.len() >= 2 && out.len() < MAX_DASH_SUBPATHS {
-            out.push(Subpath {
-                pts: cur_dash,
+        if dash.drawing && dash.current.len() >= 2 && self.out.len() < MAX_DASH_SUBPATHS {
+            self.out.push(Subpath {
+                pts: dash.current,
                 closed: false,
             });
         }
+        ControlFlow::Continue(())
     }
-    out
+
+    /// Dashes the visible part `a`..`b` of one segment. Breaks when a limit
+    /// stops the whole dash pattern.
+    #[inline(always)]
+    fn segment(
+        &mut self,
+        dash: &mut DashState<'_>,
+        (mut ax, mut ay): (f64, f64),
+        (bx, by): (f64, f64),
+    ) -> ControlFlow<()> {
+        let mut seg_len = (bx - ax).hypot(by - ay);
+        if !(seg_len.is_finite() && seg_len > 1e-12) {
+            return ControlFlow::Continue(());
+        }
+        if dash.drawing && dash.current.is_empty() {
+            dash.current.push((ax, ay));
+        }
+        while seg_len > 1e-12 {
+            self.iterations += 1;
+            if self.iterations > MAX_DASH_ITERATIONS || self.out.len() >= MAX_DASH_SUBPATHS {
+                if dash.drawing && dash.current.len() >= 2 && self.out.len() < MAX_DASH_SUBPATHS {
+                    self.out.push(Subpath {
+                        pts: std::mem::take(&mut dash.current),
+                        closed: false,
+                    });
+                }
+                return ControlFlow::Break(());
+            }
+            if dash.rem <= 1e-12 {
+                dash.flush(&mut self.out);
+                dash.next_entry((ax, ay));
+                continue;
+            }
+            if seg_len < dash.rem {
+                dash.rem -= seg_len;
+                if dash.drawing {
+                    dash.current.push((bx, by));
+                }
+                seg_len = 0.0;
+            } else {
+                let frac = dash.rem / seg_len;
+                let nx = ax + (bx - ax) * frac;
+                let ny = ay + (by - ay) * frac;
+                if dash.drawing {
+                    dash.current.push((nx, ny));
+                    dash.flush(&mut self.out);
+                }
+                ax = nx;
+                ay = ny;
+                let next_len = seg_len - dash.rem;
+                if !next_len.is_finite() || next_len >= seg_len {
+                    break;
+                }
+                seg_len = next_len;
+                dash.next_entry((ax, ay));
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// The dash phase `(idx, rem, drawing)` and the open dash of one subpath.
+struct DashState<'a> {
+    pattern: &'a [f64],
+    cycle: f64,
+    idx: usize,
+    rem: f64,
+    drawing: bool,
+    current: Vec<(f64, f64)>,
+}
+
+impl<'a> DashState<'a> {
+    /// Advances the pattern to the normalized `offset`, bounded to
+    /// `pattern.len()` steps.
+    #[inline]
+    fn start(pattern: &'a [f64], cycle: f64, offset: f64) -> Self {
+        let mut offset = offset.rem_euclid(cycle);
+        let mut idx = 0usize;
+        let plen = pattern.len();
+        for _ in 0..plen {
+            let val = pat_val(pattern, idx);
+            if offset <= val {
+                break;
+            }
+            offset -= val;
+            idx = if idx + 1 >= plen { 0 } else { idx + 1 };
+        }
+        Self {
+            pattern,
+            cycle,
+            idx,
+            rem: (pat_val(pattern, idx) - offset).max(0.0),
+            drawing: idx.is_multiple_of(2),
+            current: Vec::new(),
+        }
+    }
+
+    /// Emits the open dash when it is drawn and has two points, and drops it
+    /// otherwise.
+    #[inline]
+    fn flush(&mut self, out: &mut Vec<Subpath>) {
+        if self.drawing && self.current.len() >= 2 {
+            out.push(Subpath {
+                pts: std::mem::take(&mut self.current),
+                closed: false,
+            });
+        } else {
+            self.current.clear();
+        }
+    }
+
+    /// Ends the open dash and skips `dist` of the pattern.
+    #[inline]
+    fn skip(&mut self, out: &mut Vec<Subpath>, dist: f64) {
+        self.flush(out);
+        self.advance(dist);
+    }
+
+    /// Moves to the next pattern entry, and opens a dash at `at` when the
+    /// entry is drawn.
+    #[inline]
+    fn next_entry(&mut self, at: (f64, f64)) {
+        self.idx = if self.idx + 1 >= self.pattern.len() {
+            0
+        } else {
+            self.idx + 1
+        };
+        self.drawing = self.idx.is_multiple_of(2);
+        self.rem = pat_val(self.pattern, self.idx);
+        if self.drawing {
+            self.current.push(at);
+        }
+    }
+
+    /// Advances the dash phase forward by `dist` in O(`pattern.len()`).
+    #[inline]
+    fn advance(&mut self, dist: f64) {
+        let pattern = self.pattern;
+        if !dist.is_finite() || dist <= 0.0 || pattern.is_empty() {
+            return;
+        }
+        let mut skip = dist.rem_euclid(self.cycle);
+        if !skip.is_finite() {
+            self.idx = 0;
+            self.rem = pat_val(pattern, 0);
+            self.drawing = true;
+            return;
+        }
+        if skip < self.rem {
+            self.rem -= skip;
+            return;
+        }
+        skip -= self.rem;
+        let len = pattern.len();
+        for _ in 0..=len {
+            self.idx = if self.idx + 1 >= len { 0 } else { self.idx + 1 };
+            let val = pat_val(pattern, self.idx);
+            if skip <= val {
+                self.rem = (val - skip).max(0.0);
+                self.drawing = self.idx.is_multiple_of(2);
+                return;
+            }
+            skip -= val;
+        }
+        self.rem = pat_val(pattern, self.idx);
+        self.drawing = self.idx.is_multiple_of(2);
+    }
 }
 
 fn stroke_subpath(
