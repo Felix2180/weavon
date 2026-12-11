@@ -270,7 +270,8 @@ fn many_broken_pngs_fall_back_quickly_within_the_decode_budget() {
 
 #[test]
 fn stops_trying_image_sources_after_the_attempt_limit() {
-    let names: Vec<String> = (0..1100).map(|index| format!("bad{index}.png")).collect();
+    // 4 * MAX_IMAGES attempts, then one summary. Keep in step with image.rs.
+    let names: Vec<String> = (0..16_385).map(|index| format!("bad{index}.png")).collect();
     let files: Vec<(&str, &[u8])> = names
         .iter()
         .map(|name| (name.as_str(), &b"not an image"[..]))
@@ -283,8 +284,8 @@ fn stops_trying_image_sources_after_the_attempt_limit() {
         .iter()
         .map(|diagnostic| diagnostic.message.clone())
         .collect();
-    assert_eq!(messages.len(), 1025, "1024 sources and one summary");
-    assert!(messages[1024].contains("more than 1024 image sources"));
+    assert_eq!(messages.len(), 16_385, "16384 sources and one summary");
+    assert!(messages[16_384].contains("more than 16384 image sources"));
 }
 
 #[test]

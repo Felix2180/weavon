@@ -39,8 +39,10 @@ pub(super) const MAX_DIMENSION: u32 = 8192;
 pub(super) const MAX_IMAGE_BYTES: usize = 32 << 20;
 /// The largest sum of the decoded bytes of all images of one document.
 pub(super) const MAX_DOCUMENT_BYTES: usize = 64 << 20;
-/// The largest number of different images in one document.
-pub(super) const MAX_IMAGES: usize = 256;
+/// The largest number of different images in one document. A formula-heavy
+/// document uses one vector image per formula, so 256 is too low; the byte
+/// limits below still bound the decoded data.
+pub(super) const MAX_IMAGES: usize = 4096;
 /// The largest number of image sources that one document can try to load.
 /// A failed source counts too, so many broken images cannot repeat the work.
 pub(super) const MAX_ATTEMPTS: usize = 4 * MAX_IMAGES;
