@@ -539,7 +539,7 @@ mod tests {
             .mode();
         assert_ne!(mode & 0o100, 0);
         assert_eq!(outcome.exit, 0);
-        assert_eq!(outcome.stdout_bytes(), b"ready");
+        assert_eq!(outcome.stdout_bytes().unwrap(), b"ready");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -590,7 +590,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(outcome.exit, 7);
-        assert_eq!(outcome.stdout_bytes(), b"in\n");
+        assert_eq!(outcome.stdout_bytes().unwrap(), b"in\n");
         assert_eq!(outcome.stderr_bytes(), b"err\n");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -607,7 +607,7 @@ mod tests {
         let outcome = shell(20_000)
             .run(&args.map(str::to_owned), b"", &BTreeMap::new(), &dir)
             .unwrap();
-        assert_eq!(outcome.stdout_bytes(), b"60\na $b ' c\n");
+        assert_eq!(outcome.stdout_bytes().unwrap(), b"60\na $b ' c\n");
         assert_eq!(outcome.exit, 127);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -623,7 +623,7 @@ mod tests {
         let script = "echo $SOURCE_DATE_EPOCH $TZ $LANG; echo $0; cat sub/a.txt b.txt; ls";
         let outcome = shell(20_000).run(&sh(script), b"", &files, &dir).unwrap();
         assert_eq!(
-            String::from_utf8(outcome.stdout_bytes()).unwrap(),
+            String::from_utf8(outcome.stdout_bytes().unwrap()).unwrap(),
             "1700000000 UTC en_US.UTF-8\npandoc\nABb.txt\nsub\n"
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -637,7 +637,7 @@ mod tests {
             ..shell(20_000)
         };
         let outcome = program.run(&[], b"", &BTreeMap::new(), &dir).unwrap();
-        let stdout = String::from_utf8(outcome.stdout_bytes()).unwrap();
+        let stdout = String::from_utf8(outcome.stdout_bytes().unwrap()).unwrap();
         let mut variables: Vec<_> = stdout.lines().collect();
         variables.sort_unstable();
         assert_eq!(
@@ -798,7 +798,7 @@ mod tests {
         let outcome = oracle
             .run(&sh("echo \"[$GHCRTS]\""), b"", &BTreeMap::new(), &dir)
             .unwrap();
-        assert_eq!(outcome.stdout_bytes(), b"[-M3g]\n");
+        assert_eq!(outcome.stdout_bytes().unwrap(), b"[-M3g]\n");
         let error = oracle
             .run(&sh("exit 251"), b"", &BTreeMap::new(), &dir)
             .unwrap_err();
@@ -814,7 +814,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            (outcome.exit, outcome.stdout_bytes()),
+            (outcome.exit, outcome.stdout_bytes().unwrap()),
             (251, b"[]\n".to_vec())
         );
         fs::remove_dir_all(&dir).unwrap();

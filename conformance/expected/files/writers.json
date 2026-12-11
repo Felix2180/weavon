@@ -269,7 +269,10 @@
     "docx#cmd": {
       "key": "fdac9eb54c49fb68",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.docx": {
@@ -306,7 +309,10 @@
     "epub#cmd": {
       "key": "5e551cb027b5390c",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.epub": {
@@ -319,7 +325,10 @@
     "epub2#cmd": {
       "key": "e292202770fcf1f3",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.epub": {
@@ -332,7 +341,10 @@
     "epub3#cmd": {
       "key": "216811c001a09de8",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.epub": {
@@ -357,7 +369,10 @@
     "fodt#cmd": {
       "key": "bd88903b16749f92",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.out": {
@@ -669,7 +684,10 @@
     "odt#cmd": {
       "key": "f6c7317e269d5bba",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.odt": {
@@ -730,7 +748,10 @@
     "pptx#cmd": {
       "key": "1c9b0c112bbb2a5a",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "result.pptx": {

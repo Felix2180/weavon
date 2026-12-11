@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::cases::{Outcome, Unit, UnitKind};
+use crate::cases::{Outcome, OutputDigest, Stdout, Unit, UnitKind};
 use crate::files::{FileChanges, FileState};
 
 /// The output formats that are ZIP archives.
@@ -43,7 +43,7 @@ pub struct Verdict {
 }
 
 /// The first four bytes of a ZIP archive: a local file header signature.
-const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+pub(crate) const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 
 /// Returns `true` when the unit passes on content and not on bytes.
 ///
@@ -68,10 +68,12 @@ fn is_zip_stdout(unit: &Unit, stdout: &[u8]) -> bool {
 
 /// The semantic content of a ZIP archive. The timestamps, the compression
 /// level and the central directory layout are not part of it.
-#[derive(Debug, PartialEq, Eq)]
-struct Archive {
-    /// The contents of each file entry by name. Directory entries are not included.
-    entries: BTreeMap<String, Vec<u8>>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Archive {
+    /// The SHA-256 of the contents of each file entry by name. Directory
+    /// entries are not included.
+    entries: BTreeMap<String, String>,
     /// The name of the entry with the first local header.
     first: Option<String>,
     /// The first entry is stored without compression.
@@ -80,7 +82,7 @@ struct Archive {
 
 /// Reads an archive. An archive that is not valid, that is too large or that
 /// has two entries with one name gives `None`.
-fn read_archive(bytes: &[u8]) -> Option<Archive> {
+pub(crate) fn read_archive(bytes: &[u8]) -> Option<Archive> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     if archive.len() > MAX_ARCHIVE_ENTRIES || archive.has_duplicate_names() {
         return None;
@@ -108,7 +110,10 @@ fn read_archive(bytes: &[u8]) -> Option<Archive> {
         if total > MAX_ARCHIVE_BYTES {
             return None;
         }
-        if entries.insert(name, contents).is_some() {
+        if entries
+            .insert(name, weavon_core::shared::sha256_hex(&contents))
+            .is_some()
+        {
             return None;
         }
     }
@@ -171,15 +176,44 @@ fn keeps_stored_mimetype(expected: &Archive, actual: &Archive) -> bool {
 /// Describes why the ZIP archive on the stdout of a command unit is different
 /// from the oracle archive. Gives `None` when the unit does not compare
 /// archives or when the archives are equal.
-pub fn zip_stdout_difference(unit: &Unit, expected: &[u8], actual: &[u8]) -> Option<String> {
-    if !is_zip_stdout(unit, expected) || expected == actual {
+pub(crate) fn zip_stdout_difference(
+    unit: &Unit,
+    expected: &Stdout,
+    actual: &Stdout,
+) -> Option<String> {
+    if unit.kind != UnitKind::Command {
         return None;
     }
-    let (Some(expected), Some(actual)) = (read_archive(expected), read_archive(actual)) else {
+    let (expected, actual) = match (expected.bytes(), actual.bytes()) {
+        (Some(expected), Some(actual)) => {
+            if !expected.starts_with(ZIP_MAGIC) || expected == actual {
+                return None;
+            }
+            (read_archive(&expected), read_archive(&actual))
+        }
+        _ => {
+            let (expected, actual) = (expected.digest(), actual.digest());
+            if expected.zip.is_none() || expected == actual {
+                return None;
+            }
+            (expected.zip, actual.zip)
+        }
+    };
+    let (Some(expected), Some(actual)) = (expected, actual) else {
         return Some("stdout is not a valid ZIP archive, the bytes are different".to_owned());
     };
     let differences = archive_differences(&expected, &actual);
     (!differences.is_empty()).then(|| format!("ZIP stdout: {}", differences.join("; ")))
+}
+
+/// Compares two archives. A ZIP format needs the same entries and keeps a
+/// stored `mimetype` entry first. A command unit also needs the same first entry.
+fn same_archive(unit: &Unit, expected: &Archive, actual: &Archive) -> bool {
+    if has_zip_format(unit) {
+        expected.entries == actual.entries && keeps_stored_mimetype(expected, actual)
+    } else {
+        archive_differences(expected, actual).is_empty()
+    }
 }
 
 fn same_content(unit: &Unit, expected: &[u8], actual: &[u8]) -> bool {
@@ -191,16 +225,10 @@ fn same_content(unit: &Unit, expected: &[u8], actual: &[u8]) -> bool {
         let parse = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).ok();
         return matches!((parse(expected), parse(actual)), (Some(a), Some(b)) if a == b);
     }
-    if has_zip_format(unit) {
+    if has_zip_format(unit) || is_zip_stdout(unit, expected) {
         return matches!(
             (read_archive(expected), read_archive(actual)),
-            (Some(a), Some(b)) if a.entries == b.entries && keeps_stored_mimetype(&a, &b)
-        );
-    }
-    if is_zip_stdout(unit, expected) {
-        return matches!(
-            (read_archive(expected), read_archive(actual)),
-            (Some(a), Some(b)) if archive_differences(&a, &b).is_empty()
+            (Some(a), Some(b)) if same_archive(unit, &a, &b)
         );
     }
     false
@@ -273,55 +301,96 @@ fn strip_crlf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Compares the outcome of Weavon with the outcome of the oracle.
-pub fn compare(unit: &Unit, expected: &Outcome, actual: &Outcome) -> Verdict {
-    let expected_out = expected.stdout_bytes();
-    let actual_out_raw = actual.stdout_bytes();
-    let expected_err = expected.stderr_bytes();
-    let actual_err_raw = actual.stderr_bytes();
-    let (actual_out, actual_err, native_eol_ok) = if cfg!(windows) {
+struct StdoutVerdict {
+    bytes_ok: bool,
+    content_ok: bool,
+    pass: bool,
+}
+
+fn compare_stdout_bytes(unit: &Unit, expected: &[u8], actual_raw: Vec<u8>) -> StdoutVerdict {
+    let (actual, native_eol_ok) = if cfg!(windows) {
         let explicit_eol = unit_sets_eol(unit);
         let native_eol = unit_sets_native_eol(unit);
-        let norm_out = if !expected_out.contains(&b'\r') && (!explicit_eol || native_eol) {
-            strip_crlf(&actual_out_raw)
+        let normalized = if !expected.contains(&b'\r') && (!explicit_eol || native_eol) {
+            strip_crlf(&actual_raw)
         } else {
-            actual_out_raw.clone()
-        };
-        let norm_err = if !expected_err.contains(&b'\r') {
-            strip_crlf(&actual_err_raw)
-        } else {
-            actual_err_raw
+            actual_raw.clone()
         };
         // When a unit explicitly requests `--eol=native` on Windows and the
         // expected output contains LF, require actual output to emit CRLF.
         let native_ok = !native_eol
-            || !expected_out.contains(&b'\n')
-            || actual_out_raw.windows(2).any(|w| w == b"\r\n");
-        (norm_out, norm_err, native_ok)
+            || !expected.contains(&b'\n')
+            || actual_raw.windows(2).any(|w| w == b"\r\n");
+        (normalized, native_ok)
     } else {
-        (actual_out_raw, actual_err_raw, true)
+        (actual_raw, true)
+    };
+    let bytes_ok = native_eol_ok && expected == actual;
+    let content_ok = native_eol_ok && same_content(unit, expected, &actual);
+    StdoutVerdict {
+        bytes_ok,
+        content_ok,
+        pass: if content_is_enough(unit, expected) {
+            content_ok
+        } else {
+            bytes_ok
+        },
+    }
+}
+
+/// Compares the digests of the standard outputs, when the stored result
+/// keeps only a digest. A digest compares the bytes as they are, as the
+/// digest of a captured file does. An archive compares the digests of its
+/// entries, as `compare_stdout_bytes` compares their contents.
+fn compare_stdout_digests(
+    unit: &Unit,
+    expected: &OutputDigest,
+    actual: &OutputDigest,
+) -> StdoutVerdict {
+    let bytes_ok = expected.sha256 == actual.sha256 && expected.bytes == actual.bytes;
+    let archive_unit = has_zip_format(unit) || unit.kind == UnitKind::Command;
+    let content_ok = bytes_ok
+        || (archive_unit
+            && matches!(
+                (&expected.zip, &actual.zip),
+                (Some(expected), Some(actual)) if same_archive(unit, expected, actual)
+            ));
+    StdoutVerdict {
+        bytes_ok,
+        content_ok,
+        pass: content_ok,
+    }
+}
+
+/// Compares the outcome of Weavon with the outcome of the oracle.
+pub fn compare(unit: &Unit, expected: &Outcome, actual: &Outcome) -> Verdict {
+    let expected_err = expected.stderr_bytes();
+    let actual_err_raw = actual.stderr_bytes();
+    let actual_err = if cfg!(windows) && !expected_err.contains(&b'\r') {
+        strip_crlf(&actual_err_raw)
+    } else {
+        actual_err_raw
+    };
+    let stdout = match (expected.stdout_bytes(), actual.stdout_bytes()) {
+        (Some(expected_out), Some(actual_out)) => {
+            compare_stdout_bytes(unit, &expected_out, actual_out)
+        }
+        _ => compare_stdout_digests(unit, &expected.stdout().digest(), &actual.stdout().digest()),
     };
     let exit_ok = expected.exit == actual.exit;
     let stderr_ok = expected_err == actual_err;
-    let bytes_ok = native_eol_ok && expected_out == actual_out;
-    let content_ok = native_eol_ok && same_content(unit, &expected_out, &actual_out);
     let files_ok = unit.capture_files.is_none()
         || matches!(
             (&expected.file_changes, &actual.file_changes),
             (Some(expected), Some(actual)) if same_file_changes(expected, actual)
         );
-    let output_ok = if content_is_enough(unit, &expected_out) {
-        content_ok
-    } else {
-        bytes_ok
-    };
     Verdict {
         exit_ok,
         stderr_ok,
-        bytes_ok,
-        content_ok,
+        bytes_ok: stdout.bytes_ok,
+        content_ok: stdout.content_ok,
         files_ok,
-        pass: exit_ok && stderr_ok && output_ok && files_ok,
+        pass: exit_ok && stderr_ok && stdout.pass && files_ok,
     }
 }
 
@@ -591,13 +660,10 @@ mod tests {
 
     fn command_verdict(expected: &[u8], actual: &[u8]) -> (Verdict, Option<String>) {
         let command = unit(UnitKind::Command, None);
+        let (expected, actual) = (outcome(0, expected, b""), outcome(0, actual, b""));
         (
-            compare(
-                &command,
-                &outcome(0, expected, b""),
-                &outcome(0, actual, b""),
-            ),
-            zip_stdout_difference(&command, expected, actual),
+            compare(&command, &expected, &actual),
+            zip_stdout_difference(&command, expected.stdout(), actual.stdout()),
         )
     }
 
@@ -753,5 +819,73 @@ mod tests {
             ("[Content_Types].xml", b"<Types/>", DEFLATED, Some(9), 2023),
         ]);
         assert!(write("docx", &docx, &docx_reordered));
+    }
+
+    fn keeps_digest(mut unit: Unit) -> Unit {
+        unit.oracle_data = vec!["reference.odt".to_owned()];
+        unit
+    }
+
+    #[test]
+    fn a_stored_digest_holds_no_output_bytes_and_passes_only_the_same_bytes() {
+        let fodt = keeps_digest(unit(UnitKind::Command, None));
+        let oracle = outcome(0, b"<office:document-styles/>\n", b"");
+        let stored = oracle.clone().stored_for(&fodt);
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(!json.contains("office"), "{json}");
+        let stored: Outcome = serde_json::from_str(&json).unwrap();
+        assert_eq!(stored.stdout_bytes(), None);
+
+        let same = compare(&fodt, &stored, &oracle);
+        assert!(same.bytes_ok && same.pass);
+        let wrong: [&[u8]; 3] = [
+            b"<office:document-styles/>",
+            b"<office:document-styles/>\r\n",
+            b"<office:document-style5/>\n",
+        ];
+        for wrong in wrong {
+            let verdict = compare(&fodt, &stored, &outcome(0, wrong, b""));
+            assert!(!verdict.bytes_ok && !verdict.content_ok && !verdict.pass);
+        }
+    }
+
+    #[test]
+    fn a_stored_archive_digest_compares_the_entries() {
+        let docx = keeps_digest(unit(UnitKind::Write, Some("docx")));
+        let oracle = archive_bytes(&[
+            ("[Content_Types].xml", b"<Types/>", DEFLATED, Some(9), 2023),
+            ("word/styles.xml", PAGE, DEFLATED, Some(9), 2023),
+        ]);
+        let stored = outcome(0, &oracle, b"").stored_for(&docx);
+        assert_eq!(stored.stdout_bytes(), None);
+        let repacked = archive_bytes(&[
+            ("word/styles.xml", PAGE, STORED, None, 2030),
+            ("[Content_Types].xml", b"<Types/>", DEFLATED, Some(1), 2030),
+        ]);
+        let verdict = compare(&docx, &stored, &outcome(0, &repacked, b""));
+        assert!(!verdict.bytes_ok && verdict.content_ok && verdict.pass);
+        let changed = archive_bytes(&[
+            ("[Content_Types].xml", b"<Types/>", DEFLATED, Some(9), 2023),
+            ("word/styles.xml", b"<w:styles/>", DEFLATED, Some(9), 2023),
+        ]);
+        assert!(!compare(&docx, &stored, &outcome(0, &changed, b"")).pass);
+        assert!(!compare(&docx, &stored, &outcome(0, b"not a zip", b"")).pass);
+
+        let command = keeps_digest(unit(UnitKind::Command, None));
+        let stored = outcome(0, &oracle_archive(), b"").stored_for(&command);
+        let mimetype_later = outcome(
+            0,
+            &archive_bytes(&[
+                ("index.html", PAGE, DEFLATED, Some(9), 2023),
+                ("mimetype", b"application/epub+zip", STORED, None, 2023),
+                ("sitemap.json", b"{}", DEFLATED, Some(9), 2023),
+            ]),
+            b"",
+        );
+        assert!(!compare(&command, &stored, &mimetype_later).pass);
+        assert_eq!(
+            zip_stdout_difference(&command, stored.stdout(), mimetype_later.stdout()).as_deref(),
+            Some("ZIP stdout: first entry \"mimetype\", weavon gives \"index.html\"")
+        );
     }
 }

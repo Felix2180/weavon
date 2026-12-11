@@ -310,7 +310,7 @@ cmd = ["--reference-doc=conformance/fixtures/docs/reference.docx"]
         panic!("expected a completed comparison");
     };
     assert_eq!(actual.exit, 0);
-    assert_eq!(actual.stdout_bytes(), [0x50, 0x4b, 0xff, 0, 0xfe]);
+    assert_eq!(actual.stdout_bytes().unwrap(), [0x50, 0x4b, 0xff, 0, 0xfe]);
 }
 
 /// The harness refuses the argument before it starts the program, on each platform.
@@ -378,7 +378,7 @@ fn stages_the_epub_writer_baseline_stylesheet() {
         .unwrap();
     assert_eq!(actual.exit, 0);
     assert_eq!(
-        actual.stdout_bytes(),
+        actual.stdout_bytes().unwrap(),
         fs::read(root.join("conformance/fixtures/writer-baseline/style.css")).unwrap()
     );
 }
@@ -1415,10 +1415,162 @@ fn without_the_oracle_a_unit_that_needs_its_data_files_is_skipped_and_fails_the_
     let check = check_config(without_oracle(&[])).unwrap();
     assert!(check.regressions.is_empty(), "{:?}", check.regressions);
     assert!(check.skipped.is_empty(), "{:?}", check.skipped);
+    assert_eq!(check.without_oracle_data, ["s/f/d#cmd"]);
+    assert_eq!(check.needs_oracle_data, ["s/f/d#cmd"]);
+}
+
+#[cfg(unix)]
+fn check_with(fixture: &Fixture, oracle: Option<&Path>, weavon: &Path) -> super::BaselineCheck {
+    if !fixture.baseline().exists() {
+        write_json(
+            &fixture.baseline(),
+            &BaselineFile {
+                passing: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    let mut list = args(&[
+        "run",
+        "--root",
+        fixture.root.to_str().unwrap(),
+        "--weavon",
+        weavon.to_str().unwrap(),
+    ]);
+    if let Some(oracle) = oracle {
+        list.extend(args(&["--oracle", oracle.to_str().unwrap()]));
+    }
+    let mut config = parse_config(&list).unwrap();
+    config.oracle = oracle.map(Path::to_path_buf);
+    super::run::check_config(config).unwrap()
+}
+
+#[cfg(unix)]
+fn stored_unit(fixture: &Fixture, local_id: &str) -> serde_json::Value {
+    let path = fixture.root.join("conformance/expected/s/f.json");
+    let file: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    file["units"][local_id].clone()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_stored_result_of_a_unit_with_oracle_data_keeps_only_a_digest_of_stdout() {
+    let (fixture, _oracle, _weavon) = oracle_data_fixture("oracle-data-digest");
+    let text = fs::read_to_string(fixture.root.join("conformance/expected/s/f.json")).unwrap();
+    assert!(!text.contains("DATA"), "{text}");
     assert_eq!(
-        check.without_oracle_data,
+        stored_unit(&fixture, "d#cmd")["stdout"],
+        serde_json::json!({
+            "sha256": weavon_core::shared::sha256_hex(b"DATA"),
+            "bytes": 4,
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wrong_stored_digest_fails_the_unit_and_verify_oracle() {
+    let (fixture, oracle, weavon) = oracle_data_fixture("oracle-data-wrong-digest");
+    let path = fixture.root.join("conformance/expected/s/f.json");
+    let right = fs::read_to_string(&path).unwrap();
+    let wrong_hash = right.replace(
+        &weavon_core::shared::sha256_hex(b"DATA"),
+        &weavon_core::shared::sha256_hex(b"DATB"),
+    );
+    let wrong_length = right.replace("\"bytes\": 4", "\"bytes\": 5");
+    for wrong in [wrong_hash, wrong_length] {
+        assert_ne!(wrong, right);
+        fs::write(&path, &wrong).unwrap();
+        assert!(run(fixture.open("run", &[], &oracle, &weavon)).unwrap());
+        assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "fail");
+        assert!(
+            !verify_oracle(fixture.open("verify-oracle", &["--all"], &oracle, &oracle)).unwrap()
+        );
+    }
+    fs::write(&path, &right).unwrap();
+    assert!(run(fixture.open("run", &[], &oracle, &weavon)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "pass");
+    assert!(verify_oracle(fixture.open("verify-oracle", &["--all"], &oracle, &oracle)).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn record_replaces_stored_output_bytes_of_a_unit_with_oracle_data_by_a_digest() {
+    let (fixture, oracle, weavon) = oracle_data_fixture("oracle-data-old-form");
+    let path = fixture.root.join("conformance/expected/s/f.json");
+    let key = stored_unit(&fixture, "d#cmd")["key"].clone();
+    let old_form = serde_json::json!({
+        "oracle": "fake 1",
+        "units": {"d#cmd": {"key": key, "exit": 0, "stdout": "DATA", "stderr": ""}},
+    });
+    write_json(&path, &old_form).unwrap();
+    assert_eq!(
+        super::records::stale_units(&fixture.root).unwrap(),
         [
-            "s/f/d#cmd (skipped: the unit needs the data files ref.txt of the oracle. Set WEAVON_ORACLE_PANDOC or --oracle to the declared Pandoc)"
+            "s/f/d#cmd (the stored stdout keeps bytes or a digest against the oracle_data of the case)"
+        ]
+    );
+    assert!(run(fixture.open("run", &[], &oracle, &weavon)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "not_recorded");
+
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    let converted = fs::read_to_string(&path).unwrap();
+    assert!(!converted.contains("DATA"), "{converted}");
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), converted);
+    assert!(
+        super::records::stale_units(&fixture.root)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(run(fixture.open("run", &[], &oracle, &weavon)).unwrap());
+    assert_eq!(fixture.report_statuses()["s/f/d#cmd"], "pass");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_read_unit_of_a_case_with_oracle_data_runs_without_the_oracle() {
+    let fixture = Fixture::new("oracle-data-read");
+    fixture.cases("from = \"markdown\"\nto = [\"html\"]\n[[case]]\nid = \"d\"\ninput = \"abc\\n\"\noracle_data = [\"ref.txt\"]\n");
+    let oracle = fixture.program(
+        "oracle",
+        "case \"$1\" in --version) echo 'fake 1'; exit 0;; --print-default-data-file) printf DATA; exit 0;; esac\ncase \"$*\" in *\"-t json\"*) cat; exit 0;; esac\ncat; printf DATA",
+    );
+    let weavon = fixture.program(
+        "weavon",
+        "case \"$*\" in *\"-t json\"*) cat; exit 0;; esac\nfor a in \"$@\"; do case \"$a\" in --data-dir=*) cat; cat \"${a#--data-dir=}/ref.txt\"; exit 0;; esac; done\ncat; printf OWN",
+    );
+    assert!(record(fixture.session("record", &[], &oracle, &oracle)).unwrap());
+    assert_eq!(stored_unit(&fixture, "d#read")["stdout"], "abc\n");
+
+    let without = check_with(&fixture, None, &weavon);
+    assert_eq!(without.passing, 1);
+    assert_eq!(
+        without.without_oracle_data,
+        ["s/f/d#write:html", "s/f/d#e2e:html"]
+    );
+    assert_eq!(without.needs_oracle_data, without.without_oracle_data);
+
+    let with = check_with(&fixture, Some(&oracle), &weavon);
+    assert_eq!(with.passing, 3);
+    assert!(with.without_oracle_data.is_empty());
+    assert_eq!(
+        with.needs_oracle_data,
+        ["s/f/d#write:html", "s/f/d#e2e:html"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_unit_that_passes_without_the_data_files_it_names_has_no_result() {
+    let (fixture, oracle, _weavon) = oracle_data_fixture("oracle-data-needless");
+    let weavon = fixture.program("weavon-data", "printf DATA");
+    let check = check_with(&fixture, Some(&oracle), &weavon);
+    assert_eq!(check.passing, 0);
+    assert_eq!(
+        check.no_result,
+        [
+            "s/f/d#cmd (no result: the unit passes without the data files of the oracle. Remove oracle_data from the case)"
         ]
     );
 }

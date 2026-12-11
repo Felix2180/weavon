@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::cases::{Outcome, Unit, UnitKind};
+use crate::cases::{Outcome, OutputDigest, Unit, UnitKind};
 use crate::compare::{self, Verdict};
 use crate::exec::{Program, parallel_map};
 use crate::matrix::{self, UnitFact};
@@ -137,10 +137,9 @@ pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitR
                 error: "the case has reader_error, but the oracle reads the input. Remove reader_error from the case".to_owned(),
             };
         }
+        let needs_data = !data_args.is_empty();
         let with_data;
-        let run_as = if data_args.is_empty() {
-            unit
-        } else {
+        let run_as = if needs_data {
             with_data = Unit {
                 args: data_args
                     .into_iter()
@@ -149,6 +148,8 @@ pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitR
                 ..unit.clone()
             };
             &with_data
+        } else {
+            unit
         };
         match weavon.run_unit(
             run_as,
@@ -158,14 +159,28 @@ pub(super) fn run_units<'a>(session: &'a Session, weavon: &Program) -> Vec<UnitR
         ) {
             Ok(actual) => {
                 let verdict = compare::compare(unit, expected, &actual);
+                // A unit that passes without the data files would skip for no
+                // cause when no oracle is set.
+                if verdict.pass
+                    && needs_data
+                    && weavon
+                        .run_unit(
+                            unit,
+                            &stdin,
+                            &session.work_dir(worker),
+                            &session.config.root,
+                        )
+                        .is_ok_and(|plain| compare::compare(unit, expected, &plain).pass)
+                {
+                    return RunOutcome::NoResult {
+                        expected,
+                        error: "the unit passes without the data files of the oracle. Remove oracle_data from the case".to_owned(),
+                    };
+                }
                 let detail = if verdict.pass {
                     None
                 } else {
-                    compare::zip_stdout_difference(
-                        unit,
-                        &expected.stdout_bytes(),
-                        &actual.stdout_bytes(),
-                    )
+                    compare::zip_stdout_difference(unit, expected.stdout(), actual.stdout())
                 };
                 RunOutcome::Compared {
                     expected,
@@ -470,6 +485,30 @@ fn print_block(title: &str, bytes: &[u8]) {
     }
 }
 
+/// Prints the stdout of the oracle for a unit whose stored result keeps only
+/// a digest.
+fn print_oracle_stdout(session: &Session, unit: &Unit, digest: &OutputDigest) {
+    println!(
+        "expected stdout: {} bytes with SHA-256 {}",
+        digest.bytes, digest.sha256
+    );
+    let fresh = session
+        .stdin(unit)
+        .ok_or_else(|| session.skip_cause(unit))
+        .and_then(|stdin| {
+            session
+                .oracle()?
+                .run_unit(unit, &stdin, &session.work_dir(0), &session.config.root)
+        });
+    match fresh.map(|outcome| outcome.stdout_bytes().unwrap_or_default()) {
+        Ok(bytes) if OutputDigest::of(&bytes) == *digest => {
+            print_block("expected stdout (from the oracle)", &bytes);
+        }
+        Ok(_) => println!("harness: the oracle stdout has a different digest now. Run record."),
+        Err(error) => println!("harness: the oracle did not run: {error}"),
+    }
+}
+
 pub(super) fn show(mut session: Session) -> Result<bool, String> {
     session.require_declared_oracle()?;
     load_oracle_data(&mut session)?;
@@ -490,7 +529,10 @@ pub(super) fn show(mut session: Session) -> Result<bool, String> {
     }
     if let Some(expected) = result.outcome.expected() {
         println!("expected exit code: {}", expected.exit);
-        print_block("expected stdout", &expected.stdout_bytes());
+        match expected.stdout_bytes() {
+            Some(bytes) => print_block("expected stdout", &bytes),
+            None => print_oracle_stdout(&session, unit, &expected.stdout().digest()),
+        }
         print_block("expected stderr", &expected.stderr_bytes());
         if let Some(changes) = &expected.file_changes {
             println!("expected file changes: {changes:#?}");
@@ -504,7 +546,7 @@ pub(super) fn show(mut session: Session) -> Result<bool, String> {
     } = &result.outcome
     {
         println!("weavon exit code: {}", actual.exit);
-        print_block("weavon stdout", &actual.stdout_bytes());
+        print_block("weavon stdout", &actual.stdout_bytes().unwrap_or_default());
         print_block("weavon stderr", &actual.stderr_bytes());
         if let Some(changes) = &actual.file_changes {
             println!("weavon file changes: {changes:#?}");
@@ -535,9 +577,14 @@ pub struct BaselineCheck {
     /// oracle reads the input. The list also holds units that are not on the
     /// baseline.
     pub no_result: Vec<String>,
-    /// Each unit that needs data files of the oracle when no oracle is set.
-    /// These units are not regressions, so `cargo test` can pass without Pandoc.
+    /// The identifier of each unit that needs data files of the oracle and
+    /// did not run, because no oracle is set. These units are not
+    /// regressions, so `cargo test` can pass without Pandoc.
     pub without_oracle_data: Vec<String>,
+    /// The identifier of each unit whose case names `oracle_data` and that
+    /// this platform runs. Without the oracle, `without_oracle_data` must be
+    /// this list. With the oracle, it must be empty.
+    pub needs_oracle_data: Vec<String>,
     /// The number of units that Windows does not run, because they need
     /// Unix. The number is the same on each platform.
     pub unix_only: usize,
@@ -622,7 +669,18 @@ pub(super) fn baseline_check(
     let skipped = listed(|outcome| matches!(outcome, RunOutcome::Skipped(_)));
     let not_recorded = listed(|outcome| matches!(outcome, RunOutcome::NotRecorded));
     let no_result = listed(|outcome| matches!(outcome, RunOutcome::NoResult { .. }));
-    let without_oracle_data = listed(|outcome| matches!(outcome, RunOutcome::WithoutOracleData(_)));
+    let ids = |wanted: &dyn Fn(&UnitResult<'_>) -> bool| {
+        results
+            .iter()
+            .filter(|&result| wanted(result))
+            .map(|result| result.unit.id.clone())
+            .collect()
+    };
+    let without_oracle_data =
+        ids(&|result| matches!(result.outcome, RunOutcome::WithoutOracleData(_)));
+    let needs_oracle_data = ids(&|result| {
+        !result.unit.oracle_data.is_empty() && !matches!(result.outcome, RunOutcome::UnixOnly(_))
+    });
     let unix_only = results
         .iter()
         .filter(|result| unix_only_reason(result.unit).is_some())
@@ -635,6 +693,7 @@ pub(super) fn baseline_check(
         not_recorded,
         no_result,
         without_oracle_data,
+        needs_oracle_data,
         unix_only,
     }
 }

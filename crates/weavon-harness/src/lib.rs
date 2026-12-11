@@ -276,7 +276,7 @@ impl Session {
                     .get(&unit.file_key)?
                     .units
                     .get(&unit.read_unit_id())?;
-                (read.exit == 0).then(|| read.stdout_bytes())
+                (read.exit == 0).then(|| read.stdout_bytes()).flatten()
             }
         }
     }
@@ -303,7 +303,7 @@ impl Session {
     /// Returns the stored oracle result of a unit when it belongs to the current input of the unit.
     fn current(&self, unit: &Unit, stdin: &[u8]) -> Option<&Outcome> {
         self.stored(unit)
-            .filter(|outcome| outcome.key == unit.fingerprint(stdin))
+            .filter(|outcome| outcome.is_record_of(unit, stdin))
     }
 
     /// Fails when a stored result file was recorded by an oracle version other
@@ -343,7 +343,7 @@ impl Session {
         }
         file.units
             .get(&unit.local_id)
-            .filter(|outcome| outcome.key == unit.fingerprint(stdin))
+            .filter(|outcome| outcome.is_record_of(unit, stdin))
     }
 }
 

@@ -20,17 +20,15 @@ fn each_unit_of_the_baseline_passes() {
         check.not_recorded.join("\n"),
         check.no_result.join("\n")
     );
-    let without_pandoc =
-        if std::env::var_os("WEAVON_ORACLE_PANDOC").is_some_and(|path| !path.is_empty()) {
-            0
-        } else {
-            21
-        };
+    let with_pandoc = std::env::var_os("WEAVON_ORACLE_PANDOC").is_some_and(|path| !path.is_empty());
+    let skipped_without_pandoc = if with_pandoc {
+        Vec::new()
+    } else {
+        check.needs_oracle_data.clone()
+    };
     assert_eq!(
-        check.without_oracle_data.len(),
-        without_pandoc,
-        "units that need data files of the oracle:\n{}",
-        check.without_oracle_data.join("\n")
+        check.without_oracle_data, skipped_without_pandoc,
+        "the units that did not run for lack of the data files of the oracle"
     );
     assert_eq!(
         check.unix_only, 128,

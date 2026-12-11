@@ -33,7 +33,7 @@ Fields of a case:
 | `capture_files` | Capture work-folder changes. Use `{}` for byte comparison or `{ zip = ["result.docx"] }` to compare the entries of named ZIP outputs. A file can set this field as a default for its cases. |
 | `covers` | More capability tags, for example `["ext:smart", "opt:toc"]`. |
 | `reader_error` | `true` when the reader rejects the input. The case then has no write units, because the oracle gives no document tree. A file can set this field as a default for its cases. |
-| `oracle_data` | Data files that Pandoc has built in and Weavon does not ship, for example `["reference.docx"]`. `run` and `show` get each file from the declared oracle (`pandoc --print-default-data-file NAME`) into a temporary folder and give that folder to Weavon with `--data-dir`. Without the oracle, the unit is skipped and the run fails. The conformance test lists such a unit apart, because `cargo test` runs without Pandoc. |
+| `oracle_data` | Data files that Pandoc has built in and Weavon does not ship, for example `["reference.docx"]`. `run` and `show` get each file from the declared oracle (`pandoc --print-default-data-file NAME`) into a temporary folder and give that folder to Weavon with `--data-dir`. The read unit of the case gets no data file, because the document tree uses none. The stored result of each other unit keeps only a digest of its stdout (see [Digests](#digests)). Without the oracle, such a unit is skipped and the run fails. The conformance test checks that exactly these units are skipped, because `cargo test` runs without Pandoc. With the oracle, a unit that passes without its data files fails, so a case names only the data files that it needs. |
 
 ## Units
 
@@ -75,6 +75,20 @@ directory layout. If one of the two outputs is not a valid archive, the bytes
 must be equal. A failure names each missing, extra, or different entry.
 
 The full identifier of a unit is `SUITE/NAME/CASE#UNIT`.
+
+### Digests
+
+A unit with `oracle_data` writes parts of the data files of Pandoc to its
+stdout. The licence of these files does not permit them in the repository,
+so the stored result keeps only a digest of stdout. The digest is the SHA-256
+and the length in bytes. When stdout is a ZIP archive, the digest also keeps the
+SHA-256 of each entry, the name of the first entry, and whether the first
+entry has no compression. The harness compares the same digest of the Weavon
+stdout. A text output must have the same bytes, with no change of line ends.
+A ZIP output must have the same entries, by the rules above. `record` writes
+a digest for each such unit, and a stored result in the other form is not
+current, so `record` writes it again. `show` runs the oracle again to print
+the expected stdout.
 
 For a case with `capture_files`, the harness starts each run in a separate
 folder. It compares the files and directories that the run adds, changes,
@@ -144,8 +158,10 @@ files/media/` to run those cases and inspect their reports.
   `show` and the conformance test fail when a loaded expected file names a
   version other than the declared one. Thus a move to a new Pandoc release
   cannot pass with the results of the old release.
-- A stored result is current when its input fingerprint is the same and its
-  file names the version of the oracle. `record` without a filter runs the
+- A stored result is current when its input fingerprint is the same, its
+  file names the version of the oracle, and it keeps stdout in the form of
+  the unit (a digest for a unit with `oracle_data`, see [Digests](#digests)).
+  `record` without a filter runs the
   oracle for each unit that has no current result, removes results that
   have no unit, and sets the version of each file whose units it all
   recorded without error. After a version move, that is each unit of the
