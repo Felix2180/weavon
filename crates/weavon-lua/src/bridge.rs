@@ -8,7 +8,7 @@
 //! - `getmetatable` and replaced `os.getenv` are C functions that preserve exact
 //!   Lua argument-error formatting on tail calls (I-LUA-02, I-LUA-26).
 
-use std::ffi::{c_char, c_uint, c_void};
+use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
 use mlua::{
@@ -68,7 +68,7 @@ unsafe fn write_to_c_buf(msg: &str, buf: *mut c_char, cap: usize) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_check_interrupt_rs(
     ctrl: *mut c_void,
-    steps: c_uint,
+    steps: u64,
     buf: *mut c_char,
     cap: usize,
 ) -> usize {
@@ -79,7 +79,7 @@ pub extern "C" fn weavon_check_interrupt_rs(
         // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
         // registry userdata until `__gc` runs on `lua_close`.
         let control = unsafe { &*(ctrl as *const VmControl) };
-        match control.tick(u64::from(steps)) {
+        match control.tick(steps) {
             Some(msg) => unsafe { write_to_c_buf(&msg, buf, cap) },
             None => 0,
         }

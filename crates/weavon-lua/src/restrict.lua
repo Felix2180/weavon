@@ -105,10 +105,10 @@ end
 -- modes it gives its line to the function that the returned function sets,
 -- which a filter sets to the host of the conversion. With no such function
 -- the line goes nowhere.
-local concat, output = table.concat, nil
+local concat, pack, output = table.concat, table.pack, nil
 print = function(...)
-  local parts = {}
-  for index = 1, select('#', ...) do parts[index] = tostring((select(index, ...))) end
-  if output then output(concat(parts, '\t') .. '\n') end
+  local parts = pack(...)
+  for index = 1, parts.n do parts[index] = tostring(parts[index]) end
+  if output then output(concat(parts, '\t', 1, parts.n) .. '\n') end
 end
 return function(write) output = write end

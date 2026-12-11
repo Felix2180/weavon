@@ -329,9 +329,12 @@ pub(crate) fn new_state(
     let runtime_limits = effective_limits(environment, limits);
     let runtime = LuaRuntime::with_limits(environment.mode, runtime_limits)
         .map_err(|error| PeekError::throw(lua_error_text(&error)))?;
-    module::install(runtime.lua(), max_depth)?;
-    install_guard(runtime.lua(), environment)?;
-    set_globals(runtime.lua(), globals, environment, max_depth)?;
+    runtime.set_up(|| -> Peek<()> {
+        module::install(runtime.lua(), max_depth)?;
+        install_guard(runtime.lua(), environment)?;
+        set_globals(runtime.lua(), globals, environment, max_depth)?;
+        Ok(())
+    })?;
     Ok(runtime)
 }
 

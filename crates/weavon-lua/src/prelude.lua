@@ -545,16 +545,17 @@ function native.install_warn(report)
   active_report = report
   if warn_installed then return end
   warn_installed = true
-  local select, type, concat = select, type, table.concat
+  local pack, type, concat = table.pack, type, table.concat
   function warn(...)
-    local count = select('#', ...)
+    local parts = pack(...)
+    local count = parts.n
     for index = 1, math.max(count, 1) do
-      local kind = index <= count and type((select(index, ...))) or 'no value'
+      local kind = index <= count and type(parts[index]) or 'no value'
       if kind ~= 'string' and kind ~= 'number' then
         error(("bad argument #%d to 'warn' (string expected, got %s)"):format(index, kind), 2)
       end
     end
-    local message = concat({ ... })
+    local message = concat(parts, '', 1, count)
     if count == 1 and message:sub(1, 1) == '@' then
       if message == '@on' then warnings_on = true elseif message == '@off' then warnings_on = false end
     else

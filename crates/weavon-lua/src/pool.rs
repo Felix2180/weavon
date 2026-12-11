@@ -446,48 +446,50 @@ fn create_pooled_state(
     let runtime = LuaRuntime::with_limits(Mode::Full, key.limits)
         .map_err(|error| PeekError::throw(error.to_string()))?;
     let lua = runtime.lua();
-    module::install(lua, key.max_depth)?;
-    filter::install_guard(lua, environment)?;
-    // Set globals once before snapshotting so ReaderOptions / WriterOptions
-    // userdata metatables exist and can be snapshotted directly.
-    filter::set_globals(lua, globals, environment, key.max_depth)?;
+    runtime.set_up(|| {
+        module::install(lua, key.max_depth)?;
+        filter::install_guard(lua, environment)?;
+        // Set globals once before snapshotting so ReaderOptions / WriterOptions
+        // userdata metatables exist and can be snapshotted directly.
+        filter::set_globals(lua, globals, environment, key.max_depth)?;
 
-    let mut samples = crate::object::sample_objects(lua)?;
-    let g = lua.globals();
-    if let Ok(ro) = g.raw_get::<Value>("PANDOC_READER_OPTIONS")
-        && !matches!(ro, Value::Nil)
-    {
-        samples.push(ro);
-    }
-    if let Ok(wo) = g.raw_get::<Value>("PANDOC_WRITER_OPTIONS")
-        && !matches!(wo, Value::Nil)
-    {
-        samples.push(wo);
-    }
-    let sample_table = lua.create_sequence_from(samples)?;
+        let mut samples = crate::object::sample_objects(lua)?;
+        let g = lua.globals();
+        if let Ok(ro) = g.raw_get::<Value>("PANDOC_READER_OPTIONS")
+            && !matches!(ro, Value::Nil)
+        {
+            samples.push(ro);
+        }
+        if let Ok(wo) = g.raw_get::<Value>("PANDOC_WRITER_OPTIONS")
+            && !matches!(wo, Value::Nil)
+        {
+            samples.push(wo);
+        }
+        let sample_table = lua.create_sequence_from(samples)?;
 
-    let cx = Cx {
-        lua,
-        max_depth: key.max_depth,
-    };
-    let chunk = filter::load_chunk(&cx, filter.path, filter.source, Mode::Full)?;
-    lua.set_named_registry_value(POOL_CHUNK, chunk)?;
+        let cx = Cx {
+            lua,
+            max_depth: key.max_depth,
+        };
+        let chunk = filter::load_chunk(&cx, filter.path, filter.source, Mode::Full)?;
+        lua.set_named_registry_value(POOL_CHUNK, chunk)?;
 
-    // The scope installs `warn` and the functions that use the context, so
-    // the snapshot holds them and each reset keeps them.
-    filter::in_scope(&runtime, environment, context, |cx| {
-        let native: Table = cx.lua.named_registry_value(module::NATIVE)?;
-        let tracked_files = crate::bridge::track_files(cx.lua)?;
-        let reset_fn: Function = cx
-            .lua
-            .load(POOL_CONTROL_LUA)
-            .set_name("=[weavon pool]")
-            .call((native, sample_table, tracked_files))?;
-        cx.lua.set_named_registry_value(POOL_RESET, reset_fn)?;
-        Ok(())
+        // The scope installs `warn` and the functions that use the context, so
+        // the snapshot holds them and each reset keeps them.
+        filter::in_scope(&runtime, environment, context, |cx| {
+            let native: Table = cx.lua.named_registry_value(module::NATIVE)?;
+            let tracked_files = crate::bridge::track_files(cx.lua)?;
+            let reset_fn: Function = cx
+                .lua
+                .load(POOL_CONTROL_LUA)
+                .set_name("=[weavon pool]")
+                .call((native, sample_table, tracked_files))?;
+            cx.lua.set_named_registry_value(POOL_RESET, reset_fn)?;
+            Ok(())
+        })
     })?;
 
-    // Reset limits so the setup/snapshot instructions do not count against doc 1.
+    // A document starts with no deadline and no cancel token of the setup.
     runtime.reset_limits(key.limits)?;
     // The snapshot itself used the `debug` library.
     runtime.take_taint();

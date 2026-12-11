@@ -4,6 +4,8 @@ This crate contains material from the projects below. Each one keeps its own
 licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
 - `lua-5.4.8/`: the 59 source files of Lua 5.4.8, unchanged (MIT).
+  `build.rs` compiles a changed copy of some of the C files. The changes
+  are in the section "Changes to Lua 5.4.8".
 - `lpeg-1.1.0/`: the 13 C files and `re.lua` of LPeg 1.1.0, unchanged (MIT,
   ADR 19). `build.rs` compiles a changed copy of the C files. The changes
   are in the section "Changes to LPeg 1.1.0".
@@ -72,6 +74,34 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
 - The captures of a match also stop with the Lua error "subcapture nesting
   too deep" when the C stack of the thread has less than
   `WEAVON_LPEG_RESERVE` bytes left (`lpcap.c`).
+
+## Changes to Lua 5.4.8
+
+`build.rs` writes a copy of each changed Lua file to the build folder and
+changes the copy. The files in `lua-5.4.8/` stay unchanged. The comments of
+`build.rs` give each change.
+
+- The long loops of `lstrlib.c`, `ltablib.c`, `lutf8lib.c`, `lbaselib.c`
+  and `loslib.c` check the limits of the state.
+- The work inside one instruction counts against the instruction limit.
+  This is the compare, the hash and the copy of a long string (`lstring.c`,
+  `lvm.c`), the conversion of a string to a number (`lobject.c`), a move
+  of many values (`ldo.c`, `ltm.c`, `lapi.c`) and the parse of a chunk
+  (`lzio.c`, `llex.c`). `ldebug.c` charges this work between two
+  instructions (`src/weavon_debt.c`).
+- `pcall`, `xpcall`, the functions of `coroutine`, a message handler, a
+  `__close` metamethod and `load` cannot catch a stop at a limit
+  (`lbaselib.c`, `lcorolib.c`, `ldebug.c`, `lfunc.c`).
+- A large growth of the Lua stack and a stack overflow count against the
+  instruction limit. A C call of Lua stops when the C stack of its thread
+  is short (`ldo.c`, `lstate.c`).
+- Restricted and sandboxed mode give no table a finalizer of a script
+  (`lgc.c`, `src/weavon_finalizer.c`).
+- The functions of `src/debug_guard.c` take the place of each function of
+  `debug` except `traceback` (`ldblib.c`).
+- The pool of `src/pool.rs` closes each file that a script opened
+  (`liolib.c`). A change of the locale marks the state, so the pool does
+  not use it again (`loslib.c`).
 
 ## Lua 5.4.8
 

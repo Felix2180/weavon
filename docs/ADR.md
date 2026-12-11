@@ -380,11 +380,15 @@ This entry records the previous parser.
   security boundary, as in the oracle: a filter can read each file and
   start each program that the user can. A hook of `debug.sethook` runs
   after the hook of the program, so the instruction limit stays (ADR 40).
-  The instruction limit does not bound
-  one long C function, for example a pattern match of `string.find`; the
-  memory limit bounds only its allocation. In a probe, `string.find` with
-  the pattern `("a?"):rep(n) .. ("a"):rep(n) .. "b"` took 1.7 s for
-  `n = 20` and 29.8 s for `n = 24`, and the hook never stopped it.
+  The instruction limit also counts the steps of the long loops of the C
+  functions of `string`, `table`, `lpeg` and `re`, and the work inside one
+  instruction, for example a compare, a hash or a copy of a long string.
+  The deadline and the cancel token stop these loops at the same checks.
+  Restricted mode refuses a `string` pattern that can exceed the work
+  limit. In a probe, `string.find` with the pattern
+  `("a?"):rep(24) .. ("a"):rep(24) .. "b"` stopped at once in restricted
+  mode. In full mode it ran for 15.3 s, below the instruction limit of
+  that mode.
   The removal of Lua libraries does not restrict a host function, which
   is Rust code that Lua calls. In an oracle probe, `pandoc.pipe` started
   a process after `io`, `os`, `package` and `debug` were set to `nil`.
@@ -406,9 +410,6 @@ This entry records the previous parser.
     on Windows. On this Mac the oracle cannot load
     an unsigned module (library validation), so the oracle behaviour is
     not probed here.
-  - An answer for long C functions in restricted mode (for example a
-    worker process with a time limit). Pattern matching is not bounded
-    now.
   - The instruction limit with more coroutine cases: a coroutine that
     yields across `pcall`, and a coroutine created by Rust code.
   - The fifth searcher of the oracle.
@@ -653,10 +654,10 @@ replaced `quick-xml` (matching ADR 10).
   pattern, capture and error text agrees (matrix groups `lpeg-match` and
   `lpeg-re-generated`, 363 probes, all equal). A port to Rust would be
   large and would differ in error texts and limits.
-- **Consequences.** A match is one call of a C function, so the
-  instruction limit does not stop a long match, as for `string.find`
-  (ADR 11). A match ends for each pattern, because LPeg refuses an empty
-  loop and a left-recursive rule when it compiles them; its stacks are Lua
+- **Consequences.** The VM loop of LPeg counts its steps against the
+  instruction limit, as the loops of `string.find` do (ADR 11). A match
+  ends for each pattern, because LPeg refuses an empty loop and a
+  left-recursive rule when it compiles them; its stacks are Lua
   userdata, so the memory limit stops a large match
   (`lpeg_errors_cross_the_c_boundary_as_lua_errors`). The backtrack limit
   of LPeg is the default 400 (`MAXBACK`), changeable with
@@ -914,10 +915,9 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   fetch policies can check each redirect when the host supports single-hop
   requests.
 - **Known limits.**
-  - The Lua deadline and cancel interrupt (`set_interrupt`) cannot stop a
-    single long C call, for example a slow `string.find` pattern. After an
-    interrupt, every later instruction of that Lua state fails, so the state is
-    not reusable.
+  - After a stop by the Lua deadline or the cancel token (`set_interrupt`),
+    each later instruction of that Lua state fails, so the state is not
+    reusable.
   - `Limits::restricted()` keeps `max_macro_expansions` at 1,000,000, the same
     value as `Limits::default()`. So `weavon-server` compat output does not
     change.

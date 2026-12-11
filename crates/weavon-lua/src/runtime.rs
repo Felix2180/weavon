@@ -47,12 +47,16 @@ pub enum Mode {
 /// when the caller set no deadline of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RuntimeLimits {
-    /// The largest number of Lua VM instructions and instrumented C loop
-    /// steps that the state can run.
+    /// The largest number of steps that the state can run.
     ///
-    /// Lua VM instructions are checked every 1000 instructions, and long C
-    /// loops in `string.*`, `table.*`, `lpeg`, and `re` are polled every 1024
-    /// iterations against the same budget, deadline, and cancel token.
+    /// A Lua VM instruction is one step. Lua VM instructions are checked
+    /// every 1000 instructions, and long C loops in `string.*`, `table.*`,
+    /// `lpeg`, and `re` are polled every 1024 iterations against the same
+    /// budget, deadline, and cancel token. The work inside one instruction
+    /// is steps too, for example a compare, a hash or a copy of a long
+    /// string, the conversion of a string to a number, a move of many
+    /// values, or the parse of a chunk. The next instruction, poll or token
+    /// of a parse charges it.
     pub max_instructions: Option<u64>,
     /// The largest number of bytes that the state (Lua heap plus shared Rust
     /// AST nodes) can allocate.
@@ -468,6 +472,16 @@ impl LuaRuntime {
     /// Returns `true` when the main thread has the hook that the state set.
     pub(crate) fn keeps_host_hook(&self) -> bool {
         crate::bridge::hook_state(&self.lua) == self.host_hook.get()
+    }
+
+    /// Runs `setup`, the work of the host that prepares the state for a
+    /// script. The work of `setup` does not count against the instruction
+    /// limit.
+    pub(crate) fn set_up<T>(&self, setup: impl FnOnce() -> T) -> T {
+        let remaining = self.control.remaining_instructions.replace(None);
+        let result = setup();
+        self.control.set_max_instructions(remaining);
+        result
     }
 
     /// Resets per-run instruction, deadline, cancel, and memory counters for pool reuse.

@@ -305,7 +305,7 @@ WEAVON_TLS unsigned int weavon_poll_counter = 0;
 static WEAVON_TLS int weavon_in_poll = 0;
 
 /* Rust callbacks implemented in src/bridge.rs (never panic, never longjmp). */
-extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned int steps, char *buf, size_t cap);
+extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned long long steps, char *buf, size_t cap);
 extern int weavon_is_stopped_rs(void *ctrl);
 extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
 extern int weavon_check_alloc_rs(void *ctrl, size_t lua_used, size_t extra_bytes);
@@ -343,6 +343,8 @@ static void *weavon_get_ctrl(lua_State *L) {
     if (slot != NULL) {
       ctrl = *slot;
     }
+    lua_pop(L, 1);
+    lua_pushnil(L);  /* a hook of the script can read the free slot */
     lua_pop(L, 1);
   }
   weavon_in_poll = 0;
@@ -440,14 +442,16 @@ void weavon_throw_stopped(lua_State *L) {
   lua_error(L);
 }
 
+/* Charges 'steps' and the debt of the state (`weavon_debt.c`). */
 void weavon_charge_work(lua_State *L, unsigned int steps) {
   char buf[512];
+  unsigned long long debt = weavon_take_debt(L);
   void *ctrl = weavon_get_ctrl(L);
   size_t len;
   if (ctrl == NULL) {
     return;
   }
-  len = weavon_check_interrupt_rs(ctrl, steps, buf, sizeof(buf));
+  len = weavon_check_interrupt_rs(ctrl, steps + debt, buf, sizeof(buf));
   if (len > 0) {
     /* Uncatchable unwind is enforced by `weavon_is_stopped(L)` in
      * `ldebug.c`, `lfunc.c`, `lbaselib.c`, and `lcorolib.c`, so we never
@@ -462,11 +466,12 @@ void weavon_charge_work(lua_State *L, unsigned int steps) {
  * place of the charge uses it, and raises the error later. */
 int weavon_charge_work_quiet(lua_State *L, unsigned int steps) {
   char buf[512];
+  unsigned long long debt = weavon_take_debt(L);
   void *ctrl = weavon_get_ctrl(L);
   if (ctrl == NULL) {
     return 0;
   }
-  return weavon_check_interrupt_rs(ctrl, steps, buf, sizeof(buf)) > 0;
+  return weavon_check_interrupt_rs(ctrl, steps + debt, buf, sizeof(buf)) > 0;
 }
 
 void weavon_poll_interrupt(lua_State *L) {

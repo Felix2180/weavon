@@ -165,8 +165,9 @@ end
 function FILE.write(file, ...)
   file = tofile(file, 'write')
   if not file.writable then return nil, 'Bad file descriptor', 9 end
-  for index = 1, select('#', ...) do
-    local value = select(index, ...)
+  local values = pack(...)
+  for index = 1, values.n do
+    local value = values[index]
     local bytes
     if mathtype(value) == 'integer' then
       bytes = format('%d', value)
@@ -259,11 +260,12 @@ end
 local function read(file, ...)
   if not file.readable then return nil, 'Bad file descriptor', 9 end
   settle(file)
-  local count = select('#', ...)
+  local formats = pack(...)
+  local count = formats.n
   if count == 0 then return read_line(file, false) end
   local results = {}
   for index = 1, count do
-    local value = read_one(file, (select(index, ...)))
+    local value = read_one(file, formats[index])
     results[index] = value
     if value == nil then return unpack(results, 1, index) end
   end
