@@ -76,183 +76,214 @@ pub(super) fn build_lines(
         let line_items = items.get(start..end).unwrap_or_default();
 
         if !justify {
-            // Non-justified line (or flush-left final line): merge consecutive
-            // same-style text runs cleanly via `Line::push`.
-            for item in line_items {
-                match item {
-                    KpItem::Box { payload, width, .. } => {
-                        push_payload(&mut line, payload, *width, ts);
-                    }
-                    KpItem::Glue {
-                        kind: GlueKind::WordSpace(style),
-                        ..
-                    } => {
-                        line.push(Seg::text(" ".to_owned(), *style, ts));
-                    }
-                    KpItem::Glue { .. } | KpItem::Penalty { .. } => {}
-                }
-            }
-            if let Some(style) = insert_hyphen {
-                line.push(Seg::discretionary_hyphen(style, ts));
-            }
-            // Re-measure merged text segments for exact width accounting.
-            recompute_line_width(&mut line, ts);
-            line.left_protrusion = left_prot;
-            line.indent = indent;
-            line.tz = 100.0;
-            line.justified = false;
+            push_ragged_line(&mut line, line_items, insert_hyphen, left_prot, indent, ts);
             lines.push(line);
             continue;
         }
 
-        // Justified non-final line:
-        // 1. Collect runs, merging adjacent same-style non-space text fragments
-        //    (e.g. unsplit hyphenation syllables) into whole words.
-        let mut raw_segs: Vec<(Seg, bool)> = Vec::new(); // (seg, is_space)
-        for item in line_items {
-            match item {
-                KpItem::Box { payload, width, .. } => {
-                    push_justified_payload(&mut raw_segs, payload, *width);
-                }
-                KpItem::Glue {
-                    kind: GlueKind::WordSpace(style),
-                    ..
-                } => {
-                    let sw = ts.measure(" ", *style);
-                    raw_segs.push((
-                        Seg {
-                            text: " ".to_owned(),
-                            style: *style,
-                            width: sw,
-                            raw_width: sw,
-                            lead_shift: 0.0,
-                            extra_advance: 0.0,
-                            expandable: !ts.style(*style).mono,
-                            boxed: None,
-                            discretionary_hyphen: false,
-                            prefer_cjk_font: false,
-                        },
-                        true,
-                    ));
-                }
-                KpItem::Glue { .. } | KpItem::Penalty { .. } => {}
-            }
-        }
-        if let Some(style) = insert_hyphen {
-            raw_segs.push((Seg::discretionary_hyphen(style, ts), false));
-        }
-
-        // Optionally fold each space onto the end of its preceding same-style
-        // non-RTL text segment to halve PDF text objects while preserving exact
-        // `ToUnicode` spaces and continuous link/underline hitboxes.
-        let mut segs: Vec<(Seg, bool, f64)> = Vec::with_capacity(raw_segs.len());
-        // tuple: (seg, has_adjustable_space, base_space_width)
-        for (mut seg, is_space) in raw_segs {
-            if seg.boxed.is_none() {
-                seg.width = ts.measure(&seg.text, seg.style);
-                seg.raw_width = seg.width;
-            }
-            if is_space {
-                let base_sw = seg.width;
-                if !has_rtl
-                    && let Some((prev, prev_has_space, _)) = segs.last_mut()
-                    && !*prev_has_space
-                    && prev.boxed.is_none()
-                    && prev.style == seg.style
-                    && prev.expandable == seg.expandable
-                {
-                    prev.text.push(' ');
-                    prev.width = ts.measure(&prev.text, prev.style);
-                    prev.raw_width = prev.width;
-                    *prev_has_space = true;
-                    // Store natural space width as proportional weight.
-                    if let Some((_, _, weight)) = segs.last_mut() {
-                        *weight = base_sw;
-                    }
-                    continue;
-                }
-                segs.push((seg, true, base_sw));
-            } else {
-                segs.push((seg, false, 0.0));
-            }
-        }
-
-        let space_weight_total: f64 = segs
-            .iter()
-            .filter(|(_, has_sp, _)| *has_sp)
-            .map(|(_, _, sw)| *sw)
-            .sum();
-        let w_exp: f64 = segs
-            .iter()
-            .filter(|(s, _, _)| s.boxed.is_none() && s.expandable)
-            .map(|(s, _, _)| s.width)
-            .sum();
-        let w_fixed: f64 = segs
-            .iter()
-            .filter(|(s, _, _)| s.boxed.is_some() || !s.expandable)
-            .map(|(s, _, _)| s.width)
-            .sum();
-        let natural_w = w_exp + w_fixed;
-        let target_w = (config.width - indent).max(1.0) + left_prot + right_prot;
-        let delta = target_w - natural_w;
-
-        // Compute bounded horizontal glyph expansion `Tz` (strictly 98.0..=102.0).
-        let tz = if config.expansion && w_exp > 1.0 && delta.abs() > 0.25 {
-            let desired_tz_delta = if space_weight_total > 0.0 {
-                let share = delta * 0.30;
-                let excess = if delta > 0.0 {
-                    (delta - 0.35 * space_weight_total).max(0.0)
-                } else {
-                    (delta + 0.25 * space_weight_total).min(0.0)
-                };
-                if excess.abs() > share.abs() {
-                    excess
-                } else {
-                    share
-                }
-            } else if delta < 0.0 {
-                // Single unspaced long box slightly overfull: gentle compression only.
-                delta
-            } else {
-                0.0
-            };
-            let raw = 100.0 * (1.0 + desired_tz_delta / w_exp);
-            let rounded = (raw.clamp(MIN_TZ, MAX_TZ) * 100.0).round() / 100.0;
-            if (rounded - 100.0).abs() < 0.05 {
-                100.0
-            } else {
-                rounded
-            }
-        } else {
-            100.0
-        };
-
-        let tz_factor = tz / 100.0;
-        let scaled_natural_w = w_exp * tz_factor + w_fixed;
-        let rem_delta = target_w - scaled_natural_w;
-
-        if space_weight_total > 1e-6 {
-            for (seg, has_sp, sw) in &mut segs {
-                if *has_sp {
-                    seg.extra_advance = rem_delta * (*sw / space_weight_total);
-                }
-            }
-            line.justified = true;
-            line.width = target_w;
-        } else {
-            // No interword space on this line: render flush-left (with bounded Tz if shrunk).
-            line.justified = false;
-            line.width = scaled_natural_w;
-        }
-
-        line.left_protrusion = left_prot;
-        line.indent = indent;
-        line.tz = tz;
-        line.segs = segs.into_iter().map(|(seg, _, _)| seg).collect();
+        let segs = collect_justified_segs(line_items, insert_hyphen, has_rtl, ts);
+        justify_line(&mut line, segs, indent, left_prot, right_prot, config);
         lines.push(line);
     }
 
     lines
+}
+
+fn push_ragged_line(
+    line: &mut Line,
+    line_items: &[KpItem],
+    insert_hyphen: Option<StyleId>,
+    left_prot: f64,
+    indent: f64,
+    ts: &mut Typeset,
+) {
+    // Non-justified line (or flush-left final line): merge consecutive
+    // same-style text runs cleanly via `Line::push`.
+    for item in line_items {
+        match item {
+            KpItem::Box { payload, width, .. } => {
+                push_payload(line, payload, *width, ts);
+            }
+            KpItem::Glue {
+                kind: GlueKind::WordSpace(style),
+                ..
+            } => {
+                line.push(Seg::text(" ".to_owned(), *style, ts));
+            }
+            KpItem::Glue { .. } | KpItem::Penalty { .. } => {}
+        }
+    }
+    if let Some(style) = insert_hyphen {
+        line.push(Seg::discretionary_hyphen(style, ts));
+    }
+    // Re-measure merged text segments for exact width accounting.
+    recompute_line_width(line, ts);
+    line.left_protrusion = left_prot;
+    line.indent = indent;
+    line.tz = 100.0;
+    line.justified = false;
+}
+
+fn collect_justified_segs(
+    line_items: &[KpItem],
+    insert_hyphen: Option<StyleId>,
+    has_rtl: bool,
+    ts: &mut Typeset,
+) -> Vec<(Seg, bool, f64)> {
+    // Justified non-final line:
+    // 1. Collect runs, merging adjacent same-style non-space text fragments
+    //    (e.g. unsplit hyphenation syllables) into whole words.
+    let mut raw_segs: Vec<(Seg, bool)> = Vec::new(); // (seg, is_space)
+    for item in line_items {
+        match item {
+            KpItem::Box { payload, width, .. } => {
+                push_justified_payload(&mut raw_segs, payload, *width);
+            }
+            KpItem::Glue {
+                kind: GlueKind::WordSpace(style),
+                ..
+            } => {
+                let sw = ts.measure(" ", *style);
+                raw_segs.push((
+                    Seg {
+                        text: " ".to_owned(),
+                        style: *style,
+                        width: sw,
+                        raw_width: sw,
+                        lead_shift: 0.0,
+                        extra_advance: 0.0,
+                        expandable: !ts.style(*style).mono,
+                        boxed: None,
+                        discretionary_hyphen: false,
+                        prefer_cjk_font: false,
+                    },
+                    true,
+                ));
+            }
+            KpItem::Glue { .. } | KpItem::Penalty { .. } => {}
+        }
+    }
+    if let Some(style) = insert_hyphen {
+        raw_segs.push((Seg::discretionary_hyphen(style, ts), false));
+    }
+
+    // Optionally fold each space onto the end of its preceding same-style
+    // non-RTL text segment to halve PDF text objects while preserving exact
+    // `ToUnicode` spaces and continuous link/underline hitboxes.
+    let mut segs: Vec<(Seg, bool, f64)> = Vec::with_capacity(raw_segs.len());
+    // tuple: (seg, has_adjustable_space, base_space_width)
+    for (mut seg, is_space) in raw_segs {
+        if seg.boxed.is_none() {
+            seg.width = ts.measure(&seg.text, seg.style);
+            seg.raw_width = seg.width;
+        }
+        if is_space {
+            let base_sw = seg.width;
+            if !has_rtl
+                && let Some((prev, prev_has_space, _)) = segs.last_mut()
+                && !*prev_has_space
+                && prev.boxed.is_none()
+                && prev.style == seg.style
+                && prev.expandable == seg.expandable
+            {
+                prev.text.push(' ');
+                prev.width = ts.measure(&prev.text, prev.style);
+                prev.raw_width = prev.width;
+                *prev_has_space = true;
+                // Store natural space width as proportional weight.
+                if let Some((_, _, weight)) = segs.last_mut() {
+                    *weight = base_sw;
+                }
+                continue;
+            }
+            segs.push((seg, true, base_sw));
+        } else {
+            segs.push((seg, false, 0.0));
+        }
+    }
+    segs
+}
+
+fn justify_line(
+    line: &mut Line,
+    mut segs: Vec<(Seg, bool, f64)>,
+    indent: f64,
+    left_prot: f64,
+    right_prot: f64,
+    config: BreakConfig,
+) {
+    let space_weight_total: f64 = segs
+        .iter()
+        .filter(|(_, has_sp, _)| *has_sp)
+        .map(|(_, _, sw)| *sw)
+        .sum();
+    let w_exp: f64 = segs
+        .iter()
+        .filter(|(s, _, _)| s.boxed.is_none() && s.expandable)
+        .map(|(s, _, _)| s.width)
+        .sum();
+    let w_fixed: f64 = segs
+        .iter()
+        .filter(|(s, _, _)| s.boxed.is_some() || !s.expandable)
+        .map(|(s, _, _)| s.width)
+        .sum();
+    let natural_w = w_exp + w_fixed;
+    let target_w = (config.width - indent).max(1.0) + left_prot + right_prot;
+    let delta = target_w - natural_w;
+
+    // Compute bounded horizontal glyph expansion `Tz` (strictly 98.0..=102.0).
+    let tz = if config.expansion && w_exp > 1.0 && delta.abs() > 0.25 {
+        let desired_tz_delta = if space_weight_total > 0.0 {
+            let share = delta * 0.30;
+            let excess = if delta > 0.0 {
+                (delta - 0.35 * space_weight_total).max(0.0)
+            } else {
+                (delta + 0.25 * space_weight_total).min(0.0)
+            };
+            if excess.abs() > share.abs() {
+                excess
+            } else {
+                share
+            }
+        } else if delta < 0.0 {
+            // Single unspaced long box slightly overfull: gentle compression only.
+            delta
+        } else {
+            0.0
+        };
+        let raw = 100.0 * (1.0 + desired_tz_delta / w_exp);
+        let rounded = (raw.clamp(MIN_TZ, MAX_TZ) * 100.0).round() / 100.0;
+        if (rounded - 100.0).abs() < 0.05 {
+            100.0
+        } else {
+            rounded
+        }
+    } else {
+        100.0
+    };
+
+    let tz_factor = tz / 100.0;
+    let scaled_natural_w = w_exp * tz_factor + w_fixed;
+    let rem_delta = target_w - scaled_natural_w;
+
+    if space_weight_total > 1e-6 {
+        for (seg, has_sp, sw) in &mut segs {
+            if *has_sp {
+                seg.extra_advance = rem_delta * (*sw / space_weight_total);
+            }
+        }
+        line.justified = true;
+        line.width = target_w;
+    } else {
+        // No interword space on this line: render flush-left (with bounded Tz if shrunk).
+        line.justified = false;
+        line.width = scaled_natural_w;
+    }
+
+    line.left_protrusion = left_prot;
+    line.indent = indent;
+    line.tz = tz;
+    line.segs = segs.into_iter().map(|(seg, _, _)| seg).collect();
 }
 
 pub(super) fn payload_to_seg_take(payload: &mut BoxPayload, width: f64, ts: &Typeset) -> Seg {
