@@ -148,7 +148,14 @@ impl<'d> Layout<'d, '_> {
         let default_size = (self.s.font_size * 0.8).max(6.0);
         let pages_str = (self.s.prepend_pages + count + self.s.append_pages).to_string();
         let counter_value = self.s.prepend_pages as u64 + counters.get(index);
-        let format_page = |style: CounterStyle| style.format(counter_value);
+        let page_text = PageText {
+            index,
+            count,
+            counter_value,
+            pages_str,
+            default_size,
+            family_faces,
+        };
 
         let css_places_page_counter = page_rule.boxes.iter().any(|opt| {
             opt.as_ref().is_some_and(|rule| {
@@ -162,127 +169,8 @@ impl<'d> Layout<'d, '_> {
             })
         });
 
-        struct BoxEntry {
-            text: String,
-            slot_align: Align,
-            text_align: Align,
-            font: Font,
-            /// The face that a `font-family` name selected, if any.
-            family: Option<usize>,
-            size: f64,
-            color: Rgb,
-            border_top: Option<(Rgb, f64)>,
-            border_bottom: Option<(Rgb, f64)>,
-        }
-
-        let eval_css_box =
-            |layout: &Self, mbox: &MarginBoxRule, slot_align: Align| -> Option<BoxEntry> {
-                let content = mbox.content.as_ref()?;
-                let items = content.as_ref()?;
-                let has_page_counter = items.iter().any(|item| {
-                    matches!(
-                        item,
-                        ContentItem::CounterPage(_)
-                            | ContentItem::CounterPages
-                            | ContentItem::CounterGroupPages
-                    )
-                });
-                let border_top = mbox.border_top.flatten();
-                let border_bottom = mbox.border_bottom.flatten();
-                // Avoid colliding CSS page counters with Bates stamps on body pages.
-                let text = if layout.s.has_bates && has_page_counter {
-                    String::new()
-                } else {
-                    let mut text = String::new();
-                    for item in items {
-                        if text.len() >= MAX_GENERATED_TEXT_BYTES {
-                            break;
-                        }
-                        match item {
-                            ContentItem::Text(s) => {
-                                push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
-                            }
-                            ContentItem::CounterPage(style) => {
-                                let formatted = format_page(*style);
-                                push_bounded(&mut text, &formatted, MAX_GENERATED_TEXT_BYTES);
-                            }
-                            ContentItem::CounterPages => {
-                                push_bounded(&mut text, &pages_str, MAX_GENERATED_TEXT_BYTES);
-                            }
-                            ContentItem::CounterGroupPages => {
-                                let len =
-                                    layout.page_names.group_len(index, count).unwrap_or(count);
-                                let s = len.to_string();
-                                push_bounded(&mut text, &s, MAX_GENERATED_TEXT_BYTES);
-                            }
-                            ContentItem::StringRef(name, policy) => {
-                                let resolved = layout.resolve_string(name, *policy, index);
-                                push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
-                            }
-                            ContentItem::TargetCounterPage(_) => {}
-                            // A margin box has no line to fill between.
-                            ContentItem::Leader(_) => {}
-                        }
-                    }
-                    text.split_whitespace().collect::<Vec<_>>().join(" ")
-                };
-                if text.is_empty() && border_top.is_none() && border_bottom.is_none() {
-                    return None;
-                }
-                let size = mbox
-                    .font_size
-                    .map_or(default_size, |sz| sz.resolve(layout.s.font_size))
-                    .clamp(4.0, 48.0);
-                let family = mbox.family.as_ref().and_then(|family| {
-                    family_faces
-                        .iter()
-                        .find(|(names, _)| names == &family.names)
-                        .and_then(|(_, face)| *face)
-                });
-                let font = Font::pick(
-                    mbox.bold.unwrap_or(false),
-                    mbox.italic.unwrap_or(false),
-                    mbox.family.as_ref().is_some_and(|family| family.mono),
-                );
-                let color = mbox.color.unwrap_or(MUTED);
-                let text_align = mbox.text_align.unwrap_or(slot_align);
-                Some(BoxEntry {
-                    text,
-                    slot_align,
-                    text_align,
-                    font,
-                    family,
-                    size,
-                    color,
-                    border_top,
-                    border_bottom,
-                })
-            };
-
-        let make_fallback = |raw: Option<&String>, slot_align: Align| -> Option<BoxEntry> {
-            let raw = raw?;
-            let text = raw
-                .replace("{page}", &format_page(CounterStyle::Decimal))
-                .replace("{pages}", &pages_str);
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                return None;
-            }
-            Some(BoxEntry {
-                text,
-                slot_align,
-                text_align: slot_align,
-                font: Font::REGULAR,
-                family: None,
-                size: default_size,
-                color: MUTED,
-                border_top: None,
-                border_bottom: None,
-            })
-        };
-
         let default_page_num = (self.s.page_numbers && !css_places_page_counter)
-            .then(|| format_page(CounterStyle::Decimal));
+            .then(|| page_text.format_page(CounterStyle::Decimal));
         let suppress_first_header = index == 0 && self.has_title_on_page_1;
         let rows = [
             (
@@ -331,14 +219,15 @@ impl<'d> Layout<'d, '_> {
 
         let left_x = geom.left;
         let right_x = geom.width - geom.right;
-        let content_w = (right_x - left_x).max(1.0);
 
         for (kind, is_header, slots) in rows {
             let mut items: Vec<BoxEntry> = Vec::new();
             for (pos, slot_align, fallback) in slots {
                 let entry = match &page_rule.boxes[pos.index()] {
-                    Some(mbox) if mbox.content.is_some() => eval_css_box(self, mbox, slot_align),
-                    _ => make_fallback(fallback, slot_align),
+                    Some(mbox) if mbox.content.is_some() => {
+                        self.margin_box_entry(mbox, slot_align, &page_text)
+                    }
+                    _ => fallback_box_entry(fallback, slot_align, &page_text),
                 };
                 if let Some(entry) = entry {
                     items.push(entry);
@@ -356,96 +245,191 @@ impl<'d> Layout<'d, '_> {
             } else {
                 (geom.bottom * 0.5 - max_size * 0.3).max(4.0)
             };
-            push_parts(
-                &mut out,
-                &["/Artifact <</Type /Pagination /Subtype /", kind, ">> BDC\n"],
-            );
-            let single = items.len() == 1;
-            let has_center = items.iter().any(|item| item.slot_align == Align::Center);
-            for item in items {
-                let width = if item.text.is_empty() {
-                    0.0
-                } else {
-                    measure_text_with_checkboxes_in(
-                        &mut self.ts.fonts,
-                        &item.text,
-                        item.font,
-                        item.size,
-                        item.family,
-                    )
-                };
-                let (box_x1, box_x2) = if single {
-                    (left_x, right_x)
-                } else if !has_center {
-                    match item.slot_align {
-                        Align::Left | Align::Start | Align::Justify => {
-                            (left_x, left_x + content_w * 0.5)
-                        }
-                        Align::Right | Align::End => (left_x + content_w * 0.5, right_x),
-                        Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
-                    }
-                } else {
-                    match item.slot_align {
-                        Align::Left | Align::Start | Align::Justify => {
-                            (left_x, left_x + content_w / 3.0)
-                        }
-                        Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
-                        Align::Right | Align::End => (left_x + 2.0 * content_w / 3.0, right_x),
-                    }
-                };
-                if !item.text.is_empty() {
-                    let box_w = (box_x2 - box_x1).max(1.0);
-                    let box_dir = self
-                        .s
-                        .dir
-                        .unwrap_or_else(|| paragraph_direction(&item.text));
-                    let x = match item.text_align.resolve(box_dir) {
-                        Align::Left | Align::Start | Align::Justify => box_x1,
-                        Align::Center => box_x1 + ((box_w - width) * 0.5).max(0.0),
-                        Align::Right | Align::End => (box_x2 - width).max(box_x1),
-                    };
-                    let clip = width > box_w + 0.01;
-                    if clip {
-                        let clip_y = y - item.size * 0.5;
-                        let clip_h = item.size * 2.0;
-                        {
-                            out.push_str("q ");
-                            push_pdf_op(&mut out, &[box_x1, clip_y, box_w, clip_h], "re W n");
-                        }
-                    }
-                    draw_text_with_checkboxes_in(
-                        &mut self.ts.fonts,
-                        &mut out,
-                        &item.text,
-                        item.font,
-                        item.size,
-                        item.color,
-                        (x, y),
-                        true,
-                        box_dir,
-                        item.family,
-                    );
-                    if clip {
-                        out.push_str("Q\n");
-                    }
-                }
-                if let Some((color, bwidth)) = item.border_bottom {
-                    line_to(
-                        &mut out,
-                        color,
-                        bwidth,
-                        box_x1,
-                        y - item.size * 0.35,
-                        box_x2,
-                    );
-                }
-                if let Some((color, bwidth)) = item.border_top {
-                    line_to(&mut out, color, bwidth, box_x1, y + item.size * 1.1, box_x2);
-                }
-            }
-            out.push_str("EMC\n");
+            self.draw_decoration_row(&mut out, kind, items, y, (left_x, right_x));
         }
         out
+    }
+
+    fn margin_box_entry(
+        &self,
+        mbox: &MarginBoxRule,
+        slot_align: Align,
+        page: &PageText<'_>,
+    ) -> Option<BoxEntry> {
+        let content = mbox.content.as_ref()?;
+        let items = content.as_ref()?;
+        let has_page_counter = items.iter().any(|item| {
+            matches!(
+                item,
+                ContentItem::CounterPage(_)
+                    | ContentItem::CounterPages
+                    | ContentItem::CounterGroupPages
+            )
+        });
+        let border_top = mbox.border_top.flatten();
+        let border_bottom = mbox.border_bottom.flatten();
+        // Avoid colliding CSS page counters with Bates stamps on body pages.
+        let text = if self.s.has_bates && has_page_counter {
+            String::new()
+        } else {
+            let mut text = String::new();
+            for item in items {
+                if text.len() >= MAX_GENERATED_TEXT_BYTES {
+                    break;
+                }
+                match item {
+                    ContentItem::Text(s) => {
+                        push_bounded(&mut text, s, MAX_GENERATED_TEXT_BYTES);
+                    }
+                    ContentItem::CounterPage(style) => {
+                        let formatted = page.format_page(*style);
+                        push_bounded(&mut text, &formatted, MAX_GENERATED_TEXT_BYTES);
+                    }
+                    ContentItem::CounterPages => {
+                        push_bounded(&mut text, &page.pages_str, MAX_GENERATED_TEXT_BYTES);
+                    }
+                    ContentItem::CounterGroupPages => {
+                        let len = self
+                            .page_names
+                            .group_len(page.index, page.count)
+                            .unwrap_or(page.count);
+                        let s = len.to_string();
+                        push_bounded(&mut text, &s, MAX_GENERATED_TEXT_BYTES);
+                    }
+                    ContentItem::StringRef(name, policy) => {
+                        let resolved = self.resolve_string(name, *policy, page.index);
+                        push_bounded(&mut text, &resolved, MAX_GENERATED_TEXT_BYTES);
+                    }
+                    ContentItem::TargetCounterPage(_) => {}
+                    // A margin box has no line to fill between.
+                    ContentItem::Leader(_) => {}
+                }
+            }
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        if text.is_empty() && border_top.is_none() && border_bottom.is_none() {
+            return None;
+        }
+        let size = mbox
+            .font_size
+            .map_or(page.default_size, |sz| sz.resolve(self.s.font_size))
+            .clamp(4.0, 48.0);
+        let family = mbox.family.as_ref().and_then(|family| {
+            page.family_faces
+                .iter()
+                .find(|(names, _)| names == &family.names)
+                .and_then(|(_, face)| *face)
+        });
+        let font = Font::pick(
+            mbox.bold.unwrap_or(false),
+            mbox.italic.unwrap_or(false),
+            mbox.family.as_ref().is_some_and(|family| family.mono),
+        );
+        let color = mbox.color.unwrap_or(MUTED);
+        let text_align = mbox.text_align.unwrap_or(slot_align);
+        Some(BoxEntry {
+            text,
+            slot_align,
+            text_align,
+            font,
+            family,
+            size,
+            color,
+            border_top,
+            border_bottom,
+        })
+    }
+
+    fn draw_decoration_row(
+        &mut self,
+        out: &mut String,
+        kind: &str,
+        items: Vec<BoxEntry>,
+        y: f64,
+        (left_x, right_x): (f64, f64),
+    ) {
+        let content_w = (right_x - left_x).max(1.0);
+        push_parts(
+            out,
+            &["/Artifact <</Type /Pagination /Subtype /", kind, ">> BDC\n"],
+        );
+        let single = items.len() == 1;
+        let has_center = items.iter().any(|item| item.slot_align == Align::Center);
+        for item in items {
+            let width = if item.text.is_empty() {
+                0.0
+            } else {
+                measure_text_with_checkboxes_in(
+                    &mut self.ts.fonts,
+                    &item.text,
+                    item.font,
+                    item.size,
+                    item.family,
+                )
+            };
+            let (box_x1, box_x2) = if single {
+                (left_x, right_x)
+            } else if !has_center {
+                match item.slot_align {
+                    Align::Left | Align::Start | Align::Justify => {
+                        (left_x, left_x + content_w * 0.5)
+                    }
+                    Align::Right | Align::End => (left_x + content_w * 0.5, right_x),
+                    Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
+                }
+            } else {
+                match item.slot_align {
+                    Align::Left | Align::Start | Align::Justify => {
+                        (left_x, left_x + content_w / 3.0)
+                    }
+                    Align::Center => (left_x + content_w / 3.0, left_x + 2.0 * content_w / 3.0),
+                    Align::Right | Align::End => (left_x + 2.0 * content_w / 3.0, right_x),
+                }
+            };
+            if !item.text.is_empty() {
+                let box_w = (box_x2 - box_x1).max(1.0);
+                let box_dir = self
+                    .s
+                    .dir
+                    .unwrap_or_else(|| paragraph_direction(&item.text));
+                let x = match item.text_align.resolve(box_dir) {
+                    Align::Left | Align::Start | Align::Justify => box_x1,
+                    Align::Center => box_x1 + ((box_w - width) * 0.5).max(0.0),
+                    Align::Right | Align::End => (box_x2 - width).max(box_x1),
+                };
+                let clip = width > box_w + 0.01;
+                if clip {
+                    let clip_y = y - item.size * 0.5;
+                    let clip_h = item.size * 2.0;
+                    {
+                        out.push_str("q ");
+                        push_pdf_op(out, &[box_x1, clip_y, box_w, clip_h], "re W n");
+                    }
+                }
+                draw_text_with_checkboxes_in(
+                    &mut self.ts.fonts,
+                    out,
+                    &item.text,
+                    item.font,
+                    item.size,
+                    item.color,
+                    (x, y),
+                    true,
+                    box_dir,
+                    item.family,
+                );
+                if clip {
+                    out.push_str("Q\n");
+                }
+            }
+            if let Some((color, bwidth)) = item.border_bottom {
+                line_to(out, color, bwidth, box_x1, y - item.size * 0.35, box_x2);
+            }
+            if let Some((color, bwidth)) = item.border_top {
+                line_to(out, color, bwidth, box_x1, y + item.size * 1.1, box_x2);
+            }
+        }
+        out.push_str("EMC\n");
     }
 
     pub(super) fn finish(mut self) -> Result<Rendered> {
@@ -622,4 +606,59 @@ impl<'d> Layout<'d, '_> {
             fonts: self.ts.fonts,
         })
     }
+}
+
+struct BoxEntry {
+    text: String,
+    slot_align: Align,
+    text_align: Align,
+    font: Font,
+    /// The face that a `font-family` name selected, if any.
+    family: Option<usize>,
+    size: f64,
+    color: Rgb,
+    border_top: Option<(Rgb, f64)>,
+    border_bottom: Option<(Rgb, f64)>,
+}
+
+/// The page values that the generated text of a margin box uses.
+struct PageText<'a> {
+    index: usize,
+    count: usize,
+    counter_value: u64,
+    pages_str: String,
+    default_size: f64,
+    family_faces: &'a [(Vec<String>, Option<usize>)],
+}
+
+impl PageText<'_> {
+    fn format_page(&self, style: CounterStyle) -> String {
+        style.format(self.counter_value)
+    }
+}
+
+fn fallback_box_entry(
+    raw: Option<&String>,
+    slot_align: Align,
+    page: &PageText<'_>,
+) -> Option<BoxEntry> {
+    let raw = raw?;
+    let text = raw
+        .replace("{page}", &page.format_page(CounterStyle::Decimal))
+        .replace("{pages}", &page.pages_str);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    Some(BoxEntry {
+        text,
+        slot_align,
+        text_align: slot_align,
+        font: Font::REGULAR,
+        family: None,
+        size: page.default_size,
+        color: MUTED,
+        border_top: None,
+        border_bottom: None,
+    })
 }
