@@ -805,6 +805,33 @@ fn a_titled_rst_document_has_two_blank_lines_before_a_block_quote() {
 }
 
 #[test]
+fn an_rst_item_or_note_keeps_the_blank_line_of_its_first_block() {
+    let work = Work::new("rst-item-start");
+    for (input, expected) in [
+        (
+            r#"[BulletList [[HorizontalRule, Para [Str "q"]]]]"#,
+            "- \n\n  --------------\n\n  q\n",
+        ),
+        (
+            r#"[OrderedList (1,Decimal,Period) [[BulletList [[Plain [Str "a"]]]]]]"#,
+            "1. \n\n   - a\n",
+        ),
+        (
+            r#"[Para [Str "n", Note [BulletList [[Plain [Str "a"]]]]]]"#,
+            "n [1]_\n\n.. [1]\n\n   - a\n",
+        ),
+        (
+            r#"[DefinitionList [([Str "t"],[[BulletList [[Plain [Str "a"]]]]])]]"#,
+            "t\n   - a\n",
+        ),
+    ] {
+        let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
+        assert_eq!(run.code, 0, "{input}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input}");
+    }
+}
+
+#[test]
 fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
     let work = Work::new("rst-block-joins");
     for (input, expected) in [
