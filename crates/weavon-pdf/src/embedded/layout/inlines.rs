@@ -1,3 +1,4 @@
+use super::inline_tex::{math_spans, node_key};
 use super::*;
 
 impl<'d, 'c> Layout<'d, 'c> {
