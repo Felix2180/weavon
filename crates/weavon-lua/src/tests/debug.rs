@@ -219,6 +219,36 @@ fn a_script_hook_gets_each_event_that_it_asks_for() {
     assert_eq!(events, "true true true true crl 0 nil true true nil");
 }
 
+/// A count hook that sets a new hook gets no more count events, and the new
+/// hook gets only the events that it asks for, as in the oracle.
+#[test]
+fn a_hook_that_sets_a_new_hook_ends_the_count_events_of_the_old_one() {
+    let runtime = state(Mode::Full);
+    let counts = eval(
+        &runtime,
+        r#"
+        local counts, switched = 0, false
+        debug.sethook(function()
+          if not switched then
+            switched = true
+            debug.sethook(function(event) if event == 'count' then counts = counts + 1 end end, 'c')
+          end
+        end, '', 1)
+        for i = 1, 1500 do end
+        debug.sethook()
+        local old, new = 0, 0
+        debug.sethook(function()
+          old = old + 1
+          if old == 1 then debug.sethook(function() new = new + 1 end, '', 1000000) end
+        end, '', 1)
+        for i = 1, 1500 do end
+        debug.sethook()
+        return counts .. ' ' .. old .. ' ' .. new
+        "#,
+    );
+    assert_eq!(counts, "0 1 0");
+}
+
 #[test]
 fn a_script_hook_does_not_remove_the_deadline() {
     for source in [
