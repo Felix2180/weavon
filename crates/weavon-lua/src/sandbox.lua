@@ -2,8 +2,7 @@
 local type, error, select, tostring, tonumber, setmetatable, getmetatable =
   type, error, select, tostring, tonumber, setmetatable, getmetatable
 local pcall, load, ipairs, next, rawget, rawset = pcall, load, ipairs, next, rawget, rawset
-local sub, find, format, gsub, match, rep = string.sub, string.find, string.format,
-  string.gsub, string.match, string.rep
+local sub, find, format, rep = string.sub, string.find, string.format, string.rep
 local byte = string.byte
 local concat, unpack, pack = table.concat, table.unpack, table.pack
 local mathtype, floor, tointeger = math.type, math.floor, math.tointeger
@@ -242,7 +241,7 @@ local function read_one(file, how)
     file.pos = file.pos + #bytes
     return bytes
   end
-  how = sub(gsub(how, '^%*', ''), 1, 1)
+  how = sub(how, 1, 1) == '*' and sub(how, 2, 2) or sub(how, 1, 1)
   if how == 'l' then return read_line(file, false) end
   if how == 'L' then return read_line(file, true) end
   if how == 'a' then
@@ -308,8 +307,11 @@ local io = { stdin = stdin, stdout = stdout, stderr = stderr }
 function io.open(path, mode)
   path = checkstring(path, 1, 'open')
   mode = mode == nil and 'r' or checkstring(mode, 2, 'open')
-  local kind, plus = match(mode, '^([rwa])(%+?)b*$')
-  argcheck(kind ~= nil, 2, 'open', 'invalid mode')
+  local kind = sub(mode, 1, 1)
+  local plus = sub(mode, 2, 2) == '+' and '+' or ''
+  local rest = sub(mode, 2 + #plus)
+  argcheck((kind == 'r' or kind == 'w' or kind == 'a') and rest == rep('b', #rest),
+    2, 'open', 'invalid mode')
   local data = ''
   if kind == 'r' or kind == 'a' then
     local bytes, message, code = op('read', path)
@@ -435,7 +437,8 @@ function os.date(fmt, time)
   local result, at = op('date', fmt, time)
   if result ~= nil then return result end
   if at == nil then error('not enough memory', 0) end
-  argcheck(false, 1, 'date', "invalid conversion specifier '%" .. match(fmt, '^[^%z]*', at) .. "'")
+  local stop = find(fmt, '\0', at, true) or #fmt + 1
+  argcheck(false, 1, 'date', "invalid conversion specifier '%" .. sub(fmt, at, stop - 1) .. "'")
 end
 
 function os.setlocale(locale)
@@ -455,7 +458,7 @@ local function read_chunk(path)
   local bytes, message = op('read', path)
   if not bytes then return nil, 'cannot open ' .. message end
   -- Lua skips a first line that starts with `#`, and keeps its line break.
-  if sub(bytes, 1, 1) == '#' then bytes = gsub(bytes, '^[^\n]*', '', 1) end
+  if sub(bytes, 1, 1) == '#' then bytes = sub(bytes, find(bytes, '\n', 1, true) or #bytes + 1) end
   return bytes
 end
 
@@ -482,20 +485,34 @@ local package = {
   preload = {},
 }
 
+local function replace(text, old, new)
+  local parts, start = {}, 1
+  local at = find(text, old, start, true)
+  while at do
+    parts[#parts + 1] = sub(text, start, at - 1)
+    start = at + #old
+    at = find(text, old, start, true)
+  end
+  parts[#parts + 1] = sub(text, start)
+  return concat(parts, new)
+end
+
 function package.searchpath(name, path, sep, rep_)
   name = checkstring(name, 1, 'searchpath')
   path = checkstring(path, 2, 'searchpath')
   sep = sep == nil and '.' or checkstring(sep, 3, 'searchpath')
   rep_ = rep_ == nil and '/' or checkstring(rep_, 4, 'searchpath')
-  if sep ~= '' then
-    name = gsub(name, (gsub(sep, '%p', '%%%0')), (gsub(rep_, '%%', '%%%%')))
-  end
-  local tried = {}
-  for template in string.gmatch(path, '[^;]+') do
-    local file = gsub(template, '%?', (gsub(name, '%%', '%%%%')))
-    if op('exists', file) then return file end
-    tried[#tried + 1] = "\n\tno file '" .. file .. "'"
-  end
+  if sep ~= '' then name = replace(name, sep, rep_) end
+  local tried, start = {}, 1
+  repeat
+    local stop = find(path, ';', start, true) or #path + 1
+    if stop > start then
+      local file = replace(sub(path, start, stop - 1), '?', name)
+      if op('exists', file) then return file end
+      tried[#tried + 1] = "\n\tno file '" .. file .. "'"
+    end
+    start = stop + 1
+  until start > #path + 1
   return nil, concat(tried)
 end
 
