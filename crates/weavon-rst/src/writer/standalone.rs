@@ -8,7 +8,7 @@ use weavon_templates::Val;
 
 use super::{
     Writer,
-    blocks::{code_language, ends_with_blank, leads_with_blank},
+    blocks::{ends_with_blank, leads_with_blank},
 };
 
 impl Writer<'_> {
@@ -25,7 +25,7 @@ impl Writer<'_> {
         )?;
         if matches!(doc.meta.get("abstract"), Some(MetaValue::MetaBlocks(blocks))
             if matches!(blocks.last(), Some(Block::Para(_))))
-            && abstract_needs_blank_line(doc.blocks.first())
+            && !doc.blocks.first().is_some_and(leads_with_blank)
             && options.variables.get("abstract").is_none()
             && let Some(Val::Simple(abstract_doc)) = fields.get("abstract")
         {
@@ -117,28 +117,6 @@ fn has_raw_tex(blocks: &Vec<Block>) -> bool {
         found |= matches!(inline, Inline::RawInline(raw) if super::inlines::is_tex(&raw.0));
     });
     found
-}
-
-fn abstract_needs_blank_line(first_block: Option<&Block>) -> bool {
-    match first_block {
-        Some(Block::CodeBlock(b)) => {
-            let (attr, _) = &**b;
-            code_language(attr).is_none()
-        }
-        Some(Block::RawBlock(b)) => {
-            let (format, _) = &**b;
-            format == "rst"
-        }
-        Some(
-            Block::BulletList(_)
-            | Block::OrderedList(..)
-            | Block::DefinitionList(_)
-            | Block::Table(_)
-            | Block::Div(..)
-            | Block::HorizontalRule,
-        ) => false,
-        _ => true,
-    }
 }
 
 fn adorn(value: Option<&Val>, mark: char) -> Doc {

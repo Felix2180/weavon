@@ -4,7 +4,9 @@ use weavon_ast::{
 };
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
-use weavon_layout::{Doc, Parts, hang, literal, nest, nowrap, prefixed, real_length, vcat};
+use weavon_layout::{
+    Doc, Parts, blankline, hang, literal, nest, nowrap, prefixed, real_length, vcat,
+};
 
 use super::Writer;
 use super::inlines::image_options;
@@ -125,7 +127,13 @@ impl Writer<'_> {
                 }
             }
             Block::HorizontalRule => literal("--------------"),
-            Block::BlockQuote(blocks) => nest(3, self.blocks(blocks, depth)?),
+            Block::BlockQuote(blocks) => {
+                let mut quote = self.blocks(blocks, depth)?;
+                if blocks.first().is_some_and(leads_with_blank) {
+                    quote = blankline() + quote;
+                }
+                nest(3, quote)
+            }
             Block::CodeBlock(b) => {
                 let (attr, body) = &**b;
                 self.code(attr, body)
@@ -338,6 +346,8 @@ fn joins_with_blank(prev: Option<&Block>, block: &Block) -> bool {
     prev.is_none_or(ends_with_blank) || leads_with_blank(block)
 }
 
+/// Whether the layout of the block starts with a blank line. A block quote
+/// keeps the blank line of its first block inside its indent.
 pub(super) fn leads_with_blank(block: &Block) -> bool {
     match block {
         Block::BulletList(_)
@@ -348,7 +358,6 @@ pub(super) fn leads_with_blank(block: &Block) -> bool {
         | Block::Div(..) => true,
         Block::CodeBlock(b) => code_language(&b.0).is_some(),
         Block::RawBlock(b) => !is_rst(&b.0),
-        Block::BlockQuote(blocks) => blocks.first().is_some_and(leads_with_blank),
         _ => false,
     }
 }
