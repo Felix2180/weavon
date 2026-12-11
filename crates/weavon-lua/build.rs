@@ -242,6 +242,22 @@ fn read_utf8_lf(path: &Path) -> std::io::Result<String> {
     String::from_utf8(raw).map_err(std::io::Error::other)
 }
 
+/// Writes `$OUT_DIR/NAME_inst.c`, the file `name` of Lua with each pair of
+/// `patches` applied once.
+fn instrument(
+    lua_dir: &Path,
+    out: &Path,
+    name: &str,
+    patches: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let mut source = read_utf8_lf(&lua_dir.join(name))?;
+    for (needle, replacement) in patches {
+        source = patch_once(&source, name, needle, replacement)?;
+    }
+    let stem = name.trim_end_matches(".c");
+    std::fs::write(out.join(format!("{stem}_inst.c")), source)
+}
+
 /// The check of the C stack of the thread for the C calls of Lua, in place of
 /// `luaE_checkcstack` of lstate.c.
 const WEAVON_CSTACK_C: &str = r#"/*
@@ -338,398 +354,406 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     // 1. lstrlib.c: string.sub, reverse, lower, upper, rep, byte, char, format,
     //    pattern matching/backtracking, plain find, gmatch, gsub, pack, packsize,
     //    unpack.
-    let mut lstrlib = read_utf8_lf(&lua_dir.join("lstrlib.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "  if (start <= end)\n    lua_pushlstring(L, s + start - 1, (end - start) + 1);\n",
-            "  if (start <= end) {\n    size_t sublen = (end - start) + 1;\n    if (sublen >= 4096u) {\n      size_t cost = sublen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n    lua_pushlstring(L, s + start - 1, sublen);\n  }\n",
-        ),
-        (
-            "  for (i = 0; i < l; i++)\n    p[i] = s[l - i - 1];\n",
-            "  for (i = 0; i < l; i++) {\n    WEAVON_POLL(L);\n    p[i] = s[l - i - 1];\n  }\n",
-        ),
-        (
-            "  for (i=0; i<l; i++)\n    p[i] = tolower(uchar(s[i]));\n",
-            "  for (i=0; i<l; i++) {\n    WEAVON_POLL(L);\n    p[i] = tolower(uchar(s[i]));\n  }\n",
-        ),
-        (
-            "  for (i=0; i<l; i++)\n    p[i] = toupper(uchar(s[i]));\n",
-            "  for (i=0; i<l; i++) {\n    WEAVON_POLL(L);\n    p[i] = toupper(uchar(s[i]));\n  }\n",
-        ),
-        (
-            "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n",
-            "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n    if (l > 64u && totallen >= 4096u) {\n      size_t cost = totallen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n",
-        ),
-        (
-            "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n",
-            "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n      WEAVON_POLL_LIGHT(L);\n",
-        ),
-        (
-            "  for (i=0; i<n; i++)\n    lua_pushinteger(L, uchar(s[posi+i-1]));\n",
-            "  for (i=0; i<n; i++) {\n    WEAVON_POLL(L);\n    lua_pushinteger(L, uchar(s[posi+i-1]));\n  }\n",
-        ),
-        (
-            "  for (i=1; i<=n; i++) {\n    lua_Unsigned c = (lua_Unsigned)luaL_checkinteger(L, i);\n",
-            "  for (i=1; i<=n; i++) {\n    WEAVON_POLL(L);\n    lua_Unsigned c = (lua_Unsigned)luaL_checkinteger(L, i);\n",
-        ),
-        (
-            "  while (len--) {\n    if (*s == '\"' || *s == '\\\\' || *s == '\\n') {\n",
-            "  while (len--) {\n    WEAVON_POLL(b->L);\n    if (*s == '\"' || *s == '\\\\' || *s == '\\n') {\n",
-        ),
-        (
-            "  while (strfrmt < strfrmt_end) {\n    if (*strfrmt != L_ESC)\n",
-            "  while (strfrmt < strfrmt_end) {\n    WEAVON_POLL(L);\n    if (*strfrmt != L_ESC)\n",
-        ),
-        (
-            "    while (++s < ms->src_end) {\n",
-            "    while (++s < ms->src_end) {\n      WEAVON_POLL(ms->L);\n",
-        ),
-        (
-            "  while (singlematch(ms, s + i, p, ep))\n    i++;\n  /* keeps trying to match with the maximum repetitions */\n  while (i>=0) {\n",
-            "  while (singlematch(ms, s + i, p, ep)) {\n    WEAVON_POLL(ms->L);\n    i++;\n  }\n  /* keeps trying to match with the maximum repetitions */\n  while (i>=0) {\n    WEAVON_POLL(ms->L);\n",
-        ),
-        (
-            "static const char *min_expand (MatchState *ms, const char *s,\n                                 const char *p, const char *ep) {\n  for (;;) {\n",
-            "static const char *min_expand (MatchState *ms, const char *s,\n                                 const char *p, const char *ep) {\n  for (;;) {\n    WEAVON_POLL(ms->L);\n",
-        ),
-        (
-            "  init: /* using goto to optimize tail recursion */\n",
-            "  init: /* using goto to optimize tail recursion */\n  WEAVON_POLL(ms->L);\n",
-        ),
-        (
-            "static const char *lmemfind (const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
-            "static const char *lmemfind (lua_State *L, const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
-        ),
-        (
-            "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n",
-            "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n      WEAVON_POLL(L);\n",
-        ),
-        (
-            "    const char *s2 = lmemfind(s + init, ls - init, p, lp);\n",
-            "    const char *s2 = lmemfind(L, s + init, ls - init, p, lp);\n",
-        ),
-        (
-            "    prepstate(&ms, L, s, ls, p, lp);\n    do {\n",
-            "    prepstate(&ms, L, s, ls, p, lp);\n    do {\n      WEAVON_POLL(L);\n",
-        ),
-        (
-            "  for (src = gm->src; src <= gm->ms.src_end; src++) {\n",
-            "  for (src = gm->src; src <= gm->ms.src_end; src++) {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {\n",
-            "  while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  while (n < max_s) {\n",
-            "  while (n < max_s) {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "      do {  /* look for a ']' */\n        if (l_unlikely(p == ms->p_end))\n",
-            "      do {  /* look for a ']' */\n        WEAVON_POLL(ms->L);\n        if (l_unlikely(p == ms->p_end))\n",
-        ),
-        (
-            "static int matchbracketclass (int c, const char *p, const char *ec) {\n",
-            "static int matchbracketclass (MatchState *ms, int c, const char *p,\n                              const char *ec) {\n",
-        ),
-        (
-            "  while (++p < ec) {\n",
-            "  while (++p < ec) {\n    WEAVON_POLL(ms->L);\n",
-        ),
-        (
-            "      case '[': return matchbracketclass(c, p, ep-1);\n",
-            "      case '[': return matchbracketclass(ms, c, p, ep-1);\n",
-        ),
-        (
-            "            if (!matchbracketclass(uchar(previous), p, ep - 1) &&\n               matchbracketclass(uchar(*s), p, ep - 1)) {\n",
-            "            if (!matchbracketclass(ms, uchar(previous), p, ep - 1) &&\n               matchbracketclass(ms, uchar(*s), p, ep - 1)) {\n",
-        ),
-        (
-            "static int nospecials (const char *p, size_t l) {\n  size_t upto = 0;\n  do {\n",
-            "static int nospecials (lua_State *L, const char *p, size_t l) {\n  size_t upto = 0;\n  do {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  if (find && (lua_toboolean(L, 4) || nospecials(p, lp))) {\n",
-            "  if (find && (lua_toboolean(L, 4) || nospecials(L, p, lp))) {\n",
-        ),
-        (
-            "  luaL_buffinit(L, &b);\n  while (*fmt != '\\0') {\n",
-            "  luaL_buffinit(L, &b);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "        while (len++ < (size_t)size)  /* pad extra space */\n          luaL_addchar(&b, LUAL_PACKPADBYTE);\n",
-            "        while (len++ < (size_t)size) {  /* pad extra space */\n          WEAVON_POLL(L);\n          luaL_addchar(&b, LUAL_PACKPADBYTE);\n        }\n",
-        ),
-        (
-            "  size_t totalsize = 0;  /* accumulate total size of result */\n  initheader(L, &h);\n  while (*fmt != '\\0') {\n",
-            "  size_t totalsize = 0;  /* accumulate total size of result */\n  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
-            "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
-        ),
-    ] {
-        lstrlib = patch_once(&lstrlib, "lstrlib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lstrlib_inst.c"), lstrlib)?;
+    instrument(
+        lua_dir,
+        out,
+        "lstrlib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "  if (start <= end)\n    lua_pushlstring(L, s + start - 1, (end - start) + 1);\n",
+                "  if (start <= end) {\n    size_t sublen = (end - start) + 1;\n    if (sublen >= 4096u) {\n      size_t cost = sublen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n    lua_pushlstring(L, s + start - 1, sublen);\n  }\n",
+            ),
+            (
+                "  for (i = 0; i < l; i++)\n    p[i] = s[l - i - 1];\n",
+                "  for (i = 0; i < l; i++) {\n    WEAVON_POLL(L);\n    p[i] = s[l - i - 1];\n  }\n",
+            ),
+            (
+                "  for (i=0; i<l; i++)\n    p[i] = tolower(uchar(s[i]));\n",
+                "  for (i=0; i<l; i++) {\n    WEAVON_POLL(L);\n    p[i] = tolower(uchar(s[i]));\n  }\n",
+            ),
+            (
+                "  for (i=0; i<l; i++)\n    p[i] = toupper(uchar(s[i]));\n",
+                "  for (i=0; i<l; i++) {\n    WEAVON_POLL(L);\n    p[i] = toupper(uchar(s[i]));\n  }\n",
+            ),
+            (
+                "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n",
+                "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n    if (l > 64u && totallen >= 4096u) {\n      size_t cost = totallen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n",
+            ),
+            (
+                "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n",
+                "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n      WEAVON_POLL_LIGHT(L);\n",
+            ),
+            (
+                "  for (i=0; i<n; i++)\n    lua_pushinteger(L, uchar(s[posi+i-1]));\n",
+                "  for (i=0; i<n; i++) {\n    WEAVON_POLL(L);\n    lua_pushinteger(L, uchar(s[posi+i-1]));\n  }\n",
+            ),
+            (
+                "  for (i=1; i<=n; i++) {\n    lua_Unsigned c = (lua_Unsigned)luaL_checkinteger(L, i);\n",
+                "  for (i=1; i<=n; i++) {\n    WEAVON_POLL(L);\n    lua_Unsigned c = (lua_Unsigned)luaL_checkinteger(L, i);\n",
+            ),
+            (
+                "  while (len--) {\n    if (*s == '\"' || *s == '\\\\' || *s == '\\n') {\n",
+                "  while (len--) {\n    WEAVON_POLL(b->L);\n    if (*s == '\"' || *s == '\\\\' || *s == '\\n') {\n",
+            ),
+            (
+                "  while (strfrmt < strfrmt_end) {\n    if (*strfrmt != L_ESC)\n",
+                "  while (strfrmt < strfrmt_end) {\n    WEAVON_POLL(L);\n    if (*strfrmt != L_ESC)\n",
+            ),
+            (
+                "    while (++s < ms->src_end) {\n",
+                "    while (++s < ms->src_end) {\n      WEAVON_POLL(ms->L);\n",
+            ),
+            (
+                "  while (singlematch(ms, s + i, p, ep))\n    i++;\n  /* keeps trying to match with the maximum repetitions */\n  while (i>=0) {\n",
+                "  while (singlematch(ms, s + i, p, ep)) {\n    WEAVON_POLL(ms->L);\n    i++;\n  }\n  /* keeps trying to match with the maximum repetitions */\n  while (i>=0) {\n    WEAVON_POLL(ms->L);\n",
+            ),
+            (
+                "static const char *min_expand (MatchState *ms, const char *s,\n                                 const char *p, const char *ep) {\n  for (;;) {\n",
+                "static const char *min_expand (MatchState *ms, const char *s,\n                                 const char *p, const char *ep) {\n  for (;;) {\n    WEAVON_POLL(ms->L);\n",
+            ),
+            (
+                "  init: /* using goto to optimize tail recursion */\n",
+                "  init: /* using goto to optimize tail recursion */\n  WEAVON_POLL(ms->L);\n",
+            ),
+            (
+                "static const char *lmemfind (const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
+                "static const char *lmemfind (lua_State *L, const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
+            ),
+            (
+                "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n",
+                "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n      WEAVON_POLL(L);\n",
+            ),
+            (
+                "    const char *s2 = lmemfind(s + init, ls - init, p, lp);\n",
+                "    const char *s2 = lmemfind(L, s + init, ls - init, p, lp);\n",
+            ),
+            (
+                "    prepstate(&ms, L, s, ls, p, lp);\n    do {\n",
+                "    prepstate(&ms, L, s, ls, p, lp);\n    do {\n      WEAVON_POLL(L);\n",
+            ),
+            (
+                "  for (src = gm->src; src <= gm->ms.src_end; src++) {\n",
+                "  for (src = gm->src; src <= gm->ms.src_end; src++) {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {\n",
+                "  while ((p = (char *)memchr(news, L_ESC, l)) != NULL) {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  while (n < max_s) {\n",
+                "  while (n < max_s) {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "      do {  /* look for a ']' */\n        if (l_unlikely(p == ms->p_end))\n",
+                "      do {  /* look for a ']' */\n        WEAVON_POLL(ms->L);\n        if (l_unlikely(p == ms->p_end))\n",
+            ),
+            (
+                "static int matchbracketclass (int c, const char *p, const char *ec) {\n",
+                "static int matchbracketclass (MatchState *ms, int c, const char *p,\n                              const char *ec) {\n",
+            ),
+            (
+                "  while (++p < ec) {\n",
+                "  while (++p < ec) {\n    WEAVON_POLL(ms->L);\n",
+            ),
+            (
+                "      case '[': return matchbracketclass(c, p, ep-1);\n",
+                "      case '[': return matchbracketclass(ms, c, p, ep-1);\n",
+            ),
+            (
+                "            if (!matchbracketclass(uchar(previous), p, ep - 1) &&\n               matchbracketclass(uchar(*s), p, ep - 1)) {\n",
+                "            if (!matchbracketclass(ms, uchar(previous), p, ep - 1) &&\n               matchbracketclass(ms, uchar(*s), p, ep - 1)) {\n",
+            ),
+            (
+                "static int nospecials (const char *p, size_t l) {\n  size_t upto = 0;\n  do {\n",
+                "static int nospecials (lua_State *L, const char *p, size_t l) {\n  size_t upto = 0;\n  do {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  if (find && (lua_toboolean(L, 4) || nospecials(p, lp))) {\n",
+                "  if (find && (lua_toboolean(L, 4) || nospecials(L, p, lp))) {\n",
+            ),
+            (
+                "  luaL_buffinit(L, &b);\n  while (*fmt != '\\0') {\n",
+                "  luaL_buffinit(L, &b);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "        while (len++ < (size_t)size)  /* pad extra space */\n          luaL_addchar(&b, LUAL_PACKPADBYTE);\n",
+                "        while (len++ < (size_t)size) {  /* pad extra space */\n          WEAVON_POLL(L);\n          luaL_addchar(&b, LUAL_PACKPADBYTE);\n        }\n",
+            ),
+            (
+                "  size_t totalsize = 0;  /* accumulate total size of result */\n  initheader(L, &h);\n  while (*fmt != '\\0') {\n",
+                "  size_t totalsize = 0;  /* accumulate total size of result */\n  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
+                "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
+            ),
+        ],
+    )?;
 
     // 2. ltablib.c: table.insert, remove, move, concat, sort, pack, unpack.
-    let mut ltablib = read_utf8_lf(&lua_dir.join("ltablib.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "      for (i = e; i > pos; i--) {  /* move up elements */\n",
-            "      for (i = e; i > pos; i--) {  /* move up elements */\n        WEAVON_POLL(L);\n",
-        ),
-        (
-            "  for ( ; pos < size; pos++) {\n",
-            "  for ( ; pos < size; pos++) {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "      for (i = 0; i < n; i++) {\n",
-            "      for (i = 0; i < n; i++) {\n        WEAVON_POLL(L);\n",
-        ),
-        (
-            "      for (i = n - 1; i >= 0; i--) {\n",
-            "      for (i = n - 1; i >= 0; i--) {\n        WEAVON_POLL(L);\n",
-        ),
-        (
-            "  for (; i < last; i++) {\n",
-            "  for (; i < last; i++) {\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  for (;;) {\n    /* next loop: repeat ++i while a[i] < P */\n",
-            "  for (;;) {\n    WEAVON_POLL(L);\n    /* next loop: repeat ++i while a[i] < P */\n",
-        ),
-        (
-            "    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {\n",
-            "    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {\n      WEAVON_POLL(L);\n",
-        ),
-        (
-            "    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {\n",
-            "    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {\n      WEAVON_POLL(L);\n",
-        ),
-        (
-            "  while (lo < up) {  /* loop for tail recursion */\n",
-            "  while (lo < up) {  /* loop for tail recursion */\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  for (i = n; i >= 1; i--)  /* assign elements */\n    lua_seti(L, 1, i);\n",
-            "  for (i = n; i >= 1; i--) {  /* assign elements */\n    WEAVON_POLL(L);\n    lua_seti(L, 1, i);\n  }\n",
-        ),
-        (
-            "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n",
-            "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n    WEAVON_POLL(L);\n",
-        ),
-    ] {
-        ltablib = patch_once(&ltablib, "ltablib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("ltablib_inst.c"), ltablib)?;
+    instrument(
+        lua_dir,
+        out,
+        "ltablib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "      for (i = e; i > pos; i--) {  /* move up elements */\n",
+                "      for (i = e; i > pos; i--) {  /* move up elements */\n        WEAVON_POLL(L);\n",
+            ),
+            (
+                "  for ( ; pos < size; pos++) {\n",
+                "  for ( ; pos < size; pos++) {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "      for (i = 0; i < n; i++) {\n",
+                "      for (i = 0; i < n; i++) {\n        WEAVON_POLL(L);\n",
+            ),
+            (
+                "      for (i = n - 1; i >= 0; i--) {\n",
+                "      for (i = n - 1; i >= 0; i--) {\n        WEAVON_POLL(L);\n",
+            ),
+            (
+                "  for (; i < last; i++) {\n",
+                "  for (; i < last; i++) {\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  for (;;) {\n    /* next loop: repeat ++i while a[i] < P */\n",
+                "  for (;;) {\n    WEAVON_POLL(L);\n    /* next loop: repeat ++i while a[i] < P */\n",
+            ),
+            (
+                "    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {\n",
+                "    while ((void)lua_geti(L, 1, ++i), sort_comp(L, -1, -2)) {\n      WEAVON_POLL(L);\n",
+            ),
+            (
+                "    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {\n",
+                "    while ((void)lua_geti(L, 1, --j), sort_comp(L, -3, -1)) {\n      WEAVON_POLL(L);\n",
+            ),
+            (
+                "  while (lo < up) {  /* loop for tail recursion */\n",
+                "  while (lo < up) {  /* loop for tail recursion */\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  for (i = n; i >= 1; i--)  /* assign elements */\n    lua_seti(L, 1, i);\n",
+                "  for (i = n; i >= 1; i--) {  /* assign elements */\n    WEAVON_POLL(L);\n    lua_seti(L, 1, i);\n  }\n",
+            ),
+            (
+                "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n",
+                "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n    WEAVON_POLL(L);\n",
+            ),
+        ],
+    )?;
 
     // 3. lutf8lib.c: utf8.len, codepoint, char, offset, codes.
-    let mut lutf8lib = read_utf8_lf(&lua_dir.join("lutf8lib.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "  while (posi <= posj) {\n    const char *s1 = utf8_decode(s + posi, NULL, !lax);\n",
-            "  while (posi <= posj) {\n    WEAVON_POLL(L);\n    const char *s1 = utf8_decode(s + posi, NULL, !lax);\n",
-        ),
-        (
-            "  for (s += posi - 1; s < se;) {\n    utfint code;\n",
-            "  for (s += posi - 1; s < se;) {\n    WEAVON_POLL(L);\n    utfint code;\n",
-        ),
-        (
-            "    for (i = 1; i <= n; i++) {\n      pushutfchar(L, i);\n",
-            "    for (i = 1; i <= n; i++) {\n      WEAVON_POLL(L);\n      pushutfchar(L, i);\n",
-        ),
-        (
-            "    while (posi > 0 && iscontp(s + posi)) posi--;\n",
-            "    while (posi > 0 && iscontp(s + posi)) { WEAVON_POLL(L); posi--; }\n",
-        ),
-        (
-            "       while (n < 0 && posi > 0) {  /* move back */\n",
-            "       while (n < 0 && posi > 0) {  /* move back */\n         WEAVON_POLL(L);\n",
-        ),
-        (
-            "       while (n > 0 && posi < (lua_Integer)len) {\n",
-            "       while (n > 0 && posi < (lua_Integer)len) {\n         WEAVON_POLL(L);\n",
-        ),
-        (
-            "         do {  /* find beginning of previous character */\n",
-            "         do {  /* find beginning of previous character */\n           WEAVON_POLL(L);\n",
-        ),
-        (
-            "         do {  /* find beginning of next character */\n",
-            "         do {  /* find beginning of next character */\n           WEAVON_POLL(L);\n",
-        ),
-        (
-            "    while (iscontp(s + n)) n++;  /* go to next character */\n",
-            "    while (iscontp(s + n)) { WEAVON_POLL(L); n++; }  /* go to next character */\n",
-        ),
-    ] {
-        lutf8lib = patch_once(&lutf8lib, "lutf8lib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lutf8lib_inst.c"), lutf8lib)?;
+    instrument(
+        lua_dir,
+        out,
+        "lutf8lib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "  while (posi <= posj) {\n    const char *s1 = utf8_decode(s + posi, NULL, !lax);\n",
+                "  while (posi <= posj) {\n    WEAVON_POLL(L);\n    const char *s1 = utf8_decode(s + posi, NULL, !lax);\n",
+            ),
+            (
+                "  for (s += posi - 1; s < se;) {\n    utfint code;\n",
+                "  for (s += posi - 1; s < se;) {\n    WEAVON_POLL(L);\n    utfint code;\n",
+            ),
+            (
+                "    for (i = 1; i <= n; i++) {\n      pushutfchar(L, i);\n",
+                "    for (i = 1; i <= n; i++) {\n      WEAVON_POLL(L);\n      pushutfchar(L, i);\n",
+            ),
+            (
+                "    while (posi > 0 && iscontp(s + posi)) posi--;\n",
+                "    while (posi > 0 && iscontp(s + posi)) { WEAVON_POLL(L); posi--; }\n",
+            ),
+            (
+                "       while (n < 0 && posi > 0) {  /* move back */\n",
+                "       while (n < 0 && posi > 0) {  /* move back */\n         WEAVON_POLL(L);\n",
+            ),
+            (
+                "       while (n > 0 && posi < (lua_Integer)len) {\n",
+                "       while (n > 0 && posi < (lua_Integer)len) {\n         WEAVON_POLL(L);\n",
+            ),
+            (
+                "         do {  /* find beginning of previous character */\n",
+                "         do {  /* find beginning of previous character */\n           WEAVON_POLL(L);\n",
+            ),
+            (
+                "         do {  /* find beginning of next character */\n",
+                "         do {  /* find beginning of next character */\n           WEAVON_POLL(L);\n",
+            ),
+            (
+                "    while (iscontp(s + n)) n++;  /* go to next character */\n",
+                "    while (iscontp(s + n)) { WEAVON_POLL(L); n++; }  /* go to next character */\n",
+            ),
+        ],
+    )?;
 
     // 4. ldebug.c: never re-enter an xpcall message handler after a terminal stop.
-    let mut ldebug = read_utf8_lf(&lua_dir.join("ldebug.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lvm.h\"\n",
-            "#include \"lvm.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "  if (L->errfunc != 0) {  /* is there an error handling function? */\n",
-            "  if (L->errfunc != 0 && !weavon_is_stopped(L)) {  /* is there an error handling function? */\n",
-        ),
-    ] {
-        ldebug = patch_once(&ldebug, "ldebug.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("ldebug_inst.c"), ldebug)?;
+    instrument(
+        lua_dir,
+        out,
+        "ldebug.c",
+        &[
+            (
+                "#include \"lvm.h\"\n",
+                "#include \"lvm.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "  if (L->errfunc != 0) {  /* is there an error handling function? */\n",
+                "  if (L->errfunc != 0 && !weavon_is_stopped(L)) {  /* is there an error handling function? */\n",
+            ),
+        ],
+    )?;
 
     // 5. lfunc.c: skip user __close metamethods while unwinding a terminal stop.
-    let mut lfunc = read_utf8_lf(&lua_dir.join("lfunc.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lstate.h\"\n",
-            "#include \"lstate.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "    prepcallclosemth(L, tbc, status, yy);  /* close variable */\n    level = restorestack(L, levelrel);\n",
-            "    if (!weavon_is_stopped(L)) {\n      prepcallclosemth(L, tbc, status, yy);  /* close variable */\n      level = restorestack(L, levelrel);\n    }\n",
-        ),
-    ] {
-        lfunc = patch_once(&lfunc, "lfunc.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lfunc_inst.c"), lfunc)?;
+    instrument(
+        lua_dir,
+        out,
+        "lfunc.c",
+        &[
+            (
+                "#include \"lstate.h\"\n",
+                "#include \"lstate.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "    prepcallclosemth(L, tbc, status, yy);  /* close variable */\n    level = restorestack(L, levelrel);\n",
+                "    if (!weavon_is_stopped(L)) {\n      prepcallclosemth(L, tbc, status, yy);  /* close variable */\n      level = restorestack(L, levelrel);\n    }\n",
+            ),
+        ],
+    )?;
 
     // 6. lgc.c: restricted and sandboxed mode give no table a finalizer of
     //    a script (`weavon_finalizer.c`).
-    let mut lgc = read_utf8_lf(&lua_dir.join("lgc.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"ltm.h\"\n",
-            "#include \"ltm.h\"\n\nstatic int weavon_refuses_finalizer (lua_State *L, GCObject *o, Table *mt);\n",
-        ),
-        (
-            "  if (tofinalize(o) ||                 /* obj. is already marked... */\n",
-            "  if (tofinalize(o) ||                 /* obj. is already marked... */\n      weavon_refuses_finalizer(L, o, mt) ||\n",
-        ),
-    ] {
-        lgc = patch_once(&lgc, "lgc.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lgc_inst.c"), lgc)?;
+    instrument(
+        lua_dir,
+        out,
+        "lgc.c",
+        &[
+            (
+                "#include \"ltm.h\"\n",
+                "#include \"ltm.h\"\n\nstatic int weavon_refuses_finalizer (lua_State *L, GCObject *o, Table *mt);\n",
+            ),
+            (
+                "  if (tofinalize(o) ||                 /* obj. is already marked... */\n",
+                "  if (tofinalize(o) ||                 /* obj. is already marked... */\n      weavon_refuses_finalizer(L, o, mt) ||\n",
+            ),
+        ],
+    )?;
 
     // 7. lbaselib.c: pcall and xpcall cannot swallow a terminal stop, and
     //    `setmetatable` gives the error of the finalizer rule. print, warn and
     //    tonumber poll in their loops.
-    let mut lbaselib = read_utf8_lf(&lua_dir.join("lbaselib.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n\nstatic int weavon_finalizer_message (lua_State *L, int mt);\n",
-        ),
-        (
-            "    return luaL_error(L, \"cannot change a protected metatable\");\n  lua_settop(L, 2);\n",
-            "    return luaL_error(L, \"cannot change a protected metatable\");\n  if (t == LUA_TTABLE && weavon_finalizer_message(L, 2))\n    return lua_error(L);\n  lua_settop(L, 2);\n",
-        ),
-        (
-            "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
-            "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
-        ),
-        (
-            "  for (i = 1; i <= n; i++) {  /* for each argument */\n",
-            "  for (i = 1; i <= n; i++) {  /* for each argument */\n    WEAVON_POLL(L);\n",
-        ),
-        (
-            "  for (i = 2; i <= n; i++)\n    luaL_checkstring(L, i);  /* make sure all arguments are strings */\n",
-            "  for (i = 2; i <= n; i++) {\n    WEAVON_POLL(L);\n    luaL_checkstring(L, i);  /* make sure all arguments are strings */\n  }\n",
-        ),
-        (
-            "  for (i = 1; i < n; i++)  /* compose warning */\n    lua_warning(L, lua_tostring(L, i), 1);\n",
-            "  for (i = 1; i < n; i++) {  /* compose warning */\n    WEAVON_POLL(L);\n    lua_warning(L, lua_tostring(L, i), 1);\n  }\n",
-        ),
-        (
-            "static const char *b_str2int (const char *s, int base, lua_Integer *pn) {\n",
-            "static const char *b_str2int (lua_State *L, const char *s, int base,\n                               lua_Integer *pn) {\n",
-        ),
-        (
-            "  do {\n    int digit = (isdigit((unsigned char)*s)) ? *s - '0'\n",
-            "  do {\n    WEAVON_POLL(L);\n    int digit = (isdigit((unsigned char)*s)) ? *s - '0'\n",
-        ),
-        (
-            "    if (b_str2int(s, (int)base, &n) == s + l) {\n",
-            "    if (b_str2int(L, s, (int)base, &n) == s + l) {\n",
-        ),
-    ] {
-        lbaselib = patch_once(&lbaselib, "lbaselib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lbaselib_inst.c"), lbaselib)?;
+    instrument(
+        lua_dir,
+        out,
+        "lbaselib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n\nstatic int weavon_finalizer_message (lua_State *L, int mt);\n",
+            ),
+            (
+                "    return luaL_error(L, \"cannot change a protected metatable\");\n  lua_settop(L, 2);\n",
+                "    return luaL_error(L, \"cannot change a protected metatable\");\n  if (t == LUA_TTABLE && weavon_finalizer_message(L, 2))\n    return lua_error(L);\n  lua_settop(L, 2);\n",
+            ),
+            (
+                "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
+                "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
+            ),
+            (
+                "  for (i = 1; i <= n; i++) {  /* for each argument */\n",
+                "  for (i = 1; i <= n; i++) {  /* for each argument */\n    WEAVON_POLL(L);\n",
+            ),
+            (
+                "  for (i = 2; i <= n; i++)\n    luaL_checkstring(L, i);  /* make sure all arguments are strings */\n",
+                "  for (i = 2; i <= n; i++) {\n    WEAVON_POLL(L);\n    luaL_checkstring(L, i);  /* make sure all arguments are strings */\n  }\n",
+            ),
+            (
+                "  for (i = 1; i < n; i++)  /* compose warning */\n    lua_warning(L, lua_tostring(L, i), 1);\n",
+                "  for (i = 1; i < n; i++) {  /* compose warning */\n    WEAVON_POLL(L);\n    lua_warning(L, lua_tostring(L, i), 1);\n  }\n",
+            ),
+            (
+                "static const char *b_str2int (const char *s, int base, lua_Integer *pn) {\n",
+                "static const char *b_str2int (lua_State *L, const char *s, int base,\n                               lua_Integer *pn) {\n",
+            ),
+            (
+                "  do {\n    int digit = (isdigit((unsigned char)*s)) ? *s - '0'\n",
+                "  do {\n    WEAVON_POLL(L);\n    int digit = (isdigit((unsigned char)*s)) ? *s - '0'\n",
+            ),
+            (
+                "    if (b_str2int(s, (int)base, &n) == s + l) {\n",
+                "    if (b_str2int(L, s, (int)base, &n) == s + l) {\n",
+            ),
+        ],
+    )?;
 
     // 8. lcorolib.c: coroutine.resume, wrap, and close cannot swallow a terminal stop.
-    let mut lcorolib = read_utf8_lf(&lua_dir.join("lcorolib.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "  if (l_unlikely(r < 0)) {\n    lua_pushboolean(L, 0);\n",
-            "  if (l_unlikely(r < 0)) {\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    lua_pushboolean(L, 0);\n",
-        ),
-        (
-            "  if (l_unlikely(r < 0)) {  /* error? */\n    int stat = lua_status(co);\n",
-            "  if (l_unlikely(r < 0)) {  /* error? */\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    int stat = lua_status(co);\n",
-        ),
-        (
-            "      else {\n        lua_pushboolean(L, 0);\n        lua_xmove(co, L, 1);  /* move error message */\n",
-            "      else {\n        if (weavon_is_stopped(L)) {\n          weavon_throw_stopped(L);\n        }\n        lua_pushboolean(L, 0);\n        lua_xmove(co, L, 1);  /* move error message */\n",
-        ),
-    ] {
-        lcorolib = patch_once(&lcorolib, "lcorolib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lcorolib_inst.c"), lcorolib)?;
+    instrument(
+        lua_dir,
+        out,
+        "lcorolib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "  if (l_unlikely(r < 0)) {\n    lua_pushboolean(L, 0);\n",
+                "  if (l_unlikely(r < 0)) {\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    lua_pushboolean(L, 0);\n",
+            ),
+            (
+                "  if (l_unlikely(r < 0)) {  /* error? */\n    int stat = lua_status(co);\n",
+                "  if (l_unlikely(r < 0)) {  /* error? */\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    int stat = lua_status(co);\n",
+            ),
+            (
+                "      else {\n        lua_pushboolean(L, 0);\n        lua_xmove(co, L, 1);  /* move error message */\n",
+                "      else {\n        if (weavon_is_stopped(L)) {\n          weavon_throw_stopped(L);\n        }\n        lua_pushboolean(L, 0);\n        lua_xmove(co, L, 1);  /* move error message */\n",
+            ),
+        ],
+    )?;
 
     // 9. ldo.c: charge large Lua stack growth and stack overflows against the
     //    work budget so repeated recursion overflows inside pcall stop promptly.
     //    A C call of Lua and a resume also stop when the C stack of the thread
     //    is short (`weavon_cstack_short` in lstate.c).
-    let mut ldo = read_utf8_lf(&lua_dir.join("ldo.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"ltable.h\"\n",
-            "#include \"ltable.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "    if (l_likely(newsize <= LUAI_MAXSTACK))\n      return luaD_reallocstack(L, newsize, raiseerror);\n  }\n  /* else stack overflow */\n  /* add extra size to be able to handle the error message */\n  luaD_reallocstack(L, ERRORSTACKSIZE, raiseerror);\n  if (raiseerror)\n    luaG_runerror(L, \"stack overflow\");\n",
-            "    if (l_likely(newsize <= LUAI_MAXSTACK)) {\n      int ok = luaD_reallocstack(L, newsize, raiseerror);\n      if (ok && raiseerror && newsize >= 1024) {\n        weavon_charge_work(L, (unsigned int)newsize * 64u);\n      }\n      return ok;\n    }\n  }\n  /* else stack overflow */\n  /* add extra size to be able to handle the error message */\n  luaD_reallocstack(L, ERRORSTACKSIZE, raiseerror);\n  if (raiseerror) {\n    weavon_charge_work(L, (unsigned int)LUAI_MAXSTACK * 64u);\n    luaG_runerror(L, \"stack overflow\");\n  }\n",
-        ),
-        (
-            "  L->nCcalls += inc;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS)) {\n",
-            "  L->nCcalls += inc;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short())) {\n",
-        ),
-        (
-            "  if (getCcalls(L) >= LUAI_MAXCCALLS)\n    return resume_error(L, \"C stack overflow\", nargs);\n",
-            "  if (getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short())\n    return resume_error(L, \"C stack overflow\", nargs);\n",
-        ),
-    ] {
-        ldo = patch_once(&ldo, "ldo.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("ldo_inst.c"), ldo)?;
+    instrument(
+        lua_dir,
+        out,
+        "ldo.c",
+        &[
+            (
+                "#include \"ltable.h\"\n",
+                "#include \"ltable.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "    if (l_likely(newsize <= LUAI_MAXSTACK))\n      return luaD_reallocstack(L, newsize, raiseerror);\n  }\n  /* else stack overflow */\n  /* add extra size to be able to handle the error message */\n  luaD_reallocstack(L, ERRORSTACKSIZE, raiseerror);\n  if (raiseerror)\n    luaG_runerror(L, \"stack overflow\");\n",
+                "    if (l_likely(newsize <= LUAI_MAXSTACK)) {\n      int ok = luaD_reallocstack(L, newsize, raiseerror);\n      if (ok && raiseerror && newsize >= 1024) {\n        weavon_charge_work(L, (unsigned int)newsize * 64u);\n      }\n      return ok;\n    }\n  }\n  /* else stack overflow */\n  /* add extra size to be able to handle the error message */\n  luaD_reallocstack(L, ERRORSTACKSIZE, raiseerror);\n  if (raiseerror) {\n    weavon_charge_work(L, (unsigned int)LUAI_MAXSTACK * 64u);\n    luaG_runerror(L, \"stack overflow\");\n  }\n",
+            ),
+            (
+                "  L->nCcalls += inc;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS)) {\n",
+                "  L->nCcalls += inc;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short())) {\n",
+            ),
+            (
+                "  if (getCcalls(L) >= LUAI_MAXCCALLS)\n    return resume_error(L, \"C stack overflow\", nargs);\n",
+                "  if (getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short())\n    return resume_error(L, \"C stack overflow\", nargs);\n",
+            ),
+        ],
+    )?;
 
     // 10. ldblib.c: the functions of `src/debug_guard.c` take the place of
     //     each function except `traceback`.
-    let mut ldblib = read_utf8_lf(&lua_dir.join("ldblib.c"))?;
     let guards = read_utf8_lf(Path::new("src/debug_guard.c"))?;
     let table = format!("{guards}\n\nstatic const luaL_Reg dblib[] = {{\n");
     let mut patches = Vec::new();
@@ -757,62 +781,67 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ));
     }
     patches.push(("static const luaL_Reg dblib[] = {\n".to_owned(), table));
-    for (needle, replacement) in &patches {
-        ldblib = patch_once(&ldblib, "ldblib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("ldblib_inst.c"), ldblib)?;
+    let patches: Vec<(&str, &str)> = patches
+        .iter()
+        .map(|(needle, replacement)| (needle.as_str(), replacement.as_str()))
+        .collect();
+    instrument(lua_dir, out, "ldblib.c", &patches)?;
 
     // 11. liolib.c: the pool of `pool.rs` closes each file that a script
     //     opened (`weavon_track_file` in `src/bridge.c`).
-    let liolib = patch_once(
-        &read_utf8_lf(&lua_dir.join("liolib.c"))?,
+    instrument(
+        lua_dir,
+        out,
         "liolib.c",
-        "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  return p;\n",
-        "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  weavon_track_file(L);\n  return p;\n",
+        &[(
+            "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  return p;\n",
+            "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  weavon_track_file(L);\n  return p;\n",
+        )],
     )?;
-    std::fs::write(out.join("liolib_inst.c"), liolib)?;
 
     // 12. loslib.c: a change of the locale of the process marks the state,
     //     so the pool does not use it again. The loop of `os.date` polls.
-    let mut loslib = read_utf8_lf(&lua_dir.join("loslib.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"lualib.h\"\n",
-            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
-            "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
-        ),
-        (
-            "    while (s < se) {\n",
-            "    while (s < se) {\n      WEAVON_POLL(L);\n",
-        ),
-    ] {
-        loslib = patch_once(&loslib, "loslib.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("loslib_inst.c"), loslib)?;
+    instrument(
+        lua_dir,
+        out,
+        "loslib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
+                "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
+            ),
+            (
+                "    while (s < se) {\n",
+                "    while (s < se) {\n      WEAVON_POLL(L);\n",
+            ),
+        ],
+    )?;
 
     // 13. lstate.c: the C calls of Lua also stop when the C stack of the
     //     thread is short, with the error of LUAI_MAXCCALLS.
-    let mut lstate = read_utf8_lf(&lua_dir.join("lstate.c"))?;
-    for (needle, replacement) in [
-        (
-            "#include \"ltm.h\"\n",
-            "#include \"ltm.h\"\n#include \"weavon_poll.h\"\n",
-        ),
-        (
-            "void luaE_checkcstack (lua_State *L) {\n  if (getCcalls(L) == LUAI_MAXCCALLS)\n    luaG_runerror(L, \"C stack overflow\");\n  else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11))\n    luaD_errerr(L);  /* error while handling stack error */\n}\n",
-            WEAVON_CSTACK_C,
-        ),
-        (
-            "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS))\n    luaE_checkcstack(L);\n",
-            "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short()))\n    luaE_checkcstack(L);\n",
-        ),
-    ] {
-        lstate = patch_once(&lstate, "lstate.c", needle, replacement)?;
-    }
-    std::fs::write(out.join("lstate_inst.c"), lstate)?;
+    instrument(
+        lua_dir,
+        out,
+        "lstate.c",
+        &[
+            (
+                "#include \"ltm.h\"\n",
+                "#include \"ltm.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "void luaE_checkcstack (lua_State *L) {\n  if (getCcalls(L) == LUAI_MAXCCALLS)\n    luaG_runerror(L, \"C stack overflow\");\n  else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11))\n    luaD_errerr(L);  /* error while handling stack error */\n}\n",
+                WEAVON_CSTACK_C,
+            ),
+            (
+                "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS))\n    luaE_checkcstack(L);\n",
+                "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short()))\n    luaE_checkcstack(L);\n",
+            ),
+        ],
+    )?;
     std::fs::write(
         out.join("weavon_finalizer.c"),
         read_utf8_lf(Path::new("src/weavon_finalizer.c"))?,
