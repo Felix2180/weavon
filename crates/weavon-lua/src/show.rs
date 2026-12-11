@@ -194,8 +194,6 @@ pub(crate) fn show_version(parts: &[i64]) -> String {
     parts.join(".")
 }
 
-/// Gives the text of `value` with `show`, on a stack that holds `levels`
-/// levels.
 fn shown<T: Sync>(
     value: &T,
     levels: u32,

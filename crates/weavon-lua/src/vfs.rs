@@ -68,16 +68,15 @@ fn integer(arguments: &[Value], index: usize) -> Option<i64> {
     }
 }
 
-/// Charges `steps` steps of host work to the instruction limit of the script.
 fn charge(lua: &Lua, steps: usize) -> mlua::Result<()> {
     crate::runtime::charge_host_work(lua, steps as u64)
         .map_err(|error| mlua::Error::runtime(error.text()))
 }
 
-/// Charges a host read or write of `bytes` bytes: one step for each 64
-/// bytes, as `string.sub` charges a copy.
+const BYTES_PER_STEP: usize = 64;
+
 pub(crate) fn charge_bytes(lua: &Lua, bytes: usize) -> mlua::Result<()> {
-    charge(lua, bytes / 64)
+    charge(lua, bytes / BYTES_PER_STEP)
 }
 
 /// Runs one operation of the Lua code of sandboxed mode.
@@ -283,9 +282,6 @@ fn remove(host: &mut dyn Host, path: &str) -> io::Result<()> {
     }
 }
 
-/// Makes a new empty file for `os.tmpname` in the temporary directory of
-/// the host environment (`TMPDIR`, `TEMP` or `TMP`, else `/tmp`), and
-/// returns its path.
 fn temporary_name(host: &mut dyn Host) -> io::Result<String> {
     let directory = host
         .environment_variable("TMPDIR")
@@ -423,7 +419,6 @@ fn iso_week(tm: &Tm) -> (i64, i64) {
     (tm.year, week)
 }
 
-/// Takes the text of `strftime`: its bytes, or only their count.
 trait Sink {
     fn put(&mut self, bytes: &[u8]);
 }
@@ -469,8 +464,6 @@ fn push_int(out: &mut impl Sink, value: i64, width: usize, pad: u8) {
     out.put(digits);
 }
 
-/// Appends the C-locale `strftime` text of `format` for `tm`. Returns the
-/// index of the byte after the `%` of a bad conversion specifier.
 fn strftime(format: &[u8], tm: &Tm, offset: i64, out: &mut impl Sink) -> Result<(), usize> {
     let mut index = 0;
     while let Some(&byte) = format.get(index) {
@@ -553,9 +546,6 @@ fn strftime(format: &[u8], tm: &Tm, offset: i64, out: &mut impl Sink) -> Result<
     Ok(())
 }
 
-/// `os.date(format, time)`: the arguments are the format and the time. A
-/// bad conversion specifier gives `nil` and the position of the byte after
-/// its `%`, and a text that does not fit in memory gives `nil` alone.
 fn date(lua: &Lua, host: &mut dyn Host, arguments: &[Value]) -> mlua::Result<MultiValue> {
     let now = host.current_time();
     let given = match arguments.first() {
@@ -592,12 +582,11 @@ fn date(lua: &Lua, host: &mut dyn Host, arguments: &[Value]) -> mlua::Result<Mul
         let position = i64::try_from(at + skipped + 1).unwrap_or(i64::MAX);
         return success([Value::Nil, Value::Integer(position)]);
     }
-    // The host keeps the text until Lua has its copy.
-    if crate::tree::check_can_alloc_lua(lua, length.saturating_mul(2)).is_err() {
+    let output_and_lua_copy = length.saturating_mul(2);
+    if crate::tree::check_can_alloc_lua(lua, output_and_lua_copy).is_err() {
         return success([Value::Nil]);
     }
     let mut out = Vec::with_capacity(length);
-    // The count found no bad specifier.
     let _ = strftime(format, &tm, offset, &mut out);
     success([Value::String(lua.create_string(out)?)])
 }

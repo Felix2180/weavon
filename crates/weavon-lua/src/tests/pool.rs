@@ -69,7 +69,6 @@ end",
     assert_eq!(first_str(&d3), "B:three");
     assert_eq!(pool_stats().misses, 2);
 
-    // A restricted mode never uses the pool.
     let mut env_restricted = env.clone();
     env_restricted.mode = Mode::Restricted;
     let mut d4 = doc_with_text("four");
@@ -119,10 +118,8 @@ function Pandoc(doc)
     -- 1. Global mutation and deletion
     LEAKED_GLOBAL = 'from-doc1'
     _G.extra_table = {{ secret = 1 }}
-    -- 2. Metatable mutation on shared types (string, pandoc.List)
     getmetatable('').leaked_str_mt = 'from-doc1'
     pandoc.List.leaked_list_method = 'from-doc1'
-    -- 3. A change through `debug` marks the state, so doc1 makes none.
     -- 4. Loaded module
     package.loaded['leaked.mod'] = {{ origin = 'doc1' }}
     -- 5. Open file left unclosed + redirected default io.output
@@ -302,11 +299,7 @@ fn run_two_documents(source: &[u8], limits: RuntimeLimits) -> (String, String) {
     (first_str(&first), first_str(&second))
 }
 
-/// The first document changes the LPeg metatable, the stack limit of LPeg,
-/// the string metatable, `pandoc.List`, the random seed and the pause of the
-/// garbage collector. The second document reuses the state and sees none of
-/// these changes, nor the locals and closures of the first run of the
-/// script. Each document gives `nil true nil nil 0 1 true 200`, as
+/// Each document gives `nil true nil nil 0 1 true 200`, as
 /// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC FILE -t plain --lua-filter` gives in
 /// one run for each of 2 files.
 #[test]
@@ -358,8 +351,6 @@ fn a_reused_state_shows_no_change_of_an_earlier_document() {
     assert_eq!(pool_stats().evictions, 0);
 }
 
-/// Finds a table that a Lua function of the `pandoc` module keeps in an
-/// upvalue, where no table, key or metatable reaches it.
 const HIDDEN_TABLE: &str = r"
 local function hidden_table()
   local reachable = {}
@@ -398,11 +389,8 @@ local function hidden_table()
 end
 ";
 
-/// The first document changes a table that only an upvalue of a function of
-/// the `pandoc` module reaches. The reset of the pool cannot see that table,
-/// so the use of `debug` marks the state and the pool drops it. The second
-/// document sees the table as new. Each document gives `fresh`, as the
-/// oracle gives in one run for each of 2 files.
+/// Each document gives `fresh`, as the oracle gives in one run for each of
+/// 2 files.
 #[test]
 fn a_change_that_only_an_upvalue_reaches_never_reaches_the_next_document() {
     let _guard = enable_thread_pool();
@@ -422,10 +410,6 @@ fn a_change_that_only_an_upvalue_reaches_never_reaches_the_next_document() {
     assert_eq!(pool_stats().evictions, 2);
 }
 
-/// The first document sets a hook of its own, with a function that an
-/// upvalue of `debug.sethook` holds when there is one, and a metatable for
-/// light userdata. The second document still stops at its instruction
-/// limit, and it sees no metatable for light userdata.
 #[test]
 fn a_document_that_sets_a_hook_leaves_the_limits_for_the_next_document() {
     let _guard = enable_thread_pool();
@@ -470,11 +454,6 @@ fn a_document_that_sets_a_hook_leaves_the_limits_for_the_next_document() {
     );
 }
 
-/// The functions that each run installs: `warn` with the log, `pandoc.read`,
-/// `pandoc.write`, `pandoc.utils.citeproc`, `pandoc.template.compile`, the
-/// system functions, `pandoc.pipe` and `pandoc.path.exists`. The first
-/// document also changes the metatables of the values that these functions
-/// give. A filter reports what it sees.
 const SCOPED_FUNCTIONS: &[u8] = br"
 local function names(t)
   local out = {}
@@ -508,8 +487,6 @@ function Pandoc(doc)
   return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
 end";
 
-/// A document on a reused state sees each function of the run as a new
-/// state shows it. Pandoc makes a new state for each document.
 #[test]
 fn a_reused_state_has_each_function_of_the_run() {
     let filter = LuaFilter {
@@ -551,9 +528,6 @@ fn child_turns_the_lua_warnings_on_in_one_document() {
     assert_eq!(pool_stats().hits, 1);
 }
 
-/// `warn('@on')` turns on the `Lua warning` lines of one document only. The
-/// next document on a reused state starts with them off, as a new state
-/// does.
 #[cfg(unix)]
 #[test]
 fn a_reused_state_starts_with_the_lua_warnings_off() {
@@ -566,9 +540,6 @@ fn a_reused_state_starts_with_the_lua_warnings_off() {
     assert!(!stderr.contains("Lua warning: warning of read"), "{stderr}");
 }
 
-/// `init.lua` runs again for each document on a reused state. A change that
-/// it or the filter makes to a global, to a table of the `pandoc` module or
-/// to the string metatable does not reach the next document.
 #[test]
 fn init_lua_runs_again_for_each_document_on_a_reused_state() {
     let filter = LuaFilter {
@@ -602,8 +573,6 @@ fn init_lua_runs_again_for_each_document_on_a_reused_state() {
     assert_eq!((stats.hits, stats.evictions), (1, 0));
 }
 
-/// A state whose `init.lua` fails does not go back to the pool, because the
-/// failure can come after a change of the state.
 #[test]
 fn a_state_whose_init_lua_fails_leaves_the_pool() {
     let filter = LuaFilter {

@@ -216,9 +216,6 @@ pub(crate) fn install_control(lua: &Lua, control: Rc<VmControl>) -> mlua::Result
     Ok(())
 }
 
-/// Makes the C code of Lua refuse a finalizer for a table, with `message`
-/// for a call of `setmetatable`. A table with the metatable `allowed` keeps
-/// its finalizer.
 pub(crate) fn refuse_finalizers(
     lua: &Lua,
     message: &str,
@@ -231,15 +228,10 @@ pub(crate) fn refuse_finalizers(
     }
 }
 
-/// Returns a table with weak keys that gets each file handle that `lua`
-/// opens from now on.
 pub(crate) fn track_files(lua: &Lua) -> mlua::Result<Table> {
     bridge_fn(lua, ffi::weavon_track_files)?.call(())
 }
 
-/// Calls each finalizer that the close of `lua` calls. The owner of `lua`
-/// calls it before it drops the last handle, because a finalizer can call
-/// a function of the host, and the function needs the handle.
 #[allow(
     unsafe_code,
     reason = "calls the C function `weavon_close_finalizers` in `exec_raw`"
@@ -252,8 +244,6 @@ pub(crate) fn close_finalizers(lua: &Lua) {
     let _ = unsafe { lua.exec_raw::<()>((), |state| ffi::weavon_close_finalizers(state)) };
 }
 
-/// Returns the bytes of the stack of the current thread below the caller,
-/// or `usize::MAX` when the thread gives no limits of its stack.
 #[allow(unsafe_code, reason = "calls the C function `weavon_stack_left`")]
 fn stack_left() -> usize {
     let here = 0u8;
@@ -262,34 +252,26 @@ fn stack_left() -> usize {
     unsafe { ffi::weavon_stack_left(std::ptr::from_ref(&here).cast()) }
 }
 
-/// The stack that a host function on the Lua thread can need for one level
-/// of a document or of a Lua table. It is more than twice the largest need
-/// that a probe measured for work with no check on each level, in each kind
-/// of build.
 const HOST_LEVEL_STACK: usize = if cfg!(debug_assertions) {
     12 << 10
 } else {
     3 << 10
 };
 
-/// The stack that a reader, a writer, `tostring` or the JSON code can need
-/// for one level of a document. It is more than one and a half times the
-/// largest need that a probe measured, for each format and each kind of
-/// container, in each kind of build.
 const FORMAT_LEVEL_STACK: usize = if cfg!(debug_assertions) {
     32 << 10
 } else {
     8 << 10
 };
 
-/// The stack for `levels` levels of a document, and eight levels more for the
-/// work around them.
+const SPARE_LEVELS: usize = 8;
+
 fn stack_for(levels: usize, level_stack: usize) -> usize {
-    levels.saturating_add(8).saturating_mul(level_stack)
+    levels
+        .saturating_add(SPARE_LEVELS)
+        .saturating_mul(level_stack)
 }
 
-/// Gives the Lua error of a short C stack unless the stack of the current
-/// thread holds the work of a host function on `levels` more levels.
 pub(crate) fn ensure_stack(levels: usize) -> mlua::Result<()> {
     if stack_left() > stack_for(levels, HOST_LEVEL_STACK) {
         Ok(())
@@ -298,10 +280,6 @@ pub(crate) fn ensure_stack(levels: usize) -> mlua::Result<()> {
     }
 }
 
-/// Runs `work` for a document of `levels` levels. The work runs on the
-/// current thread when its stack holds it, and else on a new thread with a
-/// stack that is large enough, because a script can call the host near the
-/// end of the stack.
 pub(crate) fn on_enough_stack<R: Send>(
     levels: usize,
     work: impl FnOnce() -> R + Send,
@@ -321,7 +299,6 @@ pub(crate) fn on_enough_stack<R: Send>(
     })
 }
 
-/// The hook function, the event mask and the count of a thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HookState {
     function: usize,
@@ -329,8 +306,6 @@ pub(crate) struct HookState {
     count: std::ffi::c_int,
 }
 
-/// Returns the hook of the current thread of `lua`. A failure gives the
-/// state of no hook.
 #[allow(
     unsafe_code,
     reason = "reads the hook of a thread with the Lua C API in `exec_raw`"
@@ -352,8 +327,6 @@ pub(crate) fn hook_state(lua: &Lua) -> HookState {
     hook
 }
 
-/// Returns a new table of the functions of the `debug` library, and sets no
-/// global. A test reads the values of a state of a restricted mode with it.
 #[cfg(test)]
 #[allow(
     unsafe_code,

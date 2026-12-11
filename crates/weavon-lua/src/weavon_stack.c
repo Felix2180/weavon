@@ -1,8 +1,3 @@
-/*
-** The C stack that is left on the current thread, for the C calls of Lua
-** and for the walks of a pattern tree in 'lptree.c'.
-*/
-
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -24,10 +19,6 @@
 #endif
 
 
-/*
-** Set '*low' and '*high' to the lowest address and the end of the stack
-** of the current thread. Return 0 when the platform gives no limits.
-*/
 static int stack_limits (uintptr_t *low, uintptr_t *high) {
 #if defined(__APPLE__)
   pthread_t self = pthread_self();
@@ -62,20 +53,11 @@ static int stack_limits (uintptr_t *low, uintptr_t *high) {
 }
 
 
-/*
-** The stack of the current thread, from 'stack_low' to 'stack_high'. Both
-** are 0 when the thread gives no limits.
-*/
 static WEAVON_TLS int stack_read;
 static WEAVON_TLS uintptr_t stack_low;
 static WEAVON_TLS uintptr_t stack_high;
 
 
-/*
-** Return the bytes of the stack of the current thread below 'at', or
-** SIZE_MAX when the thread gives no limits or when 'at' is not on the
-** stack of the thread, as in a coroutine of the host.
-*/
 size_t weavon_stack_left (const void *at) {
   uintptr_t address = (uintptr_t)at;
   if (!stack_read) {

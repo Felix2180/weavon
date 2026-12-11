@@ -563,7 +563,6 @@ function native.install_warn(report)
     end
   end
 end
--- A new state starts with the `Lua warning` text off.
 function native.turn_warnings_off()
   warnings_on = false
 end

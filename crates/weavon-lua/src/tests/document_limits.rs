@@ -1294,10 +1294,10 @@ fn host_write_loop_stops_within_sandbox_budget() {
                   local d = pandoc.Pandoc{b[500]}\n\
                   while true do pandoc.write(d, 'html') end\n",
     };
-    // The raised nesting limit needs a stack that holds it.
+    let stack_for_raised_limit = 16 << 20;
     let err = std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .stack_size(16 << 20)
+            .stack_size(stack_for_raised_limit)
             .spawn_scoped(scope, || {
                 apply_filter(&mut doc, &filter, &env, &mut context)
             })

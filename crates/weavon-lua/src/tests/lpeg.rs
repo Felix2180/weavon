@@ -1,13 +1,6 @@
-//! Tests of the memory of LPeg patterns. A script that keeps or brings back a
-//! pattern, or that changes the code of a pattern, gets the match result or a
-//! Lua error, never a read of freed memory. Run these tests with the C address
-//! sanitizer to see a read of freed memory that gives no wrong result.
-
 use super::{error_text, eval, run, state};
 use crate::{INSTRUCTION_LIMIT_MESSAGE, LuaRuntime, Mode, RuntimeLimits};
 
-/// Restricted and sandboxed mode hide the metatable of a pattern, so a script
-/// cannot give a pattern a finalizer.
 #[test]
 fn a_script_of_a_restricted_mode_cannot_reach_the_pattern_metatable() {
     for mode in [Mode::Restricted, Mode::Sandboxed] {
@@ -19,9 +12,6 @@ fn a_script_of_a_restricted_mode_cannot_reach_the_pattern_metatable() {
     }
 }
 
-/// In full mode a finalizer of the script can bring a pattern back after a
-/// collection. The pattern then matches as before, also when the script
-/// calls each function of the pattern metatable on it during its match.
 #[test]
 fn a_pattern_that_a_finalizer_brings_back_keeps_its_code() {
     let result = eval(
@@ -58,9 +48,6 @@ fn a_pattern_that_a_finalizer_brings_back_keeps_its_code() {
     assert_eq!(result, "yyy yy");
 }
 
-/// A pattern that only a table with weak keys holds is gone after a
-/// collection, or it matches as before. During the match a collection runs,
-/// and the script calls each finalizer that it reaches on the pattern.
 #[test]
 fn a_pattern_from_a_table_with_weak_keys_matches_or_is_gone() {
     for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
@@ -112,9 +99,6 @@ fn a_pattern_from_a_table_with_weak_keys_matches_or_is_gone() {
     }
 }
 
-/// In full mode a script can replace user value 2 of a pattern, where the
-/// pattern keeps its code. A value that is not code gives a Lua error, and nil
-/// makes the pattern compile its code again, also during its own match.
 #[test]
 fn a_pattern_with_a_replaced_code_value_gives_an_error_or_compiles_again() {
     let result = eval(
@@ -146,9 +130,8 @@ fn a_pattern_with_a_replaced_code_value_gives_an_error_or_compiles_again() {
     assert_eq!(result, "false false false false false false aaa bb bbb");
 }
 
-/// LPeg keeps the size of a pattern tree in a C `int`. A pattern whose size
-/// is larger than that gives a Lua error before LPeg makes the tree, and the
-/// state stays usable.
+/// LPeg keeps the size of a pattern tree in a C `int` (`newtree` in
+/// `lptree.c`).
 #[test]
 fn a_pattern_too_large_for_lpeg_gives_a_lua_error() {
     for mode in [Mode::Restricted, Mode::Sandboxed] {
@@ -180,12 +163,6 @@ fn a_pattern_too_large_for_lpeg_gives_a_lua_error() {
     }
 }
 
-/// Each recursive walk of a pattern tree stops before the C stack of its
-/// thread ends, and a deeper tree gives the Lua error "pattern nesting too
-/// deep". The test runs on a thread with a stack smaller than the stack of a
-/// library caller, below many nested Lua calls. Each shape grows a pattern,
-/// and walks it at sizes that double, until the walk gives an error. The
-/// result gives the largest size that walked.
 #[test]
 fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
     const SCRIPT: &str = r#"
@@ -229,10 +206,12 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
           return table.concat(results, '\n')
         end)
         "#;
-    // The stack is small enough that each walk stops before the sizes of
-    // the script end. An optimized build uses less stack for each level.
-    let small = if cfg!(debug_assertions) { 3 << 19 } else { 1 << 19 };
-    let stack = super::thread_stack(small, 6 << 20);
+    let stack_that_ends_each_walk = if cfg!(debug_assertions) {
+        3 << 19
+    } else {
+        1 << 19
+    };
+    let stack = super::stack_or_rust_min_stack(stack_that_ends_each_walk, 6 << 20);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -256,8 +235,6 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
     }
 }
 
-/// A pattern of nested captures that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
-/// compiles on its main thread also compiles on a thread with the same stack.
 /// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua FILE` gives `true nil` for each
 /// depth here, on a main thread with a stack of the size of the thread of
 /// the test.
@@ -273,7 +250,7 @@ fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
         end
         return table.concat(results, '\n')
         "#;
-    let stack = super::thread_stack(8 << 20, usize::MAX);
+    let stack = super::stack_or_rust_min_stack(8 << 20, usize::MAX);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -288,9 +265,7 @@ fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
     }
 }
 
-/// A walk keeps only a small part of the stack for the frames after it, so
-/// a library caller on a thread of the default size compiles a pattern of
-/// 7500 nested captures. Pandoc also compiles it.
+/// The oracle also compiles this pattern.
 #[test]
 fn a_pattern_of_many_nested_captures_compiles_on_the_stack_of_a_library_caller() {
     const SCRIPT: &str = r#"
@@ -298,7 +273,7 @@ fn a_pattern_of_many_nested_captures_compiles_on_the_stack_of_a_library_caller()
         for _ = 1, 7500 do p = lpeg.C(p) end
         return tostring(lpeg.match(p, 'b'))
         "#;
-    let stack = super::thread_stack(2 << 20, 8 << 20);
+    let stack = super::stack_or_rust_min_stack(2 << 20, 8 << 20);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -340,9 +315,6 @@ fn child_handles_the_error_of_a_deep_pattern_with_nested_calls() {
     println!("{result}");
 }
 
-/// The message handler of an error of a pattern walk runs with the stack
-/// that its caller has, as for each other error. A handler that nests 190
-/// C calls of Lua then has the stack that it needs.
 #[cfg(unix)]
 #[test]
 fn the_error_of_a_deep_pattern_leaves_the_stack_to_the_message_handler() {
@@ -404,7 +376,7 @@ fn child_collects_garbage_during_a_deep_pattern_walk() {
         return;
     }
     let result = std::thread::Builder::new()
-        .stack_size(super::thread_stack(4 << 20, 8 << 20))
+        .stack_size(super::stack_or_rust_min_stack(4 << 20, 8 << 20))
         .spawn(|| eval(&state(Mode::Full), SCRIPT))
         .unwrap()
         .join()
@@ -412,10 +384,6 @@ fn child_collects_garbage_during_a_deep_pattern_walk() {
     println!("{result}");
 }
 
-/// A finalizer does not run on the C stack of a pattern walk. The code
-/// block of a pattern grows at about half the depth of its walk, and the
-/// script makes that depth come near the end of the stack. A finalizer that
-/// nests 100 calls of `lpeg.match` then has the stack that it needs.
 #[cfg(unix)]
 #[test]
 fn a_finalizer_does_not_run_on_the_stack_of_a_pattern_walk() {
@@ -430,10 +398,6 @@ fn a_finalizer_does_not_run_on_the_stack_of_a_pattern_walk() {
     );
 }
 
-/// A walk of a pattern tree counts against the instruction limit. In a
-/// grammar where each rule calls the next rule two times, a walk visits the
-/// last rule once for each path, so the number of visits doubles with each
-/// rule. The instruction limit stops each of these walks.
 #[test]
 fn a_walk_of_a_pattern_tree_counts_against_the_instruction_limit() {
     let limits = RuntimeLimits {
@@ -488,9 +452,8 @@ fn child_matches_nested_captures_in_new_coroutines() {
     }
 }
 
-/// A match gives the values of nested captures after the captures that it
-/// pushes first, so it checks the Lua stack before each value. A new
-/// coroutine has a small Lua stack, and each match there gives all values.
+/// A new coroutine starts with a Lua stack of `BASIC_STACK_SIZE` slots
+/// (`lstate.h` and `stack_init` in `lstate.c`).
 #[cfg(unix)]
 #[test]
 fn a_match_of_nested_captures_gives_each_value_in_a_new_coroutine() {

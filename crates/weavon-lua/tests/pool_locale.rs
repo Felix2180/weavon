@@ -1,6 +1,6 @@
-//! A Lua filter that changes the locale of the process does not change the
-//! locale of the next document. The locale belongs to the process, so these
-//! tests have their own process, and a lock runs them one at a time.
+//! The C library keeps one locale for the whole process (setlocale(3)), so
+//! these tests have their own test program, and `LOCALE` runs them one at a
+//! time.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::unwrap_used,
@@ -35,11 +35,9 @@ fn first_str(doc: &Pandoc) -> String {
     }
 }
 
-/// A document changes the character locale of the process and then fails.
-/// The next document of the filter starts in the locale from before the
-/// change, with the pool and without it. Each run of
-/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC FILE -t plain --lua-filter` starts in
-/// the locale of the environment, so for 2 files Pandoc gives the same.
+/// Each run of `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC FILE -t plain --lua-filter`
+/// starts in the locale of the environment, so for 2 files Pandoc gives the
+/// same.
 #[test]
 fn a_document_after_a_failed_change_of_the_locale_sees_the_first_locale() {
     let _lock = LOCALE
@@ -74,11 +72,6 @@ fn a_document_after_a_failed_change_of_the_locale_sees_the_first_locale() {
     }
 }
 
-/// A document changes the number locale of the process, in its run or in a
-/// finalizer that runs after the run. The next document of the filter
-/// starts in the locale of each category from before the change, with the
-/// pool and without it. Each run of Pandoc starts in the locale of the
-/// environment. The new locale has the decimal point of the C locale.
 #[test]
 fn a_document_after_a_change_of_the_number_locale_sees_the_first_locale() {
     let _lock = LOCALE
@@ -122,9 +115,6 @@ fn a_document_after_a_change_of_the_number_locale_sees_the_first_locale() {
     }
 }
 
-/// With a locale whose categories differ, threads that each reuse their
-/// pooled state read the locale at the same time. Each read gives the whole
-/// name, so the pool keeps each state.
 #[test]
 fn pooled_states_on_parallel_threads_keep_the_locale() {
     let _lock = LOCALE

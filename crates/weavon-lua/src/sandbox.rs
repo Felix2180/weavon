@@ -15,8 +15,6 @@ const CONTROL: &str = "weavon.sandbox";
 
 /// Gives the state of sandboxed mode its libraries `io`, `os` and
 /// `package`, and `require`, `loadfile` and `dofile`.
-/// Returns the metatable of the files of the sandbox, which has a
-/// finalizer that writes a file that a script did not close.
 pub(crate) fn install(lua: &Lua) -> mlua::Result<Table> {
     let (control, file_metatable): (Table, Table) = lua
         .load(crate::chunks::sandbox())

@@ -1,7 +1,3 @@
-//! Tests of the C stack of the thread that runs a script. Each chain of C
-//! calls of Lua stops with the Lua error "C stack overflow" before the stack
-//! of the thread ends, also on the stack of a library caller.
-
 use super::{eval, state};
 use crate::Mode;
 
@@ -60,7 +56,7 @@ fn child_nests_c_calls_of_lua_on_a_small_stack() {
     if !super::host::in_child() {
         return;
     }
-    let stack = super::thread_stack(2 << 20, 8 << 20);
+    let stack = super::stack_or_rust_min_stack(2 << 20, 8 << 20);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -72,10 +68,6 @@ fn child_nests_c_calls_of_lua_on_a_small_stack() {
     }
 }
 
-/// A script nests C calls of Lua, each through a C function with a large
-/// frame, on a thread with the stack of a library caller. Each chain stops
-/// with a Lua error, and a message handler of that error runs. The captures
-/// of a match can stop first, with the error of LPeg.
 #[cfg(unix)]
 #[test]
 fn nested_c_calls_of_lua_stop_before_the_stack_of_the_thread_ends() {
@@ -164,7 +156,7 @@ fn child_calls_host_functions_at_the_end_of_a_small_stack() {
     if !super::host::in_child() {
         return;
     }
-    let stack = super::thread_stack(2 << 20, 8 << 20);
+    let stack = super::stack_or_rust_min_stack(2 << 20, 8 << 20);
     for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
         let mut environment = super::environment();
         environment.mode = mode;
@@ -191,10 +183,6 @@ fn child_calls_host_functions_at_the_end_of_a_small_stack() {
     }
 }
 
-/// A script nests C calls of Lua until the stack of a library caller is
-/// short, and then calls functions of the host on an element as deep as
-/// the limit. Each call gives its result or a Lua error, and no call stops
-/// the process.
 #[cfg(unix)]
 #[test]
 fn host_functions_at_the_end_of_a_small_stack_give_a_result_or_a_lua_error() {

@@ -1,7 +1,3 @@
-//! The functions of the C library that the Lua `os` library calls: the
-//! processor time from `clock` and the locale from `setlocale`.
-//! The safe standard library of Rust has neither.
-
 use std::cell::OnceCell;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -9,8 +5,6 @@ use std::time::Duration;
 use mlua::{Function, Lua, LuaOptions, StdLib};
 
 thread_local! {
-    /// A small Lua state with the `os` library. Scripts never see this
-    /// state, so its `os.clock` and `os.setlocale` are those of Lua.
     static OS: OnceCell<Option<(Lua, Function, Function)>> = const { OnceCell::new() };
 }
 
@@ -29,21 +23,15 @@ fn with_os<T>(call: impl FnOnce(&Function, &Function) -> Option<T>) -> Option<T>
     })
 }
 
-/// Calls `os.setlocale(name, category)` of Lua on the locale of the
-/// process. `None` reads the locale, and the empty name takes the locale of
-/// the environment. Returns the locale, or `None` when the C library has no
-/// locale `name`.
+/// As in setlocale(3), `None` reads the locale, and the empty name takes the
+/// locale of the environment.
 pub(crate) fn setlocale(name: Option<&str>, category: &str) -> Option<String> {
-    // The C library writes the name of the locale of all categories into
-    // one buffer for each read, so two threads that read it at one time can
-    // get a mix of both names.
+    // setlocale(3) returns a buffer that the next call can change.
     static LOCALE: Mutex<()> = Mutex::new(());
     let _lock = LOCALE.lock().unwrap_or_else(PoisonError::into_inner);
     with_os(|_, setlocale| setlocale.call((name, category)).ok())
 }
 
-/// Returns the processor time that the process used, from the C function
-/// `clock`. `None` when `clock` fails.
 pub(crate) fn processor_time() -> Option<Duration> {
     with_os(|clock, _| {
         let seconds = match clock.call::<mlua::Value>(mlua::Value::Nil).ok()? {
@@ -55,9 +43,7 @@ pub(crate) fn processor_time() -> Option<Duration> {
     })
 }
 
-/// Returns the processor time of `host`, or the time of [`processor_time`]
-/// when the host has no processor clock, as a positive number of
-/// picoseconds. Pandoc gives `getCPUTime` in picoseconds.
+/// Pandoc gives `getCPUTime` in picoseconds.
 pub(crate) fn picoseconds(host: &mut dyn weavon_core::Host) -> std::io::Result<i64> {
     let time = match host.processor_time() {
         Ok(time) => time,

@@ -1,13 +1,8 @@
-//! Each loop of a C function of the base, os, string, table and utf8 libraries
-//! charges its turns to the limits of the state, so one call cannot run a
-//! long loop past the instruction limit or the deadline.
-
 use super::run;
 use weavon_core::Error;
 
 use crate::{INSTRUCTION_LIMIT_MESSAGE, LuaRuntime, Mode, RuntimeLimits};
 
-/// The instrumented copies of the library files that the build compiles.
 const SOURCES: [(&str, &str); 5] = [
     (
         "lbaselib.c",
@@ -31,8 +26,6 @@ const SOURCES: [(&str, &str); 5] = [
     ),
 ];
 
-/// The loops with no poll, by file, function and first line. Each one runs
-/// at most a small number of turns that no input changes.
 const BOUNDED: [(&str, &str, &str); 14] = [
     // The names of the conversion specifiers.
     (
@@ -88,8 +81,6 @@ const BOUNDED: [(&str, &str, &str); 14] = [
     ),
 ];
 
-/// The name of the function that a line at the start of a line begins, or
-/// `None` for each other line.
 fn function_name(line: &str) -> Option<&str> {
     let first = line.chars().next()?;
     if first.is_whitespace() || "#/*}{".contains(first) || line.trim_end().ends_with(';') {
@@ -101,16 +92,12 @@ fn function_name(line: &str) -> Option<&str> {
         .map(|word| word.trim_start_matches('*'))
 }
 
-/// The first line of the loop that `line` begins, or `None`. The end of a
-/// `do` loop is not a new loop.
 fn loop_head(line: &str) -> Option<&str> {
     let text = line.trim();
     let starts = ["for (", "for(", "while (", "while(", "do {"];
     (starts.iter().any(|start| text.starts_with(start)) || text == "do").then_some(text)
 }
 
-/// A loop polls when `WEAVON_POLL` is in its first three lines. A loop that
-/// a later version of Lua adds, or a loop that loses its poll, fails here.
 #[test]
 fn each_loop_of_a_library_function_polls_the_limits() {
     let mut unpolled = Vec::new();
@@ -151,10 +138,6 @@ fn each_loop_of_a_library_function_polls_the_limits() {
     assert!(stale.is_empty(), "entries that match no loop: {stale:?}");
 }
 
-/// Each call runs a loop of about a million turns over its arguments, and
-/// the Lua code makes few calls. The turns of the loops stop the script at
-/// the instruction limit. The restricted modes refuse a long Lua pattern
-/// before the matcher runs, so the cases of the matcher run in full mode.
 #[test]
 fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
     const SETUP: &str = r#"
@@ -242,11 +225,6 @@ fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// One instruction or one call can do work in proportion to the length of
-/// a string or to the number of values that it moves. The cases compare,
-/// hash and copy long strings, convert a long string to a number, parse
-/// long chunks, and copy many varargs, results and values of a coroutine.
-/// That work counts against the instruction limit.
 #[test]
 fn the_work_inside_one_instruction_stops_at_the_instruction_limit() {
     const SETUP: &str = r#"

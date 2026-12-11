@@ -242,8 +242,6 @@ fn read_utf8_lf(path: &Path) -> std::io::Result<String> {
     String::from_utf8(raw).map_err(std::io::Error::other)
 }
 
-/// Writes `$OUT_DIR/NAME_inst.c`, the file `name` of Lua with each pair of
-/// `patches` applied once.
 fn instrument(
     lua_dir: &Path,
     out: &Path,
@@ -258,20 +256,7 @@ fn instrument(
     std::fs::write(out.join(format!("{stem}_inst.c")), source)
 }
 
-/// The check of the C stack of the thread for the C calls of Lua, in place of
-/// `luaE_checkcstack` of lstate.c.
-const WEAVON_CSTACK_C: &str = r#"/*
-** The C stack that the C calls of Lua leave on the thread. A C call with
-** less than WEAVON_CSTACK_RESERVE bytes left stops with "C stack
-** overflow", as the call of LUAI_MAXCCALLS does. The message handler of
-** that error runs with the stack between the two values, and a C call
-** with less than WEAVON_CSTACK_ERRRESERVE bytes left raises an error in
-** error handling. WEAVON_CSTACK_ERRRESERVE is more than four times the
-** largest stack that a test measured from one C call of Lua to the next,
-** in a clang build of its kind. The build with no optimization was also
-** measured with the address sanitizer.
-*/
-#if defined(__OPTIMIZE__)
+const WEAVON_CSTACK_C: &str = r#"#if defined(__OPTIMIZE__)
 #define WEAVON_CSTACK_RESERVE	(128 * 1024)
 #define WEAVON_CSTACK_ERRRESERVE	(64 * 1024)
 #else
@@ -280,7 +265,6 @@ const WEAVON_CSTACK_C: &str = r#"/*
 #endif
 
 
-/* return true when the C stack of the thread is short for a C call */
 int weavon_cstack_short (void) {
   char here;
   return weavon_stack_left(&here) < WEAVON_CSTACK_RESERVE;
@@ -305,8 +289,6 @@ void luaE_checkcstack (lua_State *L) {
 }
 "#;
 
-/// Generates `$OUT_DIR/weavon_poll.h` and instrumented copies of Lua C files
-/// whose loops can run for a long time without returning to the Lua VM.
 /// The vendored files in `lua-5.4.8/` and `lpeg-1.1.0/` stay byte-identical to
 /// upstream so `sources.rs` SHA-256 verification remains intact.
 fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
@@ -338,15 +320,20 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         "extern WEAVON_TLS unsigned long long weavon_work_debt;\n",
         "extern unsigned long long weavon_take_debt(lua_State *L);\n",
         "#define WEAVON_DEBT_STEP 1024u\n",
+        "#define WEAVON_POLL_STEPS 1024u\n",
+        "#define WEAVON_POLL_MASK (WEAVON_POLL_STEPS - 1u)\n",
+        "#define WEAVON_BYTE_STEP_SHIFT 6\n",
+        "#define WEAVON_ORDER_STEP_SHIFT 5\n",
+        "#define WEAVON_VALUE_STEP_SHIFT 2\n",
         "#define WEAVON_POLL(L) \\\n",
         "  do { \\\n",
-        "    if (((++weavon_poll_counter) & 1023u) == 0u) { \\\n",
+        "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
         "      weavon_poll_interrupt((L)); \\\n",
         "    } \\\n",
         "  } while (0)\n",
         "#define WEAVON_POLL_LIGHT(L) \\\n",
         "  do { \\\n",
-        "    if (((++weavon_poll_counter) & 1023u) == 0u) { \\\n",
+        "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
         "      weavon_charge_work((L), 16u); \\\n",
         "    } \\\n",
         "  } while (0)\n",
@@ -354,9 +341,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     );
     std::fs::write(out.join("weavon_poll.h"), poll_h)?;
 
-    // 1. lstrlib.c: string.sub, reverse, lower, upper, rep, byte, char, format,
-    //    pattern matching/backtracking, plain find, gmatch, gsub, pack, packsize,
-    //    unpack.
     instrument(
         lua_dir,
         out,
@@ -368,7 +352,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "  if (start <= end)\n    lua_pushlstring(L, s + start - 1, (end - start) + 1);\n",
-                "  if (start <= end) {\n    size_t sublen = (end - start) + 1;\n    if (sublen >= 4096u) {\n      size_t cost = sublen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n    lua_pushlstring(L, s + start - 1, sublen);\n  }\n",
+                "  if (start <= end) {\n    size_t sublen = (end - start) + 1;\n    if (sublen >= 4096u) {\n      size_t cost = sublen >> WEAVON_BYTE_STEP_SHIFT;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n    lua_pushlstring(L, s + start - 1, sublen);\n  }\n",
             ),
             (
                 "  for (i = 0; i < l; i++)\n    p[i] = s[l - i - 1];\n",
@@ -384,7 +368,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n",
-                "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n    if (l > 64u && totallen >= 4096u) {\n      size_t cost = totallen >> 6;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n",
+                "    size_t totallen = (size_t)n * l + (size_t)(n - 1) * lsep;\n    luaL_Buffer b;\n    if (l > 64u && totallen >= 4096u) {\n      size_t cost = totallen >> WEAVON_BYTE_STEP_SHIFT;\n      weavon_charge_work(L, (unsigned int)(cost > 100000000u ? 100000000u : cost));\n    }\n",
             ),
             (
                 "    while (n-- > 1) {  /* first n-1 copies (followed by separator) */\n",
@@ -497,7 +481,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 2. ltablib.c: table.insert, remove, move, concat, sort, pack, unpack.
     instrument(
         lua_dir,
         out,
@@ -554,7 +537,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 3. lutf8lib.c: utf8.len, codepoint, char, offset, codes.
     instrument(
         lua_dir,
         out,
@@ -603,8 +585,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 4. ldebug.c: never re-enter an xpcall message handler after a terminal stop.
-    //    Pay a due debt of work (`src/weavon_debt.c`) between two instructions.
     instrument(
         lua_dir,
         out,
@@ -620,12 +600,11 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "  pc++;  /* reference is always next instruction */\n  ci->u.l.savedpc = pc;  /* save 'pc' */\n",
-                "  pc++;  /* reference is always next instruction */\n  ci->u.l.savedpc = pc;  /* save 'pc' */\n  if (l_unlikely(weavon_any_due()))  /* a thread has a due debt? */\n    weavon_pay_debt(L, ci);\n",
+                "  pc++;  /* reference is always next instruction */\n  ci->u.l.savedpc = pc;  /* save 'pc' */\n  if (l_unlikely(weavon_any_due()))\n    weavon_pay_debt(L, ci);\n",
             ),
         ],
     )?;
 
-    // 5. lfunc.c: skip user __close metamethods while unwinding a terminal stop.
     instrument(
         lua_dir,
         out,
@@ -642,8 +621,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 6. lgc.c: restricted and sandboxed mode give no table a finalizer of
-    //    a script (`weavon_finalizer.c`).
     instrument(
         lua_dir,
         out,
@@ -660,10 +637,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 7. lbaselib.c: pcall and xpcall cannot swallow a terminal stop, and
-    //    `setmetatable` gives the error of the finalizer rule. print, warn and
-    //    tonumber poll in their loops. A stop in the parse of `load` ends the
-    //    script.
     instrument(
         lua_dir,
         out,
@@ -707,12 +680,11 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "  else {  /* error (message is on top of the stack) */\n    luaL_pushfail(L);\n",
-                "  else {  /* error (message is on top of the stack) */\n    if (weavon_is_stopped(L))\n      return lua_error(L);  /* a stop of the parse ends the script */\n    luaL_pushfail(L);\n",
+                "  else {  /* error (message is on top of the stack) */\n    if (weavon_is_stopped(L))\n      return lua_error(L);\n    luaL_pushfail(L);\n",
             ),
         ],
     )?;
 
-    // 8. lcorolib.c: coroutine.resume, wrap, and close cannot swallow a terminal stop.
     instrument(
         lua_dir,
         out,
@@ -737,11 +709,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 9. ldo.c: charge large Lua stack growth and stack overflows against the
-    //    work budget so repeated recursion overflows inside pcall stop promptly.
-    //    A C call of Lua and a resume also stop when the C stack of the thread
-    //    is short (`weavon_cstack_short` in lstate.c). The results of a call
-    //    and the arguments of a tail call count each value.
     instrument(
         lua_dir,
         out,
@@ -765,17 +732,15 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "  /* generic case */\n  firstresult = L->top.p - nres;  /* index of first result */\n",
-                "  /* generic case */\n  weavon_owe(L, cast_sizet(wanted) >> 2);  /* each result moves */\n  firstresult = L->top.p - nres;  /* index of first result */\n",
+                "  /* generic case */\n  weavon_owe(L, cast_sizet(wanted) >> WEAVON_VALUE_STEP_SHIFT);\n  firstresult = L->top.p - nres;  /* index of first result */\n",
             ),
             (
                 "      for (i = 0; i < narg1; i++)  /* move down function and arguments */\n",
-                "      weavon_owe(L, cast_sizet(narg1) >> 2);  /* each argument moves */\n      for (i = 0; i < narg1; i++)  /* move down function and arguments */\n",
+                "      weavon_owe(L, cast_sizet(narg1) >> WEAVON_VALUE_STEP_SHIFT);\n      for (i = 0; i < narg1; i++)  /* move down function and arguments */\n",
             ),
         ],
     )?;
 
-    // 10. ldblib.c: the functions of `src/debug_guard.c` take the place of
-    //     each function except `traceback`.
     let guards = read_utf8_lf(Path::new("src/debug_guard.c"))?;
     let table = format!("{guards}\n\nstatic const luaL_Reg dblib[] = {{\n");
     let mut patches = Vec::new();
@@ -809,8 +774,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         .collect();
     instrument(lua_dir, out, "ldblib.c", &patches)?;
 
-    // 11. liolib.c: the pool of `pool.rs` closes each file that a script
-    //     opened (`weavon_track_file` in `src/bridge.c`).
     instrument(
         lua_dir,
         out,
@@ -821,8 +784,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         )],
     )?;
 
-    // 12. loslib.c: a change of the locale of the process marks the state,
-    //     so the pool does not use it again. The loop of `os.date` polls.
     instrument(
         lua_dir,
         out,
@@ -843,9 +804,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         ],
     )?;
 
-    // 13. lstate.c: the C calls of Lua also stop when the C stack of the
-    //     thread is short, with the error of LUAI_MAXCCALLS. A state that
-    //     closes drops its debt of work.
     instrument(
         lua_dir,
         out,
@@ -869,9 +827,6 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
         ],
     )?;
-    // 14. lstring.c: the compare and the hash of a long string count each
-    //     byte, and a new long string counts the copy of its bytes
-    //     (`src/weavon_debt.c`).
     instrument(
         lua_dir,
         out,
@@ -879,21 +834,19 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         &[
             (
                 "  return (a == b) ||  /* same instance or... */\n    ((len == b->u.lnglen) &&  /* equal length and ... */\n     (memcmp(getlngstr(a), getlngstr(b), len) == 0));  /* equal contents */\n",
-                "  if (a == b)  /* same instance? */\n    return 1;\n  if (len != b->u.lnglen)  /* different lengths? */\n    return 0;\n  weavon_add_debt(len >> 6);  /* the compare reads each byte */\n  return (memcmp(getlngstr(a), getlngstr(b), len) == 0);  /* equal contents */\n",
+                "  if (a == b)\n    return 1;\n  if (len != b->u.lnglen)\n    return 0;\n  weavon_add_debt(len >> WEAVON_BYTE_STEP_SHIFT);\n  return (memcmp(getlngstr(a), getlngstr(b), len) == 0);  /* equal contents */\n",
             ),
             (
                 "    size_t len = ts->u.lnglen;\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
-                "    size_t len = ts->u.lnglen;\n    weavon_add_debt(len);  /* the hash reads each byte */\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
+                "    size_t len = ts->u.lnglen;\n    weavon_add_debt(len);\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
             ),
             (
                 "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n",
-                "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n  weavon_owe(L, l >> 6);  /* the caller copies each byte */\n",
+                "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n  weavon_owe(L, l >> WEAVON_BYTE_STEP_SHIFT);\n",
             ),
         ],
     )?;
 
-    // 15. lvm.c: the order of two strings counts the bytes of the shorter
-    //     string, and a list of a table constructor counts each value.
     instrument(
         lua_dir,
         out,
@@ -901,67 +854,62 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         &[
             (
                 "  size_t rl2 = tsslen(ts2);\n",
-                "  size_t rl2 = tsslen(ts2);\n  weavon_add_debt(((rl1 < rl2) ? rl1 : rl2) >> 5);  /* the compare reads up to the shorter string */\n",
+                "  size_t rl2 = tsslen(ts2);\n  weavon_add_debt(((rl1 < rl2) ? rl1 : rl2) >> WEAVON_ORDER_STEP_SHIFT);\n",
             ),
             (
                 "        last += n;\n",
-                "        weavon_owe(L, cast_sizet(n) >> 2);  /* each value moves */\n        last += n;\n",
+                "        weavon_owe(L, cast_sizet(n) >> WEAVON_VALUE_STEP_SHIFT);\n        last += n;\n",
             ),
         ],
     )?;
 
-    // 16. lobject.c: the conversion of a string to a number counts each byte.
     instrument(
         lua_dir,
         out,
         "lobject.c",
         &[(
             "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n",
-            "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n  weavon_add_debt(strlen(s));  /* the conversion reads each byte */\n",
+            "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n  weavon_add_debt(strlen(s));\n",
         )],
     )?;
 
-    // 17. ltm.c: a copy of varargs counts each value.
     instrument(
         lua_dir,
         out,
         "ltm.c",
         &[(
             "  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
-            "  weavon_owe(L, cast_sizet(wanted) >> 2);  /* each value moves */\n  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
+            "  weavon_owe(L, cast_sizet(wanted) >> WEAVON_VALUE_STEP_SHIFT);\n  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
         )],
     )?;
 
-    // 18. lapi.c: a move of values between two threads counts each value.
     instrument(
         lua_dir,
         out,
         "lapi.c",
         &[(
             "  from->top.p -= n;\n  for (i = 0; i < n; i++) {\n",
-            "  from->top.p -= n;\n  weavon_owe(to, cast_sizet(n) >> 2);  /* each value moves */\n  for (i = 0; i < n; i++) {\n",
+            "  from->top.p -= n;\n  weavon_owe(to, cast_sizet(n) >> WEAVON_VALUE_STEP_SHIFT);\n  for (i = 0; i < n; i++) {\n",
         )],
     )?;
 
-    // 19. lzio.c: the parse counts each byte that it reads.
     instrument(
         lua_dir,
         out,
         "lzio.c",
         &[(
             "  if (buff == NULL || size == 0)\n    return EOZ;\n",
-            "  if (buff == NULL || size == 0)\n    return EOZ;\n  weavon_owe(L, size);  /* the parse reads each byte */\n",
+            "  if (buff == NULL || size == 0)\n    return EOZ;\n  weavon_owe(L, size);\n",
         )],
     )?;
 
-    // 20. llex.c: the parse counts each token and pays its debt.
     instrument(
         lua_dir,
         out,
         "llex.c",
         &[(
             "void luaX_next (LexState *ls) {\n  ls->lastline = ls->linenumber;\n",
-            "void luaX_next (LexState *ls) {\n  weavon_owe(ls->L, WEAVON_TOKEN_STEPS);\n  if (l_unlikely(weavon_work_debt >= WEAVON_DEBT_STEP))\n    weavon_charge_work(ls->L, 0);  /* pay the work of the parse */\n  ls->lastline = ls->linenumber;\n",
+            "void luaX_next (LexState *ls) {\n  weavon_owe(ls->L, WEAVON_TOKEN_STEPS);\n  if (l_unlikely(weavon_work_debt >= WEAVON_DEBT_STEP))\n    weavon_charge_work(ls->L, 0);\n  ls->lastline = ls->linenumber;\n",
         )],
     )?;
 

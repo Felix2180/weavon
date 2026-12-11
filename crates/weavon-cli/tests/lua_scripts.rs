@@ -976,12 +976,8 @@ end
     assert_eq!(got_canon, expected_cwd);
 }
 
-/// Each script uses `debug` on a value of the program and gets the result of
-/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua -` on the same script, with two
-/// differences of row I-LUA-36. A change to an upvalue of a C function gives
-/// a Lua error, where the oracle exits with code 139. An LPeg pattern has no
-/// `__gc` function and keeps its code in user value 2, where the oracle
-/// gives `function` and `true 2`.
+/// The expected text is the result of the oracle, except for the
+/// differences of row I-LUA-36 in `docs/ISSUES.md`.
 #[test]
 fn a_script_gets_the_debug_results_of_pandoc_and_an_error_for_a_c_upvalue() {
     let folder = Folder::new("lua-debug");
@@ -1009,10 +1005,6 @@ fn a_script_gets_the_debug_results_of_pandoc_and_an_error_for_a_c_upvalue() {
     }
 }
 
-/// In native `--sandbox`, a filter reads the processor clock of the program
-/// host, and its standard streams go through the host. The standard output
-/// is unchanged, and the standard error output shows a control character as
-/// a visible character.
 #[test]
 fn a_sandboxed_filter_uses_the_clock_and_the_streams_of_the_host() {
     let folder = Folder::new("lua-sandbox-host");

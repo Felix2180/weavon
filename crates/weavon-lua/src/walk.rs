@@ -259,8 +259,6 @@ fn depth_error(cx: &Cx) -> PeekError {
     PeekError::throw(depth_message(cx.max_depth))
 }
 
-/// Checks that `level` is within the depth limit and that the stack holds
-/// the work on one more level.
 fn enter_level(cx: &Cx, level: usize) -> Peek<()> {
     if level > cx.max_depth {
         return Err(depth_error(cx));

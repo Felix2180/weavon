@@ -53,9 +53,8 @@ fn lpeg_opener(lua: &Lua) -> mlua::Result<Function> {
 
 /// Gives `lua` the modules `lpeg` and `re` as Pandoc has them.
 ///
-/// Restricted and sandboxed mode then hide the metatable of patterns from
-/// `getmetatable`, so a script cannot change it. `re` reads that metatable
-/// when it loads, so the step comes after `re`.
+/// `re` reads the metatable of patterns when it loads (`re.lua` line 17).
+/// So restricted and sandboxed mode hide that metatable after `re` loads.
 pub(crate) fn install(lua: &Lua, mode: Mode) -> mlua::Result<()> {
     let open_lpeg = lpeg_opener(lua)?;
     let lpeg: Table = open_lpeg.call("lpeg")?;

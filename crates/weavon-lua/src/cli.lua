@@ -244,8 +244,7 @@ end
 -- function returns the results of the last input at the end of the input,
 -- or one nil when it ran no line.
 --
--- The REPL reads the standard input of the process, so only full mode has
--- it. A blocking read is not a Lua instruction, so the deadline and the
+-- A blocking read is not a Lua instruction, so the deadline and the
 -- instruction limit stop the REPL between two lines.
 local io_lib, debug_lib, full_mode = io, debug, native.full_mode
 local load, xpcall, tostring, type, error = load, xpcall, tostring, type, error

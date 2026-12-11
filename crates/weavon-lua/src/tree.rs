@@ -199,12 +199,8 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
     }))
 }
 
-/// The bytes of host data that stays until the state ends, for example the
-/// warnings in the log of the conversion.
 struct Kept(AstAlloc);
 
-/// Counts `bytes` of host data that stays until the state ends against
-/// `max_memory`.
 pub(crate) fn keep_lua(lua: &Lua, bytes: usize) -> mlua::Result<()> {
     let Some(mut alloc) = alloc_lua(lua, bytes)? else {
         return Ok(());

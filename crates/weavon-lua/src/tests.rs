@@ -136,10 +136,7 @@ fn eval(runtime: &LuaRuntime, code: &str) -> String {
     value.to_string().unwrap()
 }
 
-/// The stack of a test thread that runs deep C calls. A run with the C
-/// address sanitizer has larger C frames, and it sets `RUST_MIN_STACK` to a
-/// larger stack. The thread then gets that stack, up to `largest`.
-fn thread_stack(default: usize, largest: usize) -> usize {
+fn stack_or_rust_min_stack(default: usize, largest: usize) -> usize {
     std::env::var("RUST_MIN_STACK")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -441,8 +438,6 @@ fn a_filter_in_restricted_mode_runs_and_has_no_system_access() {
     );
 }
 
-/// The instruction limit of a filter counts the work of the filter. The
-/// setup of its state with the `pandoc` module does not count.
 #[test]
 fn the_instruction_limit_counts_only_the_work_of_the_filter() {
     let filter = LuaFilter {

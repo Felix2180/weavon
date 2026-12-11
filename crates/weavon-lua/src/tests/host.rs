@@ -469,8 +469,6 @@ fn child_calls_pandoc_from_a_finalizer_at_the_end_of_a_filter() {
     }
 }
 
-/// A finalizer that runs at the end of a filter can call the functions of
-/// `pandoc`, as in Pandoc.
 #[cfg(unix)]
 #[test]
 fn a_finalizer_at_the_end_of_a_filter_can_call_pandoc() {

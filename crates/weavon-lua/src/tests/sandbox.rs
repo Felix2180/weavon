@@ -273,17 +273,11 @@ fn os_functions_use_the_host() {
     );
 }
 
-/// The host of `sandbox_context` has no processor clock. `os.clock` then
-/// gives 0, as the clock of `PureHost` gives time 0, and reads no clock of
-/// the process.
 #[test]
 fn os_clock_gives_zero_when_the_host_has_no_processor_clock() {
     assert_eq!(run("return os.clock()"), "0.0");
 }
 
-/// With no `TMPDIR`, `TEMP` or `TMP` from the host, `os.tmpname` makes its
-/// file in `/tmp` through the host on each platform, and reads no folder
-/// from the process.
 #[test]
 fn os_tmpname_takes_its_folder_only_from_the_host() {
     let policy = CapabilityPolicy::deny_all()
@@ -453,11 +447,7 @@ fn the_libraries_need_a_conversion() {
     );
 }
 
-/// Lua runs no hook in the finalizer of a file. A script gives many files
-/// one long table as the text that they did not write yet, with a number as
-/// its last value, and collects the files. The work of the finalizers stops
-/// the script at the instruction limit. The script then empties the table,
-/// so the writes at the end of the conversion do little work.
+/// Lua runs no hook during a finalizer (`GCTM` in `lgc.c`).
 #[test]
 fn the_finalizer_of_a_file_counts_against_the_instruction_limit() {
     let limits = RuntimeLimits {
@@ -479,9 +469,6 @@ fn the_finalizer_of_a_file_counts_against_the_instruction_limit() {
     assert!(text.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{text}");
 }
 
-/// A write to the host charges its bytes. A script that writes one large
-/// text many times to a file, to the standard output or with `print`
-/// stops at the instruction limit.
 #[test]
 fn each_write_to_the_host_counts_against_the_instruction_limit() {
     let limits = RuntimeLimits {
@@ -510,8 +497,6 @@ fn each_write_to_the_host_counts_against_the_instruction_limit() {
     }
 }
 
-/// `print`, `warn` and the `read` and `write` of a file take each of many
-/// values once, so a call with many values stays far below the limit.
 #[test]
 fn a_call_with_many_values_stays_below_the_instruction_limit() {
     let limits = RuntimeLimits {
@@ -540,8 +525,6 @@ fn a_call_with_many_values_stays_below_the_instruction_limit() {
     }
 }
 
-/// `os.date` keeps each byte of the format, raises the error of the C
-/// library as a string, and gives a table only for the format `*t`.
 #[test]
 fn a_sandboxed_date_gives_the_results_of_the_c_library() {
     assert_eq!(
@@ -561,8 +544,6 @@ fn a_sandboxed_date_gives_the_results_of_the_c_library() {
     );
 }
 
-/// The work of `os.date` counts against the instruction limit before the
-/// host formats the date.
 #[test]
 fn a_sandboxed_date_counts_against_the_instruction_limit() {
     let limits = RuntimeLimits {
@@ -578,9 +559,6 @@ fn a_sandboxed_date_counts_against_the_instruction_limit() {
     assert!(text.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{text}");
 }
 
-/// The text of `os.date` and its Lua copy count against the memory limit
-/// before the host makes the text. A text that does not fit raises the
-/// memory error of Lua.
 #[test]
 fn a_sandboxed_date_counts_against_the_memory_limit() {
     let limits = RuntimeLimits {
@@ -596,10 +574,6 @@ fn a_sandboxed_date_counts_against_the_memory_limit() {
     assert_eq!(result.unwrap(), "string not enough memory");
 }
 
-/// The log of the conversion keeps each warning of a script and the name of
-/// its source until the conversion ends, so each warning counts against the
-/// memory limit of the script. Many large warnings, very many small ones,
-/// or warnings from a source with a long name stop the script.
 #[test]
 fn each_warning_counts_against_the_memory_limit() {
     let limits = RuntimeLimits {
@@ -625,8 +599,6 @@ fn each_warning_counts_against_the_memory_limit() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// `pandoc.template.compile` reads a partial through the policy of the
-/// conversion.
 #[test]
 fn a_template_reads_its_partials_through_the_policy() {
     let compile = |path: &str| {

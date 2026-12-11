@@ -169,16 +169,12 @@ impl EncodeTracker {
     }
 }
 
-/// The largest depth of the JSON text of a document within `max_depth`
-/// levels: one level of a document is at most nine levels of JSON, in the
-/// body of a table.
+/// In the JSON form of a document, a table body puts a block nine levels
+/// below its table.
 fn json_depth(max_depth: usize) -> usize {
     max_depth.saturating_mul(9).saturating_add(2)
 }
 
-/// Gives the [`Json`] value of `element` with the key order of `encode`, and
-/// the length of its JSON text. The work runs on a stack that holds `levels`
-/// levels.
 fn element_json<T: Sync>(
     element: &T,
     levels: usize,
@@ -491,7 +487,6 @@ fn may_be_typed_json(text: &str) -> bool {
     }
 }
 
-/// A document value that `decode` reads from JSON.
 enum Typed {
     Inline(Inline),
     Block(Block),

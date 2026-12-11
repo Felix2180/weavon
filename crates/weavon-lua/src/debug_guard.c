@@ -1,18 +1,3 @@
-/*
-** Changes to the `debug` library of full mode, included in `ldblib.c`
-** before its table of functions (see `build.rs`). Each function gives the
-** result of Lua, as in Pandoc, except `setupvalue` on a C function.
-**
-** Each function except `traceback`, and `getinfo` without the option `f`,
-** marks the state, so the pool of `pool.rs` does not use the state again.
-** These functions reach values that the reset of the pool cannot see.
-**
-** The hook of the host (the instruction limit, the deadline and the cancel
-** check of `runtime.rs`) stays when a script sets or removes its own hook.
-** `weavon_chain_hook` calls the hook of the host and then the hook of the
-** script.
-*/
-
 static const char weavon_hooks_key = 0;
 static const char weavon_host_hook_key = 0;
 
@@ -47,9 +32,8 @@ static int weavon_db_getinfo (lua_State *L) {
 
 
 /*
-** A change of an upvalue of a C function gives a Lua error. Pandoc stops
-** with a signal on it, and `mlua` reads upvalue 1 of a Rust function with
-** no type check. An index past the last upvalue gives the result of Lua.
+** `mlua` reads upvalue 1 of a Rust function with no type check
+** ('call_callback' in `src/state/raw.rs` of mlua).
 */
 static int weavon_db_setupvalue (lua_State *L) {
   weavon_taint(L);
@@ -61,12 +45,8 @@ static int weavon_db_setupvalue (lua_State *L) {
 }
 
 
-/*
-** The hook of one thread: the hook of the host that the script hook
-** replaced, and the events of the script hook. The script hook function is
-** user value 1. Records are in a weak table of the registry, with the
-** thread as the key.
-*/
+#define WEAVON_SCRIPT_HOOK_UV 1
+
 typedef struct WeavonHook {
   lua_Hook host;
   int hostmask;
@@ -74,15 +54,14 @@ typedef struct WeavonHook {
   int mask;
   int count;
   int pending;
-  unsigned int sets;  /* the number of calls of 'sethook' on the thread */
+  unsigned int sets;
 } WeavonHook;
 
 
 static void weavon_chain_hook (lua_State *L, lua_Debug *ar);
 
 
-/* Pushes the record of the host hook, or nil. */
-static const WeavonHook *weavon_host_record (lua_State *L) {
+static const WeavonHook *weavon_push_host_record (lua_State *L) {
   if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_host_hook_key) == LUA_TUSERDATA)
     return (const WeavonHook *)lua_touserdata(L, -1);
   return NULL;
@@ -90,10 +69,8 @@ static const WeavonHook *weavon_host_record (lua_State *L) {
 
 
 /*
-** Pushes the record of thread L1, or nil. With 'create', makes a missing
-** record. A thread that a coroutine made copies the hook of its creator
-** with no record, so a new record of such a thread takes the host hook of
-** the host record.
+** 'lua_newthread' copies the hook of the creator thread, so a new thread
+** can have 'weavon_chain_hook' and no record.
 */
 static WeavonHook *weavon_hook_record (lua_State *L, lua_State *L1,
                                        int create) {
@@ -120,7 +97,7 @@ static WeavonHook *weavon_hook_record (lua_State *L, lua_State *L1,
     h = (WeavonHook *)lua_newuserdatauv(L, sizeof(WeavonHook), 1);
     memset(h, 0, sizeof(WeavonHook));
     if (lua_gethook(L1) == weavon_chain_hook) {
-      const WeavonHook *host = weavon_host_record(L);
+      const WeavonHook *host = weavon_push_host_record(L);
       if (host != NULL) {
         h->host = host->host;
         h->hostmask = host->hostmask;
@@ -155,19 +132,15 @@ static int weavon_event_mask (int event) {
 
 
 /*
-** Calls the script hook of the record at 'record', as 'hookf' does. The
-** script hook can change each slot of the stack, so the caller reads the
-** record again after each call. Lua
-** turns hooks off in a hook, so the hook of the host could not stop an
-** endless script hook. Hooks stay on in the script hook, and
-** 'weavon_in_script_hook' keeps the script hook out of its own events.
-** 'luaD_pcall' sets 'allowhook' again after an error.
+** A copy of 'hookf' of ldblib.c. Lua turns hooks off in a hook, so the
+** hook of the host could not stop an endless script hook. 'luaD_pcall'
+** sets 'allowhook' again after an error.
 */
 static void weavon_script_hook (lua_State *L, lua_Debug *ar, int record) {
   static const char *const hooknames[] =
     {"call", "return", "line", "count", "tail call"};
   int oldpc = L->oldpc;
-  if (lua_getiuservalue(L, record, 1) != LUA_TFUNCTION) {
+  if (lua_getiuservalue(L, record, WEAVON_SCRIPT_HOOK_UV) != LUA_TFUNCTION) {
     lua_pop(L, 1);
     return;
   }
@@ -183,7 +156,6 @@ static void weavon_script_hook (lua_State *L, lua_Debug *ar, int record) {
 }
 
 
-/* True when a script hook of thread L runs below the current call. */
 static int weavon_in_script_hook (lua_State *L) {
   CallInfo *ci;
   for (ci = L->ci->previous; ci != NULL; ci = ci->previous)
@@ -193,12 +165,17 @@ static int weavon_in_script_hook (lua_State *L) {
 }
 
 
-/*
-** The count of a thread with a host count is the host count, so the host
-** check runs as often as before. A script count then runs at that step:
-** each host count event adds the host count to 'pending', and the script
-** hook runs once for each full script count in it.
-*/
+static int weavon_full_script_counts (WeavonHook *stored) {
+  int calls = 0;
+  stored->pending += stored->hostcount;
+  while (stored->pending >= stored->count) {
+    stored->pending -= stored->count;
+    calls++;
+  }
+  return calls;
+}
+
+
 static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
   int top = lua_gettop(L);
   int bit = weavon_event_mask(ar->event);
@@ -207,7 +184,7 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
   lua_Hook host = NULL;
   WeavonHook *stored = weavon_hook_record(L, L, 0);
   if (stored == NULL) {
-    const WeavonHook *record = weavon_host_record(L);
+    const WeavonHook *record = weavon_push_host_record(L);
     if (record != NULL && (record->hostmask & bit))
       host = record->host;
   }
@@ -223,19 +200,13 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
       calls = 0;
     else if (!(stored->hostmask & LUA_MASKCOUNT))
       calls = 1;
-    else {
-      stored->pending += stored->hostcount;
-      while (stored->pending >= stored->count) {
-        stored->pending -= stored->count;
-        calls++;
-      }
-    }
+    else
+      calls = weavon_full_script_counts(stored);
   }
   lua_settop(L, top);
   if (host != NULL)
     host(L, ar);
-  /* A script hook that sets a hook ends the events of this batch, as
-     'lua_sethook' starts the count again. */
+  /* 'lua_sethook' starts the count again. */
   for (; calls > 0; calls--) {
     stored = weavon_hook_record(L, L, 0);
     if (stored == NULL || stored->sets != sets)
@@ -247,11 +218,7 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
 }
 
 
-/*
-** Sets the hook of L1 and keeps the instructions that are left before the
-** next host count event, so a script that sets a hook again and again does
-** not delay the hook of the host.
-*/
+/* 'lua_sethook' starts the count again. */
 static void weavon_set_hook (lua_State *L1, lua_Hook hook, int mask,
                              int count, int hostmask) {
   int left = L1->hookcount;
@@ -289,12 +256,12 @@ static int weavon_db_sethook (lua_State *L) {
     h->mask = 0;
     h->count = 0;
     lua_pushnil(L);
-    lua_setiuservalue(L, -2, 1);
+    lua_setiuservalue(L, -2, WEAVON_SCRIPT_HOOK_UV);
     weavon_set_hook(L1, h->host, h->hostmask, h->hostcount, h->hostmask);
     return 0;
   }
   lua_pushvalue(L, arg + 1);
-  lua_setiuservalue(L, -2, 1);
+  lua_setiuservalue(L, -2, WEAVON_SCRIPT_HOOK_UV);
   h->mask = mask;
   h->count = count;
   h->pending = 0;
@@ -305,7 +272,6 @@ static int weavon_db_sethook (lua_State *L) {
 }
 
 
-/* The script hook of the thread. The host hook is not a script hook. */
 static int weavon_db_gethook (lua_State *L) {
   int arg;
   char buff[5];
@@ -317,7 +283,7 @@ static int weavon_db_gethook (lua_State *L) {
     luaL_pushfail(L);
     return 1;
   }
-  lua_getiuservalue(L, -1, 1);
+  lua_getiuservalue(L, -1, WEAVON_SCRIPT_HOOK_UV);
   lua_pushstring(L, unmakemask(h->mask, buff));
   lua_pushinteger(L, h->count);
   return 3;

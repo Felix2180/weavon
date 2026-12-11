@@ -1,7 +1,3 @@
-//! Tests of the `debug` library of full mode. The library gives the results
-//! of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, a change to the upvalues of a C function gives a Lua
-//! error, and the hook of the host stays when a script sets a hook.
-
 use std::time::{Duration, Instant};
 
 use weavon_ast::{Block, Inline, Pandoc};
@@ -58,9 +54,8 @@ fn run_until_the_deadline(source: &str) -> Error {
     error
 }
 
-/// Each function of the `debug` library gives the result of Pandoc 3.14 on
-/// values of the host. The expected text is the output of
-/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua` on the same script.
+/// The expected text is the output of `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua`
+/// on the same script.
 #[test]
 fn the_debug_library_gives_the_results_of_pandoc_on_values_of_the_host() {
     let results = filter_value(
@@ -117,9 +112,8 @@ fn the_debug_library_gives_the_results_of_pandoc_on_values_of_the_host() {
     );
 }
 
-/// A change to an upvalue of a C function gives a Lua error, and the function
-/// works after it. Pandoc 3.14 ends with a segmentation fault (exit 139) on
-/// the same call, so this is the one place where full mode differs.
+/// The oracle stops the process on this call. Row I-LUA-36 in
+/// `docs/ISSUES.md` records the difference.
 #[test]
 fn a_change_to_an_upvalue_of_a_c_function_gives_an_error() {
     let result = filter_value(
@@ -130,8 +124,7 @@ fn a_change_to_an_upvalue_of_a_c_function_gives_an_error() {
     assert_eq!(result, "false Lua function expected integer");
 }
 
-/// `debug.setupvalue` checks its arguments in the order of Lua: the value,
-/// the index, then the function. The texts are those of the oracle.
+/// The expected texts are those of the oracle.
 #[test]
 fn setupvalue_checks_its_arguments_in_the_order_of_lua() {
     let result = filter_value(
@@ -240,8 +233,7 @@ fn a_script_hook_gets_each_event_that_it_asks_for() {
     assert_eq!(events, "true true true true crl 0 nil true true nil");
 }
 
-/// A count hook that sets a new hook gets no more count events, and the new
-/// hook gets only the events that it asks for, as in the oracle.
+/// The expected counts are those of the oracle.
 #[test]
 fn a_hook_that_sets_a_new_hook_ends_the_count_events_of_the_old_one() {
     let runtime = state(Mode::Full);
@@ -317,9 +309,6 @@ fn a_script_hook_does_not_remove_the_step_limit() {
     }
 }
 
-/// A script can reach the userdata that holds the captures of a running match
-/// with `debug.getlocal`. A call of its finalizer by the script, on it or on
-/// another value, gives a Lua error, and the match gives its result.
 #[test]
 fn a_script_cannot_run_the_finalizer_of_a_capture_list() {
     let output = filter_value(
@@ -350,9 +339,6 @@ fn a_script_cannot_run_the_finalizer_of_a_capture_list() {
     assert_eq!(output, "1 3 42 c");
 }
 
-/// A script hook can change each local of the function that it watches, also
-/// a value that the host keeps there while the hook runs. The hook then runs
-/// as before, and the function gives its result.
 #[test]
 fn a_script_hook_that_changes_the_locals_of_its_function_keeps_working() {
     let output = filter_value(

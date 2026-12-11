@@ -1,6 +1,3 @@
-# Each function that a script of restricted mode reaches from _G, through the keys and values of tables and
-# from the metatables, while its filter runs.
-# A note after "#" names the check in front of each function that reaches the host.
 <string>.__add
 <string>.__div
 <string>.__idiv

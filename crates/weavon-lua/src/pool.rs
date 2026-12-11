@@ -1,17 +1,5 @@
-//! Per-thread pool of Lua states of full mode for batch and watch
-//! conversions. A restricted or sandboxed mode gets a new state for each
-//! document and never uses the pool.
-//!
-//! Each `mlua::Lua` state is `!Send`, so pooling lives strictly in thread-local
-//! storage. Callers opt in per worker thread via [`enable_thread_pool`]. When
-//! enabled, [`apply_pooled`] caches a [`LuaRuntime`] + compiled filter chunk
-//! keyed by `(filter content hash, path, compat_mode, limits, max_depth,
-//! sandbox)`. The chunk runs again for each document. Between documents, the
-//! pool performs a full reset of globals, built-in and Pandoc metatables,
-//! `package.loaded`, registry entries, open files, the locale,
-//! `PANDOC_STATE`, option tables, the random seed, GC state, and
-//! instruction/time/memory counters. A state that fails, stops on a limit,
-//! lost the hook of the host, or used a function that marks it is evicted.
+//! Each `mlua::Lua` state is `!Send`, so the pool lives in thread-local
+//! storage.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -37,17 +25,6 @@ const POOL_CHUNK: &str = "weavon.pool.chunk";
 /// Registry key holding the snapshot/reset control function for a pooled state.
 const POOL_RESET: &str = "weavon.pool.reset";
 
-/// Lua helper that snapshots the tables that plain Lua code reaches (`_G`,
-/// the string metatable, `package.loaded`, the metatables of the `pandoc`
-/// module and the tables of the registry), and returns a `reset(tainted)`
-/// function. The function closes each file that a script opened, and with
-/// no mark it restores each snapshotted table, the random seed and the
-/// parameters of the garbage collector. It returns `true` when the state can
-/// serve the next document.
-///
-/// A script reaches a value that this snapshot cannot see only through the
-/// `debug` library, and each such call marks the state (`debug_guard.c`).
-/// So the pool needs no list of hidden values: a marked state is dropped.
 const POOL_CONTROL_LUA: &str = r###"
 local native, sample_objects, tracked_files = ...
 
@@ -168,8 +145,6 @@ local function restore_table(t, snap)
 end
 
 local function reset(tainted)
-  -- 1. Restore default stdin/stdout and close each file that the filter
-  --    opened.
   raw_pcall(raw_io_input, orig_stdin)
   raw_pcall(raw_io_output, orig_stdout)
   local to_close = {}
@@ -188,14 +163,14 @@ local function reset(tainted)
     return false
   end
 
-  -- 2. Restore all snapshotted tables (_G, pandoc.*, package.loaded, metatables, FILE*, etc.).
   for i = 1, #snapshot_order do
     local t = snapshot_order[i]
     restore_table(t, snapshots[t])
   end
 
-  -- 3. Clean any filter-added non-internal registry entries (never touch integer
-  --    luaL_ref slots, mlua lightuserdata pointers, or Lua C-library internals).
+  -- An integer key is a `luaL_ref` slot, and a light userdata key belongs to
+  -- `mlua` or to `bridge.c`. `_CLIBS` holds the C libraries of `package.loadlib`
+  -- (loadlib.c).
   local reg = raw_getreg()
   local to_remove = {}
   for k in raw_next, reg do
@@ -215,12 +190,10 @@ local function reset(tainted)
     end
   end
 
-  -- 4. A new random seed and the `Lua warning` text off, as a new state
-  --    has, and the garbage collector in incremental mode with the default
-  --    parameters of Lua 5.4.8.
   raw_randomseed()
   native.turn_warnings_off()
   raw_pcall(raw_collectgarbage, "restart")
+  -- LUAI_GCPAUSE, LUAI_GCMUL and LUAI_GCSTEPSIZE of lgc.h.
   raw_pcall(raw_collectgarbage, "incremental", 200, 100, 13)
 
   return healthy
@@ -446,11 +419,9 @@ fn create_pooled_state(
     let runtime = LuaRuntime::with_limits(Mode::Full, key.limits)
         .map_err(|error| PeekError::throw(error.to_string()))?;
     let lua = runtime.lua();
-    runtime.set_up(|| {
+    runtime.run_uncounted(|| {
         module::install(lua, key.max_depth)?;
         filter::install_guard(lua, environment)?;
-        // Set globals once before snapshotting so ReaderOptions / WriterOptions
-        // userdata metatables exist and can be snapshotted directly.
         filter::set_globals(lua, globals, environment, key.max_depth)?;
 
         let mut samples = crate::object::sample_objects(lua)?;
@@ -474,8 +445,6 @@ fn create_pooled_state(
         let chunk = filter::load_chunk(&cx, filter.path, filter.source, Mode::Full)?;
         lua.set_named_registry_value(POOL_CHUNK, chunk)?;
 
-        // The scope installs `warn` and the functions that use the context, so
-        // the snapshot holds them and each reset keeps them.
         filter::in_scope(&runtime, environment, context, |cx| {
             let native: Table = cx.lua.named_registry_value(module::NATIVE)?;
             let tracked_files = crate::bridge::track_files(cx.lua)?;
@@ -489,10 +458,8 @@ fn create_pooled_state(
         })
     })?;
 
-    // A document starts with no deadline and no cancel token of the setup.
     runtime.reset_limits(key.limits)?;
-    // The snapshot itself used the `debug` library.
-    runtime.take_taint();
+    runtime.clear_taint();
     Ok(PooledState { key, runtime })
 }
 
@@ -520,8 +487,7 @@ fn reset_pooled_state(state: &PooledState) -> bool {
         Ok(reset_fn) => matches!(reset_fn.call::<Value>(tainted), Ok(Value::Boolean(true))),
         Err(_) => false,
     };
-    // The reset itself used the `debug` library.
-    state.runtime.take_taint();
+    state.runtime.clear_taint();
     if tainted || !healthy {
         return false;
     }
@@ -531,8 +497,7 @@ fn reset_pooled_state(state: &PooledState) -> bool {
     if lua.gc_collect().is_err() {
         return false;
     }
-    // A finalizer of the reset or of the collection can change the locale.
-    if state.runtime.restore_locale() {
+    if state.runtime.restore_locale_if_changed() {
         return false;
     }
     if state.runtime.reset_limits(state.key.limits).is_err() {

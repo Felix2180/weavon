@@ -109,11 +109,8 @@ local function close(file)
   return true
 end
 
--- Writes the bytes of a file that the garbage collector found. Lua runs
--- no hook during a finalizer, so the work on the text is in `concat`,
--- whose loop polls the limits. The function reads only raw fields of the
--- expected types and calls no metamethod, because a script can change
--- each field of the file table.
+-- Lua runs no hook during a finalizer ('GCTM' in lgc.c), so only the poll
+-- in the loop of `concat` stops this work.
 local function collect(file)
   local path, data, tail = file_paths[file], rawget(file, 'data'), rawget(file, 'tail')
   if type(path) ~= 'string' or type(data) ~= 'string' or type(tail) ~= 'table'

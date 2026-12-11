@@ -316,8 +316,6 @@ static int weavon_ctrl_key = 0;
 static int weavon_ctrl_mt_key = 0;
 static int weavon_files_key = 0;
 
-/* Gives a Lua error unless the garbage collector calls the finalizer of an
- * internal userdata at 'idx' that has the metatable at registry[key]. */
 static void weavon_check_finalizer_call(lua_State *L, int idx, const void *key) {
   int same = 0;
   if (weavon_called_by_gc(L) && lua_getmetatable(L, idx)) {
@@ -344,7 +342,9 @@ static void *weavon_get_ctrl(lua_State *L) {
       ctrl = *slot;
     }
     lua_pop(L, 1);
-    lua_pushnil(L);  /* a hook of the script can read the free slot */
+    /* 'debug.getlocal' reads a free slot below the next frame
+       ('luaG_findlocal' in ldebug.c). */
+    lua_pushnil(L);
     lua_pop(L, 1);
   }
   weavon_in_poll = 0;
@@ -395,7 +395,6 @@ int weavon_is_stopped(lua_State *L) {
   return weavon_is_stopped_rs(ctrl);
 }
 
-/* Marks the state, so the pool of `pool.rs` does not use it again. */
 void weavon_taint(lua_State *L) {
   void *ctrl = weavon_get_ctrl(L);
   if (ctrl != NULL) {
@@ -403,8 +402,6 @@ void weavon_taint(lua_State *L) {
   }
 }
 
-/* Adds the new file handle on the top of the stack to the table of
- * `weavon_track_files`, when the state has that table. */
 void weavon_track_file(lua_State *L) {
   if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_files_key) == LUA_TTABLE) {
     lua_pushvalue(L, -2);
@@ -414,8 +411,6 @@ void weavon_track_file(lua_State *L) {
   lua_pop(L, 1);
 }
 
-/* Returns a table with weak keys that gets each file handle that the state
- * opens from now on. */
 int weavon_track_files(lua_State *L) {
   lua_newtable(L);
   lua_createtable(L, 0, 1);
@@ -442,7 +437,6 @@ void weavon_throw_stopped(lua_State *L) {
   lua_error(L);
 }
 
-/* Charges 'steps' and the debt of the state (`weavon_debt.c`). */
 void weavon_charge_work(lua_State *L, unsigned int steps) {
   char buf[512];
   unsigned long long debt = weavon_take_debt(L);
@@ -461,9 +455,6 @@ void weavon_charge_work(lua_State *L, unsigned int steps) {
   }
 }
 
-/* Charges like `weavon_charge_work`, but returns 1 in place of the error
- * when the state reached a limit. C code that cannot raise an error at the
- * place of the charge uses it, and raises the error later. */
 int weavon_charge_work_quiet(lua_State *L, unsigned int steps) {
   char buf[512];
   unsigned long long debt = weavon_take_debt(L);

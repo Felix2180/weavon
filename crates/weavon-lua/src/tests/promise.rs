@@ -1,8 +1,3 @@
-//! Tests of the promise of `Mode::Restricted` and `Mode::Sandboxed`. A script
-//! reaches only the functions of an allow list and no open metatable of a
-//! userdata, cannot load a binary chunk, and never sees a state of an
-//! earlier document.
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +13,6 @@ use crate::{
 
 const PROMISE_MODES: [Mode; 2] = [Mode::Restricted, Mode::Sandboxed];
 
-/// A state of `mode` with the `pandoc` module and the globals of a filter.
 fn filter_state(mode: Mode) -> LuaRuntime {
     let mut environment = environment();
     environment.mode = mode;
@@ -30,8 +24,6 @@ fn filter_state(mode: Mode) -> LuaRuntime {
     new_state(&environment, globals, &Context::pure().limits).unwrap()
 }
 
-/// Runs `body` in a state of `mode` while a filter runs, with the functions
-/// that use the context of the conversion in place.
 fn in_filter<T>(mode: Mode, body: impl FnOnce(&Lua) -> mlua::Result<T>) -> T {
     let runtime = filter_state(mode);
     let mut environment = environment();
@@ -42,8 +34,6 @@ fn in_filter<T>(mode: Mode, body: impl FnOnce(&Lua) -> mlua::Result<T>) -> T {
     .unwrap()
 }
 
-/// Lists the path of each function that a script reaches from `_G` with
-/// plain Lua, through the keys and values of tables and `getmetatable`.
 const LIST_FUNCTIONS: &str = r#"
 local seen, paths = { [_G] = true }, {}
 local queue, head = { { _G, '_G' } }, 1
@@ -95,11 +85,6 @@ fn allow_list(mode: Mode) -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// A change to the functions that a script of a restricted mode reaches
-/// while its filter runs must change the allow list of that mode. A
-/// reviewer then sees each new function. In the allow list, a note after `#`
-/// names the check of the host policy in front of each function that
-/// reaches the host.
 #[test]
 fn a_script_of_a_restricted_mode_reaches_only_the_functions_of_the_allow_list() {
     let mut differences = String::new();
@@ -121,9 +106,6 @@ fn a_script_of_a_restricted_mode_reaches_only_the_functions_of_the_allow_list() 
     assert!(differences.is_empty(), "{differences}");
 }
 
-/// Makes one value of each userdata type that a script of a restricted mode
-/// can get, and keeps them in `KEEP`. `SOURCES` holds the `Source` values,
-/// which only a custom reader gets.
 const MAKE_USERDATA: &str = r#"
 local re = rawget(_G, 're') or require('re')
 local doc = pandoc.Pandoc({ pandoc.Header(1, 'a'), pandoc.Para('b') })
@@ -148,12 +130,6 @@ for _, value in ipairs(KEEP) do types[#types + 1] = type(value) end
 return table.concat(types, ' ')
 "#;
 
-/// Walks each value that the registry and the stack of each thread reach
-/// through table keys and values, metatables, user values, upvalues and
-/// locals. Returns each userdata whose metatable a script gets from
-/// `getmetatable`, and each pattern that has the pattern metatable as user
-/// value 1. The walk runs inside a match with many captures, so the capture
-/// list of LPeg is on the stack.
 const WALK_REGISTRY: &str = r#"
 local debug = ...
 local pattern_mt = debug.getmetatable(lpeg.P(0))
@@ -226,16 +202,10 @@ assert((lpeg.C(1)^40 * inside):match(('a'):rep(40)))
 return report, names
 "#;
 
-/// The `__name` of the metatable of each userdata type that the walk
-/// reaches. `stack` marks a userdata on the stack of a thread, and `gc` a
-/// metatable with `__gc`. `stack nil gc` is the capture list of LPeg.
 const WALKED_TYPES: &str = "Chunk ChunkedDoc Doc LogMessage PandocError ReaderOptions \
     ReaderOptions (read-only) SimpleTable Source Template Version WriterOptions lpeg-pattern \
     nil stack lpeg-pattern stack nil stack nil gc zip.Archive zip.Entry";
 
-/// The state of a restricted mode reaches no userdata with a metatable that
-/// a script could change. The test reads the state with the `debug`
-/// library, which the script of these modes does not have.
 #[test]
 fn no_userdata_of_a_restricted_mode_has_an_open_metatable() {
     for mode in PROMISE_MODES {
@@ -260,9 +230,6 @@ fn no_userdata_of_a_restricted_mode_has_an_open_metatable() {
     }
 }
 
-/// `string.dump` is absent, and `load` refuses a binary chunk as a string,
-/// with mode `b`, and from a reader function that gives the chunk in two
-/// parts.
 #[test]
 fn a_script_of_a_restricted_mode_cannot_load_a_binary_chunk() {
     let chunk = binary_chunk("return 42");
@@ -304,8 +271,6 @@ fn a_script_of_a_restricted_mode_cannot_load_a_binary_chunk() {
     }
 }
 
-/// `init.lua` of a restricted mode loads as text only, as each other chunk
-/// does. Full mode loads a binary `init.lua`, as Pandoc does.
 #[test]
 fn init_lua_of_a_restricted_mode_cannot_be_a_binary_chunk() {
     let filter = LuaFilter {
@@ -341,8 +306,6 @@ fn init_lua_of_a_restricted_mode_cannot_be_a_binary_chunk() {
     }
 }
 
-/// `pandoc.cli.repl` reads the standard input and writes to the terminal of
-/// the process, so a script of a restricted mode gets a Lua error.
 #[test]
 fn a_script_of_a_restricted_mode_cannot_start_the_repl() {
     for mode in PROMISE_MODES {
@@ -374,10 +337,6 @@ fn first_str(doc: &Pandoc) -> String {
     }
 }
 
-/// The first document changes globals, shared tables and a table that only
-/// a closure reaches. The second document of the same filter sees none of
-/// these changes, also on a thread with the pool of Lua states, and no state
-/// of a restricted mode goes into the pool.
 #[test]
 fn a_document_of_a_restricted_mode_never_sees_a_change_of_an_earlier_document() {
     let filter = LuaFilter {
@@ -420,7 +379,6 @@ fn a_document_of_a_restricted_mode_never_sees_a_change_of_an_earlier_document() 
 
 type StreamWrites = Arc<Mutex<Vec<(StandardStream, Vec<u8>)>>>;
 
-/// A host that keeps each write to a standard stream.
 struct StreamHost(StreamWrites);
 
 impl Host for StreamHost {
@@ -431,9 +389,6 @@ impl Host for StreamHost {
     }
 }
 
-/// `print`, `io.write`, `io.stderr:write` and the text of `warn('@on')`
-/// reach only the host of the conversion. With `PureHost`, the host of
-/// `weavon server`, the bytes go nowhere and the warning stays in the log.
 #[test]
 fn a_script_of_a_restricted_mode_writes_only_to_the_host() {
     let filter = LuaFilter {

@@ -114,8 +114,6 @@ pub(crate) struct VmControl {
     fatal: RefCell<Option<String>>,
     max_memory: Cell<Option<usize>>,
     host_used: RefCell<Option<Rc<Cell<usize>>>>,
-    /// Set by each function that reaches values that the reset of the pool
-    /// cannot see (`weavon_taint` in `src/bridge.c`).
     tainted: Cell<bool>,
     #[cfg(test)]
     steps_charged: Cell<u64>,
@@ -303,9 +301,6 @@ fn use_environment_locale() {
     });
 }
 
-/// The registry key of the function that `restrict.lua` returns. A filter
-/// of a restricted mode calls it with the function that gives the line of
-/// `print` to the host of the conversion.
 pub(crate) const PRINT_OUTPUT: &str = "weavon.print_output";
 
 /// One Lua 5.4.8 state.
@@ -322,17 +317,14 @@ pub struct LuaRuntime {
     /// `true` when the state has the hook that counts instructions and
     /// checks the interrupt.
     hooked: Cell<bool>,
-    /// The hook of the main thread after the state set its own hook.
     host_hook: Cell<crate::bridge::HookState>,
-    /// The locale of each category of the process when the state started,
-    /// in full mode. Only a script of full mode can change the locale.
     locale: Option<String>,
 }
 
 impl Drop for LuaRuntime {
     fn drop(&mut self) {
         crate::bridge::close_finalizers(&self.lua);
-        self.restore_locale();
+        self.restore_locale_if_changed();
     }
 }
 
@@ -407,9 +399,7 @@ impl LuaRuntime {
         })
     }
 
-    /// Sets each category of the locale of the process back to the locale
-    /// of the start of the state. Returns `true` when a script changed it.
-    pub(crate) fn restore_locale(&self) -> bool {
+    pub(crate) fn restore_locale_if_changed(&self) -> bool {
         let Some(start) = &self.locale else {
             return false;
         };
@@ -463,21 +453,19 @@ impl LuaRuntime {
         self.control.is_stopped()
     }
 
-    /// Returns `true` when a script called a function that reaches values
-    /// that the reset of the pool cannot see, and clears the mark.
     pub(crate) fn take_taint(&self) -> bool {
         self.control.take_taint()
     }
 
-    /// Returns `true` when the main thread has the hook that the state set.
+    pub(crate) fn clear_taint(&self) {
+        self.control.tainted.set(false);
+    }
+
     pub(crate) fn keeps_host_hook(&self) -> bool {
         crate::bridge::hook_state(&self.lua) == self.host_hook.get()
     }
 
-    /// Runs `setup`, the work of the host that prepares the state for a
-    /// script. The work of `setup` does not count against the instruction
-    /// limit.
-    pub(crate) fn set_up<T>(&self, setup: impl FnOnce() -> T) -> T {
+    pub(crate) fn run_uncounted<T>(&self, setup: impl FnOnce() -> T) -> T {
         let remaining = self.control.remaining_instructions.replace(None);
         let result = setup();
         self.control.set_max_instructions(remaining);
@@ -553,8 +541,6 @@ fn full_state() -> Lua {
 /// without invoking `xpcall` message handlers, `__close` metamethods, or letting
 /// `pcall`/`coroutine.resume` swallow the stop. Neither this hook nor
 /// `weavon_poll_interrupt` ever calls `lua_sethook` on the running thread.
-/// A script hook of `debug.sethook` runs after this hook and does not
-/// replace it (`debug_guard.c`).
 fn set_instruction_hook(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),

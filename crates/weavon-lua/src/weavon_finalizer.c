@@ -1,23 +1,6 @@
-/*
-** The finalizer rule of restricted and sandboxed mode, the check of a call
-** from the garbage collector, the protected call of a walk of LPeg, and the
-** finalizers of the close of a state.
-** `build.rs` includes this file at the end of the one C file of Lua, so it
-** reads the state of Lua directly.
-**
-** The registry key below holds the rule of a state that refuses the
-** finalizers of scripts: a table with the error message at index 1, and
-** with each metatable of the host whose tables can have a finalizer as a
-** key. A state with no rule permits each finalizer.
-*/
-
 static const char weavon_finalizer_key = 0;
 
 
-/*
-** Sets the rule of the state. The arguments are the error message and the
-** metatables of the host whose tables can have a finalizer.
-*/
 int weavon_refuse_finalizers (lua_State *L) {
   int i, n = lua_gettop(L);
   luaL_checktype(L, 1, LUA_TSTRING);
@@ -35,14 +18,12 @@ int weavon_refuse_finalizers (lua_State *L) {
 }
 
 
-/*
-** True when the rule of the state refuses a finalizer for the table 'o'
-** with the metatable 'mt'. A userdata keeps its finalizer: only the host
-** makes userdata, and each metatable of a userdata is closed to scripts.
-*/
 static int weavon_refuses_finalizer (lua_State *L, GCObject *o, Table *mt) {
   TValue key;
   const TValue *rule;
+  /* A script gives a userdata a metatable only with 'debug.setmetatable'
+     ('luaB_setmetatable' in lbaselib.c takes a table), and the promise
+     modes have no 'debug' library. */
   if (o->tt != LUA_VTABLE)
     return 0;
   setpvalue(&key, cast_voidp(&weavon_finalizer_key));
@@ -54,10 +35,6 @@ static int weavon_refuses_finalizer (lua_State *L, GCObject *o, Table *mt) {
 }
 
 
-/*
-** For a call of `setmetatable` with the metatable at 'mt': pushes the error
-** message and returns 1 when the rule refuses the `__gc` field of 'mt'.
-*/
 static int weavon_finalizer_message (lua_State *L, int mt) {
   int refused;
   if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_finalizer_key) != LUA_TTABLE) {
@@ -82,9 +59,8 @@ static int weavon_finalizer_message (lua_State *L, int mt) {
 
 
 /*
-** True when the garbage collector called the running C function as a
-** finalizer. The collector marks the frame below the finalizer with
-** CIST_FIN, and a call from a script has no such frame below it.
+** Lua marks the frame that calls a finalizer with CIST_FIN ('GCTM' in
+** lgc.c).
 */
 int weavon_called_by_gc (lua_State *L) {
   return L->ci->previous != NULL && (L->ci->previous->callstatus & CIST_FIN);
@@ -92,13 +68,10 @@ int weavon_called_by_gc (lua_State *L) {
 
 
 /*
-** Calls 'f' with 'ud' in protected mode with no message handler, in the
-** frame of the running C function, so 'f' uses the stack indices of that
-** frame. The collector makes no step during the call, as during a
-** finalizer, so no finalizer runs on the C stack of 'f'. Returns the
-** status. After an error, the error object is on the top of the stack.
+** Lua makes no step of the collector while GCSTPGC is set ('GCTM' in
+** lgc.c).
 */
-int weavon_protected_call (lua_State *L, void (*f) (lua_State *L, void *ud),
+int weavon_call_without_gc (lua_State *L, void (*f) (lua_State *L, void *ud),
                            void *ud) {
   global_State *g = G(L);
   lu_byte oldgcstp = g->gcstp;
@@ -111,10 +84,8 @@ int weavon_protected_call (lua_State *L, void (*f) (lua_State *L, void *ud),
 
 
 /*
-** Calls each finalizer that 'lua_close' calls, as 'luaC_freeallobjects'
-** does. The host calls it while it still owns the state, so a finalizer
-** can call a function of the host. After it, no object gets a finalizer,
-** and 'lua_close' has no finalizer to call.
+** The first steps of 'luaC_freeallobjects' in lgc.c. With GCSTPCLS set,
+** Lua gives no object a new finalizer, so 'lua_close' has none to call.
 */
 void weavon_close_finalizers (lua_State *L) {
   global_State *g = G(L);

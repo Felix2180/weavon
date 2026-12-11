@@ -329,7 +329,7 @@ pub(crate) fn new_state(
     let runtime_limits = effective_limits(environment, limits);
     let runtime = LuaRuntime::with_limits(environment.mode, runtime_limits)
         .map_err(|error| PeekError::throw(lua_error_text(&error)))?;
-    runtime.set_up(|| -> Peek<()> {
+    runtime.run_uncounted(|| -> Peek<()> {
         module::install(runtime.lua(), max_depth)?;
         install_guard(runtime.lua(), environment)?;
         set_globals(runtime.lua(), globals, environment, max_depth)?;
@@ -404,10 +404,8 @@ enum ScopedOp {
     System,
 }
 
-/// The bytes of one warning in the log besides its texts: the entry with
-/// the free room of the log, and the heap blocks of the message and of the
-/// name of its source.
-const LOG_ENTRY_BYTES: usize = 2 * std::mem::size_of::<LogMessage>() + 160;
+const TEXT_BLOCK_BYTES: usize = 160;
+const LOG_ENTRY_BYTES: usize = 2 * std::mem::size_of::<LogMessage>() + TEXT_BLOCK_BYTES;
 
 #[inline(never)]
 fn run_scoped_op(
