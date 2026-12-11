@@ -24,7 +24,9 @@ fn run(mode: &str, args: &[&str], ghcrts: Option<&str>) -> Output {
         command.env("GHCRTS", ghcrts);
     }
     let mut child = command.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"# Hi\n").unwrap();
+    if let Err(error) = child.stdin.take().unwrap().write_all(b"# Hi\n") {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     child.wait_with_output().unwrap()
 }
 

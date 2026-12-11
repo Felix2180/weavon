@@ -182,10 +182,8 @@ impl Fixture {
 
     #[cfg(unix)]
     fn program(&self, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = self.root.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        super::exec::stage_file(&path, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
         path
     }
 
@@ -1029,8 +1027,6 @@ fn check_baseline_lists_each_baseline_unit_that_does_not_pass() {
 #[cfg(unix)]
 #[test]
 fn filtered_record_with_new_oracle_version_does_not_relabel_unrecorded_files() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = Fixture::new("oracle-version");
     // Add a second suite file so we can run a filtered update on only one file.
     let second_case = fixture.root.join("conformance/cases/s/g.toml");
@@ -1041,15 +1037,12 @@ fn filtered_record_with_new_oracle_version_does_not_relabel_unrecorded_files() {
     .unwrap();
 
     let make_oracle = |name: &str, version: &str, tag: &str| {
-        let path = fixture.root.join(name);
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' '{version}'\n  exit 0\nfi\nprintf '%s:' '{tag}'\ncat\n"
-        );
-        fs::write(&path, script).unwrap();
-        let mut perms = fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).unwrap();
-        path
+        fixture.program(
+            name,
+            &format!(
+                "if [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' '{version}'\n  exit 0\nfi\nprintf '%s:' '{tag}'\ncat"
+            ),
+        )
     };
 
     let oracle_v1 = make_oracle("oracle-v1", "pandoc 3.13", "v1");

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use weavon::DEADLINE_MESSAGE;
-use weavon::ast::json::{JsonValue, JsonWriter};
+use weavon::ast::json::{JsonKind, JsonValue, JsonWriter};
 use weavon::memory::LimitOptions;
 
 use super::{Fail, McpConfig, McpServer, tool_result};
@@ -46,6 +46,11 @@ impl McpServer {
                 "The server runs {MAX_CHILDREN} tool calls at one time. Send the call again when one ends."
             ))));
         };
+        if params.map_or(0, json_text_floor) > limit.bytes() {
+            return Ok(tool_result(
+                Err(limit.message(LimitOptions::MemoryAndInput)),
+            ));
+        }
         let params = params.map_or_else(
             || "null".to_owned(),
             |params| {
@@ -70,6 +75,18 @@ impl McpServer {
             Outcome::Stopped => Ok(tool_result(Err(DEADLINE_MESSAGE.to_owned()))),
             Outcome::Failed(message) => Err((INTERNAL_ERROR, message)),
         }
+    }
+}
+
+fn json_text_floor(value: JsonValue<'_>) -> u64 {
+    match value.kind() {
+        JsonKind::String(text) => text.len() as u64,
+        JsonKind::Array => value.items().map(json_text_floor).sum(),
+        JsonKind::Object => value
+            .entries()
+            .map(|(key, value)| key.len() as u64 + json_text_floor(value))
+            .sum(),
+        _ => 0,
     }
 }
 

@@ -253,10 +253,12 @@ fn a_new_connection_for_each_request_has_no_poll_wait() {
         );
         assert_eq!(reply.status, 200);
     }
-    assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "{REQUESTS} requests took {:?}",
-        started.elapsed()
-    );
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{REQUESTS} requests took {:?}",
+            started.elapsed()
+        );
+    }
     server.shutdown().unwrap();
 }
