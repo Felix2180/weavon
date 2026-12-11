@@ -140,6 +140,50 @@ pub(super) fn visual_rtl_to_logical_with_base(
     if !text.chars().any(is_strong_rtl) {
         return text.to_owned();
     }
+    let chars = chars_with_actual(text, actual_ranges);
+    let clusters = bidi_clusters(&chars);
+
+    let tokens = bidi_tokens(clusters);
+
+    let has_ltr = tokens.iter().any(|(c, _)| *c == BidiClass::Ltr);
+    let mut out = String::with_capacity(text.len());
+    if rtl_base || !has_ltr {
+        let leading_ws = text.bytes().take_while(|b| b.is_ascii_whitespace()).count();
+        let trailing_ws = text
+            .get(leading_ws..)
+            .unwrap_or("")
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_whitespace())
+            .count();
+        let core_end = text.len().saturating_sub(trailing_ws);
+        if leading_ws > 0 || trailing_ws > 0 {
+            out.push_str(text.get(..leading_ws).unwrap_or(""));
+            if leading_ws < core_end {
+                let core = text.get(leading_ws..core_end).unwrap_or("");
+                if actual_ranges.is_empty() {
+                    out.push_str(&visual_rtl_to_logical_with_base(core, &[], rtl_base));
+                } else {
+                    let shifted = slice_actual_ranges(actual_ranges, leading_ws, core_end);
+                    out.push_str(&visual_rtl_to_logical_with_base(core, &shifted, rtl_base));
+                }
+            }
+            out.push_str(text.get(core_end..).unwrap_or(""));
+            return out;
+        }
+        if !has_ltr {
+            emit_reversed_rtl_span(&tokens, &mut out);
+            return out;
+        }
+        push_rtl_base_mixed(&tokens, &mut out);
+        return out;
+    }
+    push_ltr_base(&tokens, &mut out);
+    out
+}
+
+/// Each char of `text` with whether an `ActualText` range covers it.
+fn chars_with_actual(text: &str, actual_ranges: &[std::ops::Range<usize>]) -> Vec<(char, bool)> {
     let mut chars: Vec<(char, bool)> = Vec::new();
     let mut range_idx = 0usize;
     for (byte_idx, c) in text.char_indices() {
@@ -151,6 +195,12 @@ pub(super) fn visual_rtl_to_logical_with_base(
             .is_some_and(|r| r.start <= byte_idx && byte_idx < r.end);
         chars.push((c, from_actual));
     }
+    chars
+}
+
+/// Groups the chars into clusters of a base and its combining marks, in
+/// logical mark order, each with its bidi class.
+fn bidi_clusters(chars: &[(char, bool)]) -> Vec<(String, bool, BidiClass)> {
     let mut clusters: Vec<(String, bool, BidiClass)> = Vec::with_capacity(chars.len());
     let mut idx = 0usize;
     while idx < chars.len() {
@@ -217,7 +267,10 @@ pub(super) fn visual_rtl_to_logical_with_base(
             clusters.push((c.to_string(), from_actual, BidiClass::Neutral));
         }
     }
+    clusters
+}
 
+fn bidi_tokens(clusters: Vec<(String, bool, BidiClass)>) -> Vec<(BidiClass, Vec<(String, bool)>)> {
     // Group adjacent clusters of the same BidiClass into tokens.
     let mut raw_tokens: Vec<(BidiClass, Vec<(String, bool)>)> = Vec::new();
     for (cluster, from_actual, class) in clusters {
@@ -251,81 +304,55 @@ pub(super) fn visual_rtl_to_logical_with_base(
         tokens.push((class, cur));
         ti += 1;
     }
+    tokens
+}
 
-    let has_ltr = tokens.iter().any(|(c, _)| *c == BidiClass::Ltr);
-    let mut out = String::with_capacity(text.len());
-    if rtl_base || !has_ltr {
-        let leading_ws = text.bytes().take_while(|b| b.is_ascii_whitespace()).count();
-        let trailing_ws = text
-            .get(leading_ws..)
-            .unwrap_or("")
-            .bytes()
-            .rev()
-            .take_while(|b| b.is_ascii_whitespace())
-            .count();
-        let core_end = text.len().saturating_sub(trailing_ws);
-        if leading_ws > 0 || trailing_ws > 0 {
-            out.push_str(text.get(..leading_ws).unwrap_or(""));
-            if leading_ws < core_end {
-                let core = text.get(leading_ws..core_end).unwrap_or("");
-                if actual_ranges.is_empty() {
-                    out.push_str(&visual_rtl_to_logical_with_base(core, &[], rtl_base));
-                } else {
-                    let shifted = slice_actual_ranges(actual_ranges, leading_ws, core_end);
-                    out.push_str(&visual_rtl_to_logical_with_base(core, &shifted, rtl_base));
+/// Mixed RTL + LTR in an RTL-base visual line: group contiguous LTR
+/// tokens (including numbers/neutrals strictly between two LTR tokens),
+/// then reverse the groups so RTL comes first while LTR sub-sequences
+/// stay forward.
+fn push_rtl_base_mixed(tokens: &[(BidiClass, Vec<(String, bool)>)], out: &mut String) {
+    let mut groups: Vec<(bool, std::ops::Range<usize>)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        if tokens[idx].0 == BidiClass::Ltr {
+            let mut end = idx + 1;
+            let mut scan = idx + 1;
+            while let Some((cls, _)) = tokens.get(scan) {
+                if *cls == BidiClass::Rtl {
+                    break;
                 }
-            }
-            out.push_str(text.get(core_end..).unwrap_or(""));
-            return out;
-        }
-        if !has_ltr {
-            emit_reversed_rtl_span(&tokens, &mut out);
-            return out;
-        }
-        // Mixed RTL + LTR in an RTL-base visual line: group contiguous LTR
-        // tokens (including numbers/neutrals strictly between two LTR tokens),
-        // then reverse the groups so RTL comes first while LTR sub-sequences
-        // stay forward.
-        let mut groups: Vec<(bool, std::ops::Range<usize>)> = Vec::new();
-        let mut idx = 0usize;
-        while idx < tokens.len() {
-            if tokens[idx].0 == BidiClass::Ltr {
-                let mut end = idx + 1;
-                let mut scan = idx + 1;
-                while let Some((cls, _)) = tokens.get(scan) {
-                    if *cls == BidiClass::Rtl {
-                        break;
-                    }
-                    // UAX #9 W7: digits directly attached to an LTR token
-                    // (e.g. `X1`, `v2.0` without intervening whitespace) stay
-                    // forward inside the same LTR group, whereas a space-separated
-                    // number between LTR and RTL (e.g. `English 42 עברית`) stays
-                    // its own RTL-level group.
-                    if *cls == BidiClass::Ltr || (*cls == BidiClass::Digit && scan == end) {
-                        end = scan + 1;
-                    }
-                    scan += 1;
+                // UAX #9 W7: digits directly attached to an LTR token
+                // (e.g. `X1`, `v2.0` without intervening whitespace) stay
+                // forward inside the same LTR group, whereas a space-separated
+                // number between LTR and RTL (e.g. `English 42 עברית`) stays
+                // its own RTL-level group.
+                if *cls == BidiClass::Ltr || (*cls == BidiClass::Digit && scan == end) {
+                    end = scan + 1;
                 }
-                groups.push((true, idx..end));
-                idx = end;
-            } else {
-                groups.push((false, idx..idx + 1));
-                idx += 1;
+                scan += 1;
             }
+            groups.push((true, idx..end));
+            idx = end;
+        } else {
+            groups.push((false, idx..idx + 1));
+            idx += 1;
         }
-        for (is_ltr_group, range) in groups.into_iter().rev() {
-            if is_ltr_group {
-                for (_, list) in tokens.get(range).unwrap_or_default() {
-                    for (cluster, _) in list {
-                        out.push_str(cluster);
-                    }
-                }
-            } else {
-                emit_reversed_rtl_span(tokens.get(range).unwrap_or_default(), &mut out);
-            }
-        }
-        return out;
     }
+    for (is_ltr_group, range) in groups.into_iter().rev() {
+        if is_ltr_group {
+            for (_, list) in tokens.get(range).unwrap_or_default() {
+                for (cluster, _) in list {
+                    out.push_str(cluster);
+                }
+            }
+        } else {
+            emit_reversed_rtl_span(tokens.get(range).unwrap_or_default(), out);
+        }
+    }
+}
+
+fn push_ltr_base(tokens: &[(BidiClass, Vec<(String, bool)>)], out: &mut String) {
     let mut i = 0usize;
     while i < tokens.len() {
         if tokens.get(i).is_some_and(|t| t.0 == BidiClass::Rtl) {
@@ -342,7 +369,7 @@ pub(super) fn visual_rtl_to_logical_with_base(
                 }
                 scan += 1;
             }
-            emit_reversed_rtl_span(tokens.get(i..end).unwrap_or_default(), &mut out);
+            emit_reversed_rtl_span(tokens.get(i..end).unwrap_or_default(), out);
             i = end;
         } else {
             if let Some(tok) = tokens.get(i) {
@@ -353,7 +380,6 @@ pub(super) fn visual_rtl_to_logical_with_base(
             i += 1;
         }
     }
-    out
 }
 
 pub(super) fn emit_reversed_rtl_span(
