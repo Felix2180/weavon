@@ -415,6 +415,10 @@ static void codegrammar_walk (CompileState *compst, TTree *grammar) {
         "  codegen(&compst, p->tree, 0, NOINST, fullset);\n",
         "  codegen(&compst, p->tree, 0, NOINST, fullset);\n  weavon_lpeg_raise_stop(L);\n",
     ),
+    (
+        "      for (c = tree->key; c <= sib1(tree)->key; c++)\n        setchar(firstset->cs, c);\n",
+        "      /* For a negative code point, 'codeutftree' can store a first byte\n      ** above UCHAR_MAX */\n      for (c = tree->key; c <= sib1(tree)->key && c <= UCHAR_MAX; c++)\n        setchar(firstset->cs, c);\n",
+    ),
 ];
 
 const LPTREE_C: Patches = &[

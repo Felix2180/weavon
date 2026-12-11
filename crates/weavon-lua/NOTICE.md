@@ -71,6 +71,9 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
   the error. A walk with a state runs in a protected call in which no
   finalizer runs, and its error comes again from the frame of the function
   that began the walk.
+- `getfirst` adds no byte above `UCHAR_MAX` to the first set of an
+  `lpeg.utfR` range. For a negative code point, `codeutftree` can store such
+  a first byte (`lpcode.c`).
 - The captures of a match also stop with the Lua error "subcapture nesting
   too deep" when the C stack of the thread has less than
   `WEAVON_LPEG_RESERVE` bytes left (`lpcap.c`).
