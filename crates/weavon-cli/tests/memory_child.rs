@@ -249,3 +249,48 @@ fn a_settings_file_above_the_limit_gives_the_memory_error() {
     assert!(!dir.join("out.html").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The filter writes to standard error while its table grows, and the
+/// reader of standard error is slow.
+#[test]
+fn a_stop_while_the_conversion_writes_to_a_slow_standard_error_gives_the_memory_error() {
+    use std::io::Read;
+    let dir = folder("slow-stderr");
+    std::fs::write(
+        dir.join("grow.lua"),
+        "local kept = {}\nfor i = 1, 100000000 do\n  io.stderr:write(string.rep('x', 200) .. '\\n')\n  kept[i] = string.rep('y', 4096) .. i\nend\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .args(["--max-memory=8", "-f", "markdown", "-t", "html"])
+        .args(["--lua-filter", "grow.lua"])
+        .current_dir(&dir)
+        .env_remove("WEAVON_COMPAT")
+        .env_remove("GHCRTS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let mut chunk = [0_u8; 256];
+        while let Ok(1..) = stderr.read(&mut chunk).map(|read| {
+            text.extend_from_slice(&chunk[..read]);
+            read
+        }) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        text
+    });
+    let status = child.wait().unwrap();
+    let text = reader.join().unwrap();
+    let end = String::from_utf8_lossy(&text[text.len().saturating_sub(300)..]).into_owned();
+    assert_eq!(status.code(), Some(MEMORY_EXIT_CODE), "{end}");
+    assert!(
+        end.ends_with("needs more than 8 MiB of memory. Raise the limit with --max-memory.\n"),
+        "{end}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
