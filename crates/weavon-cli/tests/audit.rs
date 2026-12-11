@@ -451,6 +451,75 @@ fn the_human_loss_report_shows_a_format_name_with_no_control_character() {
     }
 }
 
+#[cfg(all(unix, feature = "lua"))]
+fn stderr_on_a_terminal(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    const RUNNER: &str = "import os, pty, subprocess, sys
+master, slave = pty.openpty()
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=slave)
+os.close(slave)
+out = b''
+while True:
+    try:
+        chunk = os.read(master, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+p.wait()
+sys.stdout.buffer.write(out)
+";
+    let output = Command::new("python3")
+        .args(["-c", RUNNER, WEAVON])
+        .args(args)
+        .current_dir(dir)
+        .env_remove("WEAVON_COMPAT")
+        .env_remove("WEAVON_CONFIG")
+        .stdin(Stdio::null())
+        .output()
+        .expect("python3 runs Weavon on a pseudo terminal");
+    output.stdout
+}
+
+#[cfg(all(unix, feature = "lua"))]
+#[test]
+fn the_colored_loss_report_on_a_terminal_shows_a_format_name_with_no_control_character() {
+    let work = Work::new("control-name-terminal");
+    let name = "\u{1b}[1m\u{9b}\u{7f}.lua";
+    work.write(
+        &format!("w{name}"),
+        "function Writer(doc, opts) return '' end\n",
+    );
+    work.write(
+        &format!("r{name}"),
+        "function Reader(input, opts) return pandoc.Pandoc({}) end\n",
+    );
+    work.write("doc.md", "x\n");
+    let writer = format!("./w{name}");
+    let reader = format!("./r{name}");
+    for args in [
+        ["doc.md", "-t", writer.as_str(), "--loss-report=human"],
+        ["-f", reader.as_str(), "doc.md", "--loss-report=human"],
+    ] {
+        let terminal = text(&stderr_on_a_terminal(&work.0, &args));
+        assert!(
+            terminal.starts_with("\u{1b}[1mLoss report\u{1b}[0m "),
+            "{terminal:?}"
+        );
+        assert!(
+            terminal.contains("\u{241b}[1m\u{fffd}\u{2421}.lua"),
+            "{terminal:?}"
+        );
+        let plain = terminal.replace("\u{1b}[1m", "").replace("\u{1b}[0m", "");
+        assert!(
+            !plain
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r')),
+            "{terminal:?}"
+        );
+    }
+}
+
 #[test]
 fn loss_report_file_takes_its_form_from_the_name() {
     let work = Work::new("loss-file");
