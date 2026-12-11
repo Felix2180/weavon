@@ -274,6 +274,59 @@ pub(crate) fn render_state(
     limits: Limits,
     ids: &str,
 ) -> crate::StrResult<String> {
+    let diagram = parse_state_body(body, limits)?;
+
+    // Validate all labels against label limits.
+    for scope in &diagram.scopes {
+        for node in &scope.nodes {
+            match node {
+                NodeKind::Simple {
+                    label,
+                    descriptions,
+                } => {
+                    check_label(label)?;
+                    for d in descriptions {
+                        check_label(d)?;
+                    }
+                }
+                NodeKind::Composite { label, .. } => check_label(label)?,
+                NodeKind::Start | NodeKind::End => {}
+            }
+        }
+        for edge in &scope.edges {
+            if let Some(label) = &edge.label {
+                check_label(label)?;
+            }
+        }
+    }
+
+    let mut scope_layouts: Vec<Option<ScopeLayout>> =
+        (0..diagram.scopes.len()).map(|_| None).collect();
+    // Compute bottom-up: higher scope indices are always children of lower indices.
+    for scope_idx in (0..diagram.scopes.len()).rev() {
+        let computed = compute_scope_layout(&diagram, scope_idx, &scope_layouts)?;
+        if let Some(slot) = scope_layouts.get_mut(scope_idx) {
+            *slot = Some(computed);
+        }
+    }
+
+    let mut svg = Svg::new(ids);
+    let mut edge_labels = Vec::new();
+    draw_scope(
+        &diagram,
+        0,
+        &scope_layouts,
+        (0.0, 0.0),
+        &mut svg,
+        &mut edge_labels,
+    );
+    for ((x, y), label) in edge_labels {
+        draw_edge_label(&mut svg, x, y, &label);
+    }
+    svg.finish("State diagram")
+}
+
+fn parse_state_body(body: &[(usize, &str)], limits: Limits) -> crate::StrResult<StateDiagram> {
     let mut diagram = StateDiagram::new(limits);
     let mut stack: Vec<usize> = vec![0];
     let mut in_note = false;
@@ -426,55 +479,7 @@ pub(crate) fn render_state(
     if diagram.total_nodes == 0 {
         return Err("the state diagram has no states".into());
     }
-
-    // Validate all labels against label limits.
-    for scope in &diagram.scopes {
-        for node in &scope.nodes {
-            match node {
-                NodeKind::Simple {
-                    label,
-                    descriptions,
-                } => {
-                    check_label(label)?;
-                    for d in descriptions {
-                        check_label(d)?;
-                    }
-                }
-                NodeKind::Composite { label, .. } => check_label(label)?,
-                NodeKind::Start | NodeKind::End => {}
-            }
-        }
-        for edge in &scope.edges {
-            if let Some(label) = &edge.label {
-                check_label(label)?;
-            }
-        }
-    }
-
-    let mut scope_layouts: Vec<Option<ScopeLayout>> =
-        (0..diagram.scopes.len()).map(|_| None).collect();
-    // Compute bottom-up: higher scope indices are always children of lower indices.
-    for scope_idx in (0..diagram.scopes.len()).rev() {
-        let computed = compute_scope_layout(&diagram, scope_idx, &scope_layouts)?;
-        if let Some(slot) = scope_layouts.get_mut(scope_idx) {
-            *slot = Some(computed);
-        }
-    }
-
-    let mut svg = Svg::new(ids);
-    let mut edge_labels = Vec::new();
-    draw_scope(
-        &diagram,
-        0,
-        &scope_layouts,
-        (0.0, 0.0),
-        &mut svg,
-        &mut edge_labels,
-    );
-    for ((x, y), label) in edge_labels {
-        draw_edge_label(&mut svg, x, y, &label);
-    }
-    svg.finish("State diagram")
+    Ok(diagram)
 }
 
 struct ScopeLayout {
