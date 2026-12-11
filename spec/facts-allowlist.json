@@ -254,6 +254,12 @@
     },
     {
       "path": "README.md",
+      "text": "From v0.3.1, the release page also has a `.deb` package and an `.rpm`",
+      "class": "history",
+      "reason": "names the first release with .deb and .rpm packages; the statement stays true after later releases"
+    },
+    {
+      "path": "README.md",
       "text": "**Weavon does not report 100% in the conformance harness because it refuses",
       "class": "not-a-fact",
       "reason": "deliberate conformance difference category breakdown"
