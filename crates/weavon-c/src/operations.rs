@@ -1,0 +1,375 @@
+//! Lists the formats, converts, compares, chunks and checks the documents
+//! of the C ABI calls.
+
+#![forbid(unsafe_code)]
+
+use std::time::Instant;
+
+use weavon::WEAVON_VERSION;
+use weavon::formats;
+use weavon::lint::{LintOptions, lint_document};
+use weavon::pipeline::{PipelineOptions, PipelineResult, ReadDocument, convert_bytes, read_bytes};
+use weavon::rag::{
+    ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
+};
+use weavon_ast::Pandoc;
+use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
+use weavon_ast::drop_deep;
+use weavon_core::{
+    CancelToken, CompatMode, Context, DiagnosticFormat, Error, Extension, FORMAT_EXTENSIONS,
+    HtmlMathMethod, Output, PANDOC_VERSION, WriterOptions, compile_default_template, render_human,
+    render_json, render_sarif, templates::Val,
+};
+
+use crate::call::{Failure, sandboxed_context};
+
+/// Returns the supported input format names for `mode` as newline-terminated
+/// UTF-8 lines, derived dynamically from the authoritative format registry.
+pub(super) fn list_input_formats(mode: CompatMode) -> Vec<u8> {
+    let mut names: Vec<&'static str> = FORMAT_EXTENSIONS
+        .iter()
+        .map(|entry| entry.format)
+        .filter(|name| formats::reader_with_mode(name, mode).is_some())
+        .collect();
+    if mode.is_native() {
+        names.extend(
+            formats::native_reader_names()
+                .iter()
+                .copied()
+                .filter(|name| formats::reader_with_mode(name, mode).is_some()),
+        );
+    }
+    names.sort_unstable();
+    names.dedup();
+    format_lines(&names)
+}
+
+/// Returns the supported output format names for `mode` as newline-terminated
+/// UTF-8 lines, derived dynamically from the authoritative format registry.
+pub(super) fn list_output_formats(mode: CompatMode) -> Vec<u8> {
+    let mut names: Vec<&'static str> = FORMAT_EXTENSIONS
+        .iter()
+        .map(|entry| entry.format)
+        .filter(|name| formats::writer_with_mode(name, mode).is_some())
+        .collect();
+    if mode.is_native() {
+        names.extend(
+            formats::native_writer_names()
+                .iter()
+                .copied()
+                .filter(|name| formats::writer_with_mode(name, mode).is_some()),
+        );
+        // Native mode writes PDF 1.7 with the built-in engine in `convert_pdf`.
+        names.push("pdf");
+    }
+    names.sort_unstable();
+    names.dedup();
+    format_lines(&names)
+}
+
+fn format_lines(names: &[&str]) -> Vec<u8> {
+    let capacity = names.iter().map(|name| name.len() + 1).sum();
+    let mut bytes = Vec::with_capacity(capacity);
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+/// The settings of [`convert`].
+pub(super) struct ConvertRequest<'a> {
+    pub(super) from: Option<&'a str>,
+    pub(super) to: &'a str,
+    pub(super) mode: CompatMode,
+    pub(super) main_content: bool,
+    pub(super) clean: bool,
+    pub(super) base_url: Option<&'a str>,
+    pub(super) deadline: Option<Instant>,
+    pub(super) cancel_token: Option<CancelToken>,
+    pub(super) standalone: bool,
+    pub(super) math_method: Option<&'a str>,
+    pub(super) table_of_contents: bool,
+}
+
+fn attach_control(context: &mut Context, request: &ConvertRequest<'_>) {
+    context.set_cancel_token(request.cancel_token.clone());
+    context.set_deadline(request.deadline);
+}
+
+pub(super) fn check_control(context: &Context) -> Result<(), Failure> {
+    if context.is_cancelled() {
+        return Err(Failure::Cancelled(Error::Cancelled.to_string()));
+    }
+    if context
+        .deadline()
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        if context.is_cancelled() {
+            return Err(Failure::Cancelled(Error::Cancelled.to_string()));
+        }
+        return Err(Failure::Timeout(Error::Timeout.to_string()));
+    }
+    Ok(())
+}
+
+pub(super) fn map_convert_error(error: Error, context: &Context) -> Failure {
+    if matches!(error, Error::Cancelled) || context.is_cancelled() {
+        return Failure::Cancelled(Error::Cancelled.to_string());
+    }
+    if matches!(error, Error::Timeout)
+        || context
+            .deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        return Failure::Timeout(Error::Timeout.to_string());
+    }
+    Failure::from(error)
+}
+
+fn parse_math_method(name: &str, mode: CompatMode) -> Result<HtmlMathMethod, Failure> {
+    let url = |default: &str| HtmlMathMethod::default_url(name).unwrap_or(default).into();
+    match name {
+        "mathml" => Ok(HtmlMathMethod::MathMl),
+        "plain" => Ok(HtmlMathMethod::PlainMath),
+        "svg" if mode.is_native() => Ok(HtmlMathMethod::MathSvg),
+        "svg" => Err(Failure::InvalidArg(
+            "math_method 'svg' is only supported in native mode.".to_owned(),
+        )),
+        "mathjax" => Ok(HtmlMathMethod::MathJax(url(""))),
+        "katex" => Ok(HtmlMathMethod::KaTex(url(""))),
+        other => Err(Failure::InvalidArg(format!(
+            "unknown math_method '{other}'. Expected mathml, plain, svg, mathjax, or katex."
+        ))),
+    }
+}
+
+pub(super) fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
+    // PDF is a native output. In compat mode, `pdf` is an unknown writer.
+    if request.mode.is_native()
+        && formats::format_spec_with_mode(request.to, CompatMode::Native).name == "pdf"
+    {
+        return convert_pdf(input, request);
+    }
+    let mut context = sandboxed_context(request.mode);
+    attach_control(&mut context, request);
+    check_control(&context)?;
+    let mut options = PipelineOptions::new(request.mode, request.to);
+    options.from = request.from.map(str::to_owned);
+    options.main_content = request.main_content;
+    options.clean = request.clean;
+    options.base_url = request.base_url.map(str::to_owned);
+    options.writer_options.table_of_contents = request.table_of_contents;
+    if let Some(math_name) = request.math_method {
+        options.writer_options.html_math_method = parse_math_method(math_name, request.mode)?;
+    }
+    let mut rewrite_native_html_generator = false;
+    if request.standalone {
+        let to_spec = formats::format_spec_with_mode(request.to, request.mode);
+        options.reader_options.standalone = true;
+        let renders = formats::writer_with_mode(&to_spec.name, request.mode)
+            .is_some_and(|writer| writer.renders_template());
+        if renders {
+            let template_fmt = match to_spec.name.as_str() {
+                "html" => "html5",
+                "epub" => "epub3",
+                "docbook" => "docbook4",
+                "jats" => "jats_archiving",
+                other => other,
+            };
+            options.writer_options.template =
+                compile_default_template(template_fmt, context.limits.max_nesting_depth)
+                    .map_err(|error| map_convert_error(error, &context))?;
+            if options
+                .writer_options
+                .variables
+                .get("pandoc-version")
+                .is_none()
+            {
+                options
+                    .writer_options
+                    .variables
+                    .insert("pandoc-version", Val::text(PANDOC_VERSION));
+            }
+            rewrite_native_html_generator = request.mode.is_native()
+                && matches!(to_spec.name.as_str(), "html" | "html5" | "html4");
+        }
+    }
+    let PipelineResult {
+        output, document, ..
+    } = convert_bytes(input, None, &options, &mut context)
+        .map_err(|error| map_convert_error(error, &context))?;
+    drop_deep(document);
+    check_control(&context)?;
+    Ok(match output {
+        Output::Binary(bytes) => bytes,
+        Output::Text(text) => {
+            let mut text = text.into_string();
+            if rewrite_native_html_generator {
+                let pandoc_meta =
+                    format!("  <meta name=\"generator\" content=\"pandoc {PANDOC_VERSION}\" />\n");
+                let weavon_meta =
+                    format!("  <meta name=\"generator\" content=\"weavon {WEAVON_VERSION}\" />\n");
+                text = text.replacen(&pandoc_meta, &weavon_meta, 1);
+            }
+            if !request.standalone && !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.into_bytes()
+        }
+    })
+}
+
+/// Reads the input in native mode and writes PDF with the embedded engine.
+fn convert_pdf(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
+    let mut context = sandboxed_context(CompatMode::Native);
+    attach_control(&mut context, request);
+    check_control(&context)?;
+    let document = Document {
+        input,
+        from: request.from,
+    };
+    let mut document = read(&document, request.main_content, false, &mut context)
+        .map_err(|error| map_convert_error(error, &context))?
+        .document;
+    let pdf: Result<Vec<u8>, Failure> = (|| {
+        check_control(&context)?;
+        if request.clean {
+            clean_ast_for_llm(&mut document, request.base_url);
+        } else if let Some(base) = request.base_url {
+            resolve_relative_urls(&mut document, base);
+        }
+        check_control(&context)?;
+        let bytes = write_pdf(&document, request.table_of_contents, &mut context)
+            .map_err(|error| map_convert_error(error, &context))?;
+        Ok(bytes)
+    })();
+    drop_deep(document);
+    let bytes = pdf?;
+    check_control(&context)?;
+    Ok(bytes)
+}
+
+/// Writes PDF 1.7 with the embedded engine. It runs no program.
+fn write_pdf(
+    doc: &Pandoc,
+    table_of_contents: bool,
+    context: &mut Context,
+) -> Result<Vec<u8>, Error> {
+    let mut options = WriterOptions::default();
+    options.native_features = true;
+    options.table_of_contents = table_of_contents;
+    weavon_pdf::write_embedded_pdf_from_writer_options(doc, &options, context)
+}
+
+/// One input document and its format. `None` sniffs the bytes.
+pub(super) struct Document<'a> {
+    pub(super) input: &'a [u8],
+    pub(super) from: Option<&'a str>,
+}
+
+/// The source name of an input in messages and lint output.
+const SOURCE_NAME: &str = "input";
+
+/// Reads a document in native mode, as the subcommands of the program do.
+fn read(
+    document: &Document<'_>,
+    main_content: bool,
+    clean: bool,
+    context: &mut Context,
+) -> Result<ReadDocument, Error> {
+    read_bytes(
+        document.input,
+        SOURCE_NAME,
+        document.from,
+        main_content,
+        clean,
+        context,
+    )
+}
+
+pub(super) fn diff(
+    old: Document<'_>,
+    new: Document<'_>,
+    to: &str,
+    author: Option<&str>,
+) -> Result<Vec<u8>, Failure> {
+    let (writer, extra) = match to {
+        "criticmarkup" => (None, None),
+        "html" | "html5" => (Some("html"), None),
+        "markdown" | "md" => (Some("markdown"), Some(Extension::XCriticmarkup)),
+        "docx" => (Some("docx"), None),
+        "json" => (Some("json"), None),
+        "pdf" => (Some("pdf"), None),
+        _ => {
+            return Err(Failure::InvalidArg(format!(
+                "unknown diff format '{to}'. The formats are criticmarkup, html, markdown, docx, json and pdf."
+            )));
+        }
+    };
+    let mut context = sandboxed_context(CompatMode::Native);
+    let old = read(&old, false, false, &mut context)?.document;
+    let new = read(&new, false, false, &mut context)?.document;
+    let options = DiffOptions {
+        author: author.map(Into::into),
+        ..DiffOptions::default()
+    };
+    let document = diff_documents(&old, &new, &options).document;
+    drop_deep(old);
+    drop_deep(new);
+    // The embedded engine draws the `insertion` and `deletion` marks as
+    // colored, underlined and struck-through text.
+    let output = match writer {
+        None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
+        Some("pdf") => write_pdf(&document, false, &mut context)
+            .map(Output::Binary)
+            .map_err(Failure::from),
+        Some(name) => {
+            formats::write_native(&document, name, extra, &mut context).map_err(Failure::from)
+        }
+    };
+    drop_deep(document);
+    Ok(match output? {
+        Output::Binary(bytes) => bytes,
+        Output::Text(mut text) => {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.into_string().into_bytes()
+        }
+    })
+}
+
+pub(super) fn chunk(
+    document: Document<'_>,
+    options: &ChunkOptions,
+    main_content: bool,
+    clean: bool,
+) -> Result<Vec<u8>, Failure> {
+    let mut context = sandboxed_context(CompatMode::Native);
+    let loaded = read(&document, main_content, clean, &mut context)?;
+    let chunks = chunk_document(&loaded.document, options, &mut context);
+    drop_deep(loaded.document);
+    Ok(chunks_to_jsonl(&chunks?).into_bytes())
+}
+
+pub(super) fn lint(document: Document<'_>, format: DiagnosticFormat) -> Result<Vec<u8>, Failure> {
+    let mut context = sandboxed_context(CompatMode::Native);
+    let loaded = read(&document, false, false, &mut context)?;
+    // The sandbox has no files, so the check of linked files stays off.
+    let options = LintOptions::default();
+    let findings = lint_document(
+        &loaded.document,
+        loaded.text.as_deref(),
+        &options,
+        &mut context,
+    );
+    drop_deep(loaded.document);
+    let sources = context.source_map();
+    let text = match format {
+        DiagnosticFormat::Human => render_human(&findings, sources, false),
+        DiagnosticFormat::Json => render_json(&findings, sources),
+        DiagnosticFormat::Sarif => render_sarif(&findings, sources, WEAVON_VERSION),
+    };
+    Ok(text.into_bytes())
+}
