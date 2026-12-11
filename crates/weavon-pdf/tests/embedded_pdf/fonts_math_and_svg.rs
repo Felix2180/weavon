@@ -291,6 +291,12 @@ fn typesets_tex_math_as_vector_formulas() {
     let pdf = write_embedded_pdf(&broken, &EmbeddedPdfOptions::default(), &mut context).unwrap();
     check_structure(&pdf);
     assert_eq!(codes(&context), ["W_PDF_MATH_FALLBACK"]);
+    let diagnostic = context
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "W_PDF_MATH_FALLBACK")
+        .expect("a math fallback");
+    assert_eq!(diagnostic.subject.as_deref(), Some(r"\frac{a"));
     assert!(text(&pdf).contains("/F3 "), "the fallback text is italic");
 }
 
