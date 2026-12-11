@@ -709,6 +709,7 @@ fn metadata_text_never_takes_the_place_of_the_body_in_a_template() {
             format!("{title}B[BODY TEXT HERE\n\n]\n"),
         ),
         ("taken", "latex", format!("{title}B[BODY TEXT HERE]\n")),
+        ("taken", "rst", format!("{title}B[BODY TEXT HERE\n\n]\n")),
     ] {
         let run = run_stdin(
             &work,
@@ -724,5 +725,77 @@ fn metadata_text_never_takes_the_place_of_the_body_in_a_template() {
         );
         assert_eq!(run.code, 0, "{template} {format}: {}", run.stderr);
         assert_eq!(run.stdout, expected, "{template} {format}");
+    }
+}
+
+#[test]
+fn an_rst_body_in_a_template_ends_as_its_last_part_ends() {
+    let work = Work::new("rst-body-end");
+    work.write("body.tpl", "A[$body$]\n");
+    for (input, expected) in [
+        ("", "A[]\n"),
+        ("para\n", "A[para\n\n]\n"),
+        ("- a\n", "A[\n\n- a\n\n]\n"),
+        ("> - a\n", "A[\n\n   - a\n\n]\n"),
+        ("BODY `x`{=tex} HERE\n", "A[BODY :raw-latex:`x` HERE\n\n]\n"),
+        (
+            "note[^1]\n\n[^1]: the note\n",
+            "A[note [1]_\n\n.. [1]\n   the note\n]\n",
+        ),
+        (
+            "img ![i](a.png)\n",
+            "A[img |i|\n\n.. |i| image:: a.png\n]\n",
+        ),
+        (
+            "n[^1] and [x](http://a.b)\n\n[^1]: one\n",
+            "A[n [1]_ and `x`_\n\n.. [1]\n   one\n\n.. _x: http://a.b]\n",
+        ),
+    ] {
+        let run = run_stdin(
+            &work,
+            &[
+                "-f",
+                "markdown",
+                "-t",
+                "rst",
+                "--reference-links",
+                "--template=body.tpl",
+            ],
+            input,
+            |_| {},
+        );
+        assert_eq!(run.code, 0, "{input:?}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input:?}");
+    }
+}
+
+#[test]
+fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
+    let work = Work::new("rst-block-joins");
+    for (input, expected) in [
+        (
+            r#"[Plain [Str "a"], HorizontalRule]"#,
+            "a\n\n--------------\n",
+        ),
+        (
+            r#"[Plain [Str "a"], Div ("",[],[]) [Para [Str "d"]]]"#,
+            "a\n\n.. container::\n\n   d\n",
+        ),
+        (
+            r#"[Plain [Str "a"], BlockQuote [BulletList [[Plain [Str "b"]]]]]"#,
+            "a\n\n   - b\n",
+        ),
+        (
+            r#"[Plain [Str "a"], RawBlock (Format "rst") ".. r"]"#,
+            "a\n.. r\n",
+        ),
+        (
+            r#"[RawBlock (Format "rst") ".. r", Para [Str "a"]]"#,
+            ".. r\na\n",
+        ),
+    ] {
+        let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
+        assert_eq!(run.code, 0, "{input}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input}");
     }
 }
