@@ -5,7 +5,7 @@ use weavon_ast::{
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
 use weavon_layout::{
-    Doc, Parts, blankline, hang, literal, nest, nestle, nowrap, prefixed, real_length, vcat,
+    Doc, Parts, blankline, hang, literal, nest, nestle, nowrap, prefixed, real_length, space, vcat,
 };
 
 use super::Writer;
@@ -279,11 +279,7 @@ impl Writer<'_> {
                 .map(weavon_ast::Text::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            if classes.is_empty() {
-                literal(".. container::")
-            } else {
-                literal(crate::concat_slices(&[".. container:: ", &classes]))
-            }
+            literal(".. container::") + space() + literal(classes)
         };
         if !attr.id.is_empty() {
             header = header.above(literal(crate::concat_slices(&["   :name: ", &attr.id])));
