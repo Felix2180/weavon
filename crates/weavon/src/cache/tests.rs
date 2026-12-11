@@ -1,5 +1,10 @@
 use std::time::{Duration, SystemTime};
 
+use weavon_core::{
+    FetchRequest, FetchResponse, Host, ProcessOutput, ProcessRequest, StandardStream,
+};
+
+use super::cached_host::read_bounded;
 use super::*;
 
 /// A folder in the temporary folder that the test removes at the end.
