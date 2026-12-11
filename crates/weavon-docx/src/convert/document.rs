@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc, Text};
+use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Table, Text};
 use weavon_core::shared::auto_identifier;
 use weavon_core::{Extension, Extensions, ReaderOptions};
 
+use super::BodyFacts;
 use super::formatting::{trim_para_edges, trim_para_edges_in_place};
 
 /// Moves the leading metadata paragraphs (`Title`, `Author` and so on) into
@@ -193,22 +194,17 @@ impl DocxIdSet {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_identifiers_and_bookmarks(
     blocks: &mut [Block],
     options: &ReaderOptions,
-    anchor_count: usize,
-    has_hash_links: bool,
-    has_nested_headings: bool,
-    heading_bookmarks: &[(usize, Text)],
+    facts: &BodyFacts,
     meta_blocks: usize,
     native: bool,
 ) {
-    // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
-    // even with `docx-auto_identifiers`, headings receive auto-generated IDs).
-    let auto_ids = true;
+    let anchor_count = facts.anchor_count;
+    let has_hash_links = facts.has_hash_links;
     let has_anchors = anchor_count > 0;
-    let est_headings = if !has_nested_headings {
+    let est_headings = if !facts.has_nested_headings {
         blocks
             .iter()
             .filter(|b| matches!(b, Block::Header(_)))
@@ -216,21 +212,24 @@ pub(super) fn apply_identifiers_and_bookmarks(
     } else {
         16
     };
-    let mut id_set = DocxIdSet::with_capacity(est_headings);
-    let mut retarget: HashMap<Text, Text> = HashMap::new();
-
-    let stripped_anchors = assign_heading_ids(
-        blocks,
+    let mut ids = HeadingIds {
         options,
-        auto_ids,
-        has_anchors && !native,
-        has_hash_links && !native,
-        has_nested_headings,
-        heading_bookmarks,
+        // Pandoc's DOCX reader always assigns heading identifiers (oracle-verified:
+        // even with `docx-auto_identifiers`, headings receive auto-generated IDs).
+        auto_ids: true,
+        has_anchors: has_anchors && !native,
+        record_retarget: has_hash_links && !native,
+        heading_bookmarks: &facts.heading_bookmarks,
         meta_blocks,
-        &mut id_set,
-        &mut retarget,
-    );
+        bookmark_cursor: 0,
+        id_set: DocxIdSet::with_capacity(est_headings),
+        retarget: HashMap::new(),
+        scratch: Text::default(),
+        stripped: 0,
+    };
+    ids.assign(blocks, facts.has_nested_headings);
+    let stripped_anchors = ids.stripped;
+    let mut retarget = ids.retarget;
 
     if native {
         if has_anchors {
@@ -435,552 +434,254 @@ fn is_anchor_span(inl: &Inline) -> Option<&str> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn assign_heading_ids(
-    blocks: &mut [Block],
-    options: &ReaderOptions,
+/// One pass that gives identifiers to the headings, strips their anchors
+/// and records the bookmarks that move to a heading identifier.
+struct HeadingIds<'o> {
+    options: &'o ReaderOptions,
     auto_ids: bool,
+    /// The headings hold anchor spans to strip.
     has_anchors: bool,
+    /// Each bookmark of a heading retargets to the heading identifier.
     record_retarget: bool,
-    has_nested_headings: bool,
-    heading_bookmarks: &[(usize, Text)],
+    /// The bookmarks that fast direct headings deferred, by raw block index.
+    heading_bookmarks: &'o [(usize, Text)],
+    /// The number of metadata blocks that left the start of the body.
     meta_blocks: usize,
-    id_set: &mut DocxIdSet,
-    retarget: &mut HashMap<Text, Text>,
-) -> usize {
-    let mut scratch = Text::default();
-    let mut stripped = 0usize;
-    let mut hb_cursor = 0usize;
-    let register_deferred = |idx: usize,
-                             block: &Block,
-                             hb_cursor: &mut usize,
-                             retarget: &mut HashMap<Text, Text>| {
-        let raw_idx = idx + meta_blocks;
-        while *hb_cursor < heading_bookmarks.len() && heading_bookmarks[*hb_cursor].0 < raw_idx {
-            *hb_cursor += 1;
-        }
-        while *hb_cursor < heading_bookmarks.len() && heading_bookmarks[*hb_cursor].0 == raw_idx {
-            if record_retarget
-                && let Block::Header(b) = block
-                && !b.1.id.is_empty()
-                && heading_bookmarks[*hb_cursor].1 != b.1.id
-            {
-                retarget.insert(heading_bookmarks[*hb_cursor].1.clone(), b.1.id.clone());
-            }
-            *hb_cursor += 1;
-        }
-    };
-    if !has_nested_headings {
-        if !has_anchors && auto_ids {
-            for (idx, block) in blocks.iter_mut().enumerate() {
-                if let Block::Header(b) = block {
-                    let (_, attr, inlines) = &mut **b;
-                    if attr.id.is_empty() {
-                        if try_fast_ascii_identifier(inlines, options.extensions, &mut scratch) {
-                            attr.id = id_set.unique(&scratch);
-                        } else {
-                            let base = auto_identifier(inlines, options.extensions);
-                            attr.id = id_set.unique(&base);
+    bookmark_cursor: usize,
+    id_set: DocxIdSet,
+    retarget: HashMap<Text, Text>,
+    scratch: Text,
+    /// The number of anchors stripped from headings.
+    stripped: usize,
+}
+
+impl HeadingIds<'_> {
+    /// Gives identifiers to the headings of `blocks`. Without nested headings
+    /// only the top-level headings are walked.
+    fn assign(&mut self, blocks: &mut [Block], has_nested_headings: bool) {
+        if !has_nested_headings {
+            if !self.has_anchors && self.auto_ids {
+                for (idx, block) in blocks.iter_mut().enumerate() {
+                    if let Block::Header(b) = block {
+                        let (_, attr, inlines) = &mut **b;
+                        if attr.id.is_empty() {
+                            let extensions = self.options.extensions;
+                            if try_fast_ascii_identifier(inlines, extensions, &mut self.scratch) {
+                                attr.id = self.id_set.unique(&self.scratch);
+                            } else {
+                                let base = auto_identifier(inlines, extensions);
+                                attr.id = self.id_set.unique(&base);
+                            }
+                        }
+                        if !self.heading_bookmarks.is_empty() {
+                            self.register_deferred(idx, block);
                         }
                     }
-                    if !heading_bookmarks.is_empty() {
-                        register_deferred(idx, block, &mut hb_cursor, retarget);
+                }
+                return;
+            }
+            for (idx, block) in blocks.iter_mut().enumerate() {
+                if matches!(block, Block::Header(_)) {
+                    self.block(block, false);
+                    if !self.heading_bookmarks.is_empty() {
+                        self.register_deferred(idx, block);
                     }
                 }
             }
-            return 0;
+            return;
         }
         for (idx, block) in blocks.iter_mut().enumerate() {
-            if matches!(block, Block::Header(_)) {
-                assign_heading_ids_block(
-                    block,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    false,
-                    id_set,
-                    retarget,
-                    &mut scratch,
-                    &mut stripped,
-                );
-                if !heading_bookmarks.is_empty() {
-                    register_deferred(idx, block, &mut hb_cursor, retarget);
-                }
+            self.block(block, true);
+            if !self.heading_bookmarks.is_empty() {
+                self.register_deferred(idx, block);
             }
         }
-        return stripped;
     }
-    for (idx, block) in blocks.iter_mut().enumerate() {
-        assign_heading_ids_block(
-            block,
-            options,
-            auto_ids,
-            has_anchors,
-            record_retarget,
-            true,
-            id_set,
-            retarget,
-            &mut scratch,
-            &mut stripped,
-        );
-        if !heading_bookmarks.is_empty() {
-            register_deferred(idx, block, &mut hb_cursor, retarget);
+
+    /// Records the deferred bookmarks of the block at `idx` as retargets to
+    /// its heading identifier.
+    fn register_deferred(&mut self, idx: usize, block: &Block) {
+        let raw_idx = idx + self.meta_blocks;
+        let bookmarks = self.heading_bookmarks;
+        while self.bookmark_cursor < bookmarks.len() && bookmarks[self.bookmark_cursor].0 < raw_idx
+        {
+            self.bookmark_cursor += 1;
         }
-    }
-    stripped
-}
-
-#[allow(clippy::too_many_arguments)]
-fn assign_heading_ids_block(
-    block: &mut Block,
-    options: &ReaderOptions,
-    auto_ids: bool,
-    has_anchors: bool,
-    record_retarget: bool,
-    walk_inlines: bool,
-    id_set: &mut DocxIdSet,
-    retarget: &mut HashMap<Text, Text>,
-    scratch: &mut Text,
-    stripped: &mut usize,
-) {
-    match block {
-        Block::Header(b) => {
-            let (_, attr, inlines) = &mut **b;
-            if walk_inlines {
-                assign_heading_ids_inlines(
-                    inlines,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            // Pandoc keeps the spaces that were next to the anchors.
-            let mut found_anchors = Vec::new();
-            if has_anchors {
-                strip_anchors_recursive(inlines, &mut found_anchors);
-                *stripped += found_anchors.len();
-            }
-
-            if auto_ids && attr.id.is_empty() {
-                if try_fast_ascii_identifier(inlines, options.extensions, scratch) {
-                    attr.id = id_set.unique(scratch);
-                } else {
-                    let base = auto_identifier(inlines, options.extensions);
-                    attr.id = id_set.unique(&base);
-                }
-            } else if attr.id.is_empty()
-                && let Some(first) = found_anchors
-                    .iter()
-                    .find(|a| !a.eq_ignore_ascii_case("_GoBack"))
+        while self.bookmark_cursor < bookmarks.len() && bookmarks[self.bookmark_cursor].0 == raw_idx
+        {
+            if self.record_retarget
+                && let Block::Header(b) = block
+                && !b.1.id.is_empty()
+                && bookmarks[self.bookmark_cursor].1 != b.1.id
             {
-                attr.id = first.clone();
+                self.retarget
+                    .insert(bookmarks[self.bookmark_cursor].1.clone(), b.1.id.clone());
             }
-
-            if record_retarget && !attr.id.is_empty() {
-                for bm in found_anchors {
-                    if bm != attr.id && !bm.eq_ignore_ascii_case("_GoBack") {
-                        retarget.insert(bm, attr.id.clone());
-                    }
-                }
-            }
+            self.bookmark_cursor += 1;
         }
-        Block::Para(inls) | Block::Plain(inls) => {
-            if walk_inlines {
-                assign_heading_ids_inlines(
-                    inls,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-        }
-        Block::LineBlock(lines) => {
-            if walk_inlines {
-                for line in lines {
-                    assign_heading_ids_inlines(
-                        line,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
-                }
-            }
-        }
-        Block::BlockQuote(bs) => {
-            for b in bs {
-                assign_heading_ids_block(
-                    b,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    walk_inlines,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-        }
-        Block::Div(bx) => {
-            let (_, bs) = &mut **bx;
-            for b in bs {
-                assign_heading_ids_block(
-                    b,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    walk_inlines,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-        }
-        Block::Figure(bx) => {
-            let (_, cap, bs) = &mut **bx;
-            if walk_inlines && let Some(short) = &mut cap.short {
-                assign_heading_ids_inlines(
-                    short,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            for b in &mut cap.long {
-                assign_heading_ids_block(
-                    b,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    walk_inlines,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            for b in bs {
-                assign_heading_ids_block(
-                    b,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    walk_inlines,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-        }
-        Block::BulletList(items) => {
-            for item in items {
-                for b in item {
-                    assign_heading_ids_block(
-                        b,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        walk_inlines,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
-                }
-            }
-        }
-        Block::OrderedList(bx) => {
-            let (_, items) = &mut **bx;
-            for item in items {
-                for b in item {
-                    assign_heading_ids_block(
-                        b,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        walk_inlines,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
-                }
-            }
-        }
-        Block::DefinitionList(entries) => {
-            for (term, defs) in entries {
-                if walk_inlines {
-                    assign_heading_ids_inlines(
-                        term,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
-                }
-                for def in defs {
-                    for b in def {
-                        assign_heading_ids_block(
-                            b,
-                            options,
-                            auto_ids,
-                            has_anchors,
-                            record_retarget,
-                            walk_inlines,
-                            id_set,
-                            retarget,
-                            scratch,
-                            stripped,
-                        );
-                    }
-                }
-            }
-        }
-        Block::Table(table) => {
-            if walk_inlines && let Some(short) = &mut table.caption.short {
-                assign_heading_ids_inlines(
-                    short,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            for b in &mut table.caption.long {
-                assign_heading_ids_block(
-                    b,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    walk_inlines,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            for row in &mut table.head.rows {
-                for cell in &mut row.cells {
-                    for b in &mut cell.content {
-                        assign_heading_ids_block(
-                            b,
-                            options,
-                            auto_ids,
-                            has_anchors,
-                            record_retarget,
-                            walk_inlines,
-                            id_set,
-                            retarget,
-                            scratch,
-                            stripped,
-                        );
-                    }
-                }
-            }
-            for body in &mut table.bodies {
-                for row in body.head.iter_mut().chain(body.body.iter_mut()) {
-                    for cell in &mut row.cells {
-                        for b in &mut cell.content {
-                            assign_heading_ids_block(
-                                b,
-                                options,
-                                auto_ids,
-                                has_anchors,
-                                record_retarget,
-                                walk_inlines,
-                                id_set,
-                                retarget,
-                                scratch,
-                                stripped,
-                            );
-                        }
-                    }
-                }
-            }
-            for row in &mut table.foot.rows {
-                for cell in &mut row.cells {
-                    for b in &mut cell.content {
-                        assign_heading_ids_block(
-                            b,
-                            options,
-                            auto_ids,
-                            has_anchors,
-                            record_retarget,
-                            walk_inlines,
-                            id_set,
-                            retarget,
-                            scratch,
-                            stripped,
-                        );
-                    }
-                }
-            }
-        }
-        Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn assign_heading_ids_inlines(
-    inlines: &mut [Inline],
-    options: &ReaderOptions,
-    auto_ids: bool,
-    has_anchors: bool,
-    record_retarget: bool,
-    id_set: &mut DocxIdSet,
-    retarget: &mut HashMap<Text, Text>,
-    scratch: &mut Text,
-    stripped: &mut usize,
-) {
-    for inl in inlines {
-        match inl {
-            Inline::Note(bs) => {
-                for b in bs {
-                    assign_heading_ids_block(
-                        b,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        true,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
+    fn blocks(&mut self, blocks: &mut [Block], walk_inlines: bool) {
+        for b in blocks {
+            self.block(b, walk_inlines);
+        }
+    }
+
+    /// Walks `block`. With `walk_inlines`, the walk also enters inlines, so
+    /// it finds the headings inside notes.
+    fn block(&mut self, block: &mut Block, walk_inlines: bool) {
+        match block {
+            Block::Header(b) => {
+                let (_, attr, inlines) = &mut **b;
+                self.header(attr, inlines, walk_inlines);
+            }
+            Block::Para(inls) | Block::Plain(inls) => {
+                if walk_inlines {
+                    self.inlines(inls);
                 }
             }
-            Inline::Emph(v)
-            | Inline::Strong(v)
-            | Inline::Underline(v)
-            | Inline::Strikeout(v)
-            | Inline::Superscript(v)
-            | Inline::Subscript(v)
-            | Inline::SmallCaps(v)
-            | Inline::Quoted(_, v) => {
-                assign_heading_ids_inlines(
-                    v,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            Inline::Link(b) | Inline::Image(b) => {
-                let (_, v, _) = &mut **b;
-                assign_heading_ids_inlines(
-                    v,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            Inline::Span(b) => {
-                let (_, v) = &mut **b;
-                assign_heading_ids_inlines(
-                    v,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
-            }
-            Inline::Cite(b) => {
-                let (cites, v) = &mut **b;
-                for c in cites {
-                    assign_heading_ids_inlines(
-                        &mut c.prefix,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
-                    assign_heading_ids_inlines(
-                        &mut c.suffix,
-                        options,
-                        auto_ids,
-                        has_anchors,
-                        record_retarget,
-                        id_set,
-                        retarget,
-                        scratch,
-                        stripped,
-                    );
+            Block::LineBlock(lines) => {
+                if walk_inlines {
+                    for line in lines {
+                        self.inlines(line);
+                    }
                 }
-                assign_heading_ids_inlines(
-                    v,
-                    options,
-                    auto_ids,
-                    has_anchors,
-                    record_retarget,
-                    id_set,
-                    retarget,
-                    scratch,
-                    stripped,
-                );
             }
-            Inline::Str(_)
-            | Inline::Space
-            | Inline::SoftBreak
-            | Inline::LineBreak
-            | Inline::Code(..)
-            | Inline::Math(..)
-            | Inline::RawInline(..) => {}
+            Block::BlockQuote(bs) => self.blocks(bs, walk_inlines),
+            Block::Div(bx) => {
+                let (_, bs) = &mut **bx;
+                self.blocks(bs, walk_inlines);
+            }
+            Block::Figure(bx) => {
+                let (_, cap, bs) = &mut **bx;
+                if walk_inlines && let Some(short) = &mut cap.short {
+                    self.inlines(short);
+                }
+                self.blocks(&mut cap.long, walk_inlines);
+                self.blocks(bs, walk_inlines);
+            }
+            Block::BulletList(items) => {
+                for item in items {
+                    self.blocks(item, walk_inlines);
+                }
+            }
+            Block::OrderedList(bx) => {
+                let (_, items) = &mut **bx;
+                for item in items {
+                    self.blocks(item, walk_inlines);
+                }
+            }
+            Block::DefinitionList(entries) => {
+                for (term, defs) in entries {
+                    if walk_inlines {
+                        self.inlines(term);
+                    }
+                    for def in defs {
+                        self.blocks(def, walk_inlines);
+                    }
+                }
+            }
+            Block::Table(table) => self.table(table, walk_inlines),
+            Block::CodeBlock(..) | Block::RawBlock(..) | Block::HorizontalRule => {}
+        }
+    }
+
+    fn header(&mut self, attr: &mut Attr, inlines: &mut Vec<Inline>, walk_inlines: bool) {
+        if walk_inlines {
+            self.inlines(inlines);
+        }
+        // Pandoc keeps the spaces that were next to the anchors.
+        let mut found_anchors = Vec::new();
+        if self.has_anchors {
+            strip_anchors_recursive(inlines, &mut found_anchors);
+            self.stripped += found_anchors.len();
+        }
+
+        if self.auto_ids && attr.id.is_empty() {
+            let extensions = self.options.extensions;
+            if try_fast_ascii_identifier(inlines, extensions, &mut self.scratch) {
+                attr.id = self.id_set.unique(&self.scratch);
+            } else {
+                let base = auto_identifier(inlines, extensions);
+                attr.id = self.id_set.unique(&base);
+            }
+        } else if attr.id.is_empty()
+            && let Some(first) = found_anchors
+                .iter()
+                .find(|a| !a.eq_ignore_ascii_case("_GoBack"))
+        {
+            attr.id = first.clone();
+        }
+
+        if self.record_retarget && !attr.id.is_empty() {
+            for bm in found_anchors {
+                if bm != attr.id && !bm.eq_ignore_ascii_case("_GoBack") {
+                    self.retarget.insert(bm, attr.id.clone());
+                }
+            }
+        }
+    }
+
+    fn table(&mut self, table: &mut Table, walk_inlines: bool) {
+        if walk_inlines && let Some(short) = &mut table.caption.short {
+            self.inlines(short);
+        }
+        self.blocks(&mut table.caption.long, walk_inlines);
+        for row in &mut table.head.rows {
+            for cell in &mut row.cells {
+                self.blocks(&mut cell.content, walk_inlines);
+            }
+        }
+        for body in &mut table.bodies {
+            for row in body.head.iter_mut().chain(body.body.iter_mut()) {
+                for cell in &mut row.cells {
+                    self.blocks(&mut cell.content, walk_inlines);
+                }
+            }
+        }
+        for row in &mut table.foot.rows {
+            for cell in &mut row.cells {
+                self.blocks(&mut cell.content, walk_inlines);
+            }
+        }
+    }
+
+    fn inlines(&mut self, inlines: &mut [Inline]) {
+        for inl in inlines {
+            match inl {
+                Inline::Note(bs) => self.blocks(bs, true),
+                Inline::Emph(v)
+                | Inline::Strong(v)
+                | Inline::Underline(v)
+                | Inline::Strikeout(v)
+                | Inline::Superscript(v)
+                | Inline::Subscript(v)
+                | Inline::SmallCaps(v)
+                | Inline::Quoted(_, v) => self.inlines(v),
+                Inline::Link(b) | Inline::Image(b) => {
+                    let (_, v, _) = &mut **b;
+                    self.inlines(v);
+                }
+                Inline::Span(b) => {
+                    let (_, v) = &mut **b;
+                    self.inlines(v);
+                }
+                Inline::Cite(b) => {
+                    let (cites, v) = &mut **b;
+                    for c in cites {
+                        self.inlines(&mut c.prefix);
+                        self.inlines(&mut c.suffix);
+                    }
+                    self.inlines(v);
+                }
+                Inline::Str(_)
+                | Inline::Space
+                | Inline::SoftBreak
+                | Inline::LineBreak
+                | Inline::Code(..)
+                | Inline::Math(..)
+                | Inline::RawInline(..) => {}
+            }
         }
     }
 }

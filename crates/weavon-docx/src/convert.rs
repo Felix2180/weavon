@@ -242,23 +242,14 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         blocks.push(Block::Para(loose));
         loose_added = true;
     }
-    let has_anchors = conv.has_anchors;
-    let anchor_count = conv.anchor_count;
-    let has_hash_links = conv.has_hash_links;
-    let heading_bookmarks = std::mem::take(&mut conv.heading_bookmarks);
-    let has_notes = conv.has_notes;
-    let has_tracked_changes = conv.has_tracked_changes;
-    let has_comments = conv.has_comments;
-    let has_meta_divs = conv.has_meta_divs;
-    let has_headings = conv.has_headings;
-    let has_nested_headings = conv.has_nested_headings;
+    let facts = conv.take_facts();
     let needs_post_trim =
-        conv.needs_post_trim || has_meta_divs || has_tracked_changes || loose_added;
+        facts.needs_post_trim || facts.has_meta_divs || facts.has_tracked_changes || loose_added;
     let references: Vec<MetaValue> = conv.references.into_values().collect();
     let shadow = conv.shadow.take();
 
     let pre_metadata_len = blocks.len();
-    let mut meta = if has_meta_divs {
+    let mut meta = if facts.has_meta_divs {
         extract_metadata(&mut blocks, !native)
     } else {
         if needs_post_trim {
@@ -272,24 +263,19 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     }
     // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> joins the parts of a change before it removes the
     // bookmarks that no link uses.
-    if has_tracked_changes {
+    if facts.has_tracked_changes {
         join_change_spans(&mut blocks);
     }
-    if has_headings || has_notes || has_anchors || anchor_count > 0 || !heading_bookmarks.is_empty()
+    if facts.has_headings
+        || facts.has_notes
+        || facts.has_anchors
+        || facts.anchor_count > 0
+        || !facts.heading_bookmarks.is_empty()
     {
-        apply_identifiers_and_bookmarks(
-            &mut blocks,
-            options,
-            anchor_count,
-            has_hash_links,
-            has_nested_headings,
-            &heading_bookmarks,
-            meta_blocks,
-            native,
-        );
+        apply_identifiers_and_bookmarks(&mut blocks, options, &facts, meta_blocks, native);
     }
     let mut doc = Pandoc { meta, blocks };
-    if options.track_changes == TrackChanges::AllChanges && has_comments {
+    if options.track_changes == TrackChanges::AllChanges && facts.has_comments {
         if native_features {
             drop_unmatched_comment_ends(&mut doc);
         }
@@ -652,6 +638,21 @@ fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
     }
 }
 
+/// What the converter saw in the body, for the passes after the body.
+struct BodyFacts {
+    anchor_count: usize,
+    has_anchors: bool,
+    has_hash_links: bool,
+    heading_bookmarks: Vec<(usize, Text)>,
+    has_notes: bool,
+    has_tracked_changes: bool,
+    has_comments: bool,
+    has_meta_divs: bool,
+    has_headings: bool,
+    has_nested_headings: bool,
+    needs_post_trim: bool,
+}
+
 struct Converter<'a, 'b> {
     archive: &'a mut PartSource<'b>,
     shadow: Option<OfficeShadow>,
@@ -718,6 +719,22 @@ struct Converter<'a, 'b> {
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
+    fn take_facts(&mut self) -> BodyFacts {
+        BodyFacts {
+            anchor_count: self.anchor_count,
+            has_anchors: self.has_anchors,
+            has_hash_links: self.has_hash_links,
+            heading_bookmarks: std::mem::take(&mut self.heading_bookmarks),
+            has_notes: self.has_notes,
+            has_tracked_changes: self.has_tracked_changes,
+            has_comments: self.has_comments,
+            has_meta_divs: self.has_meta_divs,
+            has_headings: self.has_headings,
+            has_nested_headings: self.has_nested_headings,
+            needs_post_trim: self.needs_post_trim,
+        }
+    }
+
     fn keep_styles(&self) -> bool {
         self.shadow.is_some() || self.options.extensions.contains(Extension::Styles)
     }
