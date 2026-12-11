@@ -8,7 +8,7 @@ pub mod escape;
 pub mod highlight;
 pub mod sink;
 
-use weavon_ast::{Block, Inline, MathType, Row};
+use weavon_ast::{Block, Inline, MathType, Row, Text};
 use weavon_layout_core::{FastLine, Sink};
 
 /// Lookup table of ASCII bytes that [`escape::StringContext::Text`] and
@@ -275,265 +275,103 @@ pub fn fast_plain_latex_run<'a>(
     after_break: &mut bool,
 ) -> FastLatexResult {
     let len = inlines.len();
-    let wraps = cfg.wraps;
-    let smart = cfg.smart;
-    let mut idx = *i;
-    let mut prev = *previous;
-    let mut after_brk = *after_break;
-    let mut res = FastLatexResult::default();
-    while idx < len {
+    let mut cur = RunCursor {
+        idx: *i,
+        prev: *previous,
+        after_brk: *after_break,
+        res: FastLatexResult::default(),
+    };
+    while cur.idx < len {
         if let Some(mut fast) = sink.try_fast_line() {
-            while idx < len {
-                match &inlines[idx] {
-                    Inline::Str(text) => {
-                        if text.is_empty() {
-                            res.saw_non_empty = true;
-                            prev = Some(&inlines[idx]);
-                            after_brk = false;
-                            idx += 1;
-                            continue;
-                        }
-                        let word: &str = if is_plain_text(text) {
-                            text.as_str()
-                        } else {
-                            if after_brk && text.starts_with('\u{a0}') {
-                                break;
-                            }
-                            escape_buf.clear();
-                            escape::escape_into(
-                                escape::StringContext::Text,
-                                text,
-                                smart,
-                                false,
-                                escape_buf,
-                            );
-                            if escape_buf.is_empty() {
-                                res.saw_non_empty = true;
-                                prev = Some(&inlines[idx]);
-                                after_brk = false;
-                                idx += 1;
-                                continue;
-                            }
-                            if !escape_buf.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-                                break;
-                            }
-                            escape_buf.as_str()
-                        };
-                        if wraps {
-                            let followed_by_space = matches!(
-                                inlines.get(idx + 1),
-                                Some(Inline::Space | Inline::SoftBreak)
-                            );
-                            if followed_by_space {
-                                if fast.write_word_space(word) {
-                                    res.saw_non_empty = true;
-                                    prev = inlines.get(idx + 1);
-                                    after_brk = false;
-                                    idx += 2;
-                                    continue;
-                                }
-                                break;
-                            }
-                            if fast.write_word_no_space(word) {
-                                res.saw_non_empty = true;
-                                prev = Some(&inlines[idx]);
-                                after_brk = false;
-                                idx += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                        if fast.write_word_no_space(word) {
-                            res.saw_non_empty = true;
-                            prev = Some(&inlines[idx]);
-                            after_brk = false;
-                            idx += 1;
-                            continue;
-                        }
-                        break;
-                    }
-                    Inline::Space => {
-                        fast.push_space();
-                        prev = Some(&inlines[idx]);
-                        after_brk = false;
-                        idx += 1;
-                        continue;
-                    }
-                    Inline::SoftBreak if wraps => {
-                        fast.push_space();
-                        prev = Some(&inlines[idx]);
-                        after_brk = false;
-                        idx += 1;
-                        continue;
-                    }
-                    Inline::Emph(inner) | Inline::Strong(inner)
-                        if cfg.can_nest && is_plain_latex_slice(inner, wraps) =>
-                    {
-                        let open = if matches!(&inlines[idx], Inline::Emph(_)) {
-                            "\\emph{"
-                        } else {
-                            "\\textbf{"
-                        };
-                        let cp = fast.checkpoint();
-                        if !fast.write_word_no_space(open)
-                            || !write_plain_slice_on(&mut fast, inner, wraps, wraps)
-                            || !fast.write_word_no_space("}")
-                        {
-                            fast.rollback(cp);
-                            break;
-                        }
-                        if inner.iter().any(|x| matches!(x, Inline::Str(_))) {
-                            res.saw_non_empty = true;
-                        }
-                        prev = Some(&inlines[idx]);
-                        after_brk = false;
-                        idx += 1;
-                        continue;
-                    }
-                    Inline::Code(b)
-                        if cfg.plain_code_ok
-                            && b.0.is_empty()
-                            && !b.1.is_empty()
-                            && is_plain_code(&b.1) =>
-                    {
-                        let code = b.1.as_str();
-                        if !fast.write_parts_no_space(&["\\texttt{", code, "}"], 9 + code.len()) {
-                            break;
-                        }
-                        res.saw_code = true;
-                        prev = Some(&inlines[idx]);
-                        after_brk = false;
-                        idx += 1;
-                        continue;
-                    }
-                    Inline::Math(MathType::InlineMath, math)
-                        if cfg.plain_math_ok && is_plain_inline_math(math) =>
-                    {
-                        let m = math.as_str();
-                        if !fast.write_parts_no_space(&["\\(", m, "\\)"], 4 + m.len()) {
-                            break;
-                        }
-                        res.saw_non_empty = true;
-                        prev = Some(&inlines[idx]);
-                        after_brk = false;
-                        idx += 1;
-                        continue;
-                    }
-                    Inline::Link(b)
-                        if cfg.plain_link_ok
-                            && b.0.id.is_empty()
-                            && is_plain_url(&b.2.url)
-                            && (matches!(b.1.as_slice(), [Inline::Str(t)] if t.as_str() == b.2.url.as_str())
-                                || is_plain_latex_slice(&b.1, wraps)) =>
-                    {
-                        let url = b.2.url.as_str();
-                        if matches!(b.1.as_slice(), [Inline::Str(t)] if t.as_str() == url) {
-                            if !fast.write_parts_no_space(&["\\url{", url, "}"], 6 + url.len()) {
-                                break;
-                            }
-                            res.saw_url = true;
-                        } else {
-                            let cp = fast.checkpoint();
-                            if !fast.write_parts_no_space(&["\\href{", url, "}{"], 8 + url.len())
-                                || !write_plain_slice_on(&mut fast, &b.1, wraps, wraps)
-                                || !fast.write_word_no_space("}")
-                            {
-                                fast.rollback(cp);
-                                break;
-                            }
-                            if b.1.iter().any(|x| matches!(x, Inline::Str(_))) {
-                                res.saw_non_empty = true;
-                            }
-                        }
-                        prev = Some(&inlines[idx]);
-                        after_brk = false;
-                        idx += 1;
-                        continue;
-                    }
-                    _ => break,
-                }
-            }
+            fast_line_run(&mut fast, escape_buf, inlines, cfg, &mut cur);
         }
-        if idx >= len {
+        if cur.idx >= len {
             break;
         }
-        match &inlines[idx] {
+        if !slow_inline_step(sink, escape_buf, inlines, cfg, &mut cur) {
+            break;
+        }
+    }
+    *i = cur.idx;
+    *previous = cur.prev;
+    *after_break = cur.after_brk;
+    cur.res
+}
+
+/// Position and flags that [`fast_plain_latex_run`] carries between its fast
+/// and slow steps.
+struct RunCursor<'a> {
+    idx: usize,
+    prev: Option<&'a Inline>,
+    after_brk: bool,
+    res: FastLatexResult,
+}
+
+impl<'a> RunCursor<'a> {
+    /// Moves past the inline at `idx`.
+    #[inline(always)]
+    fn step(&mut self, inlines: &'a [Inline]) {
+        self.prev = Some(&inlines[self.idx]);
+        self.after_brk = false;
+        self.idx += 1;
+    }
+
+    /// Moves past the inline at `idx` and the space `next` after it.
+    #[inline(always)]
+    fn step_with_space(&mut self, next: Option<&'a Inline>) {
+        self.prev = next;
+        self.after_brk = false;
+        self.idx += 2;
+    }
+}
+
+/// Writes inlines on one `FastLine` until the slice ends or an inline needs
+/// the slow path.
+#[inline(always)]
+fn fast_line_run<'a>(
+    fast: &mut FastLine<'_>,
+    escape_buf: &mut String,
+    inlines: &'a [Inline],
+    cfg: FastLatexConfig,
+    cur: &mut RunCursor<'a>,
+) {
+    let len = inlines.len();
+    let wraps = cfg.wraps;
+    while cur.idx < len {
+        match &inlines[cur.idx] {
             Inline::Str(text) => {
-                if after_brk && text.starts_with('\u{a0}') {
+                if !fast_line_str(fast, escape_buf, inlines, text, cfg, cur) {
                     break;
                 }
-                res.saw_non_empty = true;
-                if is_plain_text(text) {
-                    if let Some(next @ (Inline::Space | Inline::SoftBreak)) = inlines.get(idx + 1)
-                        && (matches!(next, Inline::Space) || wraps)
-                    {
-                        sink.text_sized_space(text, text.len());
-                        prev = Some(next);
-                        after_brk = false;
-                        idx += 2;
-                        continue;
-                    }
-                    sink.text_sized(text, text.len());
-                } else {
-                    escape_buf.clear();
-                    escape::escape_into(
-                        escape::StringContext::Text,
-                        text,
-                        smart,
-                        false,
-                        escape_buf,
-                    );
-                    if !escape_buf.is_empty() {
-                        if escape_buf.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-                            if let Some(next @ (Inline::Space | Inline::SoftBreak)) =
-                                inlines.get(idx + 1)
-                                && (matches!(next, Inline::Space) || wraps)
-                            {
-                                sink.text_sized_space(escape_buf, escape_buf.len());
-                                prev = Some(next);
-                                after_brk = false;
-                                idx += 2;
-                                continue;
-                            }
-                            sink.text_sized(escape_buf, escape_buf.len());
-                        } else {
-                            sink.text(escape_buf);
-                        }
-                    }
-                }
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
             }
             Inline::Space => {
-                sink.space();
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
+                fast.push_space();
+                cur.step(inlines);
             }
             Inline::SoftBreak if wraps => {
-                sink.space();
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
+                fast.push_space();
+                cur.step(inlines);
             }
             Inline::Emph(inner) | Inline::Strong(inner)
                 if cfg.can_nest && is_plain_latex_slice(inner, wraps) =>
             {
-                let open = if matches!(&inlines[idx], Inline::Emph(_)) {
+                let open = if matches!(&inlines[cur.idx], Inline::Emph(_)) {
                     "\\emph{"
                 } else {
                     "\\textbf{"
                 };
-                sink.text_sized(open, open.len());
-                write_plain_slice_sink(sink, inner, wraps);
-                sink.text_sized("}", 1);
-                if inner.iter().any(|x| matches!(x, Inline::Str(_))) {
-                    res.saw_non_empty = true;
+                let cp = fast.checkpoint();
+                if !fast.write_word_no_space(open)
+                    || !write_plain_slice_on(fast, inner, wraps, wraps)
+                    || !fast.write_word_no_space("}")
+                {
+                    fast.rollback(cp);
+                    break;
                 }
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
+                if inner.iter().any(|x| matches!(x, Inline::Str(_))) {
+                    cur.res.saw_non_empty = true;
+                }
+                cur.step(inlines);
             }
             Inline::Code(b)
                 if cfg.plain_code_ok
@@ -542,21 +380,21 @@ pub fn fast_plain_latex_run<'a>(
                     && is_plain_code(&b.1) =>
             {
                 let code = b.1.as_str();
-                sink.text_parts_sized(&["\\texttt{", code, "}"], 9 + code.len(), 9 + code.len());
-                res.saw_code = true;
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
+                if !fast.write_parts_no_space(&["\\texttt{", code, "}"], 9 + code.len()) {
+                    break;
+                }
+                cur.res.saw_code = true;
+                cur.step(inlines);
             }
             Inline::Math(MathType::InlineMath, math)
                 if cfg.plain_math_ok && is_plain_inline_math(math) =>
             {
                 let m = math.as_str();
-                sink.text_parts_sized(&["\\(", m, "\\)"], 4 + m.len(), 4 + m.len());
-                res.saw_non_empty = true;
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
+                if !fast.write_parts_no_space(&["\\(", m, "\\)"], 4 + m.len()) {
+                    break;
+                }
+                cur.res.saw_non_empty = true;
+                cur.step(inlines);
             }
             Inline::Link(b)
                 if cfg.plain_link_ok
@@ -567,27 +405,215 @@ pub fn fast_plain_latex_run<'a>(
             {
                 let url = b.2.url.as_str();
                 if matches!(b.1.as_slice(), [Inline::Str(t)] if t.as_str() == url) {
-                    sink.text_parts_sized(&["\\url{", url, "}"], 6 + url.len(), 6 + url.len());
-                    res.saw_url = true;
+                    if !fast.write_parts_no_space(&["\\url{", url, "}"], 6 + url.len()) {
+                        break;
+                    }
+                    cur.res.saw_url = true;
                 } else {
-                    sink.text_parts_sized(&["\\href{", url, "}{"], 8 + url.len(), 8 + url.len());
-                    write_plain_slice_sink(sink, &b.1, wraps);
-                    sink.text_sized("}", 1);
+                    let cp = fast.checkpoint();
+                    if !fast.write_parts_no_space(&["\\href{", url, "}{"], 8 + url.len())
+                        || !write_plain_slice_on(fast, &b.1, wraps, wraps)
+                        || !fast.write_word_no_space("}")
+                    {
+                        fast.rollback(cp);
+                        break;
+                    }
                     if b.1.iter().any(|x| matches!(x, Inline::Str(_))) {
-                        res.saw_non_empty = true;
+                        cur.res.saw_non_empty = true;
                     }
                 }
-                prev = Some(&inlines[idx]);
-                after_brk = false;
-                idx += 1;
+                cur.step(inlines);
             }
             _ => break,
         }
     }
-    *i = idx;
-    *previous = prev;
-    *after_break = after_brk;
-    res
+}
+
+/// Writes the `Str` at `idx`, and a space after it, on the `FastLine`.
+/// Returns `false` when the text needs the slow path or the line is full.
+#[inline(always)]
+fn fast_line_str<'a>(
+    fast: &mut FastLine<'_>,
+    escape_buf: &mut String,
+    inlines: &'a [Inline],
+    text: &Text,
+    cfg: FastLatexConfig,
+    cur: &mut RunCursor<'a>,
+) -> bool {
+    if text.is_empty() {
+        cur.res.saw_non_empty = true;
+        cur.step(inlines);
+        return true;
+    }
+    let word: &str = if is_plain_text(text) {
+        text.as_str()
+    } else {
+        if cur.after_brk && text.starts_with('\u{a0}') {
+            return false;
+        }
+        escape_buf.clear();
+        escape::escape_into(
+            escape::StringContext::Text,
+            text,
+            cfg.smart,
+            false,
+            escape_buf,
+        );
+        if escape_buf.is_empty() {
+            cur.res.saw_non_empty = true;
+            cur.step(inlines);
+            return true;
+        }
+        if !escape_buf.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return false;
+        }
+        escape_buf.as_str()
+    };
+    if cfg.wraps {
+        let followed_by_space = matches!(
+            inlines.get(cur.idx + 1),
+            Some(Inline::Space | Inline::SoftBreak)
+        );
+        if followed_by_space {
+            if fast.write_word_space(word) {
+                cur.res.saw_non_empty = true;
+                cur.step_with_space(inlines.get(cur.idx + 1));
+                return true;
+            }
+            return false;
+        }
+        if fast.write_word_no_space(word) {
+            cur.res.saw_non_empty = true;
+            cur.step(inlines);
+            return true;
+        }
+        return false;
+    }
+    if fast.write_word_no_space(word) {
+        cur.res.saw_non_empty = true;
+        cur.step(inlines);
+        return true;
+    }
+    false
+}
+
+/// Writes the inline at `idx` through the `Sink` when no `FastLine` takes it.
+/// Returns `false` when the inline ends the plain run.
+#[inline(always)]
+fn slow_inline_step<'a>(
+    sink: &mut Sink,
+    escape_buf: &mut String,
+    inlines: &'a [Inline],
+    cfg: FastLatexConfig,
+    cur: &mut RunCursor<'a>,
+) -> bool {
+    let wraps = cfg.wraps;
+    match &inlines[cur.idx] {
+        Inline::Str(text) => {
+            if cur.after_brk && text.starts_with('\u{a0}') {
+                return false;
+            }
+            cur.res.saw_non_empty = true;
+            if is_plain_text(text) {
+                if let Some(next @ (Inline::Space | Inline::SoftBreak)) = inlines.get(cur.idx + 1)
+                    && (matches!(next, Inline::Space) || wraps)
+                {
+                    sink.text_sized_space(text, text.len());
+                    cur.step_with_space(Some(next));
+                    return true;
+                }
+                sink.text_sized(text, text.len());
+            } else {
+                escape_buf.clear();
+                escape::escape_into(
+                    escape::StringContext::Text,
+                    text,
+                    cfg.smart,
+                    false,
+                    escape_buf,
+                );
+                if !escape_buf.is_empty() {
+                    if escape_buf.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                        if let Some(next @ (Inline::Space | Inline::SoftBreak)) =
+                            inlines.get(cur.idx + 1)
+                            && (matches!(next, Inline::Space) || wraps)
+                        {
+                            sink.text_sized_space(escape_buf, escape_buf.len());
+                            cur.step_with_space(Some(next));
+                            return true;
+                        }
+                        sink.text_sized(escape_buf, escape_buf.len());
+                    } else {
+                        sink.text(escape_buf);
+                    }
+                }
+            }
+            cur.step(inlines);
+        }
+        Inline::Space => {
+            sink.space();
+            cur.step(inlines);
+        }
+        Inline::SoftBreak if wraps => {
+            sink.space();
+            cur.step(inlines);
+        }
+        Inline::Emph(inner) | Inline::Strong(inner)
+            if cfg.can_nest && is_plain_latex_slice(inner, wraps) =>
+        {
+            let open = if matches!(&inlines[cur.idx], Inline::Emph(_)) {
+                "\\emph{"
+            } else {
+                "\\textbf{"
+            };
+            sink.text_sized(open, open.len());
+            write_plain_slice_sink(sink, inner, wraps);
+            sink.text_sized("}", 1);
+            if inner.iter().any(|x| matches!(x, Inline::Str(_))) {
+                cur.res.saw_non_empty = true;
+            }
+            cur.step(inlines);
+        }
+        Inline::Code(b)
+            if cfg.plain_code_ok && b.0.is_empty() && !b.1.is_empty() && is_plain_code(&b.1) =>
+        {
+            let code = b.1.as_str();
+            sink.text_parts_sized(&["\\texttt{", code, "}"], 9 + code.len(), 9 + code.len());
+            cur.res.saw_code = true;
+            cur.step(inlines);
+        }
+        Inline::Math(MathType::InlineMath, math)
+            if cfg.plain_math_ok && is_plain_inline_math(math) =>
+        {
+            let m = math.as_str();
+            sink.text_parts_sized(&["\\(", m, "\\)"], 4 + m.len(), 4 + m.len());
+            cur.res.saw_non_empty = true;
+            cur.step(inlines);
+        }
+        Inline::Link(b)
+            if cfg.plain_link_ok
+                && b.0.id.is_empty()
+                && is_plain_url(&b.2.url)
+                && (matches!(b.1.as_slice(), [Inline::Str(t)] if t.as_str() == b.2.url.as_str())
+                    || is_plain_latex_slice(&b.1, wraps)) =>
+        {
+            let url = b.2.url.as_str();
+            if matches!(b.1.as_slice(), [Inline::Str(t)] if t.as_str() == url) {
+                sink.text_parts_sized(&["\\url{", url, "}"], 6 + url.len(), 6 + url.len());
+                cur.res.saw_url = true;
+            } else {
+                sink.text_parts_sized(&["\\href{", url, "}{"], 8 + url.len(), 8 + url.len());
+                write_plain_slice_sink(sink, &b.1, wraps);
+                sink.text_sized("}", 1);
+                if b.1.iter().any(|x| matches!(x, Inline::Str(_))) {
+                    cur.res.saw_non_empty = true;
+                }
+            }
+            cur.step(inlines);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Checks whether `inlines` can be fully rendered by [`fast_plain_latex_run`]
