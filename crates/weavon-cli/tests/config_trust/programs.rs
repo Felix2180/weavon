@@ -1,9 +1,12 @@
-//! The programs of a trusted project file: a JSON filter and a
-//! `pdf-engine`.
+//! The programs of a trusted project file: a JSON filter, a `pdf-engine`
+//! and a program that a Lua script starts.
 
 use super::Work;
 #[cfg(unix)]
 use super::converts;
+
+#[cfg(unix)]
+const UNRECORDED: &str = "and 'weavon trust' did not record it. 'weavon trust' records each filter, interpreter and PDF engine of weavon.yaml";
 
 #[cfg(unix)]
 pub(super) fn executable(work: &Work, name: &str, text: &str) {
@@ -274,14 +277,96 @@ fn a_program_in_the_project_that_trust_did_not_record_does_not_start() {
         let absolute = work.run_with_path("p", args, &path_with(&work, "p/bin"));
         assert!(!work.path("RAN").exists(), "{name}: {}", absolute.stderr);
         assert!(
-            absolute.stderr.contains("Run 'weavon trust' to record it")
-                && !absolute.stderr.contains("record it.."),
+            absolute.stderr.contains(UNRECORDED) && !absolute.stderr.contains("weavon.yaml.."),
             "{name}: {}",
             absolute.stderr
         );
         let relative = work.run_with_path("p", args, &format!("bin:.:{system}"));
         assert!(!work.path("RAN").exists(), "{name}: {}", relative.stderr);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trusted_lua_script_starts_no_program_of_the_project_that_trust_did_not_record() {
+    let system = std::env::var("PATH").unwrap_or_default();
+    let relative = format!(".:{system}");
+    let missing = "tool: createProcess: posix_spawnp: does not exist";
+    let cases = [
+        (
+            "pipe",
+            "pandoc.pipe('./tool', {}, '')",
+            "p/tool",
+            83,
+            UNRECORDED,
+        ),
+        (
+            "command",
+            "pandoc.system.command('./tool', {})",
+            "p/tool",
+            1,
+            UNRECORDED,
+        ),
+        (
+            "cwd",
+            "pandoc.system.command('./tool', {}, '', {cwd = 'sub'})",
+            "p/sub/tool",
+            1,
+            UNRECORDED,
+        ),
+        (
+            "relative-path",
+            "pandoc.pipe('tool', {}, '')",
+            "p/tool",
+            83,
+            missing,
+        ),
+    ];
+    for (name, call, tool, code, message) in cases {
+        let path = if name == "relative-path" {
+            &relative
+        } else {
+            &system
+        };
+        let work = Work::new(&format!("lua-start-{name}"));
+        work.write("p/weavon.yaml", "lua-filters: [start.lua]\nto: plain\n");
+        work.write("p/start.lua", &format!("{call}\n"));
+        work.write("p/doc.md", "word\n");
+        let trust = work.run_with_path("p", &["trust"], path);
+        assert_eq!(trust.code, 0, "{name}: {}", trust.stderr);
+        executable(
+            &work,
+            tool,
+            &format!("#!/bin/sh\n: > '{}'\n", work.path("RAN").display()),
+        );
+        let run = work.run_with_path("p", &["doc.md"], path);
+        assert!(!work.path("RAN").exists(), "{name}: {}", run.stderr);
+        assert_eq!(run.code, code, "{name}: {}", run.stderr);
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trusted_lua_script_starts_a_program_outside_the_project() {
+    let work = Work::new("lua-start-outside");
+    work.write("p/weavon.yaml", "lua-filters: [start.lua]\nto: plain\n");
+    work.write(
+        "p/start.lua",
+        "assert(pandoc.pipe('cat', {}, 'x') == 'x')\n\
+         local code = pandoc.system.command('./tool', {}, '', {cwd = '../outside'})\n\
+         assert(code == false)\n",
+    );
+    work.write("p/doc.md", "word\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    executable(
+        &work,
+        "outside/tool",
+        &format!("#!/bin/sh\n: > '{}'\n", work.path("RAN").display()),
+    );
+    converts(&work.run("p", &["doc.md"]), "word\n");
+    assert!(work.path("RAN").exists());
 }
 
 #[cfg(unix)]
