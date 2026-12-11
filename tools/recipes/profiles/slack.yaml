@@ -1,0 +1,6 @@
+# Slack: message text in Slack mrkdwn, for a message, a webhook or the Slack API.
+from: markdown-raw_html-raw_tex-raw_attribute-native_divs-native_spans
+to: plain
+wrap: none
+filters:
+  - ${.}/slack.lua

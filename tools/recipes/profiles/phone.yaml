@@ -1,0 +1,4 @@
+# Phone: a PDF page of 90 mm by 160 mm that a phone shows at full width.
+to: pdf
+variables:
+  pdf-css: "@page { size: 90mm 160mm; margin: 5mm; } body { font-size: 9pt; }"

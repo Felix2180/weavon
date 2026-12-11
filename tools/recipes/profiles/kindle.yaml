@@ -1,0 +1,4 @@
+# Kindle: EPUB 3, which Send to Kindle accepts, with one chapter for each level-1 heading.
+to: epub3
+epub-chapter-level: 1
+table-of-contents: true
