@@ -250,6 +250,125 @@ fn trim_inline_end(text: &str) -> &str {
     text.trim_end_matches(inline_whitespace)
 }
 
+const MISSING: usize = usize::MAX;
+
+/// The position and the pending output of one `Parser::scan` run.
+struct ScanState<'a> {
+    text: &'a str,
+    end: usize,
+    depth: usize,
+    smart: bool,
+    ealb: bool,
+    closers: [usize; DELIMITERS.len()],
+    out: Vec<Inline>,
+    word: String,
+    cursor: usize,
+    prev: Option<char>,
+    boundary: bool,
+    role_end: usize,
+    email_end_offset: usize,
+    name_start: usize,
+    non_name_end: usize,
+    invalid_name_end: usize,
+}
+
+impl ScanState<'_> {
+    #[inline(always)]
+    fn whitespace(&mut self, rest: &str) {
+        flush(&mut self.word, &mut self.out);
+        let len = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() && c != '\u{a0}')
+                .len();
+        let newline = weavon_core::shared::str_to(rest, len).contains('\n');
+        if !newline
+            || !self.ealb
+            || !self.prev.is_some_and(wide)
+            || !first(weavon_core::shared::str_from(rest, len)).is_some_and(wide)
+        {
+            self.out.push(if newline {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+        }
+        self.cursor += len;
+        self.boundary = true;
+    }
+
+    #[inline(always)]
+    fn standalone_uri(&mut self, rest: &str) -> Option<(usize, Inline)> {
+        if let Some(end) = uri_end(rest) {
+            return Some((end, autolink(weavon_core::shared::str_to(rest, end), false)));
+        }
+        if self.cursor >= self.email_end_offset {
+            let (end, local) = email_end(rest);
+            self.email_end_offset = self.cursor + local;
+            if let Some(end) = end {
+                return Some((end, autolink(weavon_core::shared::str_to(rest, end), true)));
+            }
+        }
+        None
+    }
+
+    #[inline(always)]
+    fn push_parsed(&mut self, parsed: Option<(usize, Inline)>, c: char, rest: &str, next: usize) {
+        if let Some((len, inline)) = parsed {
+            flush(&mut self.word, &mut self.out);
+            self.out.push(inline);
+            self.cursor += len;
+        } else if self.smart && rest.starts_with("...") {
+            self.word.push('\u{2026}');
+            self.cursor += 3;
+        } else if self.smart && rest.starts_with("--") {
+            let em = rest.starts_with("---");
+            self.word.push(if em { '\u{2014}' } else { '\u{2013}' });
+            self.cursor += if em { 3 } else { 2 };
+        } else {
+            self.word.push(if self.smart && c == '\'' {
+                '\u{2019}'
+            } else {
+                c
+            });
+            self.cursor = next;
+        }
+        self.boundary = false;
+    }
+
+    /// Updates the bounds of the reference name at the end of the word.
+    #[inline(always)]
+    fn word_end(&mut self) {
+        if self.word.is_empty() {
+            self.name_start = 0;
+            self.non_name_end = 0;
+            self.invalid_name_end = 0;
+            return;
+        }
+        if self
+            .word
+            .chars()
+            .rev()
+            .take(2)
+            .filter(|&c| !c.is_alphanumeric() && name_char(c))
+            .count()
+            == 2
+        {
+            self.invalid_name_end = self.word.len();
+        }
+        if self
+            .word
+            .chars()
+            .next_back()
+            .is_some_and(|last| !name_char(last))
+        {
+            self.non_name_end = self.word.len();
+        }
+        if before(self.prev) && !matches!(self.prev, Some('-' | ':')) {
+            self.name_start = self.word.len();
+        }
+    }
+}
+
 impl Parser<'_> {
     pub(super) fn inlines(&mut self, text: &str, pos: &SourcePos) -> Vec<Inline> {
         let text = text.trim_matches(inline_whitespace);
@@ -281,304 +400,263 @@ impl Parser<'_> {
         text: &str,
         pos: &SourcePos,
         depth: usize,
-        mut end: usize,
+        end: usize,
         paragraph_end: &mut dyn FnMut(usize) -> usize,
     ) -> Vec<Inline> {
-        let smart = self.enabled(Extension::Smart);
-        let ealb = self.enabled(Extension::EastAsianLineBreaks);
-        const MISSING: usize = usize::MAX;
-        let mut closers = [0; DELIMITERS.len()];
-        let mut out = Vec::new();
-        let mut word = String::new();
-        let mut cursor = 0;
-        let mut prev = None;
-        let mut boundary = true;
-        let mut role_end = 0;
-        let mut email_end_offset = 0;
-        let mut name_start = 0;
-        let mut non_name_end = 0;
-        let mut invalid_name_end = 0;
-        while let Some(c) = first(weavon_core::shared::str_range(text, cursor, end)) {
-            let rest = weavon_core::shared::str_range(text, cursor, end);
-            let next = cursor + c.len_utf8();
+        let mut s = ScanState {
+            text,
+            end,
+            depth,
+            smart: self.enabled(Extension::Smart),
+            ealb: self.enabled(Extension::EastAsianLineBreaks),
+            closers: [0; DELIMITERS.len()],
+            out: Vec::new(),
+            word: String::new(),
+            cursor: 0,
+            prev: None,
+            boundary: true,
+            role_end: 0,
+            email_end_offset: 0,
+            name_start: 0,
+            non_name_end: 0,
+            invalid_name_end: 0,
+        };
+        while let Some(c) = first(weavon_core::shared::str_range(text, s.cursor, s.end)) {
+            let rest = weavon_core::shared::str_range(text, s.cursor, s.end);
+            let next = s.cursor + c.len_utf8();
             if c.is_whitespace() && c != '\u{a0}' {
-                flush(&mut word, &mut out);
-                let len = rest.len()
-                    - rest
-                        .trim_start_matches(|c: char| c.is_whitespace() && c != '\u{a0}')
-                        .len();
-                let newline = weavon_core::shared::str_to(rest, len).contains('\n');
-                if !newline
-                    || !ealb
-                    || !prev.is_some_and(wide)
-                    || !first(weavon_core::shared::str_from(rest, len)).is_some_and(wide)
-                {
-                    out.push(if newline {
-                        Inline::SoftBreak
-                    } else {
-                        Inline::Space
-                    });
-                }
-                cursor += len;
-                boundary = true;
+                s.whitespace(rest);
             } else if c == '\\' {
-                if let Some(escaped) = first(weavon_core::shared::str_range(text, next, end)) {
-                    cursor = next + escaped.len_utf8();
+                if let Some(escaped) = first(weavon_core::shared::str_range(text, next, s.end)) {
+                    s.cursor = next + escaped.len_utf8();
                     if escaped.is_whitespace() {
-                        if first(weavon_core::shared::str_range(text, cursor, end))
+                        if first(weavon_core::shared::str_range(text, s.cursor, s.end))
                             .is_some_and(|c| "*:`|[_".contains(c))
                         {
-                            flush(&mut word, &mut out);
-                            name_start = 0;
-                            non_name_end = 0;
+                            flush(&mut s.word, &mut s.out);
+                            s.name_start = 0;
+                            s.non_name_end = 0;
                         }
-                        boundary = true;
-                        prev = Some(' ');
+                        s.boundary = true;
+                        s.prev = Some(' ');
                         continue;
                     }
-                    word.push(escaped);
+                    s.word.push(escaped);
                 } else {
-                    word.push(c);
-                    cursor = next;
+                    s.word.push(c);
+                    s.cursor = next;
                 }
-                boundary = false;
+                s.boundary = false;
             } else {
                 let mut parsed = None;
-                if (boundary || before(prev)) && c.is_ascii_alphanumeric() {
-                    if let Some(end) = uri_end(rest) {
-                        parsed =
-                            Some((end, autolink(weavon_core::shared::str_to(rest, end), false)));
-                    } else if cursor >= email_end_offset {
-                        let (end, local) = email_end(rest);
-                        email_end_offset = cursor + local;
-                        if let Some(end) = end {
-                            parsed =
-                                Some((end, autolink(weavon_core::shared::str_to(rest, end), true)));
-                        }
-                    }
+                if (s.boundary || before(s.prev)) && c.is_ascii_alphanumeric() {
+                    parsed = s.standalone_uri(rest);
                 }
                 if parsed.is_none()
-                    && (before(prev)
-                        || boundary
+                    && (before(s.prev)
+                        || s.boundary
                         || matches!(c, ':' | '|')
                         || rest.starts_with("``")
-                        || c == '`' && prev == Some('`') && word.is_empty())
+                        || c == '`' && s.prev == Some('`') && s.word.is_empty())
                 {
-                    let role = if c == ':' && cursor >= role_end {
-                        let run = rest
-                            .bytes()
-                            .take_while(|c| c.is_ascii_alphanumeric() || b":-_+.".contains(c))
-                            .count();
-                        role_end = cursor + run;
-                        role_prefix(rest)
-                    } else {
-                        None
-                    };
-                    let internal = rest.starts_with("_`");
-                    let offset = role.map_or(usize::from(internal), |(_, len)| len);
-                    let tail = weavon_core::shared::str_from(rest, offset);
-                    if c == '_'
-                        && !internal
-                        && let Some(name) = internal_name(weavon_core::shared::str_from(rest, 1))
-                    {
-                        parsed = Some((1 + name.len(), self.internal_target(name)));
-                    }
-                    if c == '[' {
-                        let len = weavon_core::shared::str_from(rest, 1)
-                            .bytes()
-                            .take_while(|b| b.is_ascii_alphanumeric() || b"#*-_.:".contains(b))
-                            .count();
-                        if len > 0
-                            && rest.get(1 + len..).is_some_and(|s| {
-                                s.starts_with("]_")
-                                    && after(first(weavon_core::shared::str_from(s, 2)))
-                            })
-                        {
-                            parsed = Some((
-                                len + 3,
-                                self.reference(
-                                    Reference::Note(
-                                        weavon_core::shared::str_range(rest, 1, 1 + len).into(),
-                                    ),
-                                    pos,
-                                ),
-                            ));
-                        }
-                    }
-                    if parsed.is_none() {
-                        for (kind, marker) in DELIMITERS.iter().enumerate() {
-                            if kind >= 5 && (!smart || depth >= 16) {
-                                continue;
-                            }
-                            let Some(content) = tail.strip_prefix(marker) else {
-                                continue;
-                            };
-                            if !matches!(kind, 2 | 3) && !opening(tail, marker) {
-                                continue;
-                            }
-                            if matches!(kind, 0..=4) && paired(prev, first(content)) {
-                                continue;
-                            }
-                            let start = cursor + offset + marker.len();
-                            if closers[kind] <= start {
-                                closers[kind] = if kind == 2 {
-                                    weavon_core::shared::str_from(text, start)
-                                        .find(marker)
-                                        .map(|offset| start + offset)
-                                } else {
-                                    closing(weavon_core::shared::str_to(text, end), start, marker)
-                                }
-                                .unwrap_or(MISSING);
-                            }
-                            let close = closers[kind];
-                            if close == MISSING || close < start || close == start && kind != 2 {
-                                continue;
-                            }
-                            let after_close = close + marker.len();
-                            if after_close > end {
-                                end = trim_inline_end(weavon_core::shared::str_to(
-                                    text,
-                                    paragraph_end(after_close),
-                                ))
-                                .len();
-                                closers.fill(0);
-                            }
-                            let value = weavon_core::shared::str_range(text, start, close);
-                            let mut size = after_close - cursor;
-                            let suffix = weavon_core::shared::str_range(text, after_close, end);
-                            if kind == 3
-                                && role.is_none()
-                                && !internal
-                                && suffix.starts_with(':')
-                                && suffix_role(suffix).is_none()
-                            {
-                                continue;
-                            }
-                            let inline = match kind {
-                                0 => Inline::Strong(words(value, ealb)),
-                                1 => Inline::Emph(words(value, ealb)),
-                                2 => Inline::code(
-                                    Attr::default(),
-                                    weavon_core::shared::text_owned(
-                                        value.trim().replace('\n', " "),
-                                    ),
-                                ),
-                                3 if internal => self.internal_target(value),
-                                3 if role.is_none() && suffix.starts_with('_') => {
-                                    let anonymous = suffix.starts_with("__");
-                                    size += if anonymous { 2 } else { 1 };
-                                    self.phrase_link(value, anonymous, pos)
-                                }
-                                3 => {
-                                    let trailing = if role.is_none() {
-                                        suffix_role(suffix)
-                                    } else {
-                                        None
-                                    };
-                                    size += trailing.map_or(0, |r| r.len() + 2);
-                                    let name = role
-                                        .map(|(r, _)| r)
-                                        .or(trailing)
-                                        .unwrap_or(&self.default_role);
-                                    self.role(name, value)
-                                }
-                                4 => {
-                                    let linked = suffix.starts_with('_');
-                                    size += usize::from(linked);
-                                    self.reference(
-                                        Reference::Substitution(value.to_owned(), linked),
-                                        pos,
-                                    )
-                                }
-                                _ => Inline::Quoted(
-                                    if kind == 5 {
-                                        QuoteType::SingleQuote
-                                    } else {
-                                        QuoteType::DoubleQuote
-                                    },
-                                    self.scan(value, pos, depth + 1, value.len(), &mut |_| {
-                                        value.len()
-                                    }),
-                                ),
-                            };
-                            parsed = Some((size, inline));
-                            break;
-                        }
-                    }
+                    parsed = self.markup(&mut s, c, rest, pos, paragraph_end);
                 }
-                if parsed.is_none()
-                    && c == '_'
-                    && non_name_end <= name_start
-                    && invalid_name_end <= name_start
-                    && word.chars().next_back().is_some_and(char::is_alphanumeric)
-                {
-                    let len = if rest.starts_with("__") { 2 } else { 1 };
-                    if after(first(weavon_core::shared::str_from(rest, len)))
-                        && first(weavon_core::shared::str_from(&word, name_start))
-                            .is_some_and(char::is_alphanumeric)
-                    {
-                        let name = word.split_off(name_start);
-                        let label = vec![str_inline(&name)];
-                        let reference = if len == 2 {
-                            Reference::Anonymous(label)
-                        } else {
-                            Reference::Link(key(&name), label)
-                        };
-                        parsed = Some((len, self.reference(reference, pos)));
-                    }
+                if parsed.is_none() && c == '_' {
+                    parsed = self.simple_reference(&mut s, rest, pos);
                 }
-                if let Some((len, inline)) = parsed {
-                    flush(&mut word, &mut out);
-                    out.push(inline);
-                    cursor += len;
-                    boundary = false;
-                } else if smart && rest.starts_with("...") {
-                    word.push('\u{2026}');
-                    cursor += 3;
-                    boundary = false;
-                } else if smart && rest.starts_with("--") {
-                    let em = rest.starts_with("---");
-                    word.push(if em { '\u{2014}' } else { '\u{2013}' });
-                    cursor += if em { 3 } else { 2 };
-                    boundary = false;
-                } else {
-                    word.push(if smart && c == '\'' { '\u{2019}' } else { c });
-                    cursor = next;
-                    boundary = false;
-                }
+                s.push_parsed(parsed, c, rest, next);
             }
-            prev = weavon_core::shared::str_to(text, cursor)
+            s.prev = weavon_core::shared::str_to(text, s.cursor)
                 .chars()
                 .next_back();
-            if word.is_empty() {
-                name_start = 0;
-                non_name_end = 0;
-                invalid_name_end = 0;
-            } else {
-                if word
-                    .chars()
-                    .rev()
-                    .take(2)
-                    .filter(|&c| !c.is_alphanumeric() && name_char(c))
-                    .count()
-                    == 2
-                {
-                    invalid_name_end = word.len();
-                }
-                if word
-                    .chars()
-                    .next_back()
-                    .is_some_and(|last| !name_char(last))
-                {
-                    non_name_end = word.len();
-                }
-                if before(prev) && !matches!(prev, Some('-' | ':')) {
-                    name_start = word.len();
-                }
+            s.word_end();
+        }
+        flush(&mut s.word, &mut s.out);
+        s.out
+    }
+
+    /// Reads a role, an inline target, a footnote reference or an inline
+    /// markup span that starts at `c`.
+    #[inline(always)]
+    fn markup(
+        &mut self,
+        s: &mut ScanState<'_>,
+        c: char,
+        rest: &str,
+        pos: &SourcePos,
+        paragraph_end: &mut dyn FnMut(usize) -> usize,
+    ) -> Option<(usize, Inline)> {
+        let text = s.text;
+        let cursor = s.cursor;
+        let mut parsed = None;
+        let role = if c == ':' && cursor >= s.role_end {
+            let run = rest
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || b":-_+.".contains(c))
+                .count();
+            s.role_end = cursor + run;
+            role_prefix(rest)
+        } else {
+            None
+        };
+        let internal = rest.starts_with("_`");
+        let offset = role.map_or(usize::from(internal), |(_, len)| len);
+        let tail = weavon_core::shared::str_from(rest, offset);
+        if c == '_'
+            && !internal
+            && let Some(name) = internal_name(weavon_core::shared::str_from(rest, 1))
+        {
+            parsed = Some((1 + name.len(), self.internal_target(name)));
+        }
+        if c == '[' {
+            let len = weavon_core::shared::str_from(rest, 1)
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || b"#*-_.:".contains(b))
+                .count();
+            if len > 0
+                && rest.get(1 + len..).is_some_and(|s| {
+                    s.starts_with("]_") && after(first(weavon_core::shared::str_from(s, 2)))
+                })
+            {
+                parsed = Some((
+                    len + 3,
+                    self.reference(
+                        Reference::Note(weavon_core::shared::str_range(rest, 1, 1 + len).into()),
+                        pos,
+                    ),
+                ));
             }
         }
-        flush(&mut word, &mut out);
-        out
+        if parsed.is_none() {
+            for (kind, marker) in DELIMITERS.iter().enumerate() {
+                if kind >= 5 && (!s.smart || s.depth >= 16) {
+                    continue;
+                }
+                let Some(content) = tail.strip_prefix(marker) else {
+                    continue;
+                };
+                if !matches!(kind, 2 | 3) && !opening(tail, marker) {
+                    continue;
+                }
+                if matches!(kind, 0..=4) && paired(s.prev, first(content)) {
+                    continue;
+                }
+                let start = cursor + offset + marker.len();
+                if s.closers[kind] <= start {
+                    s.closers[kind] = if kind == 2 {
+                        weavon_core::shared::str_from(text, start)
+                            .find(marker)
+                            .map(|offset| start + offset)
+                    } else {
+                        closing(weavon_core::shared::str_to(text, s.end), start, marker)
+                    }
+                    .unwrap_or(MISSING);
+                }
+                let close = s.closers[kind];
+                if close == MISSING || close < start || close == start && kind != 2 {
+                    continue;
+                }
+                let after_close = close + marker.len();
+                if after_close > s.end {
+                    s.end = trim_inline_end(weavon_core::shared::str_to(
+                        text,
+                        paragraph_end(after_close),
+                    ))
+                    .len();
+                    s.closers.fill(0);
+                }
+                let value = weavon_core::shared::str_range(text, start, close);
+                let mut size = after_close - cursor;
+                let suffix = weavon_core::shared::str_range(text, after_close, s.end);
+                if kind == 3
+                    && role.is_none()
+                    && !internal
+                    && suffix.starts_with(':')
+                    && suffix_role(suffix).is_none()
+                {
+                    continue;
+                }
+                let inline = match kind {
+                    0 => Inline::Strong(words(value, s.ealb)),
+                    1 => Inline::Emph(words(value, s.ealb)),
+                    2 => Inline::code(
+                        Attr::default(),
+                        weavon_core::shared::text_owned(value.trim().replace('\n', " ")),
+                    ),
+                    3 if internal => self.internal_target(value),
+                    3 if role.is_none() && suffix.starts_with('_') => {
+                        let anonymous = suffix.starts_with("__");
+                        size += if anonymous { 2 } else { 1 };
+                        self.phrase_link(value, anonymous, pos)
+                    }
+                    3 => {
+                        let trailing = if role.is_none() {
+                            suffix_role(suffix)
+                        } else {
+                            None
+                        };
+                        size += trailing.map_or(0, |r| r.len() + 2);
+                        let name = role
+                            .map(|(r, _)| r)
+                            .or(trailing)
+                            .unwrap_or(&self.default_role);
+                        self.role(name, value)
+                    }
+                    4 => {
+                        let linked = suffix.starts_with('_');
+                        size += usize::from(linked);
+                        self.reference(Reference::Substitution(value.to_owned(), linked), pos)
+                    }
+                    _ => Inline::Quoted(
+                        if kind == 5 {
+                            QuoteType::SingleQuote
+                        } else {
+                            QuoteType::DoubleQuote
+                        },
+                        self.scan(value, pos, s.depth + 1, value.len(), &mut |_| value.len()),
+                    ),
+                };
+                parsed = Some((size, inline));
+                break;
+            }
+        }
+        parsed
+    }
+
+    /// Reads a reference such as `name_` or `name__` at the end of the
+    /// current word.
+    #[inline(always)]
+    fn simple_reference(
+        &mut self,
+        s: &mut ScanState<'_>,
+        rest: &str,
+        pos: &SourcePos,
+    ) -> Option<(usize, Inline)> {
+        if s.non_name_end > s.name_start
+            || s.invalid_name_end > s.name_start
+            || !s
+                .word
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        {
+            return None;
+        }
+        let len = if rest.starts_with("__") { 2 } else { 1 };
+        if !(after(first(weavon_core::shared::str_from(rest, len)))
+            && first(weavon_core::shared::str_from(&s.word, s.name_start))
+                .is_some_and(char::is_alphanumeric))
+        {
+            return None;
+        }
+        let name = s.word.split_off(s.name_start);
+        let label = vec![str_inline(&name)];
+        let reference = if len == 2 {
+            Reference::Anonymous(label)
+        } else {
+            Reference::Link(key(&name), label)
+        };
+        Some((len, self.reference(reference, pos)))
     }
 
     fn internal_target(&mut self, value: &str) -> Inline {
