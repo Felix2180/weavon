@@ -44,13 +44,14 @@ input. Sanitize the HTML before you serve it to other users, or show it in an
 isolated origin. A public conversion API needs request limits and a policy for
 the conversion options that clients can use.
 
-Weavon forbids Rust `unsafe` code outside the crates `weavon-lua`, `weavon-c`
-and `weavon-wasm`. The `weavon-lua` crate permits it at the audited Lua C
-foreign function interface, and ADRs 11 and 19 in the
+Weavon forbids Rust `unsafe` code outside the crates `weavon-lua`, `weavon-c`,
+`weavon-wasm` and `weavon-alloc`. The `weavon-lua` crate permits it at the
+audited Lua C foreign function interface, and ADRs 11 and 19 in the
 [architecture decisions](docs/ADR.md) describe that interface. The C ABI
 crate, `weavon-c`, permits audited `unsafe` code only where it reads and
 writes C pointers, and `weavon-wasm` permits audited `unsafe` code only at its
-linear-memory ABI boundary (ADR 29).
+linear-memory ABI boundary (ADR 29). `weavon-alloc` permits it only where it
+gives each allocation request to the system allocator (ADR 40).
 
 ## Multi-tenant hardening
 

@@ -78,6 +78,8 @@ STDERR_WRITE_ALLOW = {
     ("crates/weavon-cli/src/stderr.rs", "text"): "the program writes a message through terminal_text",
     ("crates/weavon-cli/src/stderr.rs", "styled"): "the program writes a TerminalText, which shows each control character of its text as a picture",
     ("crates/weavon-server/src/server.rs", "run"): "the start line of weavon server holds only a socket address",
+    ("crates/weavon-server/src/worker.rs", "log"): "the server writes a message for its operator through terminal_text",
+    ("crates/weavon-cli/src/memory.rs", "watch"): "the watcher writes the stop mark or a report that terminal_text made before, with no allocation, then ends the process",
     ("crates/weavon-lua/src/filter.rs", "run_scoped_op"): "a script of full mode writes its warning unchanged, as in Pandoc",
 }
 STDERR_WRITE_EXEMPT = ("crates/weavon-harness/",)

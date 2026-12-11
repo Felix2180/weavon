@@ -121,6 +121,7 @@ or 'weavon help COMMAND' (or 'weavon COMMAND --help') for command help.
   --output-dir=DIR                     Convert multiple inputs in parallel into DIR
   -j N, --jobs=N                       Worker thread count for batch conversion
   --keep-going                         Continue converting other files after an error
+  --max-memory=MIB                     Stop the conversion above MIB of memory (exit 251)
   --emit-llms-txt                      Write llms.txt and llms-full.txt in --output-dir
   --include-root=DIR                   Confine x_include paths to DIR
   --allow-include-outside              Allow x_include paths outside the project root

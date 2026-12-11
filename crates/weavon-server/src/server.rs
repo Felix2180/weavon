@@ -1,19 +1,22 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use weavon::memory::MemoryLimit;
 use weavon_core::{CancelToken, CompatMode, Error, Result};
 
 use crate::channel::{self, Receiver, RecvTimeoutError, Sender as SyncSender, TrySendError};
 
 use crate::http::{Deadline, ReadError, Request, RequestReader, Response, write_response};
 use crate::metrics::{self, ActiveJobs, ServerMetrics};
+use crate::pool::Pool;
 use crate::routes::{self, Scope};
+use crate::worker::Isolation;
 use crate::{ServerConfig, ServerLimits, v1};
 
 const CONNECTION_WORKERS: usize = 64;
@@ -25,7 +28,9 @@ const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MIN_WRITE_TIME: Duration = Duration::from_secs(5);
 const CONVERSION_WORKERS: usize = 4;
 const WRITE_GRACE: Duration = Duration::from_millis(100);
-const ACCEPT_INTERVAL: Duration = Duration::from_millis(5);
+const DRAIN_BYTES: usize = 64 << 20;
+const DRAIN_TIME: Duration = Duration::from_secs(1);
+const WAKE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PREPARATION_WAIT: Duration = Duration::from_secs(5);
 /// The largest number of requests on one persistent connection (`I-SERVER-02`).
 const MAX_REQUESTS_PER_CONNECTION: usize = 64;
@@ -64,7 +69,7 @@ impl ServerHandle {
     fn join(&mut self) -> io::Result<()> {
         self.stop.store(true, Ordering::Release);
         if let Some(task) = self.task.take() {
-            task.thread().unpark();
+            wake(self.addr);
             task.join()
                 .map_err(|_| io::Error::other("The server thread stopped unexpectedly."))?;
             if let Some(res) = self.result.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -79,6 +84,17 @@ impl Drop for ServerHandle {
     fn drop(&mut self) {
         let _ = self.join();
     }
+}
+
+/// Connects to the listener at `addr`, so that a blocked accept returns and
+/// the accept loop reads its stop flag.
+fn wake(addr: SocketAddr) {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, addr.port()), WAKE_TIMEOUT);
 }
 
 /// Starts a server in the background with the default resource limits.
@@ -142,9 +158,7 @@ fn run(config: &ServerConfig) -> io::Result<()> {
 }
 
 fn listen(config: &ServerConfig) -> io::Result<TcpListener> {
-    let listener = TcpListener::bind((config.bind_addr.as_str(), config.port))?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
+    TcpListener::bind((config.bind_addr.as_str(), config.port))
 }
 
 /// The state that the workers of one server share.
@@ -160,10 +174,11 @@ struct Shared {
     active: AtomicUsize,
     /// The connections that keep their worker for a next request.
     keep_alive: AtomicUsize,
+    pool: Option<Arc<Pool>>,
 }
 
 impl Shared {
-    fn new(limits: ServerLimits, config: &ServerConfig) -> Self {
+    fn new(limits: ServerLimits, config: &ServerConfig, pool: Option<Arc<Pool>>) -> Self {
         Self {
             limits,
             compat: config.compat,
@@ -173,7 +188,14 @@ impl Shared {
             stopping: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             keep_alive: AtomicUsize::new(0),
+            pool,
         }
+    }
+
+    fn ready(&self) -> bool {
+        self.pool
+            .as_ref()
+            .is_none_or(|pool| pool.ready_or_start_child())
     }
 
     /// Counts one connection that has a worker, until the guard drops.
@@ -215,26 +237,58 @@ struct Service {
 impl Service {
     fn new(limits: ServerLimits, timeout: Duration, config: &ServerConfig) -> io::Result<Self> {
         let limits = v1::lua_limits(limits, config)?;
-        let preparation = Preparation::start(timeout)?;
-        let shared = Arc::new(Shared::new(limits, config));
+        let pool = match &config.isolation {
+            Isolation::InProcess => None,
+            Isolation::Children(program) => {
+                let limit = config
+                    .max_memory
+                    .unwrap_or_else(|| MemoryLimit::for_input(limits.max_body_bytes as u64));
+                let pool = Pool::start(program, limit, config, limits, CONVERSION_WORKERS)?;
+                Some(Arc::new(pool))
+            }
+        };
+        let shared = Arc::new(Shared::new(limits, config, pool.clone()));
         let is_native = config.compat.is_native();
-        let config = config.clone();
-        let conversions = Workers::start(
-            "weavon-conversion",
-            CONVERSION_WORKERS,
-            8 << 20,
-            move |job| {
-                run_conversion(job, |request, deadline, cancel| {
-                    let scope = Scope {
-                        limits,
-                        deadline,
-                        cancel: cancel.clone(),
-                        config: &config,
-                    };
-                    routes::route(request, &scope)
-                })
-            },
-        )?;
+        let (conversions, preparation) = match pool {
+            None => {
+                let preparation = Preparation::start(timeout)?;
+                let config = config.clone();
+                let conversions = Workers::start(
+                    "weavon-conversion",
+                    CONVERSION_WORKERS,
+                    8 << 20,
+                    move |job| {
+                        run_conversion(job, |request, deadline, cancel| {
+                            let scope = Scope {
+                                limits,
+                                deadline,
+                                cancel: cancel.clone(),
+                                config: &config,
+                            };
+                            routes::route(request, &scope)
+                        })
+                    },
+                )?;
+                (conversions, preparation)
+            }
+            Some(pool) => {
+                let conversions = Workers::start(
+                    "weavon-conversion",
+                    CONVERSION_WORKERS,
+                    256 << 10,
+                    move |job: ConversionJob| {
+                        if job.deadline.remaining().is_zero() || job.cancel.is_cancelled() {
+                            let _ = job.response.send(Response::empty(504));
+                            return;
+                        }
+                        pool.run(&job.request, job.deadline, &job.cancel, |response| {
+                            let _ = job.response.send(response);
+                        });
+                    },
+                )?;
+                (conversions, None)
+            }
+        };
         let jobs = conversions.sender()?.clone();
         let state = Arc::clone(&shared);
         let connections = Workers::start(
@@ -361,24 +415,43 @@ impl Service {
         let mut prefix = [0_u8; 32];
         while !stop.load(Ordering::Acquire) {
             let mut made_progress = false;
+            listener.set_nonblocking(!pending.is_empty())?;
             for _ in 0..64 {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        if stop.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        listener.set_nonblocking(true)?;
                         made_progress = true;
                         let accepted = Instant::now();
                         let deadline = Deadline::new(timeout);
                         if timeout.is_zero() {
                             self.dispatch_ready(
-                                Connection {
-                                    stream,
-                                    deadline,
-                                    accepted,
-                                },
+                                Connection::new(stream, deadline, accepted),
                                 &[],
                                 connections,
                             )?;
                             continue;
                         }
+                        let first_byte = accepted + timeout.min(IDLE_FIRST_BYTE_TIMEOUT);
+                        let stream = if self.shared.active.load(Ordering::Acquire)
+                            < MAX_ACTIVE_FOR_KEEP_ALIVE
+                        {
+                            let connection = Connection {
+                                first_byte: Some(first_byte),
+                                ..Connection::new(stream, deadline, accepted)
+                            };
+                            match connections.try_send(connection) {
+                                Ok(()) => continue,
+                                Err(TrySendError::Full(connection)) => connection.stream,
+                                Err(TrySendError::Disconnected(_)) => {
+                                    return Err(io::Error::other("Connection workers stopped."));
+                                }
+                            }
+                        } else {
+                            stream
+                        };
                         if stream.set_nonblocking(true).is_err() {
                             continue;
                         }
@@ -386,11 +459,7 @@ impl Service {
                             Ok(0) => {}
                             Ok(n) => {
                                 self.dispatch_ready(
-                                    Connection {
-                                        stream,
-                                        deadline,
-                                        accepted,
-                                    },
+                                    Connection::new(stream, deadline, accepted),
                                     &prefix[..n],
                                     connections,
                                 )?;
@@ -405,7 +474,7 @@ impl Service {
                                     stream,
                                     deadline,
                                     accepted,
-                                    idle_deadline: accepted + timeout.min(IDLE_FIRST_BYTE_TIMEOUT),
+                                    idle_deadline: first_byte,
                                 });
                             }
                             Err(_) => {}
@@ -440,11 +509,7 @@ impl Service {
                         Ok(n) => {
                             made_progress = true;
                             self.dispatch_ready(
-                                Connection {
-                                    stream: entry.stream,
-                                    deadline: entry.deadline,
-                                    accepted: entry.accepted,
-                                },
+                                Connection::new(entry.stream, entry.deadline, entry.accepted),
                                 &prefix[..n],
                                 connections,
                             )?;
@@ -464,14 +529,9 @@ impl Service {
                         }
                     }
                 }
-            }
-            if !made_progress {
-                let wait = if pending.is_empty() {
-                    ACCEPT_INTERVAL
-                } else {
-                    PENDING_POLL_INTERVAL
-                };
-                thread::park_timeout(wait);
+                if !made_progress {
+                    thread::park_timeout(PENDING_POLL_INTERVAL);
+                }
             }
         }
         Ok(())
@@ -616,6 +676,18 @@ struct Connection {
     stream: TcpStream,
     deadline: Deadline,
     accepted: Instant,
+    first_byte: Option<Instant>,
+}
+
+impl Connection {
+    fn new(stream: TcpStream, deadline: Deadline, accepted: Instant) -> Self {
+        Self {
+            stream,
+            deadline,
+            accepted,
+            first_byte: None,
+        }
+    }
 }
 
 struct ConversionJob {
@@ -669,7 +741,7 @@ fn busy_response(structured: bool) -> Response {
             "text/plain; charset=utf-8",
             "Server busy. Retry later.",
         );
-        response.headers.push(("Retry-After", "1".into()));
+        response.headers.push(("Retry-After".into(), "1".into()));
         response
     }
 }
@@ -681,6 +753,7 @@ fn serve_health_connection(connection: Connection, shared: &Shared) {
         stream,
         deadline,
         accepted,
+        ..
     } = connection;
     if stream.set_nonblocking(false).is_err() {
         return;
@@ -693,7 +766,7 @@ fn serve_health_connection(connection: Connection, shared: &Shared) {
         return;
     };
     let is_head = request.method == "HEAD";
-    if let Some(response) = metrics::route(&request, &shared.metrics) {
+    if let Some(response) = metrics::route(&request, &shared.metrics, || shared.ready()) {
         shared.metrics.respond(response.status);
         send(&stream, response, is_head, short, conn_deadline, false);
         return;
@@ -722,12 +795,24 @@ fn serve_connection(connection: Connection, shared: &Shared, jobs: &SyncSender<C
         stream,
         deadline,
         accepted,
+        first_byte,
     } = connection;
     let _active = shared.enter();
     if stream.set_nonblocking(false).is_err() {
         return;
     }
     let mut reader = RequestReader::new(&stream, deadline);
+    if let Some(first_byte) = first_byte {
+        let wait = first_byte.saturating_duration_since(Instant::now());
+        if !reader.wait_for_request(wait, &shared.stopping) {
+            if Instant::now() >= first_byte {
+                shared.metrics.timeout();
+                shared.metrics.respond(504);
+                reject_timeout(&stream);
+            }
+            return;
+        }
+    }
     let base_timeout = deadline.timeout();
     let lifetime = base_timeout.max(MIN_CONNECTION_LIFETIME);
     let conn_deadline = accepted + lifetime;
@@ -856,7 +941,7 @@ fn serve_request<'a>(
             *place = shared.reserve_keep_alive();
             place.is_some()
         };
-    if native && let Some(response) = metrics::route(&request, &shared.metrics) {
+    if native && let Some(response) = metrics::route(&request, &shared.metrics, || shared.ready()) {
         respond(response.status);
         return send_reply(
             stream,
@@ -1039,10 +1124,13 @@ fn finish_response(
     }
 }
 
+/// Reads and drops the rest of a request body after an error response, so
+/// that the close of the socket does not reset the connection before the
+/// client reads the response.
 fn drain_unread_body(mut stream: &TcpStream) {
-    let deadline = Deadline::new(WRITE_GRACE);
+    let deadline = Deadline::new(DRAIN_TIME);
     let mut buffer = [0_u8; 8192];
-    let mut bytes_left = 32 << 20;
+    let mut bytes_left = DRAIN_BYTES;
     while bytes_left != 0 {
         let remaining = deadline.remaining();
         if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
@@ -1260,7 +1348,7 @@ mod tests {
             });
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
@@ -1268,11 +1356,11 @@ mod tests {
             .unwrap();
         let (stream, _) = listener.accept().unwrap();
         let started = std::time::Instant::now();
-        let connection = Connection {
+        let connection = Connection::new(
             stream,
-            deadline: Deadline::new(Duration::from_millis(200)),
-            accepted: Instant::now(),
-        };
+            Deadline::new(Duration::from_millis(200)),
+            Instant::now(),
+        );
         serve_connection(connection, &shared, pool.sender().unwrap());
         let mut response = String::new();
         client.read_to_string(&mut response).unwrap();
@@ -1286,7 +1374,7 @@ mod tests {
 
     #[test]
     fn keep_alive_places_are_limited_and_come_back() {
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
         let places: Vec<_> = (0..MAX_KEEP_ALIVE)
             .map(|_| shared.reserve_keep_alive())
             .collect();
@@ -1310,19 +1398,18 @@ mod tests {
             run_conversion(job, |_, _, _| Response::empty(200));
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
             .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .unwrap();
         let (stream, _) = listener.accept().unwrap();
-        let connection = Connection {
+        let connection = Connection::new(
             stream,
-            deadline: Deadline::new(Duration::from_secs(5)),
-            // The connection was accepted before its lifetime.
-            accepted: Instant::now() - MIN_CONNECTION_LIFETIME,
-        };
+            Deadline::new(Duration::from_secs(5)),
+            Instant::now() - MIN_CONNECTION_LIFETIME,
+        );
         serve_connection(connection, &shared, pool.sender().unwrap());
         let mut response = String::new();
         client.read_to_string(&mut response).unwrap();
@@ -1377,6 +1464,7 @@ mod tests {
         let shared = Shared::new(
             ServerLimits::default(),
             &ServerConfig::default().with_compat(CompatMode::Native),
+            None,
         );
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1387,11 +1475,11 @@ mod tests {
             .unwrap();
         let (stream, _) = listener.accept().unwrap();
         serve_connection(
-            Connection {
+            Connection::new(
                 stream,
-                deadline: Deadline::new(Duration::from_secs(5)),
-                accepted: Instant::now(),
-            },
+                Deadline::new(Duration::from_secs(5)),
+                Instant::now(),
+            ),
             &shared,
             &tx,
         );
@@ -1459,11 +1547,11 @@ mod tests {
         let (filler_stream, _) = listener.accept().unwrap();
         assert!(
             full_tx
-                .try_send(Connection {
-                    stream: filler_stream,
-                    deadline: Deadline::new(Duration::from_secs(2)),
-                    accepted: Instant::now(),
-                })
+                .try_send(Connection::new(
+                    filler_stream,
+                    Deadline::new(Duration::from_secs(2)),
+                    Instant::now()
+                ))
                 .is_ok()
         );
 
@@ -1475,11 +1563,11 @@ mod tests {
         let dispatch_start = Instant::now();
         service
             .dispatch_ready(
-                Connection {
-                    stream: slow_stream,
-                    deadline: Deadline::new(Duration::from_secs(2)),
-                    accepted: Instant::now(),
-                },
+                Connection::new(
+                    slow_stream,
+                    Deadline::new(Duration::from_secs(2)),
+                    Instant::now(),
+                ),
                 b"GET /he",
                 &full_tx,
             )
@@ -1500,11 +1588,11 @@ mod tests {
         let (health_stream, _) = listener.accept().unwrap();
         service
             .dispatch_ready(
-                Connection {
-                    stream: health_stream,
-                    deadline: Deadline::new(Duration::from_secs(2)),
-                    accepted: Instant::now(),
-                },
+                Connection::new(
+                    health_stream,
+                    Deadline::new(Duration::from_secs(2)),
+                    Instant::now(),
+                ),
                 &req[..32],
                 &full_tx,
             )
@@ -1534,11 +1622,11 @@ mod tests {
         let (frag_stream, _) = listener.accept().unwrap();
         service
             .dispatch_ready(
-                Connection {
-                    stream: frag_stream,
-                    deadline: Deadline::new(Duration::from_secs(2)),
-                    accepted: Instant::now(),
-                },
+                Connection::new(
+                    frag_stream,
+                    Deadline::new(Duration::from_secs(2)),
+                    Instant::now(),
+                ),
                 b"GET /he",
                 &full_tx,
             )

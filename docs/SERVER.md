@@ -42,7 +42,7 @@ Compat mode serves the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> HTT
 | `POST /v1/diff` | Native only | Accepts a JSON request body (`{"old": "...", "new": "...", "to": "html"}`, plus optional `old_from`, `new_from`, `author`, and `date`) and returns DOCX tracked changes, PDF redlines, HTML, CriticMarkup, Markdown, or JSON directly. |
 | `POST /v1/chunk` | Native only | Splits an uploaded document into JSON Lines chunks for retrieval pipelines. |
 | `POST /v1/lint` | Native only | Checks accessibility and DocOps rules and returns human text, JSON, or SARIF 2.1.0. |
-| `GET /healthz` | Native only | Lightweight readiness probe returning HTTP 200. |
+| `GET /healthz` | Native only | Readiness probe. It returns HTTP 200, or HTTP 503 when no conversion process can start. |
 | `GET /metrics` | Native only | Prometheus counters (`weavon_requests_total`, `weavon_conversions_total`, `weavon_errors_total`, `weavon_timeouts_total`, and `weavon_in_flight`). |
 
 ```sh
@@ -59,6 +59,26 @@ curl -s http://localhost:3030/metrics
 Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadline and server shutdown. Default byte limits cap incoming request bodies at 16 MiB and outgoing response bodies at 32 MiB. Readers enforce nesting depth, input size, table size, and archive expansion limits so hostile uploads return an error instead of exhausting memory. The XML trees of one document can use 16 MiB of memory, summed over all parts of a package.
 
 `weavon mcp` serves the files of one user on the same computer, so it uses a different limit profile. The largest input document is 64 MiB, for a file path and for inline input, and `--max-input MIB` changes it. A message can be 6 times the input limit and 1 MiB, so it holds an inline document of the largest size. A larger message gets an error reply, and the session goes on. A response can be 12 times the input limit and 1 MiB, so it holds an output of the largest size. The output can be 2 times as large as the input limit, and a package such as a DOCX file can unpack to 4 times as large. Its XML trees can also use 4 times the input limit in memory. A package that unpacks past its limit is refused before Weavon inflates it.
+
+## Memory limit of one conversion
+
+`weavon server`, the CGI program and `weavon mcp` run each conversion in a child process of the `weavon` program. The child has a memory limit. When the conversion needs more memory than the limit, the child stops. The server then gives the error `The conversion needs more than N MiB of memory.` and continues with the next request.
+
+| Entry point | Default limit | Option | Error |
+| --- | --- | --- | --- |
+| `weavon server` | 32 times the body limit | `--max-memory MIB` | HTTP 413. The `/v1/` routes give the error in JSON. The server log names `--max-memory`. |
+| CGI program | 32 times the body limit | None | HTTP 413 |
+| `weavon mcp` | 32 times `--max-input` | `--max-memory MIB` | A tool error. The session continues. |
+
+The server keeps 4 child processes ready for requests. It replaces a child after a memory stop, a timeout, a failure, or a conversion that used much memory. Thus the memory of a large conversion goes back to the system. `weavon mcp` starts a new child for each call of a document tool.
+
+A child must have the same version as its parent. On Linux, the parent starts each child from the program that runs, also after an upgrade replaces the file of the program. On other systems, a parent refuses a child from a new program at the same path. Each child that does not start gives a line in the log of the parent, and `/healthz` gives HTTP 503 when no child is left. Restart the server after an upgrade.
+
+Each child checks its live heap at short intervals and stops above the limit. Between two checks, the allocator refuses an allocation that takes the heap above two times the limit. This also holds when two threads of a child allocate at the same time.
+
+The parent process of `weavon mcp` does not convert, and its memory for one message has a bound. It refuses a message above the message limit before it decodes the message. For a message that it accepts, it keeps at most 3 copies: the message, the decoded strings of the message, and the arguments of the tool call for the child. With the default input limit of 64 MiB, the message limit is 385 MiB, so one message uses at most 3 times 385 MiB in the parent. The reply of the child uses at most 2 times the response limit: the reply and the JSON-RPC response.
+
+On the command line, the limit is off by default. In native mode, `--max-memory MIB` sets it. Above the limit, Weavon writes the error, exits with code 251 and writes no output file. `--max-memory` does not work with `--output-dir`. In compat mode, Weavon reads the heap limit of Pandoc from `+RTS -M<size> -RTS` and from the `GHCRTS` variable, and it gives the heap message of Pandoc with exit code 251. Native mode does not read these options. [`ISSUES.md`](ISSUES.md) row I-CLI-57 lists the run time system options that have no effect.
 
 ## Production deployment and panic profiles
 
