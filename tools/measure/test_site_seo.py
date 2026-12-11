@@ -68,6 +68,7 @@ EXPECTED_PAGES = {
     "install.html": "Install Weavon on macOS, Linux, and Windows",
     "playground.html": "Weavon playground, convert documents in your browser",
     "dashboard.html": "Weavon compatibility report for Pandoc 3.14",
+    "proof.html": "Weavon proof, each number with its result file and command",
 }
 
 EXPECTED_GRAPHS = {
@@ -97,6 +98,7 @@ EXPECTED_GRAPHS = {
     "install.html": ["HowTo", "BreadcrumbList", "FAQPage"],
     "playground.html": ["WebApplication", "BreadcrumbList"],
     "dashboard.html": ["Dataset", "BreadcrumbList"],
+    "proof.html": ["TechArticle", "Dataset", "BreadcrumbList"],
 }
 
 FAQ_COUNTS = {
@@ -153,6 +155,7 @@ FOOTER = [
     ("./playground.html", "Playground"),
     ("./benchmarks.html", "Benchmarks"),
     ("./dashboard.html", "Compatibility"),
+    ("./proof.html", "Proof"),
     ("./install.html", "Install"),
     (REPO, "GitHub"),
     (f"{REPO}/releases", "Releases"),
@@ -166,6 +169,7 @@ HEADER_NAV = [
     ("./playground.html", "Playground"),
     ("./benchmarks.html", "Benchmarks"),
     ("./dashboard.html", "Compatibility"),
+    ("./proof.html", "Proof"),
     ("./install.html", "Install"),
 ]
 
@@ -792,7 +796,7 @@ class SiteSeoTests(unittest.TestCase):
                 _, page = parse(name)
                 self.assertEqual([(href, text) for href, text, _ in page.nav_links], HEADER_NAV)
                 current = [href for href, _, flag in page.nav_links if flag]
-                target = {"index.html": "./", "playground.html": "./playground.html", "benchmarks.html": "./benchmarks.html", "dashboard.html": "./dashboard.html", "install.html": "./install.html"}
+                target = {"index.html": "./", "playground.html": "./playground.html", "benchmarks.html": "./benchmarks.html", "dashboard.html": "./dashboard.html", "proof.html": "./proof.html", "install.html": "./install.html"}
                 self.assertEqual(current, [target[name]] if name in target else [])
                 self.assertIn("theme-switch", page.classes, "each page includes the light/dark theme switch")
 
@@ -1293,7 +1297,7 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_paragraphs_are_short(self) -> None:
         """A visible paragraph has at most two sentences and 40 words. Folds may hold method notes."""
-        for page in ("index.html", "install.html", "benchmarks.html", *(name for name in FAQ_COUNTS if name != "index.html")):
+        for page in ("index.html", "install.html", "benchmarks.html", "proof.html", *(name for name in FAQ_COUNTS if name != "index.html")):
             raw = (SITE / page).read_text(encoding="utf-8")
             raw = re.sub(r'<details class="fold">.*?</details>|<noscript>.*?</noscript>|<footer.*?</footer>', "", raw, flags=re.DOTALL)
             for match in re.finditer(r"<p\b[^>]*>(.*?)</p>", raw, re.DOTALL):
