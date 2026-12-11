@@ -19,6 +19,9 @@
 - With `--sandbox`, and in `weavon server`, the work of `os.date` counts
   against the instruction limit, and its text counts against the memory
   limit before the host makes it.
+- With `--sandbox`, and in `weavon server`, each warning of a Lua script
+  counts against the memory limit of the script, because the log of the
+  conversion keeps the warning until the conversion ends.
 
 ### Fixed
 

@@ -401,6 +401,11 @@ enum ScopedOp {
     System,
 }
 
+/// The bytes of one warning in the log besides its texts: the entry with
+/// the free room of the log, and the heap blocks of the message and of the
+/// name of its source.
+const LOG_ENTRY_BYTES: usize = 2 * std::mem::size_of::<LogMessage>() + 160;
+
 #[inline(never)]
 fn run_scoped_op(
     op: ScopedOp,
@@ -430,10 +435,15 @@ fn run_scoped_op(
                         .write_standard_stream(StandardStream::Error, &line);
                 }
             }
-            context.report(LogMessage::ScriptingWarning(
-                message.text(),
-                caller_position(lua),
-            ));
+            let position = caller_position(lua);
+            if environment.mode != Mode::Full {
+                let source = position
+                    .as_ref()
+                    .map_or(0, |position| position.source.len());
+                let bytes = message.as_bytes().len().saturating_add(source);
+                crate::tree::keep_lua(lua, bytes.saturating_add(LOG_ENTRY_BYTES))?;
+            }
+            context.report(LogMessage::ScriptingWarning(message.text(), position));
         }
         return Ok(MultiValue::new());
     }

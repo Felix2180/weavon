@@ -199,6 +199,28 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
     }))
 }
 
+/// The bytes of host data that stays until the state ends, for example the
+/// warnings in the log of the conversion.
+struct Kept(AstAlloc);
+
+/// Counts `bytes` of host data that stays until the state ends against
+/// `max_memory`.
+pub(crate) fn keep_lua(lua: &Lua, bytes: usize) -> mlua::Result<()> {
+    let Some(mut alloc) = alloc_lua(lua, bytes)? else {
+        return Ok(());
+    };
+    let added = lua.app_data_mut::<Kept>().map(|mut kept| {
+        kept.0.bytes = kept
+            .0
+            .bytes
+            .saturating_add(std::mem::take(&mut alloc.bytes));
+    });
+    if added.is_none() {
+        lua.set_app_data(Kept(alloc));
+    }
+    Ok(())
+}
+
 /// Accounts `bytes` of new Rust AST/host allocation inside a `Peek` conversion.
 pub(crate) fn alloc_peek(cx: &Cx, bytes: usize) -> Peek<Option<AstAlloc>> {
     alloc_lua(cx.lua, bytes).map_err(|err| match err {
