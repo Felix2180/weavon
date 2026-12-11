@@ -234,8 +234,6 @@ pub(super) fn fast_plain_inlines_loop_with_close<'a>(
     (None, closed)
 }
 
-/// Writes `inlines[*i..]` on the active `FastLine` until an inline does not fit
-/// or needs the slow path, and returns that step.
 #[inline(always)]
 fn fast_line_steps<'a>(
     fast: &mut FastLine<'_>,
@@ -394,7 +392,6 @@ fn fast_line_steps<'a>(
     }
 }
 
-/// Writes a plain link on the active `FastLine`. Returns `None` when it fits.
 #[inline(always)]
 fn fast_line_link<'a>(
     fast: &mut FastLine<'_>,
