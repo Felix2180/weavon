@@ -32,9 +32,7 @@ struct Options {
 
 /// What the oracle does with one run time system option.
 enum Effect {
-    /// The option has no effect in Weavon.
-    None,
-    /// `-M`: the heap limit in bytes.
+    Ignored,
     MaxHeap(u64),
     AllocationArea(f64),
     Info,
@@ -113,7 +111,7 @@ struct Reading<'a> {
 impl Reading<'_> {
     fn take(&mut self, option: &str) -> Result<(), String> {
         match effect(self.program, option) {
-            Effect::None => {}
+            Effect::Ignored => {}
             Effect::MaxHeap(bytes) => self.max_heap = Some(bytes),
             Effect::AllocationArea(bytes) => self.allocation_area = bytes,
             Effect::Info => self.info = true,
@@ -224,7 +222,7 @@ fn effect(program: &str, option: &str) -> Effect {
         })
     };
     let checked = |text: &str, min: u64, max: u64| {
-        size(text, min, max).map_or_else(|stop| stop, |_| Effect::None)
+        size(text, min, max).map_or_else(|stop| stop, |_| Effect::Ignored)
     };
     match letter {
         'M' => heap_size(value).map_or_else(|| checked(value, MIN_HEAP, u64::MAX), Effect::MaxHeap),
@@ -257,18 +255,18 @@ fn effect(program: &str, option: &str) -> Effect {
             Effect::Stop(format!("{program}: bad RTS option: {option}\n"))
         }
         'B' | 'C' | 'F' | 'H' | 'I' | 'K' | 'N' | 'S' | 'T' | 'V' | 'Z' | 'c' | 'e' | 'i' | 'l'
-        | 'm' | 's' | 't' | 'w' => Effect::None,
-        'g' if value == "1" => Effect::None,
+        | 'm' | 's' | 't' | 'w' => Effect::Ignored,
+        'g' if value == "1" => Effect::Ignored,
         'h' if value.is_empty() => {
             Effect::Warning(format!("{program}: -h is deprecated, use -hT instead.\n"))
         }
-        'h' if value.starts_with('T') => Effect::None,
+        'h' if value.starts_with('T') => Effect::Ignored,
         'L' | 'P' | 'R' | 'h' | 'p' => built("prof"),
         'r' => built("ticky"),
         'D' | 'v' => built("debug"),
         'o' => match value.strip_prefix('l') {
             Some("") => error("-ol expects filename".to_owned()),
-            Some(_) => Effect::None,
+            Some(_) => Effect::Ignored,
             None => Effect::Stop(format!(
                 "{program}: Unknown output flag -o{}\n{program}: Internal error in the RTS options parser\n",
                 value.chars().next().unwrap_or('\0')
@@ -279,13 +277,13 @@ fn effect(program: &str, option: &str) -> Effect {
             Some(b'n') if c_integer(&value[1..]).is_none_or(|count| count < 1) => {
                 error("-qn must be 1 or greater".to_owned())
             }
-            Some(b'a' | b'b' | b'g' | b'i' | b'm' | b'n' | b'w') => Effect::None,
+            Some(b'a' | b'b' | b'g' | b'i' | b'm' | b'n' | b'w') => Effect::Ignored,
             Some(_) => unknown(),
         },
         'x' => match value.as_bytes().first() {
             None => error(format!("incomplete RTS option: {option}")),
             Some(b'b') if value.len() == 1 => error("-xb: requires argument".to_owned()),
-            Some(b'b' | b'n') => Effect::None,
+            Some(b'b' | b'n') => Effect::Ignored,
             Some(b'c') => {
                 let mut message = format!(
                     "{program}: the flag {option} requires the program to be built with -prof\n"
@@ -322,13 +320,13 @@ fn long_effect(program: &str, option: &str, name: &str) -> Effect {
         | "machine-readable"
         | "no-automatic-heap-samples"
         | "nonmoving-gc"
-        | "null-eventlog-writer" => Effect::None,
-        _ if name.starts_with("long-gc-sync=") => Effect::None,
+        | "null-eventlog-writer" => Effect::Ignored,
+        _ if name.starts_with("long-gc-sync=") => Effect::Ignored,
         _ if name == "numa" || name.starts_with("numa=") => Effect::Stop(format!(
             "{program}: {option}: This GHC build was compiled without NUMA support.\n{program}: Internal error in the RTS options parser\n"
         )),
         _ => match name.strip_prefix("eventlog-flush-interval=") {
-            Some(seconds) if seconds.trim_start().parse::<f64>().is_ok() => Effect::None,
+            Some(seconds) if seconds.trim_start().parse::<f64>().is_ok() => Effect::Ignored,
             Some(_) => Effect::Error(format!(
                 "{program}: bad value for --eventlog-flush-interval\n"
             )),

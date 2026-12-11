@@ -161,8 +161,8 @@ pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Opt
     }
 }
 
-pub(crate) fn watch_with_report(limit: MemoryLimit, report: String) -> io::Result<()> {
-    let watcher = Watcher::start(limit, OnStop::Report(report.into_bytes().into()))?;
+pub(crate) fn start_watch(limit: MemoryLimit, on_stop: OnStop) -> io::Result<()> {
+    let watcher = Watcher::start(limit, on_stop)?;
     watcher.arm();
     let _ = PROCESS_WATCHER.set(watcher);
     Ok(())

@@ -203,8 +203,7 @@ pub(crate) struct Child {
     replies: Option<Receiver<io::Result<Option<Vec<u8>>>>>,
     tail: Option<JoinHandle<Vec<u8>>>,
     job: u64,
-    /// The memory limit of the child in bytes.
-    limit: u64,
+    limit: MemoryLimit,
 }
 
 impl Child {
@@ -231,7 +230,7 @@ impl Child {
             replies: None,
             tail: None,
             job: 0,
-            limit: limit.bytes(),
+            limit,
         };
         let stderr =
             stderr.ok_or_else(|| io::Error::other("the conversion process has no pipe"))?;
@@ -279,8 +278,7 @@ impl Child {
         deadline: Option<Instant>,
         stop: &dyn Fn() -> bool,
     ) -> Outcome {
-        // The child cannot hold a job that is larger than its limit.
-        if job.iter().map(|part| part.len() as u64).sum::<u64>() > self.limit {
+        if job.iter().map(|part| part.len() as u64).sum::<u64>() > self.limit.bytes() {
             return Outcome::MemoryStop;
         }
         self.job += 1;
@@ -608,7 +606,7 @@ mod tests {
             replies: None,
             tail: None,
             job: 0,
-            limit: 0,
+            limit: MemoryLimit::from_bytes(0),
         });
         let exists = Command::new("kill")
             .args(["-0", &id])

@@ -188,7 +188,7 @@ fn text_that_a_filter_writes_to_standard_output_does_not_reach_a_client() {
     let address = server.local_addr().to_string();
 
     let mut reply = Vec::new();
-    for value in [0_u64, 200, 0] {
+    for value in [1_u64, 0, 0, 200, 0] {
         reply.extend_from_slice(&value.to_le_bytes());
     }
     reply.extend_from_slice(&7_u64.to_le_bytes());

@@ -14,15 +14,13 @@ use std::sync::OnceLock;
 
 use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 
-/// The first argument of a child: `weavon __weavon-limited PROGRAM tty|pipe ARGS...`.
-/// The marker counts only with [`RECORD_VARIABLE`], so a file with the same
-/// name converts as a file.
+use super::OnStop;
+
 const CHILD_ARGUMENT: &str = "__weavon-limited";
 
 const RECORD_VARIABLE: &str = "WEAVON_OUTPUT_RECORD";
 
-/// The standard error that the parent keeps from an allocation failure on.
-const HELD_BYTES: usize = 4096;
+const HELD_STDERR_BYTES: usize = 4096;
 
 #[cfg(unix)]
 const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -72,7 +70,10 @@ fn child_args(args: &[String]) -> Option<(bool, Vec<String>)> {
 pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32>> {
     match ROLE.get() {
         Some(Role::Parent { args }) => run_child(args, &report).map(Some),
-        Some(Role::Child { .. }) | None => super::watch_with_report(limit, report).map(|()| None),
+        Some(Role::Child { .. }) => super::start_watch(limit, OnStop::Exit).map(|()| None),
+        None => {
+            super::start_watch(limit, OnStop::Report(report.into_bytes().into())).map(|()| None)
+        }
     }
 }
 
@@ -148,11 +149,7 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped())
         .spawn()?;
-    let held = child
-        .stderr
-        .take()
-        .map(|stderr| forward(stderr, report))
-        .unwrap_or_default();
+    let held = child.stderr.take().map(forward).unwrap_or_default();
     let status = child.wait();
     let code = status.map(|status| exit_code(status, &held, report));
     if matches!(code, Ok(MEMORY_EXIT_CODE)) {
@@ -162,23 +159,15 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
     code
 }
 
-/// Passes each line of `stderr` on to the standard error of this process,
-/// and keeps the lines from the first allocation failure or the first line
-/// of the report of the watcher on. A filter that writes with the C library
-/// of Lua can write after the report, and the parent writes the report last.
-fn forward(stderr: ChildStderr, report: &str) -> Vec<u8> {
-    let report = report.split_inclusive('\n').next().unwrap_or_default();
+fn forward(stderr: ChildStderr) -> Vec<u8> {
     let mut reader = BufReader::new(stderr);
     let mut out = io::stderr().lock();
     let mut line = Vec::new();
     let mut held = Vec::new();
     while matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
-        if held.is_empty()
-            && !line.starts_with(ALLOCATION_FAILURE.as_bytes())
-            && line != report.as_bytes()
-        {
+        if held.is_empty() && !line.starts_with(ALLOCATION_FAILURE.as_bytes()) {
             let _ = out.write_all(&line);
-        } else if held.len() < HELD_BYTES {
+        } else if held.len() < HELD_STDERR_BYTES {
             held.extend_from_slice(&line);
         }
         line.clear();
@@ -188,7 +177,7 @@ fn forward(stderr: ChildStderr, report: &str) -> Vec<u8> {
 
 fn exit_code(status: ExitStatus, held: &[u8], report: &str) -> i32 {
     let mut out = io::stderr();
-    if !held.is_empty() && !status.success() {
+    if status.code() == Some(MEMORY_EXIT_CODE) || (!held.is_empty() && !status.success()) {
         let _ = out.write_all(report.as_bytes());
         return MEMORY_EXIT_CODE;
     }
