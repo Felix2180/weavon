@@ -488,6 +488,20 @@ fn has_eager_blocker(bytes: &[u8]) -> bool {
 /// Unicode spaces, such as U+00A0, are text.
 pub const SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
+/// What the line scan of a paragraph found.
+struct ParagraphScan {
+    /// The number of lines of the paragraph.
+    end: usize,
+    boundary: ParagraphBoundary,
+    /// The block tag in the first line.
+    first_tag: Option<usize>,
+    /// The flags of all lines of the paragraph.
+    para_flags: u8,
+    any_line_tagged: bool,
+    /// `true` when a line was inside a token that spans lines.
+    ever_inside: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParagraphBoundary {
     Continue,
@@ -1414,117 +1428,14 @@ impl Parser {
         out: &mut Vec<Block>,
     ) -> Result<usize> {
         let lines = all.get(at..).unwrap_or(&[]);
-        let mut j = 1;
-        let mut boundary = ParagraphBoundary::Continue;
-        // The paragraph text ends at the first line with a block tag after
-        // text, so that the text after the tag is not read again.
-        let find_tag = |p: &Self, line: &Ln| -> Option<usize> {
-            if line.has_lt() || line.has_bslash() {
-                (p.cold.inline_block_tag)(p, line.t())
-            } else {
-                None
-            }
-        };
-        let first_tag = lines.first().and_then(|l| find_tag(self, l));
-        let mut tagged = first_tag.is_some();
-        // The first line of the text that has no open comment yet.
-        let mut scan_from = 0;
-        let rules = self.token_rules(false);
-        let mut covered = if lines.first().is_some_and(Ln::has_token_start) {
-            fences.tokens.reach(all, at, rules) - at
-        } else {
-            0
-        };
-        // Tracks whether any line so far contains `[`, and a monotonic cursor
-        // over the cached matched bracket pairs of this paragraph region.
-        let mut saw_bracket = lines.first().is_some_and(Ln::has_lbracket);
-        let mut para_flags = lines.first().map_or(0, Ln::flags);
-        let mut bracket_cursor: Option<(usize, usize)> = None;
-        let mut any_line_tagged = tagged;
-        let mut ever_inside = false;
-        // A tag in a bracket that closes on a later line does not end the
-        // text: the tag search of the whole text skips the bracket.
-        tagged = tagged
-            && !(saw_bracket
-                && self.bracket_spans_at(all, at, 1, rules, fences, &mut bracket_cursor));
-        while let Some(line) = lines.get(j).filter(|_| !tagged) {
-            crate::step(1);
-            let inside = j <= covered;
-            ever_inside |= inside;
-            if line.is_blank() && !inside {
-                // A comment or a processing instruction that is open at the
-                // blank line continues the paragraph to the line of its end.
-                if (para_flags & LN_HAS_LT) != 0
-                    && let Some(m) = (self.cold.open_raw_end)(self, lines, scan_from..j, at, fences)
-                {
-                    scan_from = m;
-                    para_flags |= LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER;
-                    tagged = lines.get(m).is_some_and(|l| find_tag(self, l).is_some());
-                    any_line_tagged |= tagged;
-                    j = m + 1;
-                    continue;
-                }
-                // So does a TeX environment that is open there.
-                if (para_flags & LN_HAS_BSLASH) != 0
-                    && let Some(m) = (self.cold.open_tex_end)(self, lines, scan_from..j)
-                {
-                    scan_from = m;
-                    para_flags |= LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER;
-                    j = m + 1;
-                    continue;
-                }
-                boundary = ParagraphBoundary::Paragraph;
-                break;
-            }
-            // Only a backtick fence with no space before it ends a paragraph.
-            // A tilde fence or an indented fence is text of the paragraph,
-            // and so is a fence line that closes a code span of the text.
-            if !inside
-                && line.t().starts_with('`')
-                && self
-                    .fenced_code(
-                        lines.get(j..).unwrap_or(&[]),
-                        at + j,
-                        fences,
-                        &mut Vec::new(),
-                    )
-                    .is_some()
-            {
-                boundary = ParagraphBoundary::Paragraph;
-                break;
-            }
-            if !inside
-                && !(self.no_final_newline
-                    && at + j + 1 == all.len()
-                    && self.needs_line_end(line.t()))
-            {
-                boundary = self.interrupts(line.t());
-                // The inline parse reads a bracket with a closer on a later
-                // line as one span, so a block tag in it is text (oracle:
-                // `a [`, `<section>`, `]` gives one paragraph).
-                if boundary == ParagraphBoundary::Plain
-                    && self.html_interrupts(line.t())
-                    && saw_bracket
-                    && self.bracket_spans_at(all, at, j, rules, fences, &mut bracket_cursor)
-                {
-                    boundary = ParagraphBoundary::Continue;
-                }
-                if boundary != ParagraphBoundary::Continue {
-                    break;
-                }
-            }
-            para_flags |= line.flags();
-            saw_bracket |= line.has_lbracket();
-            let line_has_tag = !inside && find_tag(self, line).is_some();
-            any_line_tagged |= line_has_tag;
-            tagged = line_has_tag
-                && !(saw_bracket
-                    && self.bracket_spans_at(all, at, j + 1, rules, fences, &mut bracket_cursor));
-            if !inside && line.has_token_start() {
-                covered = fences.tokens.reach(all, at + j, rules) - at;
-            }
-            j += 1;
-        }
+        let ParagraphScan {
+            end: j,
+            boundary,
+            first_tag,
+            para_flags,
+            any_line_tagged,
+            ever_inside,
+        } = self.paragraph_extent(all, at, fences);
         let para_lines = lines.get(..j).unwrap_or(&[]);
         let is_last_no_nl = self.no_final_newline && at + j == all.len();
         let trailing_space_break = (self.in_list
@@ -1641,6 +1552,132 @@ impl Parser {
             return Ok(j + n);
         }
         Ok(j)
+    }
+
+    /// Finds the lines of the paragraph at line `at` of `all` and the block
+    /// that ends it.
+    #[inline(always)]
+    fn paragraph_extent(&mut self, all: &[Ln], at: usize, fences: &mut FenceMemo) -> ParagraphScan {
+        let lines = all.get(at..).unwrap_or(&[]);
+        let mut j = 1;
+        let mut boundary = ParagraphBoundary::Continue;
+        // The paragraph text ends at the first line with a block tag after
+        // text, so that the text after the tag is not read again.
+        let find_tag = |p: &Self, line: &Ln| -> Option<usize> {
+            if line.has_lt() || line.has_bslash() {
+                (p.cold.inline_block_tag)(p, line.t())
+            } else {
+                None
+            }
+        };
+        let first_tag = lines.first().and_then(|l| find_tag(self, l));
+        let mut tagged = first_tag.is_some();
+        // The first line of the text that has no open comment yet.
+        let mut scan_from = 0;
+        let rules = self.token_rules(false);
+        let mut covered = if lines.first().is_some_and(Ln::has_token_start) {
+            fences.tokens.reach(all, at, rules) - at
+        } else {
+            0
+        };
+        // Tracks whether any line so far contains `[`, and a monotonic cursor
+        // over the cached matched bracket pairs of this paragraph region.
+        let mut saw_bracket = lines.first().is_some_and(Ln::has_lbracket);
+        let mut para_flags = lines.first().map_or(0, Ln::flags);
+        let mut bracket_cursor: Option<(usize, usize)> = None;
+        let mut any_line_tagged = tagged;
+        let mut ever_inside = false;
+        // A tag in a bracket that closes on a later line does not end the
+        // text: the tag search of the whole text skips the bracket.
+        tagged = tagged
+            && !(saw_bracket
+                && self.bracket_spans_at(all, at, 1, rules, fences, &mut bracket_cursor));
+        while let Some(line) = lines.get(j).filter(|_| !tagged) {
+            crate::step(1);
+            let inside = j <= covered;
+            ever_inside |= inside;
+            if line.is_blank() && !inside {
+                // A comment or a processing instruction that is open at the
+                // blank line continues the paragraph to the line of its end.
+                if (para_flags & LN_HAS_LT) != 0
+                    && let Some(m) = (self.cold.open_raw_end)(self, lines, scan_from..j, at, fences)
+                {
+                    scan_from = m;
+                    para_flags |= LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER;
+                    tagged = lines.get(m).is_some_and(|l| find_tag(self, l).is_some());
+                    any_line_tagged |= tagged;
+                    j = m + 1;
+                    continue;
+                }
+                // So does a TeX environment that is open there.
+                if (para_flags & LN_HAS_BSLASH) != 0
+                    && let Some(m) = (self.cold.open_tex_end)(self, lines, scan_from..j)
+                {
+                    scan_from = m;
+                    para_flags |= LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER;
+                    j = m + 1;
+                    continue;
+                }
+                boundary = ParagraphBoundary::Paragraph;
+                break;
+            }
+            // Only a backtick fence with no space before it ends a paragraph.
+            // A tilde fence or an indented fence is text of the paragraph,
+            // and so is a fence line that closes a code span of the text.
+            if !inside
+                && line.t().starts_with('`')
+                && self
+                    .fenced_code(
+                        lines.get(j..).unwrap_or(&[]),
+                        at + j,
+                        fences,
+                        &mut Vec::new(),
+                    )
+                    .is_some()
+            {
+                boundary = ParagraphBoundary::Paragraph;
+                break;
+            }
+            if !inside
+                && !(self.no_final_newline
+                    && at + j + 1 == all.len()
+                    && self.needs_line_end(line.t()))
+            {
+                boundary = self.interrupts(line.t());
+                // The inline parse reads a bracket with a closer on a later
+                // line as one span, so a block tag in it is text (oracle:
+                // `a [`, `<section>`, `]` gives one paragraph).
+                if boundary == ParagraphBoundary::Plain
+                    && self.html_interrupts(line.t())
+                    && saw_bracket
+                    && self.bracket_spans_at(all, at, j, rules, fences, &mut bracket_cursor)
+                {
+                    boundary = ParagraphBoundary::Continue;
+                }
+                if boundary != ParagraphBoundary::Continue {
+                    break;
+                }
+            }
+            para_flags |= line.flags();
+            saw_bracket |= line.has_lbracket();
+            let line_has_tag = !inside && find_tag(self, line).is_some();
+            any_line_tagged |= line_has_tag;
+            tagged = line_has_tag
+                && !(saw_bracket
+                    && self.bracket_spans_at(all, at, j + 1, rules, fences, &mut bracket_cursor));
+            if !inside && line.has_token_start() {
+                covered = fences.tokens.reach(all, at + j, rules) - at;
+            }
+            j += 1;
+        }
+        ParagraphScan {
+            end: j,
+            boundary,
+            first_tag,
+            para_flags,
+            any_line_tagged,
+            ever_inside,
+        }
     }
 
     /// Parses `{#id .class key=value}` attributes. The text must be the whole attribute block.
