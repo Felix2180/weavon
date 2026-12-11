@@ -238,8 +238,7 @@ fn read_table_directory(bytes: &[u8], s: &mut FontStreams) -> io::Result<TableOf
     Ok(t)
 }
 
-/// Encodes cmap Format 4 (Format 12 is reconstructed from Format 4 at runtime).
-fn encode_cmap(cmap: &[u8], s: &mut FontStreams) -> io::Result<()> {
+fn encode_cmap_format4(cmap: &[u8], s: &mut FontStreams) -> io::Result<()> {
     let f4_off = read_u32_be(cmap, 8)? as usize;
     let f4_len = usize::from(read_u16_be(cmap, f4_off + 2)?);
     let segc = usize::from(read_u16_be(cmap, f4_off + 6)?) / 2;
@@ -286,8 +285,8 @@ fn encode_glyphs(
     num_hmetrics: usize,
     s: &mut FontStreams,
 ) -> io::Result<Vec<Option<usize>>> {
-    let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
-    for (g, base_gid) in base_gids.iter_mut().enumerate() {
+    let mut first_component_gids: Vec<Option<usize>> = vec![None; num_glyphs];
+    for (g, first_component_gid) in first_component_gids.iter_mut().enumerate() {
         let start = usize::from(read_u16_be(bytes, loca_off + g * 2)?) * 2;
         let end = usize::from(read_u16_be(bytes, loca_off + (g + 1) * 2)?) * 2;
         let gd = glyf
@@ -316,7 +315,7 @@ fn encode_glyphs(
         s.nconts.extend_from_slice(&nc.to_be_bytes());
         if nc < 0 {
             let rest = &gd[10..];
-            *base_gid = Some(usize::from(read_u16_be(rest, 2)?));
+            *first_component_gid = Some(usize::from(read_u16_be(rest, 2)?));
             let rlen = u16::try_from(rest.len()).map_err(io::Error::other)?;
             s.comp_data.extend_from_slice(&rlen.to_le_bytes());
             s.comp_data.extend_from_slice(rest);
@@ -421,13 +420,12 @@ fn encode_glyphs(
             return Err(io::Error::other(format!("glyph {g} bbox mismatch")));
         }
     }
-    Ok(base_gids)
+    Ok(first_component_gids)
 }
 
-/// Encodes the hmtx advance widths (composite glyphs predicted from first component).
 fn encode_hmtx(
     hmtx: &[u8],
-    base_gids: &[Option<usize>],
+    first_component_gids: &[Option<usize>],
     num_hmetrics: usize,
     s: &mut FontStreams,
 ) -> io::Result<()> {
@@ -437,7 +435,7 @@ fn encode_hmtx(
     }
     let mut prev_adv = 0i32;
     for g in 0..num_hmetrics {
-        if let Some(base) = base_gids[g]
+        if let Some(base) = first_component_gids[g]
             && base < num_hmetrics
         {
             push_zigzag(&mut s.hmtx_adv, advs[g] - advs[base]);
@@ -454,7 +452,7 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
     let cmap = bytes
         .get(t.cmap_off..t.cmap_off + t.cmap_len)
         .ok_or_else(|| io::Error::other("bad cmap range"))?;
-    encode_cmap(cmap, s)?;
+    encode_cmap_format4(cmap, s)?;
 
     let loc_fmt = read_i16_be(bytes, t.head_off + 50)?;
     if loc_fmt != 0 {
@@ -471,8 +469,9 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         .get(t.glyf_off..t.glyf_off + t.glyf_len)
         .ok_or_else(|| io::Error::other("bad glyf range"))?;
 
-    let base_gids = encode_glyphs(bytes, t.loca_off, glyf, hmtx, num_glyphs, num_hmetrics, s)?;
-    encode_hmtx(hmtx, &base_gids, num_hmetrics, s)
+    let first_component_gids =
+        encode_glyphs(bytes, t.loca_off, glyf, hmtx, num_glyphs, num_hmetrics, s)?;
+    encode_hmtx(hmtx, &first_component_gids, num_hmetrics, s)
 }
 
 /// Compresses the embedded fonts and ICC profile into one solid zlib stream
@@ -553,7 +552,6 @@ fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Resul
     Ok(())
 }
 
-/// The files that `data_file` gives: the templates and dzslides.
 fn public_templates(data: &std::path::Path) -> io::Result<Vec<String>> {
     let mut public = vec!["dzslides/template.html".to_string()];
     for entry in fs::read_dir(data.join("templates"))? {

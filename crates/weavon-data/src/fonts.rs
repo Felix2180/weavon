@@ -81,7 +81,6 @@ fn put_u32_be(buf: &mut [u8], off: usize, v: u32) -> Option<()> {
     Some(())
 }
 
-/// The streams of the bundle, in the order that `build.rs` writes them.
 struct FontStreams<'a> {
     headers: Cursor<'a>,
     other: Cursor<'a>,
@@ -118,7 +117,7 @@ struct TableOffsets {
 struct Glyphs {
     bboxes: Vec<(i16, i16, i16, i16)>,
     comp_glyphs: Vec<(usize, usize, usize)>,
-    base_gids: Vec<Option<usize>>,
+    first_component_gids: Vec<Option<usize>>,
     empty_lsb: Vec<Option<i16>>,
 }
 
@@ -157,7 +156,6 @@ fn read_table_records(s: &mut FontStreams<'_>) -> Option<(Vec<u8>, TableOffsets)
     Some((out, t))
 }
 
-/// Reconstructs cmap Format 4 and Format 12.
 fn write_cmap(out: &mut [u8], cmap_off: usize, s: &mut FontStreams<'_>) -> Option<()> {
     let segc = s.cmap_meta.varint()? as usize;
     let ngids = s.cmap_meta.varint()? as usize;
@@ -266,7 +264,7 @@ fn decode_glyphs(
     let mut y_buf = Vec::new();
     let mut bboxes: Vec<(i16, i16, i16, i16)> = vec![(0, 0, 0, 0); num_glyphs];
     let mut comp_glyphs: Vec<(usize, usize, usize)> = Vec::new();
-    let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
+    let mut first_component_gids: Vec<Option<usize>> = vec![None; num_glyphs];
     let mut empty_lsb: Vec<Option<i16>> = vec![None; num_glyphs];
 
     for g in 0..num_glyphs {
@@ -281,7 +279,7 @@ fn decode_glyphs(
         if nc < 0 {
             let rlen = usize::from(s.composites.u16_le()?);
             let rest = s.composites.take(rlen)?;
-            base_gids[g] = Some(usize::from(u16_be(rest, 2)?));
+            first_component_gids[g] = Some(usize::from(u16_be(rest, 2)?));
             let dst = out.get_mut(start..start + 10 + rlen)?;
             dst.get_mut(..2)?.copy_from_slice(&nc.to_be_bytes());
             dst.get_mut(10..)?.copy_from_slice(rest);
@@ -391,13 +389,12 @@ fn decode_glyphs(
     Some(Glyphs {
         bboxes,
         comp_glyphs,
-        base_gids,
+        first_component_gids,
         empty_lsb,
     })
 }
 
-/// Reconstructs composite glyph bboxes from component bboxes.
-fn patch_composites(
+fn patch_composite_bboxes(
     out: &mut [u8],
     comp_glyphs: &[(usize, usize, usize)],
     bboxes: &mut [(i16, i16, i16, i16)],
@@ -454,7 +451,6 @@ fn patch_composites(
     Some(())
 }
 
-/// Reconstructs the hmtx table.
 fn decode_hmtx(
     out: &mut [u8],
     hmtx_off: usize,
@@ -465,7 +461,7 @@ fn decode_hmtx(
 ) -> Option<()> {
     let Glyphs {
         bboxes,
-        base_gids,
+        first_component_gids,
         empty_lsb,
         ..
     } = glyphs;
@@ -474,7 +470,7 @@ fn decode_hmtx(
     let mut pending_comp = Vec::new();
     for g in 0..num_hmetrics {
         let d = s.hmtx_adv.zigzag()?;
-        if let Some(base) = base_gids[g]
+        if let Some(base) = first_component_gids[g]
             && base < num_hmetrics
         {
             pending_comp.push((g, base, d));
@@ -509,7 +505,7 @@ fn decode_ttf(s: &mut FontStreams<'_>) -> Option<Vec<u8>> {
     let num_glyphs = usize::from(u16_be(&out, t.maxp_off + 4)?);
     let num_hmetrics = usize::from(u16_be(&out, t.hhea_off + 34)?);
     let mut glyphs = decode_glyphs(&mut out, &t, num_glyphs, s)?;
-    patch_composites(&mut out, &glyphs.comp_glyphs, &mut glyphs.bboxes)?;
+    patch_composite_bboxes(&mut out, &glyphs.comp_glyphs, &mut glyphs.bboxes)?;
     decode_hmtx(&mut out, t.hmtx_off, num_glyphs, num_hmetrics, &glyphs, s)?;
     Some(out)
 }
