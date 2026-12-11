@@ -31,9 +31,16 @@ const WATCHING: u8 = 1;
 const WRITING: u8 = 2;
 const STOPPED: u8 = 3;
 
-/// Returns the live heap of the process in bytes.
+/// Returns the live heap of the process in bytes, or `usize::MAX` when the
+/// count of the allocator is above its ceiling. The allocator takes the size
+/// of a request from its count of free bytes before it checks the result,
+/// so while it refuses a request on one thread, an allocation on a second
+/// thread can pass the ceiling and leave the count below zero.
 pub fn live_bytes() -> usize {
-    ALLOCATOR.allocated()
+    ALLOCATOR
+        .limit()
+        .checked_sub(ALLOCATOR.remaining())
+        .unwrap_or(usize::MAX)
 }
 
 /// What the watcher does before it stops the process.

@@ -104,7 +104,13 @@ fn a_growing_vec_gives_the_exit_of_the_watcher_and_not_an_abort() {
 fn an_allocation_that_passes_the_ceiling_during_a_refusal_stops_the_process() {
     let output = run_probe("race");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{stderr}");
+    // A machine that runs one thread at a time can give no race.
+    let no_race = output.status.success() && stderr.contains("passed the ceiling 0 times");
+    assert!(
+        no_race || output.status.code() == Some(MEMORY_EXIT_CODE),
+        "{:?} {stderr}",
+        output.status
+    );
 }
 
 #[test]
