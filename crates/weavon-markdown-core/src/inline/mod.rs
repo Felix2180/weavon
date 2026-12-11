@@ -481,6 +481,27 @@ pub fn is_space(c: Option<char>) -> bool {
     matches!(c, Some(' ' | '\t' | '\n') | None)
 }
 
+/// Returns the first index in `from..limit` whose byte passes `is_candidate`
+/// and that `accept` takes.
+#[inline(always)]
+fn next_accepted(
+    bytes: &[u8],
+    from: usize,
+    limit: usize,
+    is_candidate: impl Fn(u8) -> bool,
+    mut accept: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let mut k = from;
+    while k < limit {
+        let at = k + bytes[k..limit].iter().position(|&b| is_candidate(b))?;
+        if accept(at) {
+            return Some(at);
+        }
+        k = at + 1;
+    }
+    None
+}
+
 /// Builds the extension-specialized byte classification table for
 /// `Parser::try_parse_plain_inlines`:
 /// 0 = ordinary ASCII word byte,
@@ -1083,168 +1104,65 @@ impl<'s> Inl<'_, 's> {
                     .map(|rel| from + rel)
             }
             Find::Char(c) => self.s.all.get(from..limit)?.find(c).map(|rel| from + rel),
-            Find::QuoteCloser => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'\'') {
-                        let at = k + rel;
-                        if !is_alnum(self.s.char_at(at + 1)) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::MathBoundary => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit]
-                        .iter()
-                        .position(|&b| matches!(b, b'$' | b'%' | b'{'))
-                    {
-                        let at = k + rel;
-                        if !self.escaped(at) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::MathBrace => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit]
-                        .iter()
-                        .position(|&b| matches!(b, b'{' | b'}' | b'%'))
-                    {
-                        let at = k + rel;
-                        if !self.escaped(at) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::ScriptSpace => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit]
-                        .iter()
-                        .position(|&b| matches!(b, b' ' | b'\n' | b'\t'))
-                    {
-                        let at = k + rel;
-                        if !self.escaped(at) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::DoubleDollar => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'$') {
-                        let at = k + rel;
-                        if self.s.byte(at + 1) == Some(b'$') && !self.escaped(at) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::BlankLine => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'\n') {
-                        let at = k + rel;
-                        if self.s.byte(at + 1) == Some(b'\n') {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::DoubleTilde => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'~') {
-                        let at = k + rel;
-                        if self.s.byte(at + 1) == Some(b'~') {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
-            Find::DoubleEquals => {
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == b'=') {
-                        let at = k + rel;
-                        if self.s.byte(at + 1) == Some(b'=') {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
-            }
+            Find::QuoteCloser => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| b == b'\'',
+                |at| !is_alnum(self.s.char_at(at + 1)),
+            ),
+            Find::MathBoundary => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| matches!(b, b'$' | b'%' | b'{'),
+                |at| !self.escaped(at),
+            ),
+            Find::MathBrace => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| matches!(b, b'{' | b'}' | b'%'),
+                |at| !self.escaped(at),
+            ),
+            Find::ScriptSpace => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| matches!(b, b' ' | b'\n' | b'\t'),
+                |at| !self.escaped(at),
+            ),
+            Find::DoubleDollar => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| b == b'$',
+                |at| self.s.byte(at + 1) == Some(b'$') && !self.escaped(at),
+            ),
+            Find::BlankLine => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| b == b'\n',
+                |at| self.s.byte(at + 1) == Some(b'\n'),
+            ),
+            Find::DoubleTilde => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| b == b'~',
+                |at| self.s.byte(at + 1) == Some(b'~'),
+            ),
+            Find::DoubleEquals => next_accepted(
+                bytes,
+                from,
+                limit,
+                |b| b == b'=',
+                |at| self.s.byte(at + 1) == Some(b'='),
+            ),
             Find::Unescaped(c) if c.is_ascii() => {
                 let target = c as u8;
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == target) {
-                        let at = k + rel;
-                        if !self.escaped(at) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
+                next_accepted(bytes, from, limit, |b| b == target, |at| !self.escaped(at))
             }
             Find::Unescaped(c) => {
                 let mut k = from;
@@ -1284,21 +1202,13 @@ impl<'s> Inl<'_, 's> {
             }
             Find::Ender(c, n) => {
                 let target = c as u8;
-                let mut k = from;
-                let mut hit = None;
-                while k < limit {
-                    if let Some(rel) = bytes[k..limit].iter().position(|&b| b == target) {
-                        let at = k + rel;
-                        if self.ender_at(at, c, n) {
-                            hit = Some(at);
-                            break;
-                        }
-                        k = at + 1;
-                    } else {
-                        break;
-                    }
-                }
-                hit
+                next_accepted(
+                    bytes,
+                    from,
+                    limit,
+                    |b| b == target,
+                    |at| self.ender_at(at, c, n),
+                )
             }
         };
         let scanned = found.map_or(limit - from, |at| at - from + 1);
