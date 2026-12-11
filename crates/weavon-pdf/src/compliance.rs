@@ -262,40 +262,7 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     }
 
     if encrypted {
-        if run_pdfa {
-            for id in [
-                "pdfa.xmp_metadata",
-                "pdfa.output_intents",
-                "pdfa.fonts_embedded",
-                "pdfa.fonts_to_unicode",
-                "pdfa.no_forbidden_actions",
-            ] {
-                if id == "pdfa.fonts_to_unicode" && pdfa_level == 'B' {
-                    continue;
-                }
-                push_check_str(
-                    &mut checks,
-                    id,
-                    pdfa_label,
-                    false,
-                    "Skipped because the PDF is encrypted.",
-                );
-            }
-        }
-        if run_ua1 {
-            push_check_str(
-                &mut checks,
-                "pdfua.no_encryption",
-                "pdfua-1",
-                false,
-                "PDF is encrypted and cannot be validated for PDF/UA-1.",
-            );
-        }
-        return ComplianceReport {
-            standard,
-            passed: false,
-            checks,
-        };
+        return encrypted_report(standard, checks, run_pdfa, run_ua1, pdfa_level, pdfa_label);
     }
 
     let catalog = match doc.catalog() {
@@ -388,96 +355,13 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
     }
 
     if run_ua1 {
-        let (ua_xmp_ok, ua_xmp_msg) = check_pdfua_xmp(xmp_xml.as_deref());
-        push_check(
+        run_pdfua_checks(
             &mut checks,
-            "pdfua.xmp_metadata",
-            "pdfua-1",
-            ua_xmp_ok,
-            ua_xmp_msg,
-        );
-
-        let (mark_ok, mark_msg) = check_mark_info(&mut doc, &catalog);
-        push_check(&mut checks, "pdfua.mark_info", "pdfua-1", mark_ok, mark_msg);
-
-        let (vp_ok, vp_msg) = check_viewer_preferences(&mut doc, &catalog);
-        push_check(
-            &mut checks,
-            "pdfua.viewer_preferences",
-            "pdfua-1",
-            vp_ok,
-            vp_msg,
-        );
-
-        let (lang_ok, lang_msg) = check_catalog_lang(&mut doc, &catalog);
-        push_check(&mut checks, "pdfua.lang", "pdfua-1", lang_ok, lang_msg);
-
-        let (title_ok, title_msg) = check_xmp_title(xmp_xml.as_deref());
-        push_check(
-            &mut checks,
-            "pdfua.xmp_title",
-            "pdfua-1",
-            title_ok,
-            title_msg,
-        );
-
-        if let Some((embed_ok, embed_msg, tounicode_ok, tounicode_msg)) = font_check {
-            push_check(
-                &mut checks,
-                "pdfua.fonts_embedded",
-                "pdfua-1",
-                embed_ok,
-                embed_msg,
-            );
-            push_check(
-                &mut checks,
-                "pdfua.fonts_to_unicode",
-                "pdfua-1",
-                tounicode_ok,
-                tounicode_msg,
-            );
-        }
-
-        let (tree_ok, tree_msg) = check_struct_tree_root(&mut doc, &catalog);
-        push_check(
-            &mut checks,
-            "pdfua.struct_tree_root",
-            "pdfua-1",
-            tree_ok,
-            tree_msg,
-        );
-
-        let (head_ok, head_msg) = check_heading_hierarchy(&mut doc, &catalog);
-        push_check(
-            &mut checks,
-            "pdfua.heading_hierarchy",
-            "pdfua-1",
-            head_ok,
-            head_msg,
-        );
-
-        let (fig_ok, fig_msg) = check_figure_alt(&mut doc, &catalog, &pages);
-        push_check(&mut checks, "pdfua.figure_alt", "pdfua-1", fig_ok, fig_msg);
-
-        let (link_ok, link_msg) = check_link_annotations(&mut doc, &pages);
-        push_check(
-            &mut checks,
-            "pdfua.link_annotations",
-            "pdfua-1",
-            link_ok,
-            link_msg,
-        );
-
-        let (tabs_ok, tabs_msg) = check_page_tabs(&mut doc, &pages);
-        push_check(&mut checks, "pdfua.page_tabs", "pdfua-1", tabs_ok, tabs_msg);
-
-        let (mc_ok, mc_msg) = check_balanced_marked_content(&mut doc, &pages);
-        push_check(
-            &mut checks,
-            "pdfua.balanced_marked_content",
-            "pdfua-1",
-            mc_ok,
-            mc_msg,
+            &mut doc,
+            &catalog,
+            &pages,
+            xmp_xml.as_deref(),
+            font_check,
         );
     }
 
@@ -487,6 +371,139 @@ pub fn check_pdf_compliance(bytes: &[u8], standard: ComplianceStandard) -> Compl
         passed,
         checks,
     }
+}
+
+fn encrypted_report(
+    standard: ComplianceStandard,
+    mut checks: Vec<ComplianceCheck>,
+    run_pdfa: bool,
+    run_ua1: bool,
+    pdfa_level: char,
+    pdfa_label: &'static str,
+) -> ComplianceReport {
+    if run_pdfa {
+        for id in [
+            "pdfa.xmp_metadata",
+            "pdfa.output_intents",
+            "pdfa.fonts_embedded",
+            "pdfa.fonts_to_unicode",
+            "pdfa.no_forbidden_actions",
+        ] {
+            if id == "pdfa.fonts_to_unicode" && pdfa_level == 'B' {
+                continue;
+            }
+            push_check_str(
+                &mut checks,
+                id,
+                pdfa_label,
+                false,
+                "Skipped because the PDF is encrypted.",
+            );
+        }
+    }
+    if run_ua1 {
+        push_check_str(
+            &mut checks,
+            "pdfua.no_encryption",
+            "pdfua-1",
+            false,
+            "PDF is encrypted and cannot be validated for PDF/UA-1.",
+        );
+    }
+    ComplianceReport {
+        standard,
+        passed: false,
+        checks,
+    }
+}
+
+fn run_pdfua_checks(
+    checks: &mut Vec<ComplianceCheck>,
+    doc: &mut Document<'_>,
+    catalog: &Dict,
+    pages: &[Page],
+    xmp_xml: Option<&str>,
+    font_check: Option<(bool, String, bool, String)>,
+) {
+    let (ua_xmp_ok, ua_xmp_msg) = check_pdfua_xmp(xmp_xml);
+    push_check(
+        checks,
+        "pdfua.xmp_metadata",
+        "pdfua-1",
+        ua_xmp_ok,
+        ua_xmp_msg,
+    );
+
+    let (mark_ok, mark_msg) = check_mark_info(doc, catalog);
+    push_check(checks, "pdfua.mark_info", "pdfua-1", mark_ok, mark_msg);
+
+    let (vp_ok, vp_msg) = check_viewer_preferences(doc, catalog);
+    push_check(checks, "pdfua.viewer_preferences", "pdfua-1", vp_ok, vp_msg);
+
+    let (lang_ok, lang_msg) = check_catalog_lang(doc, catalog);
+    push_check(checks, "pdfua.lang", "pdfua-1", lang_ok, lang_msg);
+
+    let (title_ok, title_msg) = check_xmp_title(xmp_xml);
+    push_check(checks, "pdfua.xmp_title", "pdfua-1", title_ok, title_msg);
+
+    if let Some((embed_ok, embed_msg, tounicode_ok, tounicode_msg)) = font_check {
+        push_check(
+            checks,
+            "pdfua.fonts_embedded",
+            "pdfua-1",
+            embed_ok,
+            embed_msg,
+        );
+        push_check(
+            checks,
+            "pdfua.fonts_to_unicode",
+            "pdfua-1",
+            tounicode_ok,
+            tounicode_msg,
+        );
+    }
+
+    let (tree_ok, tree_msg) = check_struct_tree_root(doc, catalog);
+    push_check(
+        checks,
+        "pdfua.struct_tree_root",
+        "pdfua-1",
+        tree_ok,
+        tree_msg,
+    );
+
+    let (head_ok, head_msg) = check_heading_hierarchy(doc, catalog);
+    push_check(
+        checks,
+        "pdfua.heading_hierarchy",
+        "pdfua-1",
+        head_ok,
+        head_msg,
+    );
+
+    let (fig_ok, fig_msg) = check_figure_alt(doc, catalog, pages);
+    push_check(checks, "pdfua.figure_alt", "pdfua-1", fig_ok, fig_msg);
+
+    let (link_ok, link_msg) = check_link_annotations(doc, pages);
+    push_check(
+        checks,
+        "pdfua.link_annotations",
+        "pdfua-1",
+        link_ok,
+        link_msg,
+    );
+
+    let (tabs_ok, tabs_msg) = check_page_tabs(doc, pages);
+    push_check(checks, "pdfua.page_tabs", "pdfua-1", tabs_ok, tabs_msg);
+
+    let (mc_ok, mc_msg) = check_balanced_marked_content(doc, pages);
+    push_check(
+        checks,
+        "pdfua.balanced_marked_content",
+        "pdfua-1",
+        mc_ok,
+        mc_msg,
+    );
 }
 
 fn check_header_and_binary_comment(bytes: &[u8]) -> (bool, String) {
