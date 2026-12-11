@@ -317,7 +317,7 @@ def cmd_check(
 
 
 def check_roundtrip(ctx: GateContext) -> Result:
-    weavon = os.environ.get("WEAVON_BIN") or "target/release/weavon"
+    weavon = os.environ.get("WEAVON_BIN") or str(repo_paths.cargo_binary("weavon", "release", root=ctx.root))
     argv = [PYTHON, "-B", "tools/roundtrip/run.py", "--weavon", weavon, "--out", "target/roundtrip/result.json", "--baseline", "benchmarks/roundtrip/baseline.json"]
     return cmd_check(argv)(ctx)
 
