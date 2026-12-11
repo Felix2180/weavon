@@ -4,18 +4,18 @@
 pub mod child;
 pub(crate) mod rts;
 
-use std::alloc::System;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use cap::Cap;
 use weavon::memory::{LimitOptions, MEMORY_EXIT_CODE, MemoryLimit, STOP_MARK};
+use weavon_alloc::CountingAllocator;
 
 #[global_allocator]
-static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
+static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
 const PERIOD: Duration = Duration::from_millis(1);
 
@@ -24,16 +24,16 @@ const WATCHING: u8 = 1;
 const WRITING: u8 = 2;
 const STOPPED: u8 = 3;
 
-/// Returns the live heap of the process in bytes, or `usize::MAX` when the
-/// count of the allocator is above its ceiling. The allocator takes the size
-/// of a request from its count of free bytes before it checks the result,
-/// so while it refuses a request on one thread, an allocation on a second
-/// thread can pass the ceiling and leave the count below zero.
+/// Returns the live heap of the process in bytes since the allocator started
+/// to count, or 0 before it starts.
 pub fn live_bytes() -> usize {
-    ALLOCATOR
-        .limit()
-        .checked_sub(ALLOCATOR.remaining())
-        .unwrap_or(usize::MAX)
+    ALLOCATOR.live()
+}
+
+/// Starts the count of the allocator with no ceiling, so that a later limit
+/// also counts the heap from before it.
+pub(crate) fn count_from_now() {
+    ALLOCATOR.limit(NonZeroUsize::MAX);
 }
 
 /// What the watcher writes to standard error before it stops the process.
@@ -61,20 +61,16 @@ pub struct Watcher {
 
 impl Watcher {
     /// Sets the ceiling of the allocator to two times `limit` and starts the
-    /// watcher thread.
+    /// watcher thread. When the live heap is already above the ceiling, the
+    /// allocator refuses the next allocation and the process aborts.
     ///
     /// # Errors
     ///
-    /// The thread does not start, or the live heap is already above the ceiling.
+    /// The thread does not start.
     pub fn start(limit: MemoryLimit, on_stop: OnStop) -> io::Result<Self> {
         let limit_bytes = usize::try_from(limit.bytes()).unwrap_or(usize::MAX);
         let ceiling = usize::try_from(limit.ceiling()).unwrap_or(usize::MAX);
-        ALLOCATOR.set_limit(ceiling).map_err(|()| {
-            io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                "the live heap is above the memory limit",
-            )
-        })?;
+        ALLOCATOR.limit(NonZeroUsize::new(ceiling).unwrap_or(NonZeroUsize::MAX));
         let state = Arc::new(State {
             phase: AtomicU8::new(IDLE),
             peak: AtomicUsize::new(0),
@@ -155,13 +151,8 @@ pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Opt
     };
     let mut report = limit.message(LimitOptions::Memory);
     report.push('\n');
-    match child::limit(limit, report.clone()) {
-        Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
-            let _ = crate::stderr::text(&report);
-            Ok(Some(MEMORY_EXIT_CODE))
-        }
-        result => result.map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}"))),
-    }
+    child::limit(limit, report)
+        .map_err(|error| crate::app_err_fmt(format_args!("--max-memory: {error}")))
 }
 
 pub(crate) fn start_watch(limit: MemoryLimit, on_stop: OnStop) -> io::Result<()> {
@@ -220,7 +211,6 @@ pub(crate) fn serve_child(arguments: &[String]) -> i32 {
         .and_then(|watcher| weavon_server::worker::serve_child(kind, &watcher));
     match served {
         Ok(()) => 0,
-        Err(error) if error.kind() == io::ErrorKind::OutOfMemory => MEMORY_EXIT_CODE,
         Err(error) => {
             let _ = crate::stderr::text(&format!("weavon: worker: {error}\n"));
             1

@@ -9,6 +9,7 @@ members = [
     "crates/weavon-templates",
     "crates/weavon-data",
     "crates/weavon-buildutil",
+    "crates/weavon-alloc",
     "crates/weavon-core",
     "crates/weavon-scene",
     "crates/weavon-align",
@@ -172,6 +173,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 weavon-buildutil = { path = "crates/weavon-buildutil", version = "0.3.0" }
+weavon-alloc = { path = "crates/weavon-alloc", version = "0.3.0" }
 zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 zip = { version = "=9.5.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -183,8 +185,6 @@ cc = "=1.11.1"
 compact_str = { version = "=0.10.0", default-features = false, features = ["std"] }
 unicode-bidi = { version = "=0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-linebreak = "=0.1.5"
-# The counting allocator of the `weavon` program (ADR 40). Its features stay off.
-cap = { version = "=0.1.2", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

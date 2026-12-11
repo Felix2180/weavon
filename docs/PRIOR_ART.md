@@ -117,7 +117,6 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
 | `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
-| `cap` | 0.1.2 | MIT OR Apache-2.0 | Run time | `weavon-cli` (the counting allocator of the `weavon` program, no features; ADR 40) |
 | `exacl`, `uuid` | 0.13.0, see `Cargo.lock` | MIT; Apache-2.0 OR MIT | Run time on macOS | `weavon-core` reads the ACL of each entry of the path of a trusted program (ADR 39) |
 | `cpu-time`, `winapi` | 1.0.0, 0.3.9 | MIT OR Apache-2.0 | Run time on Windows | `weavon-core` reads the processor time of the process with `GetProcessTimes` (ADR 18) |
 | `rustix`, `linux-raw-sys` | 1.1.6, 0.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Run time on Linux | `weavon-core` reads the extended attribute `system.posix_acl_access` of each entry of the path of a trusted program (ADR 39) |

@@ -42,6 +42,7 @@ pub fn enter(args: Vec<String>) -> Vec<String> {
     let record = std::env::var_os(RECORD_VARIABLE).map(PathBuf::from);
     let (role, args) = match record.and_then(|record| Some((record, child_args(&args)?))) {
         Some((record, (stderr_terminal, child_args))) => {
+            super::count_from_now();
             end_with_parent();
             (
                 Role::Child {

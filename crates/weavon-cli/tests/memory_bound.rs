@@ -94,19 +94,12 @@ fn a_heap_over_the_limit_gives_the_exit_and_the_report_of_the_watcher() {
     }
 }
 
-/// While the allocator refuses an allocation on one thread, its count of
-/// the free bytes passes zero for a moment, and an allocation on a second
-/// thread can pass the ceiling.
 #[test]
-fn an_allocation_that_passes_the_ceiling_during_a_refusal_stops_the_process() {
+fn no_allocation_passes_the_ceiling_while_another_thread_is_refused() {
     let output = run_probe("race");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let no_race = output.status.success() && stderr.contains("passed the ceiling 0 times");
-    assert!(
-        no_race || output.status.code() == Some(MEMORY_EXIT_CODE),
-        "{:?} {stderr}",
-        output.status
-    );
+    assert!(output.status.success(), "{:?} {stderr}", output.status);
+    assert!(stderr.contains("passed the ceiling 0 times"), "{stderr}");
 }
 
 #[test]

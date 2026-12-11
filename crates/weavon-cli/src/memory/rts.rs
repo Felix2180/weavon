@@ -3,7 +3,7 @@
 //!
 //! Pandoc reads these options before its own options.
 
-use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
+use weavon::memory::MemoryLimit;
 
 const OPTION_EXIT_CODE: i32 = 1;
 
@@ -73,12 +73,8 @@ pub(crate) fn apply(program: &str, args: &mut Vec<String>) -> Option<i32> {
     args.extend(options.args);
     let bytes = options.max_heap?;
     let report = heap_message(program, bytes);
-    match super::child::limit(MemoryLimit::from_bytes(bytes), report.clone()) {
+    match super::child::limit(MemoryLimit::from_bytes(bytes), report) {
         Ok(code) => code,
-        Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => {
-            let _ = crate::stderr::text(&report);
-            Some(MEMORY_EXIT_CODE)
-        }
         Err(error) => {
             let _ = crate::stderr::text(&format!("{program}: {error}\n"));
             Some(OPTION_EXIT_CODE)

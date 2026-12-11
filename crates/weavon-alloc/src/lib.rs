@@ -1,0 +1,256 @@
+//! The counting global allocator of the `weavon` program.
+//!
+//! [`CountingAllocator`] gives each request to [`System`]. It counts the live
+//! heap only after the first call of [`CountingAllocator::limit`], so a
+//! process with no memory limit does one relaxed load for each request.
+
+#![deny(unsafe_code)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::num::NonZeroUsize;
+use std::ptr;
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
+
+/// A global allocator that refuses a request when the live heap would pass
+/// its ceiling.
+pub struct CountingAllocator {
+    /// The ceiling in bytes, or 0 before the count starts.
+    ceiling: AtomicUsize,
+    /// The bytes allocated minus the bytes released since the count started.
+    /// A release of a block from before the count can take it below 0.
+    live: AtomicIsize,
+}
+
+impl CountingAllocator {
+    /// Returns an allocator that does not count.
+    pub const fn new() -> Self {
+        Self {
+            ceiling: AtomicUsize::new(0),
+            live: AtomicIsize::new(0),
+        }
+    }
+
+    /// Sets the ceiling of the live heap in bytes. The first call starts the
+    /// count, and the count does not stop. When the live heap is already
+    /// above `ceiling`, each request that adds bytes fails until releases
+    /// take the heap below it.
+    pub fn limit(&self, ceiling: NonZeroUsize) {
+        self.ceiling
+            .store(ceiling.get().min(isize::MAX.unsigned_abs()), Relaxed);
+    }
+
+    /// Returns the live heap in bytes since the first [`limit`](Self::limit).
+    pub fn live(&self) -> usize {
+        usize::try_from(self.live.load(Relaxed)).unwrap_or(0)
+    }
+
+    fn counting(&self) -> bool {
+        self.ceiling.load(Relaxed) != 0
+    }
+
+    #[inline]
+    fn counted(&self, bytes: usize, allocate: impl FnOnce() -> *mut u8) -> *mut u8 {
+        let ceiling = self.ceiling.load(Relaxed).cast_signed();
+        if ceiling == 0 {
+            return allocate();
+        }
+        let mut live = self.live.load(Relaxed);
+        loop {
+            let Some(next) = live
+                .checked_add(bytes.cast_signed())
+                .filter(|&next| next <= ceiling)
+            else {
+                return ptr::null_mut();
+            };
+            match self
+                .live
+                .compare_exchange_weak(live, next, Relaxed, Relaxed)
+            {
+                Ok(_) => break,
+                Err(now) => live = now,
+            }
+        }
+        let block = allocate();
+        if block.is_null() {
+            self.live.fetch_sub(bytes.cast_signed(), Relaxed);
+        }
+        block
+    }
+}
+
+impl Default for CountingAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// SAFETY: Each method gives its layout and pointer to `System` without a
+// change, so `System` keeps the contract of `GlobalAlloc`. The count only
+// decides whether a request goes to `System`, and a refused request returns
+// null, which the contract permits. A layout size, a `realloc` size and the
+// ceiling are at most `isize::MAX`, so `cast_signed` keeps each value.
+#[allow(unsafe_code, reason = "GlobalAlloc wrapper over System")]
+unsafe impl GlobalAlloc for CountingAllocator {
+    #[inline(never)]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The caller keeps the contract of `GlobalAlloc::alloc`.
+        self.counted(layout.size(), || unsafe { System.alloc(layout) })
+    }
+
+    #[inline(never)]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The caller keeps the contract of `GlobalAlloc::alloc_zeroed`.
+        self.counted(layout.size(), || unsafe { System.alloc_zeroed(layout) })
+    }
+
+    #[inline(never)]
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        // SAFETY: The caller keeps the contract of `GlobalAlloc::dealloc`.
+        unsafe { System.dealloc(block, layout) };
+        if self.counting() {
+            self.live.fetch_sub(layout.size().cast_signed(), Relaxed);
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let Some(growth) = size.checked_sub(layout.size()) else {
+            // SAFETY: The caller keeps the contract of `GlobalAlloc::realloc`.
+            let moved = unsafe { System.realloc(block, layout, size) };
+            if !moved.is_null() && self.counting() {
+                self.live
+                    .fetch_sub((layout.size() - size).cast_signed(), Relaxed);
+            }
+            return moved;
+        };
+        // SAFETY: The caller keeps the contract of `GlobalAlloc::realloc`.
+        self.counted(growth, || unsafe { System.realloc(block, layout, size) })
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    unsafe_code,
+    clippy::unwrap_used,
+    reason = "the tests call the allocator as the standard library does"
+)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    const KIB: usize = 1 << 10;
+
+    struct Block<'a> {
+        allocator: &'a CountingAllocator,
+        start: *mut u8,
+        layout: Layout,
+    }
+
+    fn take(allocator: &CountingAllocator, bytes: usize) -> Option<Block<'_>> {
+        let layout = Layout::from_size_align(bytes, 8).unwrap();
+        let start = unsafe { allocator.alloc(layout) };
+        (!start.is_null()).then(|| Block {
+            allocator,
+            start,
+            layout,
+        })
+    }
+
+    impl Block<'_> {
+        fn resize(&mut self, bytes: usize) -> bool {
+            let moved = unsafe { self.allocator.realloc(self.start, self.layout, bytes) };
+            if moved.is_null() {
+                return false;
+            }
+            self.start = moved;
+            self.layout = Layout::from_size_align(bytes, 8).unwrap();
+            true
+        }
+    }
+
+    impl Drop for Block<'_> {
+        fn drop(&mut self) {
+            unsafe { self.allocator.dealloc(self.start, self.layout) };
+        }
+    }
+
+    fn limited(bytes: usize) -> CountingAllocator {
+        let allocator = CountingAllocator::new();
+        allocator.limit(NonZeroUsize::new(bytes).unwrap());
+        allocator
+    }
+
+    #[test]
+    fn a_request_above_the_ceiling_fails_until_a_release_makes_room() {
+        let allocator = limited(400 * KIB);
+        let first = take(&allocator, 300 * KIB).unwrap();
+        assert!(take(&allocator, 200 * KIB).is_none());
+        assert_eq!(allocator.live(), 300 * KIB);
+        drop(first);
+        let second = take(&allocator, 200 * KIB).unwrap();
+        assert_eq!(allocator.live(), 200 * KIB);
+        drop(second);
+        assert_eq!(allocator.live(), 0);
+    }
+
+    #[test]
+    fn the_count_starts_at_the_first_limit_and_is_never_below_zero() {
+        let allocator = CountingAllocator::new();
+        let earlier = take(&allocator, 100 * KIB).unwrap();
+        assert_eq!(allocator.live(), 0);
+        allocator.limit(NonZeroUsize::MAX);
+        drop(earlier);
+        assert_eq!(allocator.live(), 0);
+        let later = take(&allocator, 300 * KIB).unwrap();
+        assert_eq!(allocator.live(), 200 * KIB);
+        drop(later);
+    }
+
+    #[test]
+    fn a_refused_growth_keeps_the_block_and_a_shrink_releases_bytes() {
+        let allocator = limited(400 * KIB);
+        let mut block = take(&allocator, 100 * KIB).unwrap();
+        unsafe { block.start.write_bytes(7, 100 * KIB) };
+        assert!(!block.resize(800 * KIB));
+        assert_eq!(unsafe { block.start.add(100 * KIB - 1).read() }, 7);
+        assert_eq!(allocator.live(), 100 * KIB);
+        assert!(block.resize(300 * KIB));
+        assert_eq!(allocator.live(), 300 * KIB);
+        assert!(block.resize(50 * KIB));
+        assert_eq!(allocator.live(), 50 * KIB);
+    }
+
+    #[test]
+    fn threads_that_race_never_pass_the_ceiling() {
+        let allocator = Arc::new(limited(4 * 64 * KIB));
+        let most = Arc::new(AtomicUsize::new(0));
+        let granted = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let (allocator, most, granted) = (allocator.clone(), most.clone(), granted.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..20_000 {
+                        if let Some(block) = take(&allocator, 64 * KIB) {
+                            most.fetch_max(allocator.live(), Relaxed);
+                            granted.fetch_add(1, Relaxed);
+                            std::thread::yield_now();
+                            drop(block);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(granted.load(Relaxed) > 0);
+        assert!(
+            most.load(Relaxed) <= 4 * 64 * KIB,
+            "{} bytes at one time",
+            most.load(Relaxed)
+        );
+        assert_eq!(allocator.live(), 0);
+    }
+}

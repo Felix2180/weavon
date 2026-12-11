@@ -74,7 +74,7 @@ The server keeps 4 child processes ready for requests. It replaces a child after
 
 A child must have the same version as its parent. On Linux, the parent starts each child from the program that runs, also after an upgrade replaces the file of the program. On other systems, a parent refuses a child from a new program at the same path. Each child that does not start gives a line in the log of the parent, and `/healthz` gives HTTP 503 when no child is left. Restart the server after an upgrade.
 
-Each child checks its live heap at short intervals and stops above the limit. Between two checks, the allocator refuses an allocation that takes the heap above two times the limit. When two threads of a child allocate at the same time, for example the readers of a network fetch with `--allow-network`, one allocation can pass two times the limit, and the next check stops the child.
+Each child checks its live heap at short intervals and stops above the limit. Between two checks, the allocator refuses an allocation that takes the heap above two times the limit. This also holds when two threads of a child allocate at the same time.
 
 The parent process of `weavon mcp` does not convert, and its memory for one message has a bound. It refuses a message above the message limit before it decodes the message. For a message that it accepts, it keeps at most 3 copies: the message, the decoded strings of the message, and the arguments of the tool call for the child. With the default input limit of 64 MiB, the message limit is 385 MiB, so one message uses at most 3 times 385 MiB in the parent. The reply of the child uses at most 2 times the response limit: the reply and the JSON-RPC response.
 

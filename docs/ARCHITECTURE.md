@@ -8,12 +8,13 @@ Weavon converts a document in three steps, as Pandoc does.
 
 ## Workspace crates
 
-The <!-- fact:crates -->63<!-- /fact --> workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. [`adr/0006-crates.md`](adr/0006-crates.md) gives the layer of each crate and the dependencies that each layer permits, and `tools/adr/check_crates.py` checks them. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->62 of 63<!-- /fact -->).
+The <!-- fact:crates -->64<!-- /fact --> workspace members are in [`Cargo.toml`](../Cargo.toml). Each crate link opens its manifest and dependency list. [`adr/0006-crates.md`](adr/0006-crates.md) gives the layer of each crate and the dependencies that each layer permits, and `tools/adr/check_crates.py` checks them. All crates except `weavon-harness` are published on crates.io (<!-- fact:crates_published_of -->63 of 64<!-- /fact -->).
 
 ### Core and library
 
 | Crate | Role |
 | --- | --- |
+| [`weavon-alloc`](../crates/weavon-alloc/Cargo.toml) | Counting global allocator of the `weavon` program, for the memory limit. |
 | [`weavon-ast`](../crates/weavon-ast/Cargo.toml) | Document tree, JSON codec, and tree traversal. |
 | [`weavon-buildutil`](../crates/weavon-buildutil/Cargo.toml) | Build-time compression helper for embedded data tables. |
 | [`weavon-core`](../crates/weavon-core/Cargo.toml) | Reader and writer interfaces, conversion context, host access, hosts, and limits. |
@@ -250,7 +251,8 @@ maintainer can review its effect on all crates.
   function interface) pointer boundary in `crates/weavon-c/src/lib.rs`
   (ADR 29). `weavon-wasm` permits audited `unsafe` code only at the
   linear-memory ABI boundary in `crates/weavon-wasm/src/abi.rs` (ADR 29).
-  Each exception has a `SAFETY` comment.
+  `weavon-alloc` permits it only in its `GlobalAlloc` implementation over
+  the system allocator (ADR 40). Each exception has a `SAFETY` comment.
 - **Strings.** Use `weavon_ast::Text` for strings in the tree.
 - **General logic.** Implement the rule of the format. Do not add a special
   case for one test.
