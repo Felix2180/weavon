@@ -338,187 +338,30 @@ impl<'d> Layout<'d, '_> {
             return self.words(out, &stringify(inlines), style);
         }
         let first_piece = out.len();
-        let mut current = style.clone();
-        let mut hidden = false;
-        // The styles and hidden state before each open HTML tag of this list.
-        let mut open: Vec<(String, RunStyle, bool)> = Vec::new();
+        let mut st = InlineState {
+            current: style.clone(),
+            hidden: false,
+            open: Vec::new(),
+            ruby: None,
+        };
         let mut prev_redline: Option<u8> = None;
-        struct RubyAccum {
-            base: String,
-            annotation: String,
-            base_style: RunStyle,
-            in_rt: bool,
-            in_rp: bool,
-        }
-        let mut ruby: Option<RubyAccum> = None;
-        let flush_ruby =
-            |layout: &mut Self, acc: &mut RubyAccum, out: &mut Vec<Piece>| -> Result<()> {
-                if acc.base.is_empty() && acc.annotation.is_empty() {
-                    return Ok(());
-                }
-                let base = normalize_nfc(&acc.base).into_owned();
-                let annotation = normalize_nfc(&acc.annotation).into_owned();
-                acc.base.clear();
-                acc.annotation.clear();
-                if annotation.is_empty() {
-                    return layout.words(out, &base, &acc.base_style);
-                }
-                let style_id = layout.ts.intern(&acc.base_style)?;
-                let base_width = layout.ts.measure(&base, style_id);
-                let ruby_size = (acc.base_style.font_size() * 0.42).max(4.0);
-                let ruby_width =
-                    layout.ts.fonts.measure(&annotation, acc.base_style.font()) * ruby_size;
-                let width = base_width.max(ruby_width);
-                out.push(Piece::Ruby(RubyPiece {
-                    base,
-                    annotation,
-                    style: style_id,
-                    base_width,
-                    ruby_width,
-                    width,
-                    ruby_size,
-                    left_overhang: 0.0,
-                    right_overhang: 0.0,
-                }));
-                Ok(())
-            };
         for inline in inlines {
             if let Inline::RawInline(b) = inline
                 && inline_html::is_html(&b.0.0)
             {
                 prev_redline = None;
-                for event in inline_html::events(&b.1) {
-                    match event {
-                        Event::Open(name, tag) => {
-                            if !hidden {
-                                match &tag {
-                                    Tag::Ruby => {
-                                        ruby = Some(RubyAccum {
-                                            base: String::new(),
-                                            annotation: String::new(),
-                                            base_style: current.clone(),
-                                            in_rt: false,
-                                            in_rp: false,
-                                        });
-                                        continue;
-                                    }
-                                    Tag::RubyBase => {
-                                        if let Some(acc) = ruby.as_mut() {
-                                            if !acc.base.is_empty() && !acc.annotation.is_empty() {
-                                                flush_ruby(self, acc, out)?;
-                                            }
-                                            acc.in_rt = false;
-                                            acc.in_rp = false;
-                                        }
-                                        continue;
-                                    }
-                                    Tag::RubyText => {
-                                        if let Some(acc) = ruby.as_mut() {
-                                            acc.in_rt = true;
-                                            acc.in_rp = false;
-                                        }
-                                        continue;
-                                    }
-                                    Tag::RubyParen => {
-                                        if let Some(acc) = ruby.as_mut() {
-                                            acc.in_rp = true;
-                                        }
-                                        continue;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            let mut next = current.clone();
-                            self.apply_tag(&tag, &mut next);
-                            let mut next_hidden = hidden;
-                            if let Tag::Span(attr) = &tag
-                                && self.is_hidden_attr("span", attr)
-                            {
-                                next_hidden = true;
-                            }
-                            open.push((
-                                name,
-                                std::mem::replace(&mut current, next),
-                                std::mem::replace(&mut hidden, next_hidden),
-                            ));
-                        }
-                        Event::Close(name) => {
-                            if !hidden && ruby.is_some() {
-                                match name.as_str() {
-                                    "ruby" => {
-                                        if let Some(mut acc) = ruby.take() {
-                                            flush_ruby(self, &mut acc, out)?;
-                                        }
-                                        continue;
-                                    }
-                                    "rt" => {
-                                        if let Some(acc) = ruby.as_mut() {
-                                            acc.in_rt = false;
-                                            if !acc.base.is_empty() {
-                                                flush_ruby(self, acc, out)?;
-                                            }
-                                        }
-                                        continue;
-                                    }
-                                    "rp" => {
-                                        if let Some(acc) = ruby.as_mut() {
-                                            acc.in_rp = false;
-                                        }
-                                        continue;
-                                    }
-                                    "rb" => continue,
-                                    _ => {}
-                                }
-                            }
-                            if let Some(position) =
-                                open.iter().rposition(|(tag, _, _)| *tag == name)
-                                && let Some((_, saved_style, saved_hidden)) = open.get(position)
-                            {
-                                current = saved_style.clone();
-                                hidden = *saved_hidden;
-                                open.truncate(position);
-                            }
-                        }
-                        Event::Break => {
-                            if !hidden && ruby.is_none() {
-                                out.push(Piece::Break);
-                            }
-                        }
-                        Event::Text(text) => {
-                            if !hidden {
-                                if let Some(acc) = ruby.as_mut() {
-                                    if !acc.in_rp {
-                                        if acc.in_rt {
-                                            acc.annotation.push_str(&text);
-                                        } else {
-                                            if acc.base.is_empty() {
-                                                acc.base_style = current.clone();
-                                            }
-                                            acc.base.push_str(&text);
-                                        }
-                                    }
-                                } else {
-                                    self.words(out, &text, &current)?;
-                                }
-                            }
-                        }
-                        Event::Ignored(name) if !measure => {
-                            self.html_ignored.push(name);
-                        }
-                        Event::Ignored(_) => {}
-                    }
-                }
+                self.push_html_events(&b.1, &mut st, out, measure)?;
                 continue;
             }
-            if !hidden {
-                if let Some(acc) = ruby.as_mut() {
+            if !st.hidden {
+                if let Some(acc) = st.ruby.as_mut() {
                     if !acc.in_rp {
                         let s = stringify(slice::from_ref(inline));
                         if acc.in_rt {
                             acc.annotation.push_str(&s);
                         } else {
                             if acc.base.is_empty() {
-                                acc.base_style = current.clone();
+                                acc.base_style = st.current.clone();
                             }
                             acc.base.push_str(&s);
                         }
@@ -530,17 +373,177 @@ impl<'d> Layout<'d, '_> {
                     && prev != curr
                     && needs_redline_gap(out, inline)
                 {
-                    out.push(Piece::Space(self.ts.intern(&current)?));
+                    out.push(Piece::Space(self.ts.intern(&st.current)?));
                 }
-                self.inline(inline, &current, depth, out, measure)?;
+                self.inline(inline, &st.current, depth, out, measure)?;
                 prev_redline = curr_redline;
             }
         }
-        if let Some(mut acc) = ruby.take() {
-            flush_ruby(self, &mut acc, out)?;
+        if let Some(mut acc) = st.ruby.take() {
+            self.flush_ruby(&mut acc, out)?;
         }
         if depth == 0 {
             self.cjk_run_faces(out.get_mut(first_piece..).unwrap_or(&mut []))?;
+        }
+        Ok(())
+    }
+
+    fn flush_ruby(&mut self, acc: &mut RubyAccum, out: &mut Vec<Piece>) -> Result<()> {
+        if acc.base.is_empty() && acc.annotation.is_empty() {
+            return Ok(());
+        }
+        let base = normalize_nfc(&acc.base).into_owned();
+        let annotation = normalize_nfc(&acc.annotation).into_owned();
+        acc.base.clear();
+        acc.annotation.clear();
+        if annotation.is_empty() {
+            return self.words(out, &base, &acc.base_style);
+        }
+        let style_id = self.ts.intern(&acc.base_style)?;
+        let base_width = self.ts.measure(&base, style_id);
+        let ruby_size = (acc.base_style.font_size() * 0.42).max(4.0);
+        let ruby_width = self.ts.fonts.measure(&annotation, acc.base_style.font()) * ruby_size;
+        let width = base_width.max(ruby_width);
+        out.push(Piece::Ruby(RubyPiece {
+            base,
+            annotation,
+            style: style_id,
+            base_width,
+            ruby_width,
+            width,
+            ruby_size,
+            left_overhang: 0.0,
+            right_overhang: 0.0,
+        }));
+        Ok(())
+    }
+
+    fn push_html_events(
+        &mut self,
+        html: &str,
+        st: &mut InlineState,
+        out: &mut Vec<Piece>,
+        measure: bool,
+    ) -> Result<()> {
+        for event in inline_html::events(html) {
+            match event {
+                Event::Open(name, tag) => {
+                    if !st.hidden {
+                        match &tag {
+                            Tag::Ruby => {
+                                st.ruby = Some(RubyAccum {
+                                    base: String::new(),
+                                    annotation: String::new(),
+                                    base_style: st.current.clone(),
+                                    in_rt: false,
+                                    in_rp: false,
+                                });
+                                continue;
+                            }
+                            Tag::RubyBase => {
+                                if let Some(acc) = st.ruby.as_mut() {
+                                    if !acc.base.is_empty() && !acc.annotation.is_empty() {
+                                        self.flush_ruby(acc, out)?;
+                                    }
+                                    acc.in_rt = false;
+                                    acc.in_rp = false;
+                                }
+                                continue;
+                            }
+                            Tag::RubyText => {
+                                if let Some(acc) = st.ruby.as_mut() {
+                                    acc.in_rt = true;
+                                    acc.in_rp = false;
+                                }
+                                continue;
+                            }
+                            Tag::RubyParen => {
+                                if let Some(acc) = st.ruby.as_mut() {
+                                    acc.in_rp = true;
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut next = st.current.clone();
+                    self.apply_tag(&tag, &mut next);
+                    let mut next_hidden = st.hidden;
+                    if let Tag::Span(attr) = &tag
+                        && self.is_hidden_attr("span", attr)
+                    {
+                        next_hidden = true;
+                    }
+                    st.open.push((
+                        name,
+                        std::mem::replace(&mut st.current, next),
+                        std::mem::replace(&mut st.hidden, next_hidden),
+                    ));
+                }
+                Event::Close(name) => {
+                    if !st.hidden && st.ruby.is_some() {
+                        match name.as_str() {
+                            "ruby" => {
+                                if let Some(mut acc) = st.ruby.take() {
+                                    self.flush_ruby(&mut acc, out)?;
+                                }
+                                continue;
+                            }
+                            "rt" => {
+                                if let Some(acc) = st.ruby.as_mut() {
+                                    acc.in_rt = false;
+                                    if !acc.base.is_empty() {
+                                        self.flush_ruby(acc, out)?;
+                                    }
+                                }
+                                continue;
+                            }
+                            "rp" => {
+                                if let Some(acc) = st.ruby.as_mut() {
+                                    acc.in_rp = false;
+                                }
+                                continue;
+                            }
+                            "rb" => continue,
+                            _ => {}
+                        }
+                    }
+                    if let Some(position) = st.open.iter().rposition(|(tag, _, _)| *tag == name)
+                        && let Some((_, saved_style, saved_hidden)) = st.open.get(position)
+                    {
+                        st.current = saved_style.clone();
+                        st.hidden = *saved_hidden;
+                        st.open.truncate(position);
+                    }
+                }
+                Event::Break => {
+                    if !st.hidden && st.ruby.is_none() {
+                        out.push(Piece::Break);
+                    }
+                }
+                Event::Text(text) => {
+                    if !st.hidden {
+                        if let Some(acc) = st.ruby.as_mut() {
+                            if !acc.in_rp {
+                                if acc.in_rt {
+                                    acc.annotation.push_str(&text);
+                                } else {
+                                    if acc.base.is_empty() {
+                                        acc.base_style = st.current.clone();
+                                    }
+                                    acc.base.push_str(&text);
+                                }
+                            }
+                        } else {
+                            self.words(out, &text, &st.current)?;
+                        }
+                    }
+                }
+                Event::Ignored(name) if !measure => {
+                    self.html_ignored.push(name);
+                }
+                Event::Ignored(_) => {}
+            }
         }
         Ok(())
     }
@@ -902,4 +905,21 @@ impl<'d> Layout<'d, '_> {
         }
         align.or_else(|| self.resolve_element_box_rule("img", attr).vertical_align)
     }
+}
+
+struct RubyAccum {
+    base: String,
+    annotation: String,
+    base_style: RunStyle,
+    in_rt: bool,
+    in_rp: bool,
+}
+
+/// The style, hidden state, open HTML tags and ruby text of one inline list.
+struct InlineState {
+    current: RunStyle,
+    hidden: bool,
+    /// The styles and hidden state before each open HTML tag of this list.
+    open: Vec<(String, RunStyle, bool)>,
+    ruby: Option<RubyAccum>,
 }
