@@ -76,536 +76,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let out: &mut Inlines = open_quotes
                     .last_mut()
                     .map_or(&mut *root_out, |(_, buf, _)| buf);
-                let tokens = &self.tokens;
-                let input = self.input;
-                let input_is_ascii = self.input_is_ascii;
-                let code_text = self.code_text > 0;
-                let fast_symbols = self.spans.is_none() && self.field.is_none();
-                let macro_mask = if self.extensions.contains(Extension::LatexMacros) {
-                    self.macros.active_first_byte_mask()
-                } else {
-                    0
-                };
-                let env_non_empty = !self.environments.is_empty();
-                let fast_unknown = fast_symbols
-                    && !self.extensions.contains(Extension::RawTex)
-                    && self.copies == 0
-                    && self.depth < self.max_depth
-                    && self.flags.is_empty();
-                let native_features = self.native_features;
-                let can_inline_cmd = fast_symbols && self.depth + 2 <= self.max_depth;
-                let can_fast_label =
-                    fast_unknown && self.floats.is_empty() && self.active_note.is_none();
-                let mut lc = self.line_cursor.get();
-                let mut lc_dirty = false;
-                let line_offsets = &self.line_offsets;
-                let last_line_idx = &self.last_line_idx;
-                let source_name = &self.source_name;
-                let context = &mut *self.context;
-                let records_info = context.records_info();
-                let mut pos = self.position;
-                let mut extra_bumps = 0usize;
-                let mut last_kind: u8 = match out.0.last() {
-                    None => 0,
-                    Some(Inline::Str(s)) if !s.is_empty() => 1,
-                    Some(Inline::Space) => 2,
-                    Some(Inline::SoftBreak) => 3,
-                    Some(Inline::LineBreak) => 4,
-                    Some(_) => 5,
-                };
-                while let Some(&tok) = tokens.get(pos) {
-                    if overlay_may_follow(tokens, pos) {
-                        break;
-                    }
-                    match tok.tag() {
-                        KindTag::Word if fast_symbols && tok.span.is_source() && !tok.frozen => {
-                            let word_start = tok.span.byte_start();
-                            let word_len = tok.span.len();
-                            let source = &input[word_start..word_start + word_len];
-                            let src_bytes = source.as_bytes();
-                            if src_bytes.len() >= 2 && src_bytes[0] == b'\\' {
-                                let w = &src_bytes[1..];
-                                let b0 = w[0];
-                                let cannot_expand = (macro_mask & (1u128 << b0.min(127))) == 0
-                                    && !(env_non_empty && matches!(b0, b'b' | b'e'))
-                                    && (w.len() < 5 || !is_builtin_expandable_prefix(b0, w[1]));
-                                if cannot_expand
-                                    && fast_unknown
-                                    && !known_words::is_maybe_known_word_for(w, native_features)
-                                {
-                                    // Super-common fast path: `\cmd{}` (e.g. `\textbar{}`) with no further args.
-                                    if let Some(&t1) = tokens.get(pos + 1)
-                                        && t1.tag() == KindTag::Open
-                                        && t1.span.is_source()
-                                        && t1.span.byte_start() == word_start + word_len
-                                        && let Some(&t2) = tokens.get(pos + 2)
-                                        && t2.tag() == KindTag::Close
-                                        && t2.span.is_source()
-                                        && let Some(&next) = tokens.get(pos + 3)
-                                        && next.span.is_source()
-                                        && next.tag() != KindTag::Open
-                                        && !(next.tag() == KindTag::Other
-                                            && next.raw_payload() == u32::from(b'['))
-                                    {
-                                        if records_info {
-                                            let suffix_end = t2.span.byte_start() + t2.span.len();
-                                            let raw = Text::new(&input[word_start..suffix_end]);
-                                            let (line, column) = stream::advance_line_cursor(
-                                                input,
-                                                input_is_ascii,
-                                                &mut lc,
-                                                line_offsets,
-                                                last_line_idx,
-                                                next.span.byte_start(),
-                                            );
-                                            lc_dirty = true;
-                                            context.report(LogMessage::SkippedContent(
-                                                raw,
-                                                SourcePos::new(source_name.clone(), line, column),
-                                            ));
-                                        }
-                                        pos += 3;
-                                        continue;
-                                    }
-                                    let mut scan = pos + 1;
-                                    let mut suffix_extra = 0usize;
-                                    if b0.is_ascii_alphabetic() || b0 == b'@' || b0 >= 0x80 {
-                                        while tokens
-                                            .get(scan)
-                                            .is_some_and(|t| t.tag() == KindTag::Space)
-                                        {
-                                            scan += 1;
-                                        }
-                                    }
-                                    if tokens.get(scan).is_some_and(|t| {
-                                        t.tag() == KindTag::Other
-                                            && t.raw_payload() == u32::from(b'*')
-                                    }) {
-                                        scan += 1;
-                                    }
-                                    let mut closed_ok = true;
-                                    while let Some(&t) = tokens.get(scan) {
-                                        if t.tag() == KindTag::Other
-                                            && t.raw_payload() == u32::from(b'[')
-                                        {
-                                            scan += 1;
-                                            let mut nesting = 0usize;
-                                            while let Some(&inner) = tokens.get(scan) {
-                                                scan += 1;
-                                                match inner.tag() {
-                                                    KindTag::Open => nesting += 1,
-                                                    KindTag::Close => {
-                                                        nesting = nesting.saturating_sub(1);
-                                                    }
-                                                    KindTag::Other
-                                                        if inner.raw_payload()
-                                                            == u32::from(b']')
-                                                            && nesting == 0 =>
-                                                    {
-                                                        break;
-                                                    }
-                                                    KindTag::TextRun => {
-                                                        suffix_extra +=
-                                                            inner.raw_payload() as usize * 2 - 2;
-                                                    }
-                                                    _ => {}
-                                                }
-                                            }
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                    if raw_fast::may_start_raw_dimension(
-                                        tokens, scan, input, &self.pool,
-                                    ) {
-                                        break;
-                                    }
-                                    while let Some(&t) = tokens.get(scan) {
-                                        if t.tag() == KindTag::Open {
-                                            scan += 1;
-                                            let mut nesting = 0usize;
-                                            let mut closed = false;
-                                            while let Some(&inner) = tokens.get(scan) {
-                                                scan += 1;
-                                                match inner.tag() {
-                                                    KindTag::Open => nesting += 1,
-                                                    KindTag::Close if nesting == 0 => {
-                                                        closed = true;
-                                                        break;
-                                                    }
-                                                    KindTag::Close => nesting -= 1,
-                                                    KindTag::TextRun => {
-                                                        suffix_extra +=
-                                                            inner.raw_payload() as usize * 2 - 2;
-                                                    }
-                                                    _ => {}
-                                                }
-                                            }
-                                            if !closed {
-                                                closed_ok = false;
-                                                break;
-                                            }
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                    if closed_ok
-                                        && let Some(&next) = tokens.get(scan)
-                                        && next.span.is_source()
-                                    {
-                                        let suffix_end = if scan == pos + 1 {
-                                            word_start + word_len
-                                        } else {
-                                            let first_suffix = tokens[pos + 1];
-                                            let last_suffix = tokens[scan - 1];
-                                            if first_suffix.span.is_source()
-                                                && last_suffix.span.is_source()
-                                                && first_suffix.span.byte_start()
-                                                    == word_start + word_len
-                                            {
-                                                last_suffix.span.byte_start()
-                                                    + last_suffix.span.len()
-                                            } else {
-                                                break;
-                                            }
-                                        };
-                                        if records_info {
-                                            let raw = Text::new(&input[word_start..suffix_end]);
-                                            let (line, column) = stream::advance_line_cursor(
-                                                input,
-                                                input_is_ascii,
-                                                &mut lc,
-                                                line_offsets,
-                                                last_line_idx,
-                                                next.span.byte_start(),
-                                            );
-                                            lc_dirty = true;
-                                            context.report(LogMessage::SkippedContent(
-                                                raw,
-                                                SourcePos::new(source_name.clone(), line, column),
-                                            ));
-                                        }
-                                        extra_bumps += suffix_extra;
-                                        pos = scan;
-                                        continue;
-                                    }
-                                } else if cannot_expand
-                                    && can_inline_cmd
-                                    && tokens.get(pos + 1).is_some_and(|t| {
-                                        t.tag() == KindTag::Open && t.span.len() == 1
-                                    })
-                                    && let Some((next_pos, added_bumps, new_last)) =
-                                        try_fast_inline_cmd(
-                                            w,
-                                            tokens,
-                                            input,
-                                            pos + 2,
-                                            code_text,
-                                            can_fast_label,
-                                            out,
-                                        )
-                                {
-                                    last_kind = new_last;
-                                    extra_bumps += added_bumps;
-                                    pos = next_pos;
-                                    continue;
-                                }
-                            }
-                            break;
-                        }
-                        KindTag::Open
-                            if fast_symbols
-                                && self.depth < self.max_depth
-                                && tok.span.len() == 1
-                                && tokens.get(pos + 1).is_some_and(|next| {
-                                    next.tag() == KindTag::Close && next.span.len() == 1
-                                }) =>
-                        {
-                            pos += 2;
-                        }
-                        KindTag::Open
-                            if fast_symbols
-                                && self.depth < self.max_depth
-                                && tok.span.len() == 1
-                                && tokens.get(pos + 1).is_some_and(|mid| {
-                                    mid.tag() == KindTag::Other
-                                        && mid.span.is_source()
-                                        && is_plain_other_payload(
-                                            mid.raw_payload(),
-                                            tokens,
-                                            pos + 1,
-                                            false,
-                                            false,
-                                            code_text,
-                                        )
-                                })
-                                && tokens.get(pos + 2).is_some_and(|close| {
-                                    close.tag() == KindTag::Close && close.span.len() == 1
-                                }) =>
-                        {
-                            let mid = tokens[pos + 1];
-                            let mid_start = mid.span.byte_start();
-                            let s = &input[mid_start..mid_start + mid.span.len()];
-                            out.0.push(Inline::span(
-                                Attr::default(),
-                                vec![Inline::Str(Text::new(s))],
-                            ));
-                            last_kind = 5;
-                            pos += 3;
-                        }
-                        KindTag::Space => {
-                            pos += 1;
-                            if last_kind == 0 && trim_leading {
-                                continue;
-                            }
-                            if last_kind != 2 && last_kind != 3 && last_kind != 4 {
-                                out.0.push(Inline::Space);
-                                last_kind = 2;
-                            }
-                        }
-                        KindTag::Newline => {
-                            pos += 1;
-                            if last_kind == 0 && trim_leading {
-                                continue;
-                            }
-                            if last_kind == 2 {
-                                if let Some(last) = out.0.last_mut() {
-                                    *last = Inline::SoftBreak;
-                                }
-                                last_kind = 3;
-                            } else if last_kind != 3 && last_kind != 4 {
-                                out.0.push(Inline::SoftBreak);
-                                last_kind = 3;
-                            }
-                        }
-                        KindTag::Comment => {
-                            pos += 1;
-                        }
-                        KindTag::Tilde => {
-                            pos += 1;
-                            if last_kind == 1 {
-                                if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                    last.push_str(NBSP);
-                                }
-                            } else {
-                                out.0.push(Inline::Str(Text::new(NBSP)));
-                                last_kind = 1;
-                            }
-                        }
-                        KindTag::Symbol
-                            if fast_symbols
-                                && tok.raw_payload() == u32::from(b'/')
-                                && (macro_mask & (1u128 << b'/')) == 0 =>
-                        {
-                            pos += 1;
-                        }
-                        KindTag::Symbol
-                            if fast_symbols
-                                && matches!(
-                                    tok.raw_payload(),
-                                    0x25 | 0x26 | 0x24 | 0x23 | 0x5F | 0x7B | 0x7D
-                                )
-                                && (macro_mask & (1u128 << tok.raw_payload())) == 0 =>
-                        {
-                            pos += 1;
-                            let ch = tok.raw_payload() as u8 as char;
-                            if last_kind == 1 {
-                                if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                    last.push(ch);
-                                }
-                            } else {
-                                let mut text = Text::default();
-                                text.push(ch);
-                                out.0.push(Inline::Str(text));
-                                last_kind = 1;
-                            }
-                        }
-                        KindTag::Symbol
-                            if fast_symbols
-                                && matches!(tok.raw_payload(), 0x5E | 0x7E | 0x27 | 0x60)
-                                && (macro_mask & (1u128 << tok.raw_payload())) == 0
-                                && tokens.get(pos + 1).is_some_and(|next| {
-                                    next.tag() == KindTag::Open && next.span.len() == 1
-                                })
-                                && tokens.get(pos + 2).is_some_and(|close| {
-                                    close.tag() == KindTag::Close && close.span.len() == 1
-                                }) =>
-                        {
-                            pos += 3;
-                            let ch = tok.raw_payload() as u8 as char;
-                            if last_kind == 1 {
-                                if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                    last.push(ch);
-                                }
-                            } else {
-                                let mut text = Text::default();
-                                text.push(ch);
-                                out.0.push(Inline::Str(text));
-                                last_kind = 1;
-                            }
-                        }
-                        KindTag::TextRun if tok.span.is_source() => {
-                            let start_byte = tok.span.byte_start();
-                            let end_byte = start_byte + tok.span.len();
-                            let run = &input[start_byte..end_byte];
-                            let words = tok.raw_payload() as usize;
-                            extra_bumps += words * 2 - 2;
-                            out.0.reserve(words * 2);
-                            let run_bytes = run.as_bytes();
-                            let mut w_start = 0usize;
-                            let mut first_word = true;
-                            for (idx, &b) in run_bytes.iter().enumerate() {
-                                if b == b' ' {
-                                    let word = &run[w_start..idx];
-                                    if first_word {
-                                        first_word = false;
-                                        if last_kind == 1 {
-                                            if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                                last.push_str(word);
-                                            }
-                                        } else {
-                                            out.0.push(Inline::Str(Text::new(word)));
-                                        }
-                                    } else {
-                                        out.0.push(Inline::Space);
-                                        out.0.push(Inline::Str(Text::new(word)));
-                                    }
-                                    w_start = idx + 1;
-                                }
-                            }
-                            let tail = &run[w_start..];
-                            if first_word {
-                                if last_kind == 1 {
-                                    if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                        last.push_str(tail);
-                                    }
-                                } else {
-                                    out.0.push(Inline::Str(Text::new(tail)));
-                                }
-                            } else {
-                                out.0.push(Inline::Space);
-                                out.0.push(Inline::Str(Text::new(tail)));
-                            }
-                            last_kind = 1;
-                            pos += 1;
-                        }
-                        KindTag::Letters if tok.span.is_source() => {
-                            let start_byte = tok.span.byte_start();
-                            let tok_end = start_byte + tok.span.len();
-                            if tokens
-                                .get(pos + 1)
-                                .is_some_and(|n| n.tag() == KindTag::Space)
-                            {
-                                let slice = &input[start_byte..tok_end];
-                                if last_kind == 1 {
-                                    if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                        last.push_str(slice);
-                                    }
-                                } else {
-                                    out.0.push(Inline::Str(Text::new(slice)));
-                                }
-                                out.0.push(Inline::Space);
-                                last_kind = 2;
-                                pos += 2;
-                                continue;
-                            }
-                            let (next_pos, end_byte) = coalesce_plain_text(
-                                tokens,
-                                pos + 1,
-                                tok_end,
-                                is_bracket,
-                                is_quote,
-                                code_text,
-                            );
-                            pos = next_pos;
-                            let slice = &input[start_byte..end_byte];
-                            if last_kind == 1 {
-                                if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                    last.push_str(slice);
-                                }
-                            } else {
-                                out.0.push(Inline::Str(Text::new(slice)));
-                                last_kind = 1;
-                            }
-                        }
-                        KindTag::Other
-                            if tok.span.is_source()
-                                && is_plain_other_payload(
-                                    tok.raw_payload(),
-                                    tokens,
-                                    pos,
-                                    is_bracket,
-                                    is_quote,
-                                    code_text,
-                                ) =>
-                        {
-                            let start_byte = tok.span.byte_start();
-                            let tok_end = start_byte + tok.span.len();
-                            if tokens.get(pos + 1).is_none_or(|n| {
-                                !matches!(n.tag(), KindTag::Letters | KindTag::Other)
-                            }) {
-                                let slice = &input[start_byte..tok_end];
-                                if last_kind == 1 {
-                                    if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                        last.push_str(slice);
-                                    }
-                                } else {
-                                    out.0.push(Inline::Str(Text::new(slice)));
-                                    last_kind = 1;
-                                }
-                                pos += 1;
-                                continue;
-                            }
-                            let (next_pos, end_byte) = coalesce_plain_text(
-                                tokens,
-                                pos + 1,
-                                tok_end,
-                                is_bracket,
-                                is_quote,
-                                code_text,
-                            );
-                            pos = next_pos;
-                            let slice = &input[start_byte..end_byte];
-                            if last_kind == 1 {
-                                if let Some(Inline::Str(last)) = out.0.last_mut() {
-                                    last.push_str(slice);
-                                }
-                            } else {
-                                out.0.push(Inline::Str(Text::new(slice)));
-                                last_kind = 1;
-                            }
-                        }
-                        _ => break,
-                    }
-                }
-                if lc_dirty {
-                    self.line_cursor.set(lc);
-                }
-                if pos > self.position {
-                    self.bumps += (pos - self.position) + extra_bumps;
-                    self.position = pos;
-                    self.expansion_call = None;
-                    self.mark_body_progress();
-                }
-                if fast_symbols
-                    && let Some(&tok) = self.tokens.get(pos)
-                    && tok.tag() == KindTag::Word
-                    && tok.span.is_source()
-                    && !tok.frozen
-                {
-                    let start_byte = tok.span.byte_start();
-                    let source = &self.input[start_byte..start_byte + tok.span.len()];
-                    if self.word_bytes_cannot_expand(source.as_bytes()) {
-                        self.round(&mut rounds)?;
-                        let name = source.strip_prefix('\\').unwrap_or(source);
-                        if matches!(until, Until::Paragraph | Until::Quote(_))
-                            && self.starts_block(name)
-                        {
-                            break;
-                        }
-                        self.inline_word(tok, source, name, out, effective_until)?;
-                        continue;
-                    }
+                self.fast_run(out, is_bracket, is_quote, trim_leading);
+                match self.word_after_fast_run(out, &mut rounds, until, effective_until)? {
+                    LoopStep::Continue => continue,
+                    LoopStep::Break => break,
+                    LoopStep::Fallback => {}
                 }
             }
             let Some(kind) = self.peek_kind()? else {
@@ -634,40 +109,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             if kind == Kind::Other('\'') && self.code_text == 0 {
                 match effective_until {
                     Until::Quote(QuoteType::DoubleQuote) if self.next_is_other_after('\'') => {
-                        if let Some((qkind, inner, child_depth)) = open_quotes.pop() {
-                            let quoted_depth = child_depth + 1;
-                            if self.depth + quoted_depth > self.max_depth {
-                                self.recycle_inlines(inner);
-                                return Err(Stop::TooDeep);
-                            }
-                            self.bump();
-                            self.bump();
-                            let exact = self.finish_inlines(inner);
-                            if let Some((_, parent, parent_depth)) = open_quotes.last_mut() {
-                                parent.push(Inline::Quoted(qkind, exact));
-                                *parent_depth = (*parent_depth).max(quoted_depth);
-                            } else {
-                                root_out.push(Inline::Quoted(qkind, exact));
-                            }
+                        if self.close_open_quote(root_out, open_quotes, 2)? {
                             continue;
                         }
                         break;
                     }
                     Until::Quote(QuoteType::SingleQuote) if !self.next_is_letters_after() => {
-                        if let Some((qkind, inner, child_depth)) = open_quotes.pop() {
-                            let quoted_depth = child_depth + 1;
-                            if self.depth + quoted_depth > self.max_depth {
-                                self.recycle_inlines(inner);
-                                return Err(Stop::TooDeep);
-                            }
-                            self.bump();
-                            let exact = self.finish_inlines(inner);
-                            if let Some((_, parent, parent_depth)) = open_quotes.last_mut() {
-                                parent.push(Inline::Quoted(qkind, exact));
-                                *parent_depth = (*parent_depth).max(quoted_depth);
-                            } else {
-                                root_out.push(Inline::Quoted(qkind, exact));
-                            }
+                        if self.close_open_quote(root_out, open_quotes, 1)? {
                             continue;
                         }
                         break;
@@ -742,6 +190,144 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.inline(out, effective_until)?;
         }
         Ok(())
+    }
+
+    /// Reads plain tokens with [`FastRun`] into `out`, then moves the parser
+    /// past them.
+    #[inline(always)]
+    fn fast_run(
+        &mut self,
+        out: &mut Inlines,
+        is_bracket: bool,
+        is_quote: bool,
+        trim_leading: bool,
+    ) {
+        let fast_symbols = self.spans.is_none() && self.field.is_none();
+        let fast_unknown = fast_symbols
+            && !self.extensions.contains(Extension::RawTex)
+            && self.copies == 0
+            && self.depth < self.max_depth
+            && self.flags.is_empty();
+        let context = &mut *self.context;
+        let records_info = context.records_info();
+        let mut run = FastRun {
+            tokens: &self.tokens,
+            input: self.input,
+            input_is_ascii: self.input_is_ascii,
+            code_text: self.code_text > 0,
+            fast_symbols,
+            macro_mask: if self.extensions.contains(Extension::LatexMacros) {
+                self.macros.active_first_byte_mask()
+            } else {
+                0
+            },
+            env_non_empty: !self.environments.is_empty(),
+            fast_unknown,
+            native_features: self.native_features,
+            can_inline_cmd: fast_symbols && self.depth + 2 <= self.max_depth,
+            can_fast_label: fast_unknown && self.floats.is_empty() && self.active_note.is_none(),
+            below_max_depth: self.depth < self.max_depth,
+            is_bracket,
+            is_quote,
+            trim_leading,
+            lc: self.line_cursor.get(),
+            lc_dirty: false,
+            line_offsets: &self.line_offsets,
+            last_line_idx: &self.last_line_idx,
+            source_name: &self.source_name,
+            pool: &self.pool,
+            context,
+            records_info,
+            pos: self.position,
+            extra_bumps: 0,
+            last_kind: match out.0.last() {
+                None => 0,
+                Some(Inline::Str(s)) if !s.is_empty() => 1,
+                Some(Inline::Space) => 2,
+                Some(Inline::SoftBreak) => 3,
+                Some(Inline::LineBreak) => 4,
+                Some(_) => 5,
+            },
+        };
+        run.run(out);
+        let FastRun {
+            pos,
+            lc,
+            lc_dirty,
+            extra_bumps,
+            ..
+        } = run;
+        if lc_dirty {
+            self.line_cursor.set(lc);
+        }
+        if pos > self.position {
+            self.bumps += (pos - self.position) + extra_bumps;
+            self.position = pos;
+            self.expansion_call = None;
+            self.mark_body_progress();
+        }
+    }
+
+    /// Reads the control word that stopped the fast run when it cannot expand,
+    /// without the general `peek_kind` path.
+    #[inline(always)]
+    fn word_after_fast_run(
+        &mut self,
+        out: &mut Inlines,
+        rounds: &mut Rounds,
+        until: Until,
+        effective_until: Until,
+    ) -> R<LoopStep> {
+        if self.spans.is_none()
+            && self.field.is_none()
+            && let Some(&tok) = self.tokens.get(self.position)
+            && tok.tag() == KindTag::Word
+            && tok.span.is_source()
+            && !tok.frozen
+        {
+            let start_byte = tok.span.byte_start();
+            let source = &self.input[start_byte..start_byte + tok.span.len()];
+            if self.word_bytes_cannot_expand(source.as_bytes()) {
+                self.round(rounds)?;
+                let name = source.strip_prefix('\\').unwrap_or(source);
+                if matches!(until, Until::Paragraph | Until::Quote(_)) && self.starts_block(name) {
+                    return Ok(LoopStep::Break);
+                }
+                self.inline_word(tok, source, name, out, effective_until)?;
+                return Ok(LoopStep::Continue);
+            }
+        }
+        Ok(LoopStep::Fallback)
+    }
+
+    /// Closes the innermost open quote after `closer_tokens` quote tokens and
+    /// pushes the `Quoted` to its parent. Returns `false` when no quote is open.
+    #[inline(always)]
+    fn close_open_quote(
+        &mut self,
+        root_out: &mut Inlines,
+        open_quotes: &mut Vec<(QuoteType, Inlines, usize)>,
+        closer_tokens: usize,
+    ) -> R<bool> {
+        let Some((qkind, inner, child_depth)) = open_quotes.pop() else {
+            return Ok(false);
+        };
+        let quoted_depth = child_depth + 1;
+        if self.depth + quoted_depth > self.max_depth {
+            self.recycle_inlines(inner);
+            return Err(Stop::TooDeep);
+        }
+        for _ in 0..closer_tokens {
+            self.bump();
+        }
+        let exact = self.finish_inlines(inner);
+        if let Some((_, parent, parent_depth)) = open_quotes.last_mut() {
+            parent.push(Inline::Quoted(qkind, exact));
+            *parent_depth = (*parent_depth).max(quoted_depth);
+        } else {
+            root_out.push(Inline::Quoted(qkind, exact));
+        }
+        Ok(true)
     }
 
     pub fn next_is_other_after(&self, c: char) -> bool {
@@ -2836,4 +2422,500 @@ fn overlay_may_follow(tokens: &[Tok], pos: usize) -> bool {
         .iter()
         .find(|tok| !(after_word && tok.tag() == KindTag::Space))
         .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'<'))
+}
+
+/// The plain-text fast loop of `inlines_into_loop`. It holds the parser fields
+/// that the loop reads, borrowed apart from the parser, and the loop state.
+struct FastRun<'r> {
+    tokens: &'r [Tok],
+    input: &'r str,
+    input_is_ascii: bool,
+    code_text: bool,
+    fast_symbols: bool,
+    macro_mask: u128,
+    env_non_empty: bool,
+    fast_unknown: bool,
+    native_features: bool,
+    can_inline_cmd: bool,
+    can_fast_label: bool,
+    below_max_depth: bool,
+    is_bracket: bool,
+    is_quote: bool,
+    trim_leading: bool,
+    lc: (usize, u32, usize),
+    lc_dirty: bool,
+    line_offsets: &'r std::cell::OnceCell<Vec<usize>>,
+    last_line_idx: &'r std::cell::Cell<usize>,
+    source_name: &'r Text,
+    pool: &'r TextPool,
+    context: &'r mut Context,
+    records_info: bool,
+    pos: usize,
+    extra_bumps: usize,
+    /// The kind of the last inline of `out`: 0 none, 1 a non-empty `Str`,
+    /// 2 `Space`, 3 `SoftBreak`, 4 `LineBreak`, 5 any other.
+    last_kind: u8,
+}
+
+impl FastRun<'_> {
+    /// Reads tokens into `out` until a token needs the general path.
+    #[inline(always)]
+    fn run(&mut self, out: &mut Inlines) {
+        let tokens = self.tokens;
+        while let Some(&tok) = tokens.get(self.pos) {
+            if overlay_may_follow(tokens, self.pos) {
+                break;
+            }
+            let pos = self.pos;
+            match tok.tag() {
+                KindTag::Word if self.fast_symbols && tok.span.is_source() && !tok.frozen => {
+                    if !self.word_token(tok, out) {
+                        break;
+                    }
+                }
+                KindTag::Open
+                    if self.fast_symbols
+                        && self.below_max_depth
+                        && tok.span.len() == 1
+                        && tokens.get(pos + 1).is_some_and(|next| {
+                            next.tag() == KindTag::Close && next.span.len() == 1
+                        }) =>
+                {
+                    self.pos += 2;
+                }
+                KindTag::Open
+                    if self.fast_symbols
+                        && self.below_max_depth
+                        && tok.span.len() == 1
+                        && tokens.get(pos + 1).is_some_and(|mid| {
+                            mid.tag() == KindTag::Other
+                                && mid.span.is_source()
+                                && is_plain_other_payload(
+                                    mid.raw_payload(),
+                                    tokens,
+                                    pos + 1,
+                                    false,
+                                    false,
+                                    self.code_text,
+                                )
+                        })
+                        && tokens.get(pos + 2).is_some_and(|close| {
+                            close.tag() == KindTag::Close && close.span.len() == 1
+                        }) =>
+                {
+                    self.one_char_group(out);
+                }
+                KindTag::Space => self.space_token(out),
+                KindTag::Newline => self.newline_token(out),
+                KindTag::Comment => {
+                    self.pos += 1;
+                }
+                KindTag::Tilde => {
+                    self.pos += 1;
+                    push_text(out, self.last_kind, NBSP);
+                    self.last_kind = 1;
+                }
+                KindTag::Symbol
+                    if self.fast_symbols
+                        && tok.raw_payload() == u32::from(b'/')
+                        && (self.macro_mask & (1u128 << b'/')) == 0 =>
+                {
+                    self.pos += 1;
+                }
+                KindTag::Symbol
+                    if self.fast_symbols
+                        && matches!(
+                            tok.raw_payload(),
+                            0x25 | 0x26 | 0x24 | 0x23 | 0x5F | 0x7B | 0x7D
+                        )
+                        && (self.macro_mask & (1u128 << tok.raw_payload())) == 0 =>
+                {
+                    self.symbol_char(tok, out, 1);
+                }
+                KindTag::Symbol
+                    if self.fast_symbols
+                        && matches!(tok.raw_payload(), 0x5E | 0x7E | 0x27 | 0x60)
+                        && (self.macro_mask & (1u128 << tok.raw_payload())) == 0
+                        && tokens.get(pos + 1).is_some_and(|next| {
+                            next.tag() == KindTag::Open && next.span.len() == 1
+                        })
+                        && tokens.get(pos + 2).is_some_and(|close| {
+                            close.tag() == KindTag::Close && close.span.len() == 1
+                        }) =>
+                {
+                    self.symbol_char(tok, out, 3);
+                }
+                KindTag::TextRun if tok.span.is_source() => self.text_run_token(tok, out),
+                KindTag::Letters if tok.span.is_source() => self.letters_token(tok, out),
+                KindTag::Other
+                    if tok.span.is_source()
+                        && is_plain_other_payload(
+                            tok.raw_payload(),
+                            tokens,
+                            pos,
+                            self.is_bracket,
+                            self.is_quote,
+                            self.code_text,
+                        ) =>
+                {
+                    self.other_token(tok, out);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    /// Skips an unknown control word with its arguments, or writes a simple
+    /// inline command. Returns `false` when the word needs the general path.
+    #[inline(always)]
+    fn word_token(&mut self, tok: Tok, out: &mut Inlines) -> bool {
+        let tokens = self.tokens;
+        let pos = self.pos;
+        let word_start = tok.span.byte_start();
+        let word_len = tok.span.len();
+        let source = &self.input[word_start..word_start + word_len];
+        let src_bytes = source.as_bytes();
+        if src_bytes.len() >= 2 && src_bytes[0] == b'\\' {
+            let w = &src_bytes[1..];
+            let b0 = w[0];
+            let cannot_expand = (self.macro_mask & (1u128 << b0.min(127))) == 0
+                && !(self.env_non_empty && matches!(b0, b'b' | b'e'))
+                && (w.len() < 5 || !is_builtin_expandable_prefix(b0, w[1]));
+            if cannot_expand
+                && self.fast_unknown
+                && !known_words::is_maybe_known_word_for(w, self.native_features)
+            {
+                return self.skip_unknown_command(word_start, word_len, b0);
+            }
+            if cannot_expand
+                && self.can_inline_cmd
+                && tokens
+                    .get(pos + 1)
+                    .is_some_and(|t| t.tag() == KindTag::Open && t.span.len() == 1)
+                && let Some((next_pos, added_bumps, new_last)) = try_fast_inline_cmd(
+                    w,
+                    tokens,
+                    self.input,
+                    pos + 2,
+                    self.code_text,
+                    self.can_fast_label,
+                    out,
+                )
+            {
+                self.last_kind = new_last;
+                self.extra_bumps += added_bumps;
+                self.pos = next_pos;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Skips an unknown control word, its star, its options and its groups,
+    /// and reports them as skipped content. Returns `false` when the command
+    /// needs the general path.
+    #[inline(always)]
+    fn skip_unknown_command(&mut self, word_start: usize, word_len: usize, b0: u8) -> bool {
+        let tokens = self.tokens;
+        let pos = self.pos;
+        // Super-common fast path: `\cmd{}` (e.g. `\textbar{}`) with no further args.
+        if let Some(&t1) = tokens.get(pos + 1)
+            && t1.tag() == KindTag::Open
+            && t1.span.is_source()
+            && t1.span.byte_start() == word_start + word_len
+            && let Some(&t2) = tokens.get(pos + 2)
+            && t2.tag() == KindTag::Close
+            && t2.span.is_source()
+            && let Some(&next) = tokens.get(pos + 3)
+            && next.span.is_source()
+            && next.tag() != KindTag::Open
+            && !(next.tag() == KindTag::Other && next.raw_payload() == u32::from(b'['))
+        {
+            let suffix_end = t2.span.byte_start() + t2.span.len();
+            self.report_skipped(word_start, suffix_end, next.span.byte_start());
+            self.pos += 3;
+            return true;
+        }
+        let mut scan = pos + 1;
+        let mut suffix_extra = 0usize;
+        if b0.is_ascii_alphabetic() || b0 == b'@' || b0 >= 0x80 {
+            while tokens.get(scan).is_some_and(|t| t.tag() == KindTag::Space) {
+                scan += 1;
+            }
+        }
+        if tokens
+            .get(scan)
+            .is_some_and(|t| t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'*'))
+        {
+            scan += 1;
+        }
+        let mut closed_ok = true;
+        while let Some(&t) = tokens.get(scan) {
+            if t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'[') {
+                scan += 1;
+                let mut nesting = 0usize;
+                while let Some(&inner) = tokens.get(scan) {
+                    scan += 1;
+                    match inner.tag() {
+                        KindTag::Open => nesting += 1,
+                        KindTag::Close => {
+                            nesting = nesting.saturating_sub(1);
+                        }
+                        KindTag::Other
+                            if inner.raw_payload() == u32::from(b']') && nesting == 0 =>
+                        {
+                            break;
+                        }
+                        KindTag::TextRun => {
+                            suffix_extra += inner.raw_payload() as usize * 2 - 2;
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        if raw_fast::may_start_raw_dimension(tokens, scan, self.input, self.pool) {
+            return false;
+        }
+        while let Some(&t) = tokens.get(scan) {
+            if t.tag() == KindTag::Open {
+                scan += 1;
+                let mut nesting = 0usize;
+                let mut closed = false;
+                while let Some(&inner) = tokens.get(scan) {
+                    scan += 1;
+                    match inner.tag() {
+                        KindTag::Open => nesting += 1,
+                        KindTag::Close if nesting == 0 => {
+                            closed = true;
+                            break;
+                        }
+                        KindTag::Close => nesting -= 1,
+                        KindTag::TextRun => {
+                            suffix_extra += inner.raw_payload() as usize * 2 - 2;
+                        }
+                        _ => {}
+                    }
+                }
+                if !closed {
+                    closed_ok = false;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if closed_ok
+            && let Some(&next) = tokens.get(scan)
+            && next.span.is_source()
+        {
+            let suffix_end = if scan == pos + 1 {
+                word_start + word_len
+            } else {
+                let first_suffix = tokens[pos + 1];
+                let last_suffix = tokens[scan - 1];
+                if first_suffix.span.is_source()
+                    && last_suffix.span.is_source()
+                    && first_suffix.span.byte_start() == word_start + word_len
+                {
+                    last_suffix.span.byte_start() + last_suffix.span.len()
+                } else {
+                    return false;
+                }
+            };
+            self.report_skipped(word_start, suffix_end, next.span.byte_start());
+            self.extra_bumps += suffix_extra;
+            self.pos = scan;
+            return true;
+        }
+        false
+    }
+
+    /// Reports the source from `word_start` to `suffix_end` as skipped content
+    /// at the position of the token that starts at `next_start`.
+    #[inline(always)]
+    fn report_skipped(&mut self, word_start: usize, suffix_end: usize, next_start: usize) {
+        if self.records_info {
+            let raw = Text::new(&self.input[word_start..suffix_end]);
+            let (line, column) = stream::advance_line_cursor(
+                self.input,
+                self.input_is_ascii,
+                &mut self.lc,
+                self.line_offsets,
+                self.last_line_idx,
+                next_start,
+            );
+            self.lc_dirty = true;
+            self.context.report(LogMessage::SkippedContent(
+                raw,
+                SourcePos::new(self.source_name.clone(), line, column),
+            ));
+        }
+    }
+
+    /// Writes a group of one plain character, `{x}`, as a span.
+    #[inline(always)]
+    fn one_char_group(&mut self, out: &mut Inlines) {
+        let mid = self.tokens[self.pos + 1];
+        let mid_start = mid.span.byte_start();
+        let s = &self.input[mid_start..mid_start + mid.span.len()];
+        out.0.push(Inline::span(
+            Attr::default(),
+            vec![Inline::Str(Text::new(s))],
+        ));
+        self.last_kind = 5;
+        self.pos += 3;
+    }
+
+    #[inline(always)]
+    fn space_token(&mut self, out: &mut Inlines) {
+        self.pos += 1;
+        if self.last_kind == 0 && self.trim_leading {
+            return;
+        }
+        if self.last_kind != 2 && self.last_kind != 3 && self.last_kind != 4 {
+            out.0.push(Inline::Space);
+            self.last_kind = 2;
+        }
+    }
+
+    #[inline(always)]
+    fn newline_token(&mut self, out: &mut Inlines) {
+        self.pos += 1;
+        if self.last_kind == 0 && self.trim_leading {
+            return;
+        }
+        if self.last_kind == 2 {
+            if let Some(last) = out.0.last_mut() {
+                *last = Inline::SoftBreak;
+            }
+            self.last_kind = 3;
+        } else if self.last_kind != 3 && self.last_kind != 4 {
+            out.0.push(Inline::SoftBreak);
+            self.last_kind = 3;
+        }
+    }
+
+    /// Writes the character of an escaped symbol token, which takes `len` tokens.
+    #[inline(always)]
+    fn symbol_char(&mut self, tok: Tok, out: &mut Inlines, len: usize) {
+        self.pos += len;
+        let ch = tok.raw_payload() as u8 as char;
+        if self.last_kind == 1 {
+            if let Some(Inline::Str(last)) = out.0.last_mut() {
+                last.push(ch);
+            }
+        } else {
+            let mut text = Text::default();
+            text.push(ch);
+            out.0.push(Inline::Str(text));
+            self.last_kind = 1;
+        }
+    }
+
+    /// Writes the words of a `TextRun` token with a `Space` between them.
+    #[inline(always)]
+    fn text_run_token(&mut self, tok: Tok, out: &mut Inlines) {
+        let start_byte = tok.span.byte_start();
+        let end_byte = start_byte + tok.span.len();
+        let run = &self.input[start_byte..end_byte];
+        let words = tok.raw_payload() as usize;
+        self.extra_bumps += words * 2 - 2;
+        out.0.reserve(words * 2);
+        let run_bytes = run.as_bytes();
+        let mut w_start = 0usize;
+        let mut first_word = true;
+        for (idx, &b) in run_bytes.iter().enumerate() {
+            if b == b' ' {
+                let word = &run[w_start..idx];
+                if first_word {
+                    first_word = false;
+                    push_text(out, self.last_kind, word);
+                } else {
+                    out.0.push(Inline::Space);
+                    out.0.push(Inline::Str(Text::new(word)));
+                }
+                w_start = idx + 1;
+            }
+        }
+        let tail = &run[w_start..];
+        if first_word {
+            push_text(out, self.last_kind, tail);
+        } else {
+            out.0.push(Inline::Space);
+            out.0.push(Inline::Str(Text::new(tail)));
+        }
+        self.last_kind = 1;
+        self.pos += 1;
+    }
+
+    /// Writes a `Letters` token, with the `Space` after it or with the plain
+    /// text tokens that follow it.
+    #[inline(always)]
+    fn letters_token(&mut self, tok: Tok, out: &mut Inlines) {
+        let start_byte = tok.span.byte_start();
+        let tok_end = start_byte + tok.span.len();
+        if self
+            .tokens
+            .get(self.pos + 1)
+            .is_some_and(|n| n.tag() == KindTag::Space)
+        {
+            push_text(out, self.last_kind, &self.input[start_byte..tok_end]);
+            out.0.push(Inline::Space);
+            self.last_kind = 2;
+            self.pos += 2;
+            return;
+        }
+        self.coalesced_text(out, start_byte, tok_end);
+    }
+
+    /// Writes a plain `Other` token, with the plain text tokens that follow it.
+    #[inline(always)]
+    fn other_token(&mut self, tok: Tok, out: &mut Inlines) {
+        let start_byte = tok.span.byte_start();
+        let tok_end = start_byte + tok.span.len();
+        if self
+            .tokens
+            .get(self.pos + 1)
+            .is_none_or(|n| !matches!(n.tag(), KindTag::Letters | KindTag::Other))
+        {
+            push_text(out, self.last_kind, &self.input[start_byte..tok_end]);
+            self.last_kind = 1;
+            self.pos += 1;
+            return;
+        }
+        self.coalesced_text(out, start_byte, tok_end);
+    }
+
+    /// Writes the source from `start_byte` to the end of the plain text tokens
+    /// after the token that ends at `tok_end`.
+    #[inline(always)]
+    fn coalesced_text(&mut self, out: &mut Inlines, start_byte: usize, tok_end: usize) {
+        let (next_pos, end_byte) = coalesce_plain_text(
+            self.tokens,
+            self.pos + 1,
+            tok_end,
+            self.is_bracket,
+            self.is_quote,
+            self.code_text,
+        );
+        self.pos = next_pos;
+        push_text(out, self.last_kind, &self.input[start_byte..end_byte]);
+        self.last_kind = 1;
+    }
+}
+
+/// Appends `text` to the `Str` that ends `out` when `last_kind` is 1, or else
+/// pushes a new `Str`.
+#[inline(always)]
+fn push_text(out: &mut Inlines, last_kind: u8, text: &str) {
+    if last_kind == 1 {
+        if let Some(Inline::Str(last)) = out.0.last_mut() {
+            last.push_str(text);
+        }
+    } else {
+        out.0.push(Inline::Str(Text::new(text)));
+    }
 }
