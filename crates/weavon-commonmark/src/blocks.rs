@@ -749,14 +749,48 @@ impl<'c> Parser<'c> {
     }
 
     fn incorporate_line(&mut self, line: &'c str) {
+        if !self.begin_line(line) {
+            return;
+        }
+        let Some(container) = self.match_containers() else {
+            return;
+        };
+        self.all_closed = container == self.oldtip;
+        self.last_matched_container = container;
+        // Fast path: continuing an open paragraph with an unindented non-special line.
+        if self.all_closed
+            && !self.blank
+            && !self.indented
+            && matches!(self.kind(container), Kind::Paragraph)
+            && !self.config.block_special[usize::from(self.byte(self.next_nonspace))]
+        {
+            self.advance_next_nonspace();
+            let line = self.line_number;
+            if let Some(node) = self.nodes.get_mut(container) {
+                node.last_line_blank = false;
+                node.blank_line = line;
+            }
+            self.add_line();
+            return;
+        }
+        let Some(container) = self.open_new_blocks(container) else {
+            return;
+        };
+        self.add_text_to_tip(container);
+    }
+
+    /// Resets the line state for `line`, or returns `false` when the parser
+    /// skips the line.
+    #[inline(always)]
+    fn begin_line(&mut self, line: &'c str) -> bool {
         if self.skip_lines > 0 {
             self.skip_lines -= 1;
             self.line_number += 1;
-            return;
+            return false;
         }
         if std::mem::take(&mut self.skip_blank_line) && line.bytes().all(is_space_or_tab) {
             self.line_number += 1;
-            return;
+            return false;
         }
         self.line = line;
         self.line_columns.clear();
@@ -778,6 +812,13 @@ impl<'c> Parser<'c> {
         self.blank = false;
         self.partially_consumed_tab = false;
         self.line_number += 1;
+        true
+    }
+
+    /// Matches the open containers against the line. Returns the last matched
+    /// container, or `None` when a container takes the whole line.
+    #[inline(always)]
+    fn match_containers(&mut self) -> Option<usize> {
         let mut container = 0;
         self.oldtip = self.tip;
         while let Some(last) = self.last_child(container) {
@@ -830,27 +871,16 @@ impl<'c> Parser<'c> {
                     container = self.parent(container);
                     break;
                 }
-                Continue::LineDone => return,
+                Continue::LineDone => return None,
             }
         }
-        self.all_closed = container == self.oldtip;
-        self.last_matched_container = container;
-        // Fast path: continuing an open paragraph with an unindented non-special line.
-        if self.all_closed
-            && !self.blank
-            && !self.indented
-            && matches!(self.kind(container), Kind::Paragraph)
-            && !self.config.block_special[usize::from(self.byte(self.next_nonspace))]
-        {
-            self.advance_next_nonspace();
-            let line = self.line_number;
-            if let Some(node) = self.nodes.get_mut(container) {
-                node.last_line_blank = false;
-                node.blank_line = line;
-            }
-            self.add_line();
-            return;
-        }
+        Some(container)
+    }
+
+    /// Opens the blocks that start on the line. Returns the innermost new
+    /// container, or `None` when a block start takes the whole line.
+    #[inline(always)]
+    fn open_new_blocks(&mut self, mut container: usize) -> Option<usize> {
         let mut matched_leaf =
             !matches!(self.kind(container), Kind::Paragraph) && accepts_lines(self.kind(container));
         while !matched_leaf {
@@ -869,7 +899,7 @@ impl<'c> Parser<'c> {
                 }
                 Start::Consumed => {
                     self.close_unmatched_blocks();
-                    return;
+                    return None;
                 }
                 Start::None => {
                     self.advance_next_nonspace();
@@ -877,6 +907,13 @@ impl<'c> Parser<'c> {
                 }
             }
         }
+        Some(container)
+    }
+
+    /// Closes the unmatched blocks and adds the rest of the line to
+    /// `container`, to the open paragraph, or to a new paragraph.
+    #[inline(always)]
+    fn add_text_to_tip(&mut self, container: usize) {
         if !self.all_closed && !self.blank && matches!(self.kind(self.tip), Kind::Paragraph) {
             self.add_line();
         } else {
