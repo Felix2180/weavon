@@ -225,7 +225,7 @@ impl<'a> Eval<'a, '_> {
         let final_is_others = names
             .last()
             .is_some_and(|name| name.literal.as_deref() == Some("others"));
-        let threshold = match et_al_min {
+        let names_before_et_al = match et_al_min {
             Some(min) if count >= min => {
                 match (self.disamb.and_then(|d| d.et_al_names), et_al_use_first) {
                     (Some(n), Some(m)) => Some(m.max(n)),
@@ -237,7 +237,7 @@ impl<'a> Eval<'a, '_> {
         };
         EtAlCut {
             count,
-            threshold,
+            names_before_et_al,
             show_last: name_format.et_al_use_last.unwrap_or(false) && !final_is_others,
         }
     }
@@ -355,27 +355,27 @@ impl<'a> Eval<'a, '_> {
                 vec![name],
             )
         };
-        let threshold = cut.threshold;
+        let names_before_et_al = cut.names_before_et_al;
         let mut shown = 0;
         let mut parts = Vec::with_capacity(formatted_names.len() + 1);
         for (index, name) in (1..).zip(formatted_names) {
             self.budget.step()?;
-            let after_threshold = |by: i64| threshold.is_some_and(|t| index - 1 - by >= t);
-            let part = if threshold == Some(0) {
+            let past_et_al = |by: i64| names_before_et_al.is_some_and(|t| index - 1 - by >= t);
+            let part = if names_before_et_al == Some(0) {
                 Output::Null
             } else if index == 1 {
                 shown += 1;
                 name
-            } else if threshold == Some(index - 1) {
+            } else if names_before_et_al == Some(index - 1) {
                 if self.in_sort_key {
                     Output::Null
                 } else {
                     et_al.clone()
                 }
-            } else if index == cut.count && cut.show_last && after_threshold(0) {
+            } else if index == cut.count && cut.show_last && past_et_al(0) {
                 shown += 1;
                 name
-            } else if after_threshold(1) {
+            } else if past_et_al(1) {
                 Output::Null
             } else if self.in_sort_key {
                 shown += 1;
@@ -754,7 +754,7 @@ pub(crate) fn initialize_name(
 
 struct EtAlCut {
     count: i64,
-    threshold: Option<i64>,
+    names_before_et_al: Option<i64>,
     show_last: bool,
 }
 
@@ -791,12 +791,14 @@ fn before_et_al(
         .delimiter_precedes_et_al
         .unwrap_or(DelimiterPrecedes::Contextual)
     {
-        DelimiterPrecedes::Contextual if cut.count > 2 && cut.threshold.is_some_and(|t| t > 1) => {
+        DelimiterPrecedes::Contextual
+            if cut.count > 2 && cut.names_before_et_al.is_some_and(|t| t > 1) =>
+        {
             delimiter
         }
         DelimiterPrecedes::AfterInvertedName
             if cut
-                .threshold
+                .names_before_et_al
                 .is_some_and(|t| inverted(name_format, names, t)) =>
         {
             delimiter
@@ -807,14 +809,14 @@ fn before_et_al(
     .to_owned()
 }
 
-fn inverted(name_format: &NameFormat, names: &[Name], i: i64) -> bool {
-    usize::try_from(i - 1)
+fn inverted(name_format: &NameFormat, names: &[Name], position: i64) -> bool {
+    usize::try_from(position - 1)
         .ok()
-        .and_then(|i| names.get(i))
+        .and_then(|index| names.get(index))
         .is_some_and(|name| name.family.is_some())
         && match name_format.as_sort_order {
             Some(NameAsSortOrder::All) => true,
-            Some(NameAsSortOrder::First) => i == 1,
+            Some(NameAsSortOrder::First) => position == 1,
             None => false,
         }
 }
