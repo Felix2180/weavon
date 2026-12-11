@@ -417,7 +417,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 return one(push::text(lua, &text)?);
             }
             let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
-            let text = show_node(&node, cx.max_depth).unwrap_or_default();
+            let text = show_node(&node, cx.max_depth)?.unwrap_or_default();
             one(push::text(lua, &text)?)
         }
         "concat" => {
@@ -612,7 +612,7 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
                 lua,
                 1_000u64.saturating_add((stats.expanded_nodes as u64).saturating_mul(64)),
             )?;
-            let text = show_node(&node, cx.max_depth).unwrap_or_default();
+            let text = show_node(&node, cx.max_depth)?.unwrap_or_default();
             return Ok(push::text(lua, &text)?);
         }
         "normalize" => {

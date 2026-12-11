@@ -37,6 +37,7 @@ mod ffi {
 
     unsafe extern "C" {
         pub(super) fn weavon_user_home(out: *mut std::ffi::c_char, cap: usize) -> std::ffi::c_int;
+        pub(super) fn weavon_stack_left(at: *const std::ffi::c_void) -> usize;
     }
 }
 
@@ -249,6 +250,16 @@ pub(crate) fn close_finalizers(lua: &Lua) {
     // finalizer in a protected call of its own, as `lua_close` does, so no
     // error leaves it.
     let _ = unsafe { lua.exec_raw::<()>((), |state| ffi::weavon_close_finalizers(state)) };
+}
+
+/// Returns the bytes of the stack of the current thread below the caller,
+/// or `usize::MAX` when the thread gives no limits of its stack.
+#[allow(unsafe_code, reason = "calls the C function `weavon_stack_left`")]
+pub(crate) fn stack_left() -> usize {
+    let here = 0u8;
+    // SAFETY: `weavon_stack_left` compares the address of `here` with the
+    // limits of the stack of the current thread and reads no memory there.
+    unsafe { ffi::weavon_stack_left(std::ptr::from_ref(&here).cast()) }
 }
 
 /// The hook function, the event mask and the count of a thread.
