@@ -103,3 +103,97 @@ fn nested_c_calls_of_lua_stop_before_the_stack_of_the_thread_ends() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
+fn child_calls_host_functions_at_the_end_of_a_small_stack() {
+    const SCRIPT: &str = r#"
+        function Pandoc(doc)
+          local deep = pandoc.Str('x')
+          for _ = 1, DEPTH do deep = pandoc.Emph({deep}) end
+          local copy = deep:clone()
+          local calls = {
+            {'stringify', function() return pandoc.utils.stringify(deep) end},
+            {'walk', function() return pandoc.walk_inline(deep, {Str = function(s) return s end}) end},
+            {'clone', function() return deep:clone() end},
+            {'equal', function() return deep == copy end},
+            {'json', function() return pandoc.json.encode(deep) end},
+            {'para', function() return pandoc.Para({deep}) end},
+            {'show', function() return #tostring(deep) end},
+          }
+          local outcomes = {}
+          local nest
+          local cmt = lpeg.Cmt(lpeg.P(true), function()
+            pcall(nest)
+            for _, call in ipairs(calls) do
+              local ok, result = pcall(call[2])
+              local text = ok and 'ok' or tostring(result):match('C stack overflow')
+                or tostring(result):match('error in error handling') or tostring(result)
+              outcomes[call[1] .. ' ' .. text] = true
+            end
+            return true
+          end)
+          function nest() lpeg.match(cmt, '') end
+          nest()
+          local lines = {}
+          for line in pairs(outcomes) do lines[#lines + 1] = line end
+          table.sort(lines)
+          return pandoc.Pandoc({pandoc.Para({pandoc.Str(table.concat(lines, ', '))})})
+        end
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    let stack = super::thread_stack(2 << 20, 8 << 20);
+    for (mode, depth) in [
+        (Mode::Full, 120),
+        (Mode::Restricted, 60),
+        (Mode::Sandboxed, 60),
+    ] {
+        let mut environment = super::environment();
+        environment.mode = mode;
+        let source = SCRIPT.replace("DEPTH", &depth.to_string());
+        let result = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || {
+                let mut doc = weavon_ast::Pandoc::default();
+                let filter = crate::LuaFilter {
+                    path: "deep.lua",
+                    source: source.as_bytes(),
+                };
+                crate::apply_filter(
+                    &mut doc,
+                    &filter,
+                    &environment,
+                    &mut weavon_core::Context::pure(),
+                )
+                .map(|()| format!("{:?}", doc.blocks))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        println!("{mode:?} {result:?}");
+    }
+}
+
+/// A script nests C calls of Lua until the stack of a library caller is
+/// short, and then calls functions of the host on an element as deep as
+/// the limit. Each call gives its result or a Lua error, and no call stops
+/// the process.
+#[cfg(unix)]
+#[test]
+fn host_functions_at_the_end_of_a_small_stack_give_a_result_or_a_lua_error() {
+    let output = super::host::run_child_test(
+        "tests::cstack::child_calls_host_functions_at_the_end_of_a_small_stack",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for mode in ["Full", "Restricted", "Sandboxed"] {
+        let line = stdout
+            .lines()
+            .find(|line| line.contains(&format!("{mode} Ok(")))
+            .unwrap_or_else(|| panic!("{mode}: {stdout}"));
+        assert!(line.contains("show ok"), "{line}");
+    }
+}
