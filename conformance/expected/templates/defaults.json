@@ -676,6 +676,33 @@
       },
       "stderr": ""
     },
+    "fodt-empty#cmd": {
+      "key": "cb1fd7055959bb8e",
+      "exit": 0,
+      "stdout": {
+        "sha256": "1b7cb00c50f74498973ece958650aefd4d3c3f35e52b59b40a9f5089c3b0f364",
+        "bytes": 61038
+      },
+      "stderr": ""
+    },
+    "fodt-many#cmd": {
+      "key": "0411fe5757d9630e",
+      "exit": 0,
+      "stdout": {
+        "sha256": "dd527e03f9a5d40174e2a355645cf9c61c05d303fb085184464f7304f9755efe",
+        "bytes": 67494
+      },
+      "stderr": ""
+    },
+    "fodt-title#cmd": {
+      "key": "50ea9a40de91dcac",
+      "exit": 0,
+      "stdout": {
+        "sha256": "24838a8ddaf5ac8a0d159f6cecfb9722ff458bee797c2035d506a48a0e20fe14",
+        "bytes": 61432
+      },
+      "stderr": ""
+    },
     "gfm-empty#cmd": {
       "key": "2bf68d583c464706",
       "exit": 0,
