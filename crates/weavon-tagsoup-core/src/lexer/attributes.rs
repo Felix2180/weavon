@@ -16,7 +16,7 @@ impl<'a> CompactLexer<'a> {
             && tag_type == TagType::Normal
             && self.byte < bytes.len()
             && (BYTE_FLAGS[usize::from(bytes[self.byte])] & FLAG_WHITE) != 0
-            && self.fast_quoted_attrs(attr_start)
+            && self.fast_quoted_attrs(attr_start) == FastAttrs::Read
         {
             let attr_range = AttrRange {
                 start: attr_start as u32,
@@ -56,7 +56,7 @@ impl<'a> CompactLexer<'a> {
     }
 
     #[inline(always)]
-    fn fast_quoted_attrs(&mut self, attr_start: usize) -> bool {
+    fn fast_quoted_attrs(&mut self, attr_start: usize) -> FastAttrs {
         let bytes = self.input.as_bytes();
         let saved_byte = self.byte;
         let mut p = saved_byte;
@@ -107,11 +107,11 @@ impl<'a> CompactLexer<'a> {
         }
         if fast_ok {
             self.byte = p;
-            return true;
+            return FastAttrs::Read;
         }
         self.attrs.truncate(attr_start);
         self.byte = saved_byte;
-        false
+        FastAttrs::Fallback
     }
 
     #[inline(always)]
@@ -452,4 +452,10 @@ impl<'a> CompactLexer<'a> {
             *has_val = false;
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum FastAttrs {
+    Read,
+    Fallback,
 }
