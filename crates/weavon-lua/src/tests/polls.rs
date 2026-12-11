@@ -307,6 +307,16 @@ fn the_work_inside_one_instruction_stops_at_the_instruction_limit() {
              local function f(...) for _ = 1, 2000 do co(...) end end \
              f(table.unpack(values))",
         ),
+        (
+            "table list",
+            "local function f(...) for _ = 1, 2500 do local _ = {...} end end \
+             f(table.unpack(values))",
+        ),
+        (
+            "tail call",
+            "local function f(n, ...) if n == 0 then return end return f(n - 1, ...) end \
+             f(2500, table.unpack(values))",
+        ),
     ];
     let limits = RuntimeLimits {
         max_instructions: Some(20_000_000),
