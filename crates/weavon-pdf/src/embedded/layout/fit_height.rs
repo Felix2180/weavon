@@ -1,4 +1,5 @@
 use super::*;
+use weavon_ast::{Format, Text};
 
 impl<'d> Layout<'d, '_> {
     /// Computes the initial fit height of the first visible child or
@@ -195,28 +196,7 @@ impl<'d> Layout<'d, '_> {
                 Ok((before + keep, force_break))
             }
             Block::Para(inlines) | Block::Plain(inlines) => {
-                if let Some((attr, _, target)) = single_image(inlines)
-                    && let Some(ih) =
-                        self.measure_block_image_height(attr, &target.url, w, extra_pad)?
-                {
-                    return Ok((ih, false));
-                }
-                // Check for a leading block-sized inline image before any text.
-                if let Some(Inline::Image(b)) = inlines
-                    .iter()
-                    .find(|i| !matches!(i, Inline::Space | Inline::SoftBreak))
-                {
-                    let (attr, _, target) = &**b;
-                    if let Some(ih) =
-                        self.measure_block_image_height(attr, &target.url, w, extra_pad)?
-                        && ih > self.s.font_size * 1.15
-                    {
-                        return Ok((ih, false));
-                    }
-                }
-                let style = self.style(self.s.font_size);
-                let lines = self.measure_inlines_lines(inlines, &style, w, 0)?;
-                Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
+                self.para_fit_height(inlines, w, extra_pad, lh)
             }
             Block::Figure(b) => {
                 let (_, _, children) = &**b;
@@ -246,95 +226,8 @@ impl<'d> Layout<'d, '_> {
                 };
                 Ok(((2.0 * pad + child_h).max(2.0 * lh), fb))
             }
-            Block::BulletList(items) => {
-                let Some(first_item) = items.first() else {
-                    return Ok((0.0, false));
-                };
-                let style = self.style(self.s.font_size);
-                let id = self.ts.intern(&style)?;
-                let marker_size = self.ts.style(id).font_size();
-                let bullet = if self.list_depth.is_multiple_of(2) {
-                    "\u{2022}"
-                } else {
-                    "\u{2013}"
-                };
-                let bullet_w = self.ts.measure(bullet, id);
-                let cb_w = Checkbox::advance(marker_size);
-                let widest = items
-                    .iter()
-                    .map(|item| {
-                        if split_task_item(item).is_some() {
-                            cb_w
-                        } else {
-                            bullet_w
-                        }
-                    })
-                    .fold(0.0, f64::max);
-                let gutter = (widest + 8.0).max(18.0);
-                let stacked = w - gutter < MIN_LIST_BODY_WIDTH;
-                let cw = if stacked { w } else { w - gutter };
-                let (body_h, fb) =
-                    if let Some((_, rest_str, rest_inlines, _)) = split_task_item(first_item) {
-                        if !rest_str.is_empty() || !rest_inlines.is_empty() {
-                            (
-                                self.task_first_fit_height(
-                                    rest_str,
-                                    rest_inlines,
-                                    &style,
-                                    id,
-                                    cw,
-                                    extra_pad,
-                                )?,
-                                false,
-                            )
-                        } else {
-                            match first_item.get(1) {
-                                Some(first) => {
-                                    self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
-                                }
-                                None => (0.0, false),
-                            }
-                        }
-                    } else {
-                        match first_item.first() {
-                            Some(first) => {
-                                self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
-                            }
-                            None => (if stacked { 0.0 } else { lh }, false),
-                        }
-                    };
-                if stacked {
-                    Ok((lh + body_h, fb))
-                } else {
-                    Ok((body_h, fb))
-                }
-            }
-            Block::OrderedList(b) => {
-                let (attributes, items) = &**b;
-                let Some(first_item) = items.first() else {
-                    return Ok((0.0, false));
-                };
-                let style = self.style(self.s.font_size);
-                let id = self.ts.intern(&style)?;
-                let widest = ordered_markers(attributes, items.len())
-                    .iter()
-                    .map(|text| self.ts.measure(text, id))
-                    .fold(0.0, f64::max);
-                let gutter = (widest + 8.0).max(18.0);
-                let stacked = w - gutter < MIN_LIST_BODY_WIDTH;
-                let cw = if stacked { w } else { w - gutter };
-                let (body_h, fb) = match first_item.first() {
-                    Some(first) => {
-                        self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
-                    }
-                    None => (if stacked { 0.0 } else { lh }, false),
-                };
-                if stacked {
-                    Ok((lh + body_h, fb))
-                } else {
-                    Ok((body_h, fb))
-                }
-            }
+            Block::BulletList(items) => self.bullet_list_fit_height(items, w, extra_pad, depth, lh),
+            Block::OrderedList(b) => self.ordered_list_fit_height(b, w, extra_pad, depth, lh),
             Block::DefinitionList(items) => {
                 let Some((term, _)) = items.first() else {
                     return Ok((0.0, false));
@@ -359,91 +252,222 @@ impl<'d> Layout<'d, '_> {
                     false,
                 ))
             }
-            Block::Div(b) => {
-                let (attr, children) = &**b;
-                if attr.classes.iter().any(|c| c == "columns") {
-                    let style = self.resolve_div_style(attr);
-                    let (pad_y, cw, box_min) = if style.has_box() {
-                        let (pad_y, pad_x) = style.resolved_padding();
-                        let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
-                        (pad_y, (w - 2.0 * hpad).max(1.0), 2.0 * pad_y + lh)
-                    } else {
-                        (0.0, w, 0.0)
-                    };
-                    let (child_h, fb) = self.columns_first_unit_fit_height(
-                        children,
-                        column_gap(attr),
-                        cw,
-                        extra_pad + pad_y,
-                        depth + 1,
-                    )?;
-                    return Ok(((2.0 * pad_y + child_h).max(box_min), fb));
-                }
-                self.column_initial_fit_height(attr, children, w, extra_pad, depth)
-            }
+            Block::Div(b) => self.div_fit_height(b, w, extra_pad, depth, lh),
             Block::LineBlock(lines) => Ok((if lines.len() >= 2 { 2.0 * lh } else { lh }, false)),
-            Block::RawBlock(b) => {
-                let (format, text) = &**b;
-                if !latex_boundary::is_latex(&format.0) {
-                    return Ok((0.0, false));
+            Block::RawBlock(b) => self.raw_block_fit_height(b, w, lh),
+        }
+    }
+
+    fn para_fit_height(
+        &mut self,
+        inlines: &'d [Inline],
+        w: f64,
+        extra_pad: f64,
+        lh: f64,
+    ) -> Result<(f64, bool)> {
+        if let Some((attr, _, target)) = single_image(inlines)
+            && let Some(ih) = self.measure_block_image_height(attr, &target.url, w, extra_pad)?
+        {
+            return Ok((ih, false));
+        }
+        // Check for a leading block-sized inline image before any text.
+        if let Some(Inline::Image(b)) = inlines
+            .iter()
+            .find(|i| !matches!(i, Inline::Space | Inline::SoftBreak))
+        {
+            let (attr, _, target) = &**b;
+            if let Some(ih) = self.measure_block_image_height(attr, &target.url, w, extra_pad)?
+                && ih > self.s.font_size * 1.15
+            {
+                return Ok((ih, false));
+            }
+        }
+        let style = self.style(self.s.font_size);
+        let lines = self.measure_inlines_lines(inlines, &style, w, 0)?;
+        Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
+    }
+
+    fn bullet_list_fit_height(
+        &mut self,
+        items: &'d [Vec<Block>],
+        w: f64,
+        extra_pad: f64,
+        depth: usize,
+        lh: f64,
+    ) -> Result<(f64, bool)> {
+        let Some(first_item) = items.first() else {
+            return Ok((0.0, false));
+        };
+        let style = self.style(self.s.font_size);
+        let id = self.ts.intern(&style)?;
+        let marker_size = self.ts.style(id).font_size();
+        let bullet = if self.list_depth.is_multiple_of(2) {
+            "\u{2022}"
+        } else {
+            "\u{2013}"
+        };
+        let bullet_w = self.ts.measure(bullet, id);
+        let cb_w = Checkbox::advance(marker_size);
+        let widest = items
+            .iter()
+            .map(|item| {
+                if split_task_item(item).is_some() {
+                    cb_w
+                } else {
+                    bullet_w
                 }
-                let items = latex_boundary::parse(text, self.s.font_size);
-                let unsupported = items.iter().any(|item| match item {
-                    Tex::Env { .. } | Tex::Unknown(_) => true,
-                    Tex::Package { name, .. } => !latex_boundary::is_supported_package(name),
-                    _ => false,
-                });
-                if unsupported && self.s.fallback == PdfFallbackMode::Fragment {
-                    return Ok((lh, false));
+            })
+            .fold(0.0, f64::max);
+        let gutter = (widest + 8.0).max(18.0);
+        let stacked = w - gutter < MIN_LIST_BODY_WIDTH;
+        let cw = if stacked { w } else { w - gutter };
+        let (body_h, fb) = if let Some((_, rest_str, rest_inlines, _)) = split_task_item(first_item)
+        {
+            if !rest_str.is_empty() || !rest_inlines.is_empty() {
+                (
+                    self.task_first_fit_height(rest_str, rest_inlines, &style, id, cw, extra_pad)?,
+                    false,
+                )
+            } else {
+                match first_item.get(1) {
+                    Some(first) => {
+                        self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?
+                    }
+                    None => (0.0, false),
                 }
-                let mut pieces = Vec::new();
-                let base = self.style(self.s.font_size);
-                for item in items {
-                    match item {
-                        Tex::Run(run) => {
-                            let mut style = base.clone();
-                            style.bold = run.bold;
-                            style.italic = run.italic;
-                            style.mono = run.mono;
-                            style.family = None;
-                            self.words(&mut pieces, &run.text, &style)?;
-                        }
-                        Tex::Break => pieces.push(Piece::Break),
-                        Tex::PageBreak => {
-                            if has_visible_piece(&pieces) {
-                                let lines = self
-                                    .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
-                                    .len();
-                                return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
-                            }
-                            return Ok((0.0, true));
-                        }
-                        Tex::VSpace(pts) => {
-                            if has_visible_piece(&pieces) {
-                                let lines = self
-                                    .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
-                                    .len();
-                                return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
-                            }
-                            if pts > 0.0 {
-                                return Ok((pts, false));
-                            }
-                        }
-                        Tex::Package { .. }
-                        | Tex::Define { .. }
-                        | Tex::Env { .. }
-                        | Tex::Unknown(_) => {}
+            }
+        } else {
+            match first_item.first() {
+                Some(first) => self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?,
+                None => (if stacked { 0.0 } else { lh }, false),
+            }
+        };
+        if stacked {
+            Ok((lh + body_h, fb))
+        } else {
+            Ok((body_h, fb))
+        }
+    }
+
+    fn ordered_list_fit_height(
+        &mut self,
+        b: &'d (ListAttributes, Vec<Vec<Block>>),
+        w: f64,
+        extra_pad: f64,
+        depth: usize,
+        lh: f64,
+    ) -> Result<(f64, bool)> {
+        let (attributes, items) = b;
+        let Some(first_item) = items.first() else {
+            return Ok((0.0, false));
+        };
+        let style = self.style(self.s.font_size);
+        let id = self.ts.intern(&style)?;
+        let widest = ordered_markers(attributes, items.len())
+            .iter()
+            .map(|text| self.ts.measure(text, id))
+            .fold(0.0, f64::max);
+        let gutter = (widest + 8.0).max(18.0);
+        let stacked = w - gutter < MIN_LIST_BODY_WIDTH;
+        let cw = if stacked { w } else { w - gutter };
+        let (body_h, fb) = match first_item.first() {
+            Some(first) => self.block_initial_fit_height(first, cw, extra_pad, depth + 1)?,
+            None => (if stacked { 0.0 } else { lh }, false),
+        };
+        if stacked {
+            Ok((lh + body_h, fb))
+        } else {
+            Ok((body_h, fb))
+        }
+    }
+
+    fn div_fit_height(
+        &mut self,
+        b: &'d (Attr, Vec<Block>),
+        w: f64,
+        extra_pad: f64,
+        depth: usize,
+        lh: f64,
+    ) -> Result<(f64, bool)> {
+        let (attr, children) = b;
+        if attr.classes.iter().any(|c| c == "columns") {
+            let style = self.resolve_div_style(attr);
+            let (pad_y, cw, box_min) = if style.has_box() {
+                let (pad_y, pad_x) = style.resolved_padding();
+                let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
+                (pad_y, (w - 2.0 * hpad).max(1.0), 2.0 * pad_y + lh)
+            } else {
+                (0.0, w, 0.0)
+            };
+            let (child_h, fb) = self.columns_first_unit_fit_height(
+                children,
+                column_gap(attr),
+                cw,
+                extra_pad + pad_y,
+                depth + 1,
+            )?;
+            return Ok(((2.0 * pad_y + child_h).max(box_min), fb));
+        }
+        self.column_initial_fit_height(attr, children, w, extra_pad, depth)
+    }
+
+    fn raw_block_fit_height(&mut self, b: &(Format, Text), w: f64, lh: f64) -> Result<(f64, bool)> {
+        let (format, text) = b;
+        if !latex_boundary::is_latex(&format.0) {
+            return Ok((0.0, false));
+        }
+        let items = latex_boundary::parse(text, self.s.font_size);
+        let unsupported = items.iter().any(|item| match item {
+            Tex::Env { .. } | Tex::Unknown(_) => true,
+            Tex::Package { name, .. } => !latex_boundary::is_supported_package(name),
+            _ => false,
+        });
+        if unsupported && self.s.fallback == PdfFallbackMode::Fragment {
+            return Ok((lh, false));
+        }
+        let mut pieces = Vec::new();
+        let base = self.style(self.s.font_size);
+        for item in items {
+            match item {
+                Tex::Run(run) => {
+                    let mut style = base.clone();
+                    style.bold = run.bold;
+                    style.italic = run.italic;
+                    style.mono = run.mono;
+                    style.family = None;
+                    self.words(&mut pieces, &run.text, &style)?;
+                }
+                Tex::Break => pieces.push(Piece::Break),
+                Tex::PageBreak => {
+                    if has_visible_piece(&pieces) {
+                        let lines = self
+                            .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
+                            .len();
+                        return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
+                    }
+                    return Ok((0.0, true));
+                }
+                Tex::VSpace(pts) => {
+                    if has_visible_piece(&pieces) {
+                        let lines = self
+                            .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
+                            .len();
+                        return Ok((if lines >= 2 { 2.0 * lh } else { lh }, false));
+                    }
+                    if pts > 0.0 {
+                        return Ok((pts, false));
                     }
                 }
-                if !has_visible_piece(&pieces) {
-                    Ok((0.0, false))
-                } else {
-                    let lines = self
-                        .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
-                        .len();
-                    Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
-                }
+                Tex::Package { .. } | Tex::Define { .. } | Tex::Env { .. } | Tex::Unknown(_) => {}
             }
+        }
+        if !has_visible_piece(&pieces) {
+            Ok((0.0, false))
+        } else {
+            let lines = self
+                .wrap_prose(&pieces, w, self.s.font_size, Align::Left)
+                .len();
+            Ok((if lines >= 2 { 2.0 * lh } else { lh }, false))
         }
     }
 }
