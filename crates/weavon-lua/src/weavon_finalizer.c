@@ -84,13 +84,35 @@ int weavon_call_without_gc (lua_State *L, void (*f) (lua_State *L, void *ud),
 
 
 /*
-** The first steps of 'luaC_freeallobjects' in lgc.c. With GCSTPCLS set,
-** Lua gives no object a new finalizer, so 'lua_close' has none to call.
+** Runs the first steps of 'luaC_freeallobjects' in lgc.c, but only for
+** tables. In mlua, the '__gc' of a userdata drops its Rust value, and a
+** clone of 'mlua::Lua' keeps the state open after this call. So userdata
+** wait for 'lua_close'. With GCSTPCLS set, Lua gives no object a new
+** finalizer. The collector first ends its cycle, because a sweep pointer
+** can point into 'finobj'.
 */
 void weavon_close_finalizers (lua_State *L) {
   global_State *g = G(L);
-  g->gcstp = GCSTPCLS;
+  lu_byte gcstp = g->gcstp;
+  int kind = g->gckind;
+  GCObject **p = &g->finobj;
+  GCObject **lastnext;
   luaC_changemode(L, KGC_INC);
-  separatetobefnz(g, 1);
+  luaC_runtilstate(L, bitmask(GCSpause));
+  g->gcstp = GCSTPCLS;
+  lastnext = findlast(&g->tobefnz);
+  while (*p != NULL) {
+    GCObject *curr = *p;
+    if (curr->tt == LUA_VTABLE) {
+      *p = curr->next;
+      curr->next = *lastnext;
+      *lastnext = curr;
+      lastnext = &curr->next;
+    }
+    else
+      p = &curr->next;
+  }
   callallpendingfinalizers(L);
+  g->gcstp = gcstp;
+  luaC_changemode(L, kind);
 }
