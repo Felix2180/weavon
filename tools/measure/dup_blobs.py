@@ -237,12 +237,17 @@ def group_blobs(data: bytes, pairs: list[Pair], fills: list[Fill], min_bytes: in
         runs = sum(max(0, min(end, f.offset + f.length) - max(start, f.offset)) for f in fills if f.period == 1)
         return end - start - runs
 
+    def covered(pair: Pair, kept: list[Pair]) -> bool:
+        a, b, n = pair
+        return any(x <= a and y <= b and a + n <= x + m and b + n <= y + m for x, y, m in kept)
+
     kept: list[Pair] = []
-    for pair in pairs:
+    for pair in sorted(pairs, key=lambda p: -p.length):
         if (
             pair.later - pair.first >= min_bytes
             and not inside_fill(pair.first, pair.later + pair.length)
             and content_bytes(pair.first, pair.first + pair.length) >= min_bytes
+            and not covered(pair, kept)
         ):
             kept.append(pair)
     groups: dict[tuple[int, str], set[int]] = {}
