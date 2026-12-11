@@ -337,32 +337,7 @@ impl Parser {
         while let Some(m) = current.take() {
             let start_line = lines.get(j).map_or(0, |l| l.n);
             if let ListKind::Ordered(ListNumberStyle::Example, _) = m.kind {
-                let known = m
-                    .label
-                    .as_ref()
-                    .and_then(|label| self.examples.get(label).map(|&(number, _)| number));
-                let number = match known {
-                    Some(n) => n,
-                    None => {
-                        self.example_count = if m.numbered {
-                            m.start
-                        } else {
-                            self.example_count.wrapping_add(1)
-                        };
-                        if let Some(label) = &m.label
-                            && !label.is_empty()
-                        {
-                            let defined_on = if start_line == 0 {
-                                self.source_line
-                            } else {
-                                start_line
-                            };
-                            self.examples
-                                .insert(label.clone(), (self.example_count, defined_on));
-                        }
-                        self.example_count
-                    }
-                };
+                let number = self.example_number(&m, start_line);
                 if first_example.is_none() {
                     first_example = Some(number);
                 }
@@ -384,101 +359,7 @@ impl Parser {
                 item_buf.push(first_entry);
                 &mut item_buf
             };
-            j += 1;
-            let mut prev_blank = false;
-            let mut initial_paragraph = true;
-            while let Some(line) = lines.get(j) {
-                crate::step(1);
-                if line.is_blank() {
-                    item.push(line.as_empty());
-                    prev_blank = true;
-                    initial_paragraph = false;
-                    j += 1;
-                    continue;
-                }
-                // Oracle probes: after `100. one` and a blank line, 4 spaces
-                // start a code block after the list and 5 spaces continue
-                // the item. With `four_space_rule`, 4 spaces always continue
-                // the item. An example item (`(@x)`) needs 4 spaces at most.
-                let content = if self.ext(Extension::FourSpaceRule) {
-                    4
-                } else {
-                    match m.kind {
-                        ListKind::Ordered(ListNumberStyle::Example, _) => m.content.min(4),
-                        _ => m.content,
-                    }
-                };
-                let ind = line.indent();
-                if ind >= content {
-                    // An indented list or definition marker ends the initial
-                    // paragraph. Later lines can continue the outer item.
-                    if initial_paragraph {
-                        let text = line.t().get(ind..).unwrap_or("");
-                        initial_paragraph = !self.list_marker_line(text, true);
-                    }
-                    item.push(line.dedent(content));
-                    prev_blank = false;
-                    j += 1;
-                    continue;
-                }
-                if ind <= 3 {
-                    let lt = line.t();
-                    let fb = lt.as_bytes().get(ind).copied().unwrap_or(0);
-                    let is_bullet_char = matches!(fb, b'*' | b'+' | b'-');
-                    let maybe_ordered =
-                        !is_bullet_char && may_start_ordered_list(lt.as_bytes(), ind, fb);
-                    if (is_bullet_char || maybe_ordered) && !is_hrule(lt) {
-                        if (kind == ListKind::Bullet) == is_bullet_char
-                            && let Some(next_m) = self.marker(lt, Some(kind))
-                        {
-                            if !(self.no_final_newline && j + 1 == lines.len()) {
-                                current = Some(next_m);
-                            }
-                            break;
-                        }
-                        if kind != ListKind::Bullet
-                            && (is_bullet_char || maybe_ordered)
-                            && self.marker(lt, None).is_some()
-                        {
-                            break;
-                        }
-                        if kind == ListKind::Bullet
-                            && maybe_ordered
-                            && self.marker(lt, None).is_some()
-                        {
-                            break;
-                        }
-                    }
-                }
-                if prev_blank {
-                    break;
-                }
-                // A fence can interrupt the initial paragraph of a list item.
-                if initial_paragraph
-                    && fence_open(line.t()).is_some()
-                    && self
-                        .fenced_code(
-                            lines.get(j..).unwrap_or(&[]),
-                            j,
-                            fences.get_or_insert_with(FenceMemo::default),
-                            &mut Vec::new(),
-                        )
-                        .is_some()
-                {
-                    break;
-                }
-                if matches!(
-                    line.t().as_bytes().get(ind).copied().unwrap_or(0),
-                    b':' | b'~'
-                ) && self.def_marker(line.t()).is_some()
-                    || self.foreign_marker(line.t())
-                {
-                    break;
-                }
-                // A lazy line keeps its spaces, so it is not a setext underline.
-                item.push(line.dedent(0));
-                j += 1;
-            }
+            (j, current) = self.item_lines(lines, j + 1, &m, kind, item, &mut fences);
             // An unclosed div of the item closes at the line after it, also
             // when that line is the closing tag that cut the lines (oracle:
             // `<div>`, `- <div>`, `</div>` reports line 3).
@@ -507,15 +388,7 @@ impl Parser {
                     .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));
                 items.push(vec![Block::Plain(inlines)]);
             } else {
-                let saved = std::mem::replace(&mut self.in_list, true);
-                let end_line = self.end_line;
-                let cut_line = self.cut_line.take();
-                self.end_line = next_line.unwrap_or(end_line);
-                let blocks = self.blocks(&item_buf);
-                self.in_list = saved;
-                self.end_line = end_line;
-                self.cut_line = cut_line;
-                match blocks {
+                match self.item_blocks(&item_buf, next_line) {
                     Ok(blocks) => items.push(blocks),
                     Err(err) => {
                         self.put_ln_buf(item_buf);
@@ -531,17 +404,177 @@ impl Parser {
             self.put_ln_buf(item_buf);
         } else {
             for (item, next_line) in raw_items {
-                let saved = std::mem::replace(&mut self.in_list, true);
-                let end_line = self.end_line;
-                let cut_line = self.cut_line.take();
-                self.end_line = next_line.unwrap_or(end_line);
-                let blocks = self.blocks(&item);
-                self.in_list = saved;
-                self.end_line = end_line;
-                self.cut_line = cut_line;
-                items.push(blocks?);
+                items.push(self.item_blocks(&item, next_line)?);
             }
         }
+        self.finish_list(items, kind, attrs, first_example, out);
+        Ok(Some(j))
+    }
+
+    /// Returns the number of an example item, and records a new label.
+    #[inline]
+    fn example_number(&mut self, m: &Marker, start_line: u32) -> i64 {
+        let known = m
+            .label
+            .as_ref()
+            .and_then(|label| self.examples.get(label).map(|&(number, _)| number));
+        match known {
+            Some(n) => n,
+            None => {
+                self.example_count = if m.numbered {
+                    m.start
+                } else {
+                    self.example_count.wrapping_add(1)
+                };
+                if let Some(label) = &m.label
+                    && !label.is_empty()
+                {
+                    let defined_on = if start_line == 0 {
+                        self.source_line
+                    } else {
+                        start_line
+                    };
+                    self.examples
+                        .insert(label.clone(), (self.example_count, defined_on));
+                }
+                self.example_count
+            }
+        }
+    }
+
+    /// Collects the lines of an item from line `j`, after its first line.
+    /// Returns the index after the item and the marker of the next item.
+    #[inline]
+    fn item_lines(
+        &mut self,
+        lines: &[Ln],
+        mut j: usize,
+        m: &Marker,
+        kind: ListKind,
+        item: &mut Vec<Ln>,
+        fences: &mut Option<FenceMemo>,
+    ) -> (usize, Option<Marker>) {
+        let mut next = None;
+        let mut prev_blank = false;
+        let mut initial_paragraph = true;
+        while let Some(line) = lines.get(j) {
+            crate::step(1);
+            if line.is_blank() {
+                item.push(line.as_empty());
+                prev_blank = true;
+                initial_paragraph = false;
+                j += 1;
+                continue;
+            }
+            // Oracle probes: after `100. one` and a blank line, 4 spaces
+            // start a code block after the list and 5 spaces continue
+            // the item. With `four_space_rule`, 4 spaces always continue
+            // the item. An example item (`(@x)`) needs 4 spaces at most.
+            let content = if self.ext(Extension::FourSpaceRule) {
+                4
+            } else {
+                match m.kind {
+                    ListKind::Ordered(ListNumberStyle::Example, _) => m.content.min(4),
+                    _ => m.content,
+                }
+            };
+            let ind = line.indent();
+            if ind >= content {
+                // An indented list or definition marker ends the initial
+                // paragraph. Later lines can continue the outer item.
+                if initial_paragraph {
+                    let text = line.t().get(ind..).unwrap_or("");
+                    initial_paragraph = !self.list_marker_line(text, true);
+                }
+                item.push(line.dedent(content));
+                prev_blank = false;
+                j += 1;
+                continue;
+            }
+            if ind <= 3 {
+                let lt = line.t();
+                let fb = lt.as_bytes().get(ind).copied().unwrap_or(0);
+                let is_bullet_char = matches!(fb, b'*' | b'+' | b'-');
+                let maybe_ordered =
+                    !is_bullet_char && may_start_ordered_list(lt.as_bytes(), ind, fb);
+                if (is_bullet_char || maybe_ordered) && !is_hrule(lt) {
+                    if (kind == ListKind::Bullet) == is_bullet_char
+                        && let Some(next_m) = self.marker(lt, Some(kind))
+                    {
+                        if !(self.no_final_newline && j + 1 == lines.len()) {
+                            next = Some(next_m);
+                        }
+                        break;
+                    }
+                    if kind != ListKind::Bullet
+                        && (is_bullet_char || maybe_ordered)
+                        && self.marker(lt, None).is_some()
+                    {
+                        break;
+                    }
+                    if kind == ListKind::Bullet && maybe_ordered && self.marker(lt, None).is_some()
+                    {
+                        break;
+                    }
+                }
+            }
+            if prev_blank {
+                break;
+            }
+            // A fence can interrupt the initial paragraph of a list item.
+            if initial_paragraph
+                && fence_open(line.t()).is_some()
+                && self
+                    .fenced_code(
+                        lines.get(j..).unwrap_or(&[]),
+                        j,
+                        fences.get_or_insert_with(FenceMemo::default),
+                        &mut Vec::new(),
+                    )
+                    .is_some()
+            {
+                break;
+            }
+            if matches!(
+                line.t().as_bytes().get(ind).copied().unwrap_or(0),
+                b':' | b'~'
+            ) && self.def_marker(line.t()).is_some()
+                || self.foreign_marker(line.t())
+            {
+                break;
+            }
+            // A lazy line keeps its spaces, so it is not a setext underline.
+            item.push(line.dedent(0));
+            j += 1;
+        }
+        (j, next)
+    }
+
+    /// Parses the lines of an item as blocks inside a list. The item ends
+    /// before `next_line`.
+    fn item_blocks(&mut self, item: &[Ln], next_line: Option<u32>) -> Result<Vec<Block>> {
+        let saved = std::mem::replace(&mut self.in_list, true);
+        let end_line = self.end_line;
+        let cut_line = self.cut_line.take();
+        self.end_line = next_line.unwrap_or(end_line);
+        let blocks = self.blocks(item);
+        self.in_list = saved;
+        self.end_line = end_line;
+        self.cut_line = cut_line;
+        blocks
+    }
+
+    /// Makes a loose list from items with paragraphs, compacts the items and
+    /// pushes the list to `out`.
+    #[inline]
+    fn finish_list(
+        &mut self,
+        mut items: Vec<Vec<Block>>,
+        kind: ListKind,
+        mut attrs: ListAttributes,
+        first_example: Option<i64>,
+        out: &mut Vec<Block>,
+    ) {
         // Oracle probes: only a paragraph that a blank line ends makes the
         // list loose, not a blank line after a raw HTML block, a nested list
         // or a code block. Blank lines at the end of the list do not count.
@@ -561,7 +594,6 @@ impl Parser {
             }
             self.task_box(blocks);
         }
-        let mut attrs = attrs;
         if let Some(n) = first_example {
             attrs.start = n;
         }
@@ -570,7 +602,6 @@ impl Parser {
             ListKind::Bullet => Block::BulletList(items),
             ListKind::Ordered(..) => Block::ordered_list(attrs, items),
         });
-        Ok(Some(j))
     }
 
     /// Parses a single line with nested list markers (`- - - a`) at once,
