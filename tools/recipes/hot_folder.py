@@ -132,22 +132,16 @@ class HotFolder:
         return Job(path, data, sha256, output, hashlib.sha256(key_source.encode()).hexdigest())
 
     def run(self, job: Job) -> None:
-        open_record = self.journal.last.get(job.key)
-        if open_record is not None and stat_signature(job.output) != open_record["before"]:
-            self.journal.append({**open_record, "state": "done", "recovered": True})
-            return
-        staged_input = self.staging / f"{job.key}.{os.getpid()}{job.source.suffix}"
-        staged_output = self.staging / f"{job.key}.{os.getpid()}.out.{self.recipe.ext}"
-        staged_input.write_bytes(job.data)
         record = {
             "key": job.key,
             "input": job.source.name,
             "sha256": job.sha256,
             "recipe": self.recipe.identity(),
             "output": job.output.name,
-            "before": stat_signature(job.output),
         }
         self.journal.append({**record, "state": "start"})
+        staged_input = self.staging / f"{job.key}.{os.getpid()}{job.source.suffix}"
+        staged_output = self.staging / f"{job.key}.{os.getpid()}.out.{self.recipe.ext}"
         argv = [
             self.recipe.weavon,
             str(staged_input),
@@ -160,20 +154,31 @@ class HotFolder:
             *self.recipe.args,
         ]
         try:
-            proc = subprocess.run(argv, capture_output=True, text=True, timeout=self.timeout, stdin=subprocess.DEVNULL)
-            error = None if proc.returncode == 0 and staged_output.is_file() else f"exit {proc.returncode}: {proc.stderr.strip()[-500:]}"
+            staged_input.write_bytes(job.data)
+            proc = subprocess.run(
+                argv, capture_output=True, encoding="utf-8", errors="replace", timeout=self.timeout, stdin=subprocess.DEVNULL
+            )
+            if proc.returncode == 0 and staged_output.is_file():
+                os.replace(staged_output, job.output)
+                state, error = "done", None
+            else:
+                state, error = "failed", f"exit {proc.returncode}: {proc.stderr.strip()[-500:]}"
         except (OSError, subprocess.TimeoutExpired) as exc:
-            error = str(exc)
-        staged_input.unlink()
-        if error is None:
-            os.replace(staged_output, job.output)
-            self.journal.append({**record, "state": "done"})
-            print(f"done {job.source.name} -> {job.output.name}", flush=True)
-        else:
+            state, error = "retry", str(exc)
+        finally:
+            staged_input.unlink(missing_ok=True)
             staged_output.unlink(missing_ok=True)
-            self.failures += 1
-            self.journal.append({**record, "state": "failed", "error": error})
-            print(f"failed {job.source.name}: {error}", file=sys.stderr, flush=True)
+        self.finish(record, state, error)
+
+    def finish(self, record: dict, state: str, error: str | None) -> None:
+        if error is None:
+            self.journal.append({**record, "state": state})
+            print(f"done {record['input']} -> {record['output']}", flush=True)
+            return
+        self.failures += 1
+        self.journal.append({**record, "state": state, "error": error})
+        later = " (tried again at the next start)" if state == "retry" else ""
+        print(f"failed {record['input']}{later}: {error}", file=sys.stderr, flush=True)
 
     def scan(self) -> bool:
         waiting = False
@@ -185,7 +190,12 @@ class HotFolder:
             if not self.settled(path, now):
                 waiting = True
                 continue
-            job = self.read_job(path)
+            try:
+                job = self.read_job(path)
+            except OSError as exc:
+                self.finish({"key": f"input:{path.name}", "input": path.name}, "retry", str(exc))
+                self.finished[path] = signature
+                continue
             if job is None:
                 waiting = True
                 continue
@@ -216,6 +226,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args.weavon_args = argv[split + 1 :]
     if not args.inbox.is_dir():
         parser.error(f"inbox {args.inbox} is not a folder")
+    if shutil.which(args.weavon) is None:
+        parser.error(f"no weavon program at {args.weavon}; give --weavon or set WEAVON_BIN")
     return args
 
 

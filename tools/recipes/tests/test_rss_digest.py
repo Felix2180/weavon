@@ -69,8 +69,8 @@ class RssDigestTests(unittest.TestCase):
 
     def test_a_link_that_is_not_http_or_https_is_dropped(self) -> None:
         self.assertEqual(
-            self.items(self.feed(("A", "javascript:alert(1)"), ("B", "file:///etc/passwd"))),
-            ["- A (F)", "- B (F)"],
+            self.items(self.feed(("A", "javascript:alert(1)"), ("B", "file:///etc/passwd"), ("C", "http://[::1"))),
+            ["- A (F)", "- B (F)", "- C (F)"],
         )
 
     def test_subscript_superscript_math_and_citation_marks_stay_text(self) -> None:
@@ -97,7 +97,7 @@ class RssDigestTests(unittest.TestCase):
         )
         source = self.root / "digest.md"
         source.write_text("\n".join(self.items(feed)) + "\n", encoding="utf-8")
-        html = weavon(str(source), "-t", "html").stdout.decode("utf-8")
+        html = weavon(str(source), "-t", "html", "--wrap=none").stdout.decode("utf-8")
         self.assertNotIn("<img", html)
         self.assertNotIn("<sub>", html)
         self.assertNotIn("<sup>", html)

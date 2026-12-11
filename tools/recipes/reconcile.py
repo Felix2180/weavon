@@ -31,10 +31,13 @@ def load(path: Path, keys: list[str], compare: list[str]) -> dict[Key, dict[str,
         if missing:
             raise InputError(f"{path}: no column {', '.join(missing)}")
         rows: dict[Key, dict[str, str]] = {}
-        for line, row in enumerate(reader, 2):
+        for row in reader:
+            if None in row or None in row.values():
+                cells = sum(value is not None for name, value in row.items() if name is not None) + len(row.get(None, []))
+                raise InputError(f"{path}:{reader.line_num}: {cells} cells, but the header has {len(reader.fieldnames)}")
             key = tuple(row[name].strip() for name in keys)
             if key in rows:
-                raise InputError(f"{path}:{line}: the key {' / '.join(key)} is in more than one row")
+                raise InputError(f"{path}:{reader.line_num}: the key {' / '.join(key)} is in more than one row")
             rows[key] = row
     return rows
 

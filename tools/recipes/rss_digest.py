@@ -12,9 +12,12 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from itertools import groupby
 from pathlib import Path
+from urllib.parse import quote, urlsplit
+from xml.parsers import expat
 
 ATOM = "{http://www.w3.org/2005/Atom}"
-MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<>#|])")
+MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<>#|~^$@&])")
+URL_SAFE = "!#$&'()*+,/:;=?@[]~%-._"
 
 
 @dataclass(frozen=True)
@@ -48,14 +51,23 @@ def text_of(element: ET.Element | None) -> str:
     return " ".join("".join(element.itertext()).split()) if element is not None else ""
 
 
+def refuse_declarations(path: Path, data: bytes) -> None:
+    def refuse(*_: object) -> None:
+        raise FeedError(f"{path}: a feed with a DOCTYPE or an ENTITY is not read")
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as error:
+        raise FeedError(f"{path}: {error}") from error
+
+
 def read_feed(path: Path) -> list[Item]:
     data = path.read_bytes()
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-        raise FeedError(f"{path}: a feed with a DOCTYPE or an ENTITY is not read")
-    try:
-        root = ET.fromstring(data)
-    except ET.ParseError as error:
-        raise FeedError(f"{path}: {error}") from error
+    refuse_declarations(path, data)
+    root = ET.fromstring(data)
     if root.tag == f"{ATOM}feed":
         source = text_of(root.find(f"{ATOM}title")) or path.stem
         items = []
@@ -104,6 +116,14 @@ def escape(text: str) -> str:
     return MARKDOWN_SPECIAL.sub(r"\\\1", text)
 
 
+def web_link(link: str) -> str | None:
+    try:
+        scheme = urlsplit(link).scheme.lower()
+    except ValueError:
+        return None
+    return quote(link, safe=URL_SAFE) if scheme in ("http", "https") else None
+
+
 def digest(items: list[Item], title: str) -> str:
     def day(item: Item) -> str:
         return item.published.strftime("%Y-%m-%d") if item.published else "Undated"
@@ -117,7 +137,8 @@ def digest(items: list[Item], title: str) -> str:
         lines += [f"# {date}", ""]
         for item in group:
             name = escape(item.title or item.link or "Untitled")
-            entry = f"[{name}](<{item.link}>)" if item.link else name
+            link = web_link(item.link)
+            entry = f"[{name}](<{link}>)" if link else name
             lines.append(f"- {entry} ({escape(item.source)})")
         lines.append("")
     return "\n".join(lines)

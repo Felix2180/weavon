@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Text cells are inline strings that Excel never runs as a formula, and a text
-cell that starts with =, +, -, @, a tab or a carriage return gets the quote prefix, so an edit in
-Excel also keeps it as text.
-"""
 
 from __future__ import annotations
 
@@ -19,6 +15,8 @@ EXCEL_DIGITS = 15
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 STYLE_TEXT, STYLE_QUOTED = 0, 1
+NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+ESCAPE_LIKE = re.compile(r"_(x[0-9A-Fa-f]{4}_)")
 
 Table = list[list[str]]
 
@@ -29,7 +27,18 @@ class InputError(Exception):
 
 def read_csv(path: Path) -> tuple[Table, set[int]]:
     with path.open(newline="", encoding="utf-8-sig") as handle:
-        return [row for row in csv.reader(handle)], set()
+        reader = csv.reader(handle)
+        table = []
+        for row in reader:
+            if table and len(row) > len(table[0]):
+                raise InputError(f"{path}:{reader.line_num}: {len(row)} cells, but the header has {len(table[0])}")
+            table.append(row)
+    return table, set()
+
+
+def xml_text(value: str) -> str:
+    value = ESCAPE_LIKE.sub(r"_x005F_\1", value)
+    return escape(NOT_XML.sub(lambda m: f"_x{ord(m.group()):04X}_", value))
 
 
 def read_yaml(path: Path) -> tuple[Table, set[int]]:
@@ -82,7 +91,7 @@ def workbook(table: Table, text_columns: set[int], sheet: str) -> dict[str, str]
         if column is not None and places[column] is not None:
             return f'<c r="{ref}" s="{style_of[places[column]]}"><v>{value}</v></c>'
         style = STYLE_QUOTED if value.startswith(FORMULA_START) else STYLE_TEXT
-        return f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
+        return f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{xml_text(value)}</t></is></c>'
 
     sheet_rows = []
     for r, row in enumerate([header, *rows], 1):
@@ -163,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             raise InputError(f"--text names no column of the header: {', '.join(missing)}")
         text_columns |= {table[0].index(name) for name in args.text}
+        if NOT_XML.search(args.sheet):
+            raise InputError("--sheet has a control character")
         write_xlsx(workbook(table, text_columns, args.sheet), args.output)
     except (OSError, UnicodeDecodeError, csv.Error, InputError) as error:
         print(f"finance_workbook: {error}", file=sys.stderr)

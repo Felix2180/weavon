@@ -24,7 +24,9 @@ The workbook has these cells:
 | `12.50`, `-3.10` | Number with the format `0.00` | Each value of the column is a decimal. The format keeps two places. |
 | `=SUM(A1:A9)` | Text with the quote prefix | A text cell is never a formula. The quote prefix also keeps the cell as text after an edit in Excel. |
 
-A column is a number column only when each value has the form `123` or `123.45`, has no leading zero, and has at most 15 digits. Excel keeps 15 digits of a number, so a longer account number stays text. A text cell that starts with `=`, `+`, `-`, `@`, or a tab gets the quote prefix. Add `--text COLUMN` to keep a number column as text, and `--sheet NAME` to name the sheet.
+A column is a number column only when each value has the form `123` or `123.45`, has no leading zero, and has at most 15 digits. Excel keeps 15 digits of a number, so a longer account number stays text. A text cell that starts with `=`, `+`, `-`, `@`, a tab, or a carriage return gets the quote prefix. Add `--text COLUMN` to keep a number column as text, and `--sheet NAME` to name the sheet.
+
+A CSV row with more cells than the header is an input error. A row with fewer cells has empty cells at the end. A control character that XML does not allow, such as a vertical tab, becomes the Excel escape `_x000B_`, and Excel shows the original character. Weavon and Pandoc show the escape as text when they read the workbook back.
 
 The YAML input is a list of flat mappings. A quoted value is always text.
 
@@ -76,7 +78,7 @@ The report lists the counts, then the rows that are only in the statement, the r
 | A1 | amount | 10.00 | 10.01 |
 ```
 
-The exit code is 0 when all rows match, 1 when a row is missing or different, and 2 for an input error, such as a key that is in two rows.
+The exit code is 0 when all rows match, 1 when a row is missing or different, and 2 for an input error, such as a key that is in two rows or a row with a different number of cells than the header.
 
 ## Test
 

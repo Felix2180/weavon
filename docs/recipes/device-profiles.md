@@ -20,7 +20,7 @@ The PDF profiles set the page with CSS Paged Media in `pdf-css`. To change the p
 
 ## Slack output
 
-The Slack profile runs the Lua filter `tools/recipes/profiles/slack.lua`. The filter writes `*bold*`, `_italic_`, `~strike~`, and `<URL|text>` links. A heading becomes a bold line, because Slack has no headings. The filter writes `&`, `<`, and `>` as `&amp;`, `&lt;`, and `&gt;`.
+The Slack profile runs the Lua filter `tools/recipes/profiles/slack.lua`. The filter writes `*bold*`, `_italic_`, `~strike~`, `` `code` ``, code blocks between two ```` ``` ```` lines, `>` quotes, and `<URL|text>` links. A mark inside a mark keeps both marks. A heading becomes a bold line, because Slack has no headings. The filter writes `&`, `<`, and `>` as `&amp;`, `&lt;`, and `&gt;`.
 
 ```sh
 weavon -d tools/recipes/profiles/slack.yaml release.md

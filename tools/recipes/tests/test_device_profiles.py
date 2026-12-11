@@ -85,7 +85,8 @@ class DeviceProfileTests(unittest.TestCase):
             "**Deadline is _Friday_ noon**\n\n"
             "**See [the docs](https://example.org/docs) first**\n\n"
             "Run `make test` & `a<b` now.\n\n"
-            "```sh\nmake test && echo \"<ok>\"\n```\n",
+            "```sh\nmake test && echo \"<ok>\"\n```\n\n"
+            "> quoted *x* & y\n>\n> second **b**\n",
             encoding="utf-8",
         )
         self.assertEqual(
@@ -95,7 +96,7 @@ class DeviceProfileTests(unittest.TestCase):
                 "*Deadline is _Friday_ noon*",
                 "*See <https://example.org/docs|the docs> first*",
                 "Run `make test` &amp; `a&lt;b` now.",
-                "```\nmake test &amp;&amp; echo \"&lt;ok&gt;\"\n```\n",
+                "```\nmake test &amp;&amp; echo \"&lt;ok&gt;\"\n```\n> quoted _x_ &amp; y\n>\n> second *b*\n",
             ],
         )
 

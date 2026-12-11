@@ -15,7 +15,8 @@ The script does these steps:
 
 1. It groups the items by the UTC date of publication, with the newest day first. Items with no date go to the `Undated` group at the end.
 2. It removes an item when an earlier item has the same id or the same link, also across feeds.
-3. It keeps the link of each item and puts the feed title after it.
+3. It keeps the link of each item and puts the feed title after it. It keeps only `http` and `https` links, and it encodes the characters that can end a Markdown link, such as `<`, `>`, a space, and `\`.
+4. It puts a backslash before each character that Markdown reads as a mark, so `H~2~O` and `E=mc^2^` stay text.
 
 For two feeds, the digest looks like this:
 
@@ -34,7 +35,7 @@ title: "Morning news"
 - [Library adds Sunday hours](<https://news.example.org/library>) (Example News)
 ```
 
-The script refuses a file that has a `DOCTYPE` or an `ENTITY` declaration and exits with code 2. A normal feed has neither.
+The script refuses a file that has a `DOCTYPE` or an `ENTITY` declaration and exits with code 2. The XML parser finds the declaration in each encoding, also UTF-16. A normal feed has neither.
 
 ## Test
 
