@@ -12,7 +12,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from support import RECIPES, live, program, weavon_bin
+from support import RECIPES, live, weavon_bin, write_launcher
 
 HOT_FOLDER = RECIPES / "hot_folder.py"
 FILES = 100
@@ -40,7 +40,6 @@ def document(index: int) -> str:
 
 
 def write_slowly(path: Path, text: str) -> None:
-    """Writes the file in three parts, so a reader that does not wait sees a part."""
     third = len(text) // 3
     with path.open("w", encoding="utf-8") as handle:
         for part in (text[:third], text[third : 2 * third], text[2 * third :]):
@@ -71,7 +70,7 @@ class HotFolderCase(unittest.TestCase):
         self.outbox = self.root / "outbox"
         self.inbox.mkdir()
         self.log = self.root / "stub.log"
-        self.stub = program(self.root, "stub-weavon", STUB)
+        self.stub = write_launcher(self.root, "stub-weavon", STUB)
         self.env = {**os.environ, "STUB_LOG": str(self.log)}
 
     def argv(self, weavon: str, to: str, *extra: str) -> list[str]:

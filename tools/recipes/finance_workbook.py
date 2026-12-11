@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""Write an account list from CSV or simple YAML to an XLSX workbook, with typed columns.
-
-    python3 tools/recipes/finance_workbook.py accounts.csv -o accounts.xlsx
-
-A column is a number column only when each value is a plain decimal with no
-leading zero and at most 15 digits, the precision of an Excel number. So
-`00123` stays text and `12.50` stays a decimal with two places.
-Text cells are inline strings that Excel never runs as a formula, and a text
-cell that starts with =, +, -, @ or a tab gets the quote prefix, so an edit in
+"""Text cells are inline strings that Excel never runs as a formula, and a text
+cell that starts with =, +, -, @, a tab or a carriage return gets the quote prefix, so an edit in
 Excel also keeps it as text.
 """
 
@@ -40,7 +33,6 @@ def read_csv(path: Path) -> tuple[Table, set[int]]:
 
 
 def read_yaml(path: Path) -> tuple[Table, set[int]]:
-    """Reads a YAML list of flat mappings. A quoted value is always text."""
     records: list[dict[str, tuple[str, bool]]] = []
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         stripped = line.strip()
@@ -61,8 +53,7 @@ def read_yaml(path: Path) -> tuple[Table, set[int]]:
     return [header, *rows], quoted_columns
 
 
-def column_places(rows: Table, column: int) -> int | None:
-    """The decimal places of a number column, or None for a text column."""
+def number_places(rows: Table, column: int) -> int | None:
     values = [row[column] for row in rows if column < len(row) and row[column] != ""]
     matches = [DECIMAL.match(value) for value in values]
     if not values or not all(matches) or any(sum(ch.isdigit() for ch in v) > EXCEL_DIGITS for v in values):
@@ -81,7 +72,7 @@ def column_name(index: int) -> str:
 
 def workbook(table: Table, text_columns: set[int], sheet: str) -> dict[str, str]:
     header, rows = table[0], table[1:]
-    places = {c: None if c in text_columns else column_places(rows, c) for c in range(len(header))}
+    places = {c: None if c in text_columns else number_places(rows, c) for c in range(len(header))}
     formats = sorted({p for p in places.values() if p is not None})
     style_of = {p: 2 + i for i, p in enumerate(formats)}
 

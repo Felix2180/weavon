@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Run the test of each recipe in docs/recipes/ and print one pass or fail line for each.
-
-    python3 tools/recipes/run_recipes.py --weavon target/debug/weavon
-
-The page docs/recipes/NAME.md has its test in tools/recipes/tests/test_NAME.py,
-with each hyphen of NAME as an underscore. A recipe passes when its test runs,
-has no failure and skips no test, so a missing program is a failure here.
-"""
 
 from __future__ import annotations
 
@@ -17,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 TOOLS = Path(__file__).resolve().parent
 PAGES = TOOLS.parent.parent / "docs" / "recipes"
@@ -31,10 +24,15 @@ def test_module(recipe: str) -> str:
     return "test_" + recipe.replace("-", "_")
 
 
-def run(recipe: str) -> tuple[bool, str, str]:
-    """Returns (passed, summary, details) for one recipe."""
+class Outcome(NamedTuple):
+    passed: bool
+    summary: str
+    details: str
+
+
+def run(recipe: str) -> Outcome:
     if not (TESTS / f"{test_module(recipe)}.py").is_file():
-        return False, f"no tools/recipes/tests/{test_module(recipe)}.py", ""
+        return Outcome(False, f"no tools/recipes/tests/{test_module(recipe)}.py", "")
     stream = io.StringIO()
     suite = unittest.defaultTestLoader.loadTestsFromName(test_module(recipe))
     result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
@@ -45,7 +43,7 @@ def run(recipe: str) -> tuple[bool, str, str]:
         summary += f", {problems} failed"
     if result.skipped:
         summary += f", {len(result.skipped)} skipped"
-    return passed, summary, stream.getvalue()
+    return Outcome(passed, summary, stream.getvalue())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,11 +63,11 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(TESTS))
     failed = []
     for recipe in recipes():
-        passed, summary, details = run(recipe)
-        print(f"{recipe}: {'pass' if passed else 'fail'} ({summary})", flush=True)
-        if not passed:
+        outcome = run(recipe)
+        print(f"{recipe}: {'pass' if outcome.passed else 'fail'} ({outcome.summary})", flush=True)
+        if not outcome.passed:
             failed.append(recipe)
-            sys.stderr.write(details)
+            sys.stderr.write(outcome.details)
     print(f"run_recipes: {len(recipes()) - len(failed)} of {len(recipes())} recipes pass", flush=True)
     return 1 if failed or not recipes() else 0
 

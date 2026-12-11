@@ -1,5 +1,3 @@
--- Writes an Anki TSV deck. Each level-2 heading is the front of a note and the
--- blocks under it are the back. A note with {{c1::...}} is a Cloze note.
 -- The note id is the SHA-1 of the deck and the front, so an edit of the back
 -- updates the same note in Anki.
 

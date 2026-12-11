@@ -6,14 +6,20 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 from support import FIXTURES, live, recipe, weavon
 
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
-def cells(xlsx: Path) -> dict[str, tuple[str, str, str | None]]:
-    """Maps each cell reference to (kind, value, number format) as Excel reads them."""
+class Cell(NamedTuple):
+    kind: str
+    value: str
+    number_format: str | None
+
+
+def cells(xlsx: Path) -> dict[str, Cell]:
     with zipfile.ZipFile(xlsx) as archive:
         sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         styles = ET.fromstring(archive.read("xl/styles.xml"))
@@ -24,9 +30,9 @@ def cells(xlsx: Path) -> dict[str, tuple[str, str, str | None]]:
         xf = xfs[int(cell.get("s", "0"))]
         quoted = " quoted" if xf.get("quotePrefix") == "1" else ""
         if cell.get("t") == "inlineStr":
-            result[cell.get("r")] = ("text" + quoted, "".join(cell.find(f"{MAIN}is").itertext()), None)
+            result[cell.get("r")] = Cell("text" + quoted, "".join(cell.find(f"{MAIN}is").itertext()), None)
         else:
-            result[cell.get("r")] = ("number", cell.find(f"{MAIN}v").text, formats.get(xf.get("numFmtId")))
+            result[cell.get("r")] = Cell("number", cell.find(f"{MAIN}v").text, formats.get(xf.get("numFmtId")))
         if cell.find(f"{MAIN}f") is not None:
             raise AssertionError(f"cell {cell.get('r')} has a formula")
     return result

@@ -1,4 +1,3 @@
--- Writes Slack mrkdwn text: *bold*, _italic_, ~strike~ and <URL|text> links.
 -- Slack has no headings, so a heading becomes a bold line. The characters &, <
 -- and > become &amp;, &lt; and &gt;, as the Slack message format requires.
 

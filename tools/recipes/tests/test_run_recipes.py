@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import RECIPES, program
+from support import RECIPES, write_launcher
 
 import run_recipes
 
@@ -34,7 +34,7 @@ class RunRecipesTests(unittest.TestCase):
                 if source:
                     (root / f"tools/recipes/tests/test_{name}.py").write_text(source, encoding="utf-8")
             (root / "docs/recipes/README.md").write_text("# Index\n", encoding="utf-8")
-            stub = program(root, "weavon", VERSION)
+            stub = write_launcher(root, "weavon", VERSION)
             result = subprocess.run(
                 [sys.executable, "-B", str(root / "tools/recipes/run_recipes.py"), "--weavon", str(stub)],
                 capture_output=True, text=True, timeout=120,

@@ -1,6 +1,5 @@
 name: Recipes
 
-# Runs the test of each recipe in docs/recipes/ with a weavon program built from the commit.
 on:
   push:
     tags: ["v*"]

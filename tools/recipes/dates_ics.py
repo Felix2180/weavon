@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Write each explicit date in a text to an iCalendar file.
-
-    weavon plan.docx -t plain --wrap=none -o plan.txt
-    python3 tools/recipes/dates_ics.py plan.txt -o plan.ics
-
-The script finds 2027-03-14, 2027-03-14 09:30, 14 March 2027 and March 14, 2027.
-Each date is one event. The summary is the line of the date. A date with a time
-is an event of --minutes length, and a date with no time is an all-day event.
-The event id is the SHA-1 of the date and the summary, so an import of a new
+"""The event id is the SHA-1 of the date and the summary, so an import of a new
 file updates the events of an earlier import.
 """
 
@@ -53,11 +45,11 @@ def events(text: str) -> list[tuple[datetime | date, str]]:
 
 
 def escape(text: str) -> str:
-    return text.replace("\\", "\\\\").replace(";", "\;").replace(",", "\\,")
+    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
 
 
 def fold(line: str) -> str:
-    """Folds a content line to 75 octets, as RFC 5545 section 3.1 requires."""
+    """Folds a content line to 75 octets, as RFC 5545 section 3.1 asks."""
     data, parts = line.encode("utf-8"), []
     while len(data) > 75:
         cut = 75 if not parts else 74

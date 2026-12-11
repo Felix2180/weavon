@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Convert each file that lands in an inbox folder with weavon, once.
-
-    python3 tools/recipes/hot_folder.py inbox/ outbox/ --to pdf
-
-The state folder (default OUTBOX/.hot-folder) holds the journal, the lock and
-the staging folder. The journal has one JSON line for each job event. A job key
-is the SHA-256 of the input bytes, the recipe version and the output path, so a
-restart after a kill finishes each open job and starts no finished job again.
-"""
 
 from __future__ import annotations
 
@@ -57,8 +48,6 @@ def stat_signature(path: Path) -> list[int] | None:
 
 
 class Journal:
-    """Append-only JSON lines. The last record of a key is the state of its job."""
-
     def __init__(self, path: Path) -> None:
         self.path = path
         self.last: dict[str, dict] = {}
@@ -187,24 +176,23 @@ class HotFolder:
             print(f"failed {job.source.name}: {error}", file=sys.stderr, flush=True)
 
     def scan(self) -> bool:
-        """Runs each settled new file. Returns True when no file waits."""
-        idle = True
+        waiting = False
         now = time.monotonic()
         for path in self.candidates():
             signature = stat_signature(path)
             if signature is not None and self.finished.get(path) == signature:
                 continue
             if not self.settled(path, now):
-                idle = False
+                waiting = True
                 continue
             job = self.read_job(path)
             if job is None:
-                idle = False
+                waiting = True
                 continue
             if self.journal.state(job.key) not in ("done", "failed"):
                 self.run(job)
             self.finished[path] = signature
-        return idle
+        return waiting
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -243,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     recipe = Recipe(args.weavon, args.to, args.ext or args.to, tuple(args.weavon_args))
     folder = HotFolder(args.inbox, args.outbox, state, recipe, args.settle, args.timeout)
     try:
-        while not folder.scan() or not args.once:
+        while folder.scan() or not args.once:
             time.sleep(args.poll)
     except KeyboardInterrupt:
         pass

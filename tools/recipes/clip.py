@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Convert the text on the clipboard to Markdown with weavon.
-
-    python3 tools/recipes/clip.py -o note.md
-
-The script reads the clipboard with pbpaste on macOS, wl-paste on Wayland and
-PowerShell Get-Clipboard on Windows. Put a different command after --, for
-example -- xclip -selection clipboard -o. Text that starts with an HTML tag is
-read as HTML, and other text is read as Markdown.
-"""
 
 from __future__ import annotations
 

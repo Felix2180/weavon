@@ -1,6 +1,3 @@
--- Writes a word count and a reading time for each level-1 chapter.
--- Set the reading speed with -M words-per-minute=N (default 238).
-
 function Pandoc(doc)
   local speed = tonumber(pandoc.utils.stringify(doc.meta["words-per-minute"] or "238")) or 238
   local chapters, current = {}, nil

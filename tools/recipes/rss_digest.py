@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Join saved RSS 2.0 and Atom files into one Markdown digest, grouped by date.
-
-    python3 tools/recipes/rss_digest.py feeds/*.xml --title "News" -o digest.md
-    weavon digest.md -o digest.epub
-
-The script reads only local files. It removes an item that has the same id or
-link as an earlier item, keeps the link to each source, and puts the newest day first.
-"""
 
 from __future__ import annotations
 

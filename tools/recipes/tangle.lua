@@ -1,7 +1,3 @@
--- Writes each fenced code block that has a `file` attribute to that file.
--- Blocks with the same file join in document order. With -M tangle-check the
--- filter writes nothing and fails when a file differs from the document.
-
 local function safe(path)
   return not (path:match("^/") or path:match("^%a:") or path:match("^\\")
     or ("/" .. path .. "/"):match("[/\\]%.%.[/\\]"))

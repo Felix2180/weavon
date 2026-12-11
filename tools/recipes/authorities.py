@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Write a table of authorities from the citations in a legal brief.
-
-    weavon brief.docx -t gfm --wrap=none -o brief.md
-    python3 tools/recipes/authorities.py brief.md -o authorities.md
-
-The script finds case citations with the case name in italics
-(*Name v. Name*, 347 U.S. 483 (1954)), United States Code sections
-(42 U.S.C. § 1983) and Code of Federal Regulations sections
-(29 C.F.R. § 1630.2). For each authority it lists the headings of the brief
-where the citation is, in the order of the brief.
-"""
 
 from __future__ import annotations
 

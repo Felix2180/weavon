@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Join a statement table and a ledger table on exact keys and report each difference.
-
-    python3 tools/recipes/reconcile.py statement.csv ledger.csv --key ref --compare amount -o report.md
-    weavon report.md -o report.pdf
-
-The report lists matched rows, rows only in the statement, rows only in the
-ledger and rows with a different value. Two decimal values are equal when they
-are the same number, so 12.5 and 12.50 match. The exit code is 0 when all rows
-match, 1 when a row is missing or different, and 2 for an input error.
-"""
 
 from __future__ import annotations
 

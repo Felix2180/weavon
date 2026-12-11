@@ -1,9 +1,3 @@
-"""Shared helpers of the recipe tests.
-
-A live test runs the real program. It takes the program from `WEAVON_BIN` and
-skips when the variable is not set. `run_recipes.py --weavon PATH` sets it.
-"""
-
 from __future__ import annotations
 
 import os
@@ -45,8 +39,7 @@ def recipe(script: str, *args: str, cwd: Path | None = None, stdin: bytes | None
     )
 
 
-def program(folder: Path, name: str, source: str) -> Path:
-    """Writes a Python program that the recipes can start like a native program."""
+def write_launcher(folder: Path, name: str, source: str) -> Path:
     if os.name == "nt":
         script = folder / f"{name}.py"
         script.write_text(source, encoding="utf-8")
