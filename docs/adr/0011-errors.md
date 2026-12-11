@@ -57,10 +57,10 @@ Each rule below is the target.
    | `fix` | No | object | The change that removes the problem, by rule 9 |
    | `location` | Yes, as today | object or `null` | As today |
    | `secondary` | Yes, as today | array | As today. Each item also has `loc` when the item has a part of the input. |
-   | `help` | Yes, as today | string or `null` | As today. It holds the same text as `fix.text`. |
-   | `suggestion` | Yes, as today | string or `null` | As today. It holds the same text as `fix.replace` or `fix.to`. |
+   | `help` | Yes, as today | string or `null` | As today. When the diagnostic has `fix`, `help` holds the same text as `fix.text`. |
+   | `suggestion` | Yes, as today | string or `null` | As today. When `fix` has `replace` or `to`, `suggestion` holds the same text. |
 
-   `location`, `secondary`, `help` and `suggestion` stay with the form of today until major version 2 of the schema, by rule 7 of [0003](0003-stability.md).
+   A diagnostic with no `fix` gives `help` and `suggestion` as today, as a text or as `null`. `location`, `secondary`, `help` and `suggestion` stay with the form of today until major version 2 of the schema, by rule 7 of [0003](0003-stability.md).
 
 ### Code
 

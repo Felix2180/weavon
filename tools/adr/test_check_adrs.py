@@ -65,6 +65,19 @@ class CheckAdrsTest(unittest.TestCase):
         self.replace_text("0002-locators.md", "](0003-stability.md)", "](0003-stabilty.md)")
         self.assertFailsWith("0002-locators.md names 0003-stabilty.md, which does not exist")
 
+    def test_a_link_with_a_title_to_a_missing_record_fails(self) -> None:
+        self.replace_text("0002-locators.md", "](0003-stability.md)", '](0003-stabilty.md "Stability")')
+        self.assertFailsWith("0002-locators.md names 0003-stabilty.md, which does not exist")
+
+    def test_an_angle_bracket_link_to_a_missing_file_fails(self) -> None:
+        self.replace_text("0002-locators.md", "](0003-stability.md)", "](<missing file.md>)")
+        self.assertFailsWith("0002-locators.md names missing file.md, which does not exist")
+
+    def test_a_reference_link_to_a_missing_file_fails(self) -> None:
+        path = self.folder / "0002-locators.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\nSee [the record][m].\n\n[m]: missing.md#part\n", encoding="utf-8")
+        self.assertFailsWith("0002-locators.md names missing.md, which does not exist")
+
     def test_a_record_link_to_a_missing_file_outside_the_folder_fails(self) -> None:
         self.replace_text("0004-seams.md", "](../ADR.md", "](../ADRS.md")
         self.assertFailsWith("0004-seams.md names ../ADRS.md, which does not exist")
