@@ -1006,6 +1006,73 @@ fn package_loadlib_does_not_load_a_native_library_from_a_guarded_folder() {
     );
 }
 
+const INIT: &str = "CHANGE = function(text) return text:upper() end\n";
+
+const CHANGED_INIT: &str = "CHANGE = function(text) return text .. '!' end\n";
+
+/// A trusted project with `init.lua` in its folder, which `--data-dir .`
+/// makes the data folder. The script calls the function of `init.lua`.
+fn init_project(name: &str, config: &str) -> Work {
+    let work = Work::new(name);
+    work.write("p/weavon.yaml", config);
+    work.write(
+        "p/main.lua",
+        "function Str(el) return pandoc.Str(CHANGE(el.text)) end\n",
+    );
+    work.write(
+        "p/writer.lua",
+        "function Writer(doc) return CHANGE(pandoc.utils.stringify(doc)) end\n",
+    );
+    work.write("p/doc.md", "word\n");
+    work
+}
+
+#[test]
+fn init_lua_in_a_guarded_folder_runs_only_as_recorded() {
+    for (name, config, code) in [
+        ("init-filter", "filters: [main.lua]\nto: plain\n", 83),
+        ("init-writer", "to: writer.lua\n", 84),
+    ] {
+        let work = init_project(name, config);
+        work.write("p/init.lua", INIT);
+        assert_eq!(work.run("p", &["trust"]).code, 0, "{name}");
+        converts(&work.run("p", &["--data-dir", ".", "doc.md"]), "WORD\n");
+
+        work.write("p/init.lua", CHANGED_INIT);
+        let changed = work.run("p", &["--data-dir", ".", "doc.md"]);
+        assert_eq!(
+            (changed.code, changed.stdout.as_str()),
+            (code, ""),
+            "{name}: {}",
+            changed.stderr
+        );
+        says(
+            &changed,
+            "Couldn't load 'init.lua':\n./init.lua changed after 'weavon trust'. Check the change, then run 'weavon trust'.",
+        );
+
+        assert_eq!(work.run("p", &["trust"]).code, 0, "{name}");
+        converts(&work.run("p", &["--data-dir", ".", "doc.md"]), "word!\n");
+    }
+}
+
+#[test]
+fn init_lua_that_weavon_trust_did_not_record_does_not_run() {
+    let work = init_project("init-new", "filters: [main.lua]\nto: plain\n");
+    work.write(
+        "p/main.lua",
+        "function Str(el) return pandoc.Str(el.text:upper()) end\n",
+    );
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    work.write("p/init.lua", "error('init.lua ran')\n");
+    let refused = work.run("p", &["--data-dir", ".", "doc.md"]);
+    assert_eq!(refused.code, 83, "{}", refused.stderr);
+    says(
+        &refused,
+        "./init.lua is in the folder of a trusted weavon.yaml, and 'weavon trust' did not record it.",
+    );
+}
+
 #[test]
 fn each_file_that_weavon_init_writes_is_data_only() {
     for template in ["", "paper", "resume", "book", "slides", "invoice", "report"] {
