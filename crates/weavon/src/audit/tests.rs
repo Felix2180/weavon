@@ -86,6 +86,19 @@ fn a_raw_latex_block_is_dropped_by_html_with_its_exact_range() {
 }
 
 #[test]
+fn a_math_fallback_diagnostic_keeps_its_subject_and_category() {
+    let diagnostic = Diagnostic::warning(
+        "W_PDF_MATH_FALLBACK",
+        "The embedded PDF engine cannot typeset the formula `\\xlongequal{abc}`.",
+    )
+    .with_subject(r"\xlongequal{abc}");
+    let event = fold_diagnostic(&diagnostic, &SourceMap::default());
+    assert_eq!(event.category, LossCategory::Math);
+    assert_eq!(event.subject.as_deref(), Some(r"\xlongequal{abc}"));
+    assert!(event.location.is_none());
+}
+
+#[test]
 fn raw_html_is_dropped_by_latex_and_plain_but_kept_by_gfm() {
     let text = "A <b>bold</b> word.\n";
     let latex = audit(text, "latex");

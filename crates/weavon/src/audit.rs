@@ -653,7 +653,9 @@ fn drop_paired_math_events(events: Vec<LossEvent>) -> Vec<LossEvent> {
 
 fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
     let code = diagnostic.code.to_ascii_uppercase();
-    let (severity, category) = if code.contains("GLYPH") || code.contains("FONT") {
+    let (severity, category) = if code.contains("MATH") {
+        (LossSeverity::Degraded, LossCategory::Math)
+    } else if code.contains("GLYPH") || code.contains("FONT") {
         (LossSeverity::Degraded, LossCategory::Font)
     } else if code.contains("RAW") {
         (LossSeverity::Dropped, LossCategory::RawContent)
@@ -678,12 +680,14 @@ fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
             end_col: range.end.col,
             exact: true,
         });
-    LossEvent::new(
+    let mut event = LossEvent::new(
         diagnostic.code.clone(),
         severity,
         category,
         LossOrigin::Writer,
         diagnostic.message.clone(),
     )
-    .with_location(location)
+    .with_location(location);
+    event.subject = diagnostic.subject.clone();
+    event
 }
