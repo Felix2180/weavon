@@ -38,11 +38,11 @@ pub(super) struct PartScope<'p> {
     pub(super) rels: PartRels<'p>,
 }
 
-pub(super) struct ImageMeta<'a> {
-    pub(super) width: Option<Text>,
-    pub(super) height: Option<Text>,
-    pub(super) descr: &'a str,
-    pub(super) title: &'a str,
+struct ImageMeta<'a> {
+    width: Option<Text>,
+    height: Option<Text>,
+    descr: &'a str,
+    title: &'a str,
 }
 
 impl<'a> PartRels<'a> {
