@@ -105,6 +105,12 @@ class BinaryScan(unittest.TestCase):
         self.assertEqual((blobs, wasted), ([], 0))
         self.assertEqual(fills, [dup_blobs.Fill(300, 20000, 1), dup_blobs.Fill(20600, 5000, 1)])
 
+    def test_fill_runs_with_the_same_edge_bytes_are_not_duplicated_blobs(self):
+        data = noise(300, 78) + b"\x00\x01" + bytes(5059) + noise(300, 79) + b"\x00\x01" + bytes(15311) + noise(300, 80)
+        blobs, fills, wasted = scan(data)
+        self.assertEqual((blobs, wasted), ([], 0))
+        self.assertEqual([(f.offset, f.length) for f in fills], [(302, 5059), (5663, 15311)])
+
     def test_short_period_pattern_is_one_fill(self):
         data = noise(300, 21) + noise(100, 22) * 80 + noise(300, 23)
         blobs, fills, wasted = scan(data)

@@ -15,26 +15,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import re
 import sys
 import tomllib
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
+from itertools import chain, combinations, pairwise
 from pathlib import Path
 from typing import NamedTuple
 
 DEFAULT_MIN_BYTES = 4096
 WINDOW_MAX = 32
 POINTER_BYTES = 8
-PERIODIC_KEY_LIMIT = 64
+FREQUENT_KEY_LIMIT = 64
 SOURCE_DIRS = ("data", "fonts", "assets", "src")
 SKIPPED_PARTS = frozenset({"tests", "benches", "examples", "fuzz"})
-
-
-class Strides(NamedTuple):
-    window: int
-    index: int
-    query: int
 
 
 class Pair(NamedTuple):
@@ -81,7 +76,7 @@ class BinaryReport:
     wasted: int
     blobs: list[Blob]
     fills: list[Fill]
-    skipped_windows: int
+    frequent_anchors: int
 
 
 @dataclass(frozen=True)
@@ -133,35 +128,75 @@ def common_suffix_length(a: bytes, i: int, b: bytes, j: int, limit: int) -> int:
     return done
 
 
-def strides(min_bytes: int) -> Strides:
-    window = max(4, min(WINDOW_MAX, min_bytes // 4))
-    query = math.isqrt(min_bytes - window + 1)
-    return Strides(window, query - 1, query)
+def rank_text(data: bytes) -> bytes:
+    seen = Counter(data[::16])
+    order = sorted(range(256), key=lambda byte: (seen[byte], byte))
+    return data.translate(bytes.maketrans(bytes(order), bytes(range(256))))
+
+
+def winnow(text: bytes, hits: list[int], gap: range, window: int, span: int) -> list[int]:
+    keys = [text[q : q + window] for q in hits]
+    before, stack = [], []
+    for i, key in enumerate(keys):
+        while stack and keys[stack[-1]] > key:
+            stack.pop()
+        before.append(hits[stack[-1]] if stack else gap.start - 1)
+        stack.append(i)
+    after, stack = [0] * len(keys), []
+    for i in reversed(range(len(keys))):
+        while stack and keys[stack[-1]] >= keys[i]:
+            stack.pop()
+        after[i] = hits[stack[-1]] if stack else gap.stop
+        stack.append(i)
+    return [
+        q for q, lo, hi in zip(hits, before, after)
+        if max(lo + 1, q - span + 1) <= min(q, gap.stop - span, hi - span)
+    ]
+
+
+def anchors(data: bytes, window: int, span: int) -> list[int]:
+    count = len(data) - window + 1
+    if count <= 0:
+        return []
+    span = min(span, count)
+    text = rank_text(data)
+    found: list[int] = []
+    gaps = [range(0, count)]
+    for rank in range(256):
+        if not gaps:
+            break
+        byte = re.escape(bytes([rank]))
+        varied = re.compile(byte + b"(?!" + byte + b"{%d})" % (window - 1))
+        still_open = []
+        for gap in gaps:
+            hits = [m.start() for m in varied.finditer(text, gap.start, gap.stop + window - 1) if m.start() < gap.stop]
+            if not hits:
+                still_open.append(gap)
+                continue
+            found.extend(winnow(text, hits, gap, window, span))
+            bounds = [gap.start - 1, *hits, gap.stop]
+            still_open.extend(range(lo + 1, hi) for lo, hi in zip(bounds, bounds[1:]) if hi - lo - 1 >= span)
+        gaps = still_open
+    return sorted(found)
+
+
+def candidate_pairs(positions: list[int], min_bytes: int):
+    if len(positions) <= FREQUENT_KEY_LIMIT:
+        return combinations(positions, 2)
+    heads = [p for i, p in enumerate(positions) if i == 0 or p - positions[i - 1] >= min_bytes]
+    return chain(pairwise(positions), combinations(heads[:FREQUENT_KEY_LIMIT], 2))
 
 
 def maximal_pairs(data: bytes, min_bytes: int) -> tuple[list[Pair], int]:
-    window, index_stride, query_stride = strides(min_bytes)
-    index: dict[bytes, list[int]] = {}
-    periodic: set[bytes] = set()
-    skipped = 0
-    for p in range(0, len(data) - window + 1, index_stride):
-        key = data[p : p + window]
-        if key == key[:1] * window or key in periodic:
-            skipped += 1
-            continue
-        positions = index.setdefault(key, [])
-        positions.append(p)
-        if len(positions) > PERIODIC_KEY_LIMIT:
-            periodic.add(key)
-            skipped += len(positions)
-            del index[key]
+    window = max(4, min(WINDOW_MAX, min_bytes // 4))
+    groups: dict[bytes, list[int]] = {}
+    for p in anchors(data, window, min_bytes - window + 1):
+        groups.setdefault(data[p : p + window], []).append(p)
+    frequent = sum(len(positions) for positions in groups.values() if len(positions) > FREQUENT_KEY_LIMIT)
     seen: dict[int, list[tuple[int, int]]] = {}
     pairs: list[Pair] = []
-    for q in range(0, len(data) - window + 1, query_stride):
-        for p in index.get(data[q : q + window], ()):
-            if p == q:
-                continue
-            x, y = min(p, q), max(p, q)
+    for positions in groups.values():
+        for x, y in candidate_pairs(positions, min_bytes):
             shift = y - x
             if any(start <= x < end for start, end in seen.get(shift, ())):
                 continue
@@ -170,7 +205,7 @@ def maximal_pairs(data: bytes, min_bytes: int) -> tuple[list[Pair], int]:
             seen.setdefault(shift, []).append((x - left, x - left + length))
             if length >= min_bytes:
                 pairs.append(Pair(x - left, y - left, length))
-    return pairs, skipped
+    return pairs, frequent
 
 
 def merge_fills(fills: list[Fill]) -> list[Fill]:
@@ -198,11 +233,21 @@ def group_blobs(data: bytes, pairs: list[Pair], fills: list[Fill], min_bytes: in
     def inside_fill(start: int, end: int) -> bool:
         return any(f.offset <= start and end <= f.offset + f.length for f in fills)
 
+    def content_bytes(start: int, end: int) -> int:
+        runs = sum(max(0, min(end, f.offset + f.length) - max(start, f.offset)) for f in fills if f.period == 1)
+        return end - start - runs
+
+    kept: list[Pair] = []
+    for pair in pairs:
+        if (
+            pair.later - pair.first >= min_bytes
+            and not inside_fill(pair.first, pair.later + pair.length)
+            and content_bytes(pair.first, pair.first + pair.length) >= min_bytes
+        ):
+            kept.append(pair)
     groups: dict[tuple[int, str], set[int]] = {}
-    for a, b, length in pairs:
+    for a, b, length in kept:
         shift = b - a
-        if shift < min_bytes or inside_fill(a, b + length):
-            continue
         if shift < length:
             copies = (shift + length) // shift
             offsets, length = [a + k * shift for k in range(copies)], shift
@@ -244,12 +289,12 @@ def attribute(blob: Blob, data: bytes, candidates: dict[str, bytes], min_bytes: 
 
 
 def scan_binary(data: bytes, min_bytes: int, candidates: dict[str, bytes] | None = None) -> tuple[list[Blob], list[Fill], int]:
-    pairs, skipped = maximal_pairs(data, min_bytes)
+    pairs, frequent = maximal_pairs(data, min_bytes)
     fills = find_fills(data, pairs, min_bytes)
     blobs = group_blobs(data, pairs, fills, min_bytes)
     if candidates:
         blobs = [attribute(blob, data, candidates, min_bytes) for blob in blobs]
-    return blobs, fills, skipped
+    return blobs, fills, frequent
 
 
 INCLUDE_RE = re.compile(
@@ -521,8 +566,8 @@ def print_binary(report: BinaryReport) -> None:
         print(f"{len(report.fills)} fill runs of {report.min_bytes:,} B or more")
         for fill in report.fills:
             print(f"{fill.length:>10,} B at 0x{fill.offset:x}, period {fill.period}")
-    if report.skipped_windows:
-        print(f"{report.skipped_windows:,} periodic windows skipped")
+    if report.frequent_anchors:
+        print(f"{report.frequent_anchors:,} anchors of frequent keys compared only with their neighbours")
 
 
 def print_assets(assets: list[Asset], min_bytes: int) -> None:
@@ -572,10 +617,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     data = args.path.read_bytes()
     candidates = source_candidates(args.source_root.resolve(), args.build_dir, args.min_bytes) if args.source_root else None
-    blobs, fills, skipped = scan_binary(data, args.min_bytes, candidates)
+    blobs, fills, frequent = scan_binary(data, args.min_bytes, candidates)
     report = BinaryReport(
         str(args.path), len(data), hashlib.sha256(data).hexdigest(), args.min_bytes,
-        wasted_bytes(blobs), blobs, fills, skipped,
+        wasted_bytes(blobs), blobs, fills, frequent,
     )
     if args.json:
         payload = asdict(report)
