@@ -633,6 +633,34 @@ mod tests {
         assert!(matches!(outcome, Outcome::MemoryStop), "{outcome:?}");
     }
 
+    /// The state of a child when the thread that reads its standard error
+    /// does not start.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_with_only_its_process_ends_the_process_when_it_drops() {
+        let process = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let id = process.id().to_string();
+        drop(Child {
+            process,
+            channel: None,
+            replies: None,
+            tail: None,
+            job: 0,
+            limit: 0,
+        });
+        let exists = Command::new("kill")
+            .args(["-0", &id])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!exists, "the process {id} still exists");
+    }
+
     #[test]
     fn the_exit_code_and_the_allocation_message_are_memory_stops() {
         assert!(is_memory_stop(Some(MEMORY_EXIT_CODE), b""));
