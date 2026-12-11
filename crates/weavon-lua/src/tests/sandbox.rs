@@ -108,6 +108,15 @@ fn sandboxed_with(
     context: &mut Context,
     limits: RuntimeLimits,
 ) -> Result<String, Error> {
+    filtered_with(Mode::Sandboxed, body, context, limits)
+}
+
+fn filtered_with(
+    mode: Mode,
+    body: &str,
+    context: &mut Context,
+    limits: RuntimeLimits,
+) -> Result<String, Error> {
     let source = format!(
         "local function probe()\n{body}\nend\n\
          function Pandoc(d) d.meta.r = pandoc.MetaString(tostring(probe())) return d end"
@@ -117,7 +126,7 @@ fn sandboxed_with(
         source: source.as_bytes(),
     };
     let mut environment = environment();
-    environment.mode = Mode::Sandboxed;
+    environment.mode = mode;
     environment.limits = limits;
     let mut doc = Pandoc::default();
     apply_filter(&mut doc, &filter, &environment, context)?;
@@ -630,27 +639,62 @@ fn a_sandboxed_date_counts_against_the_memory_limit() {
 }
 
 #[test]
-fn each_warning_counts_against_the_memory_limit() {
+fn each_warning_and_log_message_counts_against_the_memory_limit() {
     let limits = RuntimeLimits {
         max_instructions: None,
         max_memory: Some(64 << 20),
     };
-    let missed: Vec<String> = [
-        "local s = ('x'):rep(1 << 20) for _ = 1, 200 do warn(s) end",
-        "for _ = 1, 400000 do warn('x') end",
-        "local f = load(\"warn('x')\", '=' .. ('n'):rep(1 << 16)) for _ = 1, 2000 do f() end",
-    ]
-    .iter()
-    .filter_map(|warnings| {
-        let result = sandboxed_with(
-            &format!("{warnings} return 'warned'"),
-            &mut sandbox_context(),
-            limits,
-        );
-        let text = format!("{result:?}");
-        (!text.contains("not enough memory")).then(|| format!("{warnings}: {text}"))
-    })
-    .collect();
+    let mut missed = Vec::new();
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        for function in ["warn", "pandoc.log.info", "pandoc.log.warn"] {
+            for warnings in [
+                format!("local s = ('x'):rep(1 << 20) for _ = 1, 200 do {function}(s) end"),
+                format!("for _ = 1, 400000 do {function}('x') end"),
+                format!(
+                    "local f = load(\"{function}('x')\", '=' .. ('n'):rep(1 << 16)) \
+                     for _ = 1, 2000 do f() end"
+                ),
+            ] {
+                let result = filtered_with(
+                    mode,
+                    &format!("{warnings} return 'warned'"),
+                    &mut sandbox_context(),
+                    limits,
+                );
+                let text = format!("{result:?}");
+                if !text.contains("not enough memory") {
+                    missed.push(format!("{mode:?} {warnings}: {text}"));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn each_log_message_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(1_000_000),
+        max_memory: None,
+    };
+    let mut missed = Vec::new();
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        for function in ["warn", "pandoc.log.info", "pandoc.log.warn"] {
+            let result = filtered_with(
+                mode,
+                &format!(
+                    "local s = ('x'):rep(1 << 20) for _ = 1, 200 do {function}(s) end \
+                     return 'logged'"
+                ),
+                &mut sandbox_context(),
+                limits,
+            );
+            let text = format!("{result:?}");
+            if !text.contains(crate::INSTRUCTION_LIMIT_MESSAGE) {
+                missed.push(format!("{mode:?} {function}: {text}"));
+            }
+        }
+    }
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
