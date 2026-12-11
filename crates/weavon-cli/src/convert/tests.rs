@@ -1343,9 +1343,6 @@ fn latex_skipped_content_logs_preserved_for_verbose_and_log_and_byte_identical_d
 
 const OUTPUT_PROBE: &str = "WEAVON_OUTPUT_WATCH_PROBE";
 
-/// The work of the probe of
-/// `the_memory_watch_ends_before_the_json_output_starts`: a heap above the
-/// limit after the start of the output does not stop the process.
 #[test]
 fn json_output_probe() {
     let Some(path) = std::env::var_os(OUTPUT_PROBE) else {

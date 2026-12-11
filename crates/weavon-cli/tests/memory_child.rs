@@ -38,9 +38,6 @@ fn weavon(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// One allocation of this conversion is larger than two times the limit, so
-/// the allocator refuses it before the watcher can see the heap pass the
-/// limit.
 #[test]
 fn an_allocation_above_the_ceiling_gives_the_heap_message_and_251() {
     let dir = folder("ceiling");
@@ -119,8 +116,6 @@ fn the_exit_code_and_the_errors_of_the_child_pass_through() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A signal that ends the parent also ends the child, which then has a new
-/// parent.
 #[cfg(unix)]
 #[test]
 fn the_child_ends_with_its_parent() {
@@ -166,8 +161,6 @@ fn the_child_ends_with_its_parent() {
     }
 }
 
-/// The media of `--extract-media` are written before the writer runs. The
-/// writer of `native` then passes the limit.
 #[test]
 fn a_memory_stop_leaves_no_output_file_and_no_media_folder() {
     let dir = folder("outputs");
@@ -201,8 +194,6 @@ fn a_memory_stop_leaves_no_output_file_and_no_media_folder() {
     assert!(dir.join("in.md").exists());
 }
 
-/// A memory stop removes only the files and folders that the conversion
-/// made. A media file and a log file that were there before stay.
 #[test]
 fn a_memory_stop_keeps_the_files_that_were_there_before() {
     let dir = folder("kept-outputs");
@@ -260,9 +251,6 @@ fn a_memory_stop_keeps_the_files_that_were_there_before() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A filter that ends the program with the exit code of a memory stop is
-/// not a memory stop. The code, the standard error and the media files are
-/// the same as with no limit.
 #[test]
 fn a_filter_that_exits_with_251_keeps_its_exit_and_its_files() {
     let dir = folder("filter-exit");
@@ -356,8 +344,6 @@ fn a_settings_file_above_the_limit_gives_the_memory_error() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The filter writes to standard error while its table grows, and the
-/// reader of standard error is slow.
 #[test]
 fn a_stop_while_the_conversion_writes_to_a_slow_standard_error_gives_the_memory_error() {
     use std::io::Read;

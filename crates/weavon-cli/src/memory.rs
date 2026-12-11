@@ -30,8 +30,6 @@ pub fn live_bytes() -> usize {
     ALLOCATOR.live()
 }
 
-/// Starts the count of the allocator with no ceiling, so that a later limit
-/// also counts the heap from before it.
 pub(crate) fn count_from_now() {
     ALLOCATOR.limit(NonZeroUsize::MAX);
 }

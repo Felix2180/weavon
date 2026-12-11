@@ -20,14 +20,15 @@ const CHILD_ARGUMENT: &str = "__weavon-limited";
 
 const RECORD_VARIABLE: &str = "WEAVON_OUTPUT_RECORD";
 
-const HELD_STDERR_BYTES: usize = 4096;
+const UNFORWARDED_STDERR_BYTES: usize = 4096;
 
 #[cfg(unix)]
 const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 enum Role {
-    /// The `weavon` program, which starts a child for a limit.
-    Parent { args: Vec<String> },
+    Parent {
+        args: Vec<String>,
+    },
     Child {
         stderr_terminal: bool,
         record: PathBuf,
@@ -37,7 +38,8 @@ enum Role {
 static ROLE: OnceLock<Role> = OnceLock::new();
 
 /// Sets the role of the `weavon` program from its arguments, and returns the
-/// arguments of the conversion: those of a child without the child marker.
+/// arguments of the conversion. A child gets its arguments without the child
+/// marker and the standard error kind.
 pub fn enter(args: Vec<String>) -> Vec<String> {
     let record = std::env::var_os(RECORD_VARIABLE).map(PathBuf::from);
     let (role, args) = match record.and_then(|record| Some((record, child_args(&args)?))) {
@@ -158,47 +160,44 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
     code
 }
 
-/// The standard error of a child that its parent did not forward.
 #[derive(Default)]
-struct Held {
-    /// The lines from the first allocation failure message on.
-    lines: Vec<u8>,
-    /// The watcher wrote [`STOP_MARK`].
-    marked: bool,
+struct Unforwarded {
+    from_allocation_failure: Vec<u8>,
+    stop_marked: bool,
 }
 
-fn forward(stderr: ChildStderr) -> Held {
+fn forward(stderr: ChildStderr) -> Unforwarded {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
-    let mut held = Held::default();
+    let mut unforwarded = Unforwarded::default();
     while matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
         if line
             .windows(STOP_MARK.len())
             .any(|window| window == STOP_MARK)
         {
-            held.marked = true;
-        } else if held.lines.is_empty() && !line.starts_with(ALLOCATION_FAILURE.as_bytes()) {
+            unforwarded.stop_marked = true;
+        } else if unforwarded.from_allocation_failure.is_empty()
+            && !line.starts_with(ALLOCATION_FAILURE.as_bytes())
+        {
             crate::stderr::child(&line);
-        } else if held.lines.len() < HELD_STDERR_BYTES {
-            held.lines.extend_from_slice(&line);
+        } else if unforwarded.from_allocation_failure.len() < UNFORWARDED_STDERR_BYTES {
+            unforwarded.from_allocation_failure.extend_from_slice(&line);
         }
         line.clear();
     }
-    held
+    unforwarded
 }
 
-fn exit_code(status: ExitStatus, held: &Held, report: &str) -> i32 {
-    let watcher_stop = status.code() == Some(MEMORY_EXIT_CODE) && held.marked;
-    if watcher_stop || (!held.lines.is_empty() && aborted(status)) {
+fn exit_code(status: ExitStatus, unforwarded: &Unforwarded, report: &str) -> i32 {
+    let watcher_stop = status.code() == Some(MEMORY_EXIT_CODE) && unforwarded.stop_marked;
+    if watcher_stop || (!unforwarded.from_allocation_failure.is_empty() && aborted(status)) {
         let _ = crate::stderr::text(report);
         return MEMORY_EXIT_CODE;
     }
-    crate::stderr::child(&held.lines);
+    crate::stderr::child(&unforwarded.from_allocation_failure);
     status.code().unwrap_or_else(|| signal_exit_code(status))
 }
 
-/// Returns `true` for the end of a process that the allocator refused, which
-/// the standard library ends with an abort.
 #[cfg(unix)]
 fn aborted(status: ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
@@ -241,8 +240,6 @@ fn end_with_parent() {
         });
 }
 
-/// Windows gives no new parent to a child, and a job object that ends the
-/// child with its parent needs `unsafe` code.
 #[cfg(not(unix))]
 fn end_with_parent() {}
 

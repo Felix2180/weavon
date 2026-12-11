@@ -28,7 +28,6 @@ struct Options {
     info: bool,
 }
 
-/// What the oracle does with one run time system option.
 enum Effect {
     Ignored,
     MaxHeap(u64),
@@ -90,9 +89,8 @@ fn heap_message(program: &str, bytes: u64) -> String {
     )
 }
 
-/// The options of one run of the program, in the order of the oracle:
-/// `GHCRTS` first, then the command line. A later option replaces an
-/// earlier one.
+/// The options of one run of the program. The oracle reads `GHCRTS` first
+/// and the command line next, and a later option replaces an earlier one.
 struct Reading<'a> {
     program: &'a str,
     messages: String,
@@ -329,12 +327,12 @@ fn long_effect(program: &str, option: &str, name: &str) -> Effect {
     }
 }
 
-/// Reads the size of a size option: a number as the C function `strtod`
-/// reads it, times the unit that the last character gives. The units are
-/// `k`, `m`, `g` and `t` (either case) and `w`, a word of 8 bytes. Each other
-/// last character leaves the number in bytes. Returns `None` for a size
-/// outside `min` to `max`. A size above `u64::MAX` is in range when `max`
-/// is `u64::MAX`.
+/// Reads the size of a size option. The number is read as the C function
+/// `strtod` reads it. A last character `k`, `m`, `g` or `t` (either case)
+/// gives the unit, `w` gives a word of 8 bytes, and each other last
+/// character leaves the number in bytes. Returns `None` for a size outside
+/// `min` to `max`. A size above `u64::MAX` is in range when `max` is
+/// `u64::MAX`.
 fn sized(text: &str, min: u64, max: u64) -> Option<f64> {
     let scale = match text.bytes().last().map(|byte| byte.to_ascii_lowercase()) {
         Some(b'k') => 1024.0,
@@ -379,9 +377,10 @@ fn starts_with_number(text: &str) -> bool {
     body.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Reads the number at the start of `text` as `strtod` does: a decimal
-/// number with an optional exponent, a hexadecimal number with an optional
-/// binary exponent, `inf` or `nan`. Returns 0 when no number starts `text`.
+/// Reads the number at the start of `text` as `strtod` does. The number is
+/// a decimal number with an optional exponent, a hexadecimal number with an
+/// optional binary exponent, `inf` or `nan`. Returns 0 when no number starts
+/// `text`.
 fn c_number(text: &str) -> f64 {
     let text = text.trim_start();
     let (sign, body) = match text.as_bytes().first() {

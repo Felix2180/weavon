@@ -14,11 +14,8 @@ use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
 /// A global allocator that refuses a request when the live heap would pass
 /// its ceiling.
 pub struct CountingAllocator {
-    /// The ceiling in bytes, or 0 before the count starts.
     ceiling: AtomicUsize,
-    /// The bytes allocated minus the bytes released since the count started.
-    /// A release of a block from before the count can take it below 0.
-    live: AtomicIsize,
+    net_bytes: AtomicIsize,
 }
 
 impl CountingAllocator {
@@ -26,7 +23,7 @@ impl CountingAllocator {
     pub const fn new() -> Self {
         Self {
             ceiling: AtomicUsize::new(0),
-            live: AtomicIsize::new(0),
+            net_bytes: AtomicIsize::new(0),
         }
     }
 
@@ -41,7 +38,7 @@ impl CountingAllocator {
 
     /// Returns the live heap in bytes since the first [`limit`](Self::limit).
     pub fn live(&self) -> usize {
-        usize::try_from(self.live.load(Relaxed)).unwrap_or(0)
+        usize::try_from(self.net_bytes.load(Relaxed)).unwrap_or(0)
     }
 
     fn counting(&self) -> bool {
@@ -54,7 +51,7 @@ impl CountingAllocator {
         if ceiling == 0 {
             return allocate();
         }
-        let mut live = self.live.load(Relaxed);
+        let mut live = self.net_bytes.load(Relaxed);
         loop {
             let Some(next) = live
                 .checked_add(bytes.cast_signed())
@@ -63,7 +60,7 @@ impl CountingAllocator {
                 return ptr::null_mut();
             };
             match self
-                .live
+                .net_bytes
                 .compare_exchange_weak(live, next, Relaxed, Relaxed)
             {
                 Ok(_) => break,
@@ -72,7 +69,7 @@ impl CountingAllocator {
         }
         let block = allocate();
         if block.is_null() {
-            self.live.fetch_sub(bytes.cast_signed(), Relaxed);
+            self.net_bytes.fetch_sub(bytes.cast_signed(), Relaxed);
         }
         block
     }
@@ -108,7 +105,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // SAFETY: The caller keeps the contract of `GlobalAlloc::dealloc`.
         unsafe { System.dealloc(block, layout) };
         if self.counting() {
-            self.live.fetch_sub(layout.size().cast_signed(), Relaxed);
+            self.net_bytes
+                .fetch_sub(layout.size().cast_signed(), Relaxed);
         }
     }
 
@@ -118,7 +116,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
             // SAFETY: The caller keeps the contract of `GlobalAlloc::realloc`.
             let moved = unsafe { System.realloc(block, layout, size) };
             if !moved.is_null() && self.counting() {
-                self.live
+                self.net_bytes
                     .fetch_sub((layout.size() - size).cast_signed(), Relaxed);
             }
             return moved;
@@ -150,6 +148,7 @@ mod tests {
 
     fn take(allocator: &CountingAllocator, bytes: usize) -> Option<Block<'_>> {
         let layout = Layout::from_size_align(bytes, 8).unwrap();
+        // SAFETY: The layout has a size above 0.
         let start = unsafe { allocator.alloc(layout) };
         (!start.is_null()).then(|| Block {
             allocator,
@@ -160,6 +159,7 @@ mod tests {
 
     impl Block<'_> {
         fn resize(&mut self, bytes: usize) -> bool {
+            // SAFETY: `start` came from this allocator with `layout`, and `bytes` is above 0.
             let moved = unsafe { self.allocator.realloc(self.start, self.layout, bytes) };
             if moved.is_null() {
                 return false;
@@ -172,6 +172,7 @@ mod tests {
 
     impl Drop for Block<'_> {
         fn drop(&mut self) {
+            // SAFETY: `start` came from this allocator with `layout`, and only this drop releases it.
             unsafe { self.allocator.dealloc(self.start, self.layout) };
         }
     }
@@ -212,8 +213,10 @@ mod tests {
     fn a_refused_growth_keeps_the_block_and_a_shrink_releases_bytes() {
         let allocator = limited(400 * KIB);
         let mut block = take(&allocator, 100 * KIB).unwrap();
+        // SAFETY: The write stays inside the block that `take` gave.
         unsafe { block.start.write_bytes(7, 100 * KIB) };
         assert!(!block.resize(800 * KIB));
+        // SAFETY: A refused growth keeps the block, so its last byte stays in it.
         assert_eq!(unsafe { block.start.add(100 * KIB - 1).read() }, 7);
         assert_eq!(allocator.live(), 100 * KIB);
         assert!(block.resize(300 * KIB));

@@ -277,8 +277,6 @@ fn resident_mib(pid: u32) -> u64 {
     kib >> 10
 }
 
-/// A worker that sends its own timeout response is replaced, as after a
-/// memory stop. The PDF writer takes more than the timeout of one second.
 #[cfg(unix)]
 #[test]
 fn a_worker_is_replaced_after_a_timeout() {
@@ -297,8 +295,6 @@ fn a_worker_is_replaced_after_a_timeout() {
     replaced_workers(&server, &before);
 }
 
-/// A worker is replaced after a memory stop and after a conversion that
-/// used much memory, so that each worker gives the memory back.
 #[cfg(unix)]
 #[test]
 fn a_worker_is_replaced_after_a_memory_stop_and_after_a_large_conversion() {
@@ -356,8 +352,6 @@ fn a_request_larger_than_the_memory_limit_gets_413() {
     assert_eq!(status, 413, "{body}");
 }
 
-/// The server refuses a body above the memory limit before a worker gets
-/// it, so each worker stays.
 #[cfg(unix)]
 #[test]
 fn a_request_larger_than_the_memory_limit_keeps_each_worker() {
@@ -374,8 +368,8 @@ fn a_request_larger_than_the_memory_limit_keeps_each_worker() {
     assert_eq!(workers(&server), before);
 }
 
-/// Waits until the process `pid` ends: it is gone, or it is a zombie that
-/// its parent did not read yet.
+/// Waits until the process `pid` is gone or is a zombie that its parent did
+/// not read yet.
 #[cfg(unix)]
 fn wait_for_end(pid: u32) {
     let started = std::time::Instant::now();
@@ -411,11 +405,6 @@ fn get(address: &str, target: &str) -> (u16, String) {
     (status, body.to_owned())
 }
 
-/// The program of a running server moves, for example in an upgrade, and
-/// each worker ends. On Linux the server starts new workers from the
-/// program that runs. On other systems no new worker can start: the
-/// server writes the failed start to its log and `/healthz` gives 503 until
-/// the program is back.
 #[cfg(unix)]
 #[test]
 fn a_server_whose_program_moved_reports_its_workers() {

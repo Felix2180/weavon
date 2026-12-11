@@ -1488,8 +1488,6 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   `unsafe impl GlobalAlloc`. `weavon-alloc` keeps that code in one small
   file with a `SAFETY` comment on each `unsafe` block, and each method only
   gives its layout and pointer to the system allocator without a change.
-  The four methods are not inlined, so the link-time optimization of a
-  release build does not copy the allocator into each caller.
 - **Rejected option.** The crate `cap` 0.1.2 is a counting allocator, and
   the first version of this record used it. It counts each allocation with
   two atomic writes also when no limit is set, and when it refuses a
@@ -1500,8 +1498,14 @@ and the [local licence](../third_party/licences/typst-codex.txt).
 - **Consequences.** The tests of `weavon-alloc` prove that threads that
   race for the last bytes never take the count above the ceiling.
   `crates/weavon-cli/tests/memory_bound.rs` proves the exit of the watcher
-  for a growing `Vec`, the abort above the ceiling, that no allocation
-  passes the ceiling while a second thread is refused, and that no thread
-  starts in a child during a conversion. The C ABI, the bindings and the
-  WebAssembly module do not link `weavon-cli`. They keep the cooperative
-  limits of `Limits`.
+  for a growing `Vec`, the abort above the ceiling, and that no
+  allocation passes the ceiling while a second thread is refused. The C
+  ABI, the bindings and the WebAssembly module do not link `weavon-cli`.
+  They keep the cooperative limits of `Limits`.
+- **Cost.** With no limit, a `dist` build of `weavon` runs 0.5% to 4.4%
+  more instructions than the same build with the system allocator, in 15
+  pairs of 6 conversions on macOS. An allocator that only calls the system
+  allocator costs −0.3% to 1.3%, and an allocator with the whole count
+  inlined costs 0.5% to 3.8%. So the cost comes from the test of the limit
+  at each allocation, not from the call. The link step of a `dist` build
+  needs 28 MB to 41 MB more memory with a custom allocator.

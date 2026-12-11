@@ -3386,6 +3386,30 @@
     },
     {
       "path": "docs/ADR.md",
+      "text": "- **Cost.** With no limit, a `dist` build of `weavon` runs 0.5% to 4.4%",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "allocator costs −0.3% to 1.3%, and an allocator with the whole count",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "inlined costs 0.5% to 3.8%. So the cost comes from the test of the limit",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "needs 28 MB to 41 MB more memory with a custom allocator.",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
       "text": "(9,014,784 bytes).",
       "class": "record",
       "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
@@ -6764,15 +6788,9 @@
     },
     {
       "path": "crates/weavon-cli/src/memory/rts.rs",
-      "text": "/// `k`, `m`, `g` and `t` (either case) and `w`, a word of 8 bytes. Each other",
+      "text": "/// gives the unit, `w` gives a word of 8 bytes, and each other last",
       "class": "not-a-fact",
       "reason": "the size of a word in the -M units of the GHC run time system"
-    },
-    {
-      "path": "crates/weavon-cli/tests/server_memory.rs",
-      "text": "/// memory stop. The PDF writer takes more than the timeout of one second.",
-      "class": "not-a-fact",
-      "reason": "the --timeout value that the test passes"
     },
     {
       "path": "crates/weavon-server/tests/loopback/connections.rs",
