@@ -14,641 +14,35 @@ use super::blocks::is_caption_style;
 use super::document::trim_all_block_edges;
 use super::formatting::tokenize_plain_inlines;
 use super::runs::RunAtom;
-use super::{BodyItem, Converter, PartSource, map_read_error, optional_part};
+use super::{BodyItem, Converter, ParaExtra, PartSource, map_read_error, optional_part};
 use crate::ns::DocxNs;
 use crate::xml::{
     CompactDoc, ElemId, ElemRef, FULL_PARSE_COST_PER_BYTE, KnownTag, MAX_INDEX, decode_owned_utf8,
     first_invalid_xml_char, parse_char_ref, prolog_has_doctype, swar_eq_mask,
 };
 
-const MAX_DENSE_RIDS: usize = 16_384;
-const REL_EXTERNAL_BIT: u32 = 1 << 30;
-const REL_DECODED_BIT: u32 = 1 << 31;
-const REL_LEN_MASK: u32 = (1 << 30) - 1;
-const REL_EMPTY: u32 = u32::MAX;
+mod rels;
 
-#[derive(Clone, Copy)]
-struct SpanRef {
-    start: u32,
-    len_and_src: u32,
-}
-
-impl SpanRef {
-    #[inline(always)]
-    fn from_source(start: usize, len: usize) -> Self {
-        Self {
-            start: start as u32,
-            len_and_src: len as u32,
-        }
-    }
-
-    #[inline(always)]
-    fn from_decoded(start: usize, len: usize) -> Self {
-        Self {
-            start: start as u32,
-            len_and_src: (len as u32) | REL_DECODED_BIT,
-        }
-    }
-
-    #[inline]
-    fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> &'a str {
-        let start = self.start as usize;
-        let len = (self.len_and_src & REL_LEN_MASK) as usize;
-        let buf = if (self.len_and_src & REL_DECODED_BIT) == 0 {
-            source
-        } else {
-            decoded
-        };
-        buf.get(start..start + len).unwrap_or_default()
-    }
-}
-
-#[derive(Clone, Copy)]
-struct RelSpan {
-    target_start: u32,
-    target_meta: u32,
-}
-
-impl RelSpan {
-    const EMPTY: Self = Self {
-        target_start: REL_EMPTY,
-        target_meta: 0,
-    };
-
-    #[inline(always)]
-    fn new(target: SpanRef, external: bool) -> Self {
-        Self {
-            target_start: target.start,
-            target_meta: target.len_and_src | if external { REL_EXTERNAL_BIT } else { 0 },
-        }
-    }
-
-    #[inline(always)]
-    fn is_present(self) -> bool {
-        self.target_start != REL_EMPTY
-    }
-
-    #[inline]
-    fn resolve<'a>(self, source: &'a str, decoded: &'a str) -> RelRef<'a> {
-        let external = (self.target_meta & REL_EXTERNAL_BIT) != 0;
-        let start = self.target_start as usize;
-        let len = (self.target_meta & REL_LEN_MASK) as usize;
-        let buf = if (self.target_meta & REL_DECODED_BIT) == 0 {
-            source
-        } else {
-            decoded
-        };
-        RelRef {
-            target: buf.get(start..start + len).unwrap_or_default(),
-            external,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct RelRef<'a> {
-    pub(super) target: &'a str,
-    pub(super) external: bool,
-}
-
-/// Compact relationship index for an OPC `.rels` part, parsed directly from
-/// UTF-8 XML bytes without constructing a DOM tree.
-#[derive(Default)]
-pub(super) struct RelsIndex {
-    source: String,
-    decoded: String,
-    dense_rids: Vec<RelSpan>,
-    sparse: HashMap<Text, RelSpan>,
-    internal: Vec<(SpanRef, SpanRef, SpanRef)>,
-}
-
-impl RelsIndex {
-    #[inline]
-    pub(super) fn get(&self, rid: &str) -> Option<RelRef<'_>> {
-        if !self.dense_rids.is_empty()
-            && let Some(idx) = parse_dense_rid(rid)
-            && let Some(&span) = self.dense_rids.get(idx)
-            && span.is_present()
-        {
-            return Some(span.resolve(&self.source, &self.decoded));
-        }
-        self.sparse
-            .get(rid)
-            .map(|&span| span.resolve(&self.source, &self.decoded))
-    }
-
-    fn find_internal_target(&self, part: &str, suffix: &str) -> Option<String> {
-        self.internal
-            .iter()
-            .find_map(|&(_, kind_span, target_span)| {
-                let kind = kind_span.resolve(&self.source, &self.decoded);
-                kind.ends_with(suffix).then(|| {
-                    let target = target_span.resolve(&self.source, &self.decoded);
-                    resolve_target(part, target)
-                })?
-            })
-    }
-
-    fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> std::result::Result<Self, XmlError> {
-        let (source, start_offset) = decode_owned_utf8(bytes)?;
-        let content = &source[start_offset..];
-        let fast = source.len() <= MAX_INDEX
-            && first_invalid_xml_char(content).is_none()
-            && !prolog_has_doctype(content)
-            && content.len().saturating_mul(FULL_PARSE_COST_PER_BYTE) <= limits.remaining();
-        let source = if fast {
-            let size = source.len();
-            match try_parse_rels_fast(source, start_offset, limits.max_attr_bytes) {
-                Ok(index) => {
-                    limits.commit(size);
-                    return Ok(index);
-                }
-                Err(source) => source,
-            }
-        } else {
-            source
-        };
-        CompactDoc::parse_owned(source, start_offset, limits).map(|doc| Self::from_doc(&doc))
-    }
-
-    fn from_doc(doc: &CompactDoc) -> Self {
-        let root = doc.root();
-        let mut out = Self::default();
-        for el in root.elements() {
-            if let Some(rel) = parse_relationship_el(el) {
-                let target_span = push_decoded_span(&mut out.decoded, &rel.target);
-                let entry = RelSpan::new(target_span, rel.external);
-                let replaced = out.sparse.insert(rel.id.clone(), entry).is_some();
-                if replaced {
-                    let id_str = rel.id.as_str();
-                    out.internal.retain(|&(prev_id, _, _)| {
-                        prev_id.resolve(&out.source, &out.decoded) != id_str
-                    });
-                }
-                if !rel.external {
-                    let id_span = push_decoded_span(&mut out.decoded, &rel.id);
-                    let kind_span = push_decoded_span(&mut out.decoded, &rel.kind);
-                    out.internal.push((id_span, kind_span, target_span));
-                }
-            }
-        }
-        out
-    }
-}
-
-#[inline(always)]
-fn push_decoded_span(decoded: &mut String, s: &str) -> SpanRef {
-    let start = decoded.len();
-    decoded.push_str(s);
-    SpanRef::from_decoded(start, s.len())
-}
-
-#[inline]
-fn parse_dense_rid(rid: &str) -> Option<usize> {
-    let digits = rid.as_bytes().strip_prefix(b"rId")?;
-    if digits.is_empty() || digits.len() > 5 || (digits.len() > 1 && digits[0] == b'0') {
-        return None;
-    }
-    let mut val = 0usize;
-    for &b in digits {
-        let d = b.wrapping_sub(b'0');
-        if d > 9 {
-            return None;
-        }
-        val = val * 10 + usize::from(d);
-    }
-    (val < MAX_DENSE_RIDS).then_some(val)
-}
-
-#[inline(always)]
-fn rels_is_ws(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
-}
-
-#[inline]
-fn rels_skip_ws(bytes: &[u8], mut pos: usize) -> usize {
-    while pos < bytes.len() && rels_is_ws(bytes[pos]) {
-        pos += 1;
-    }
-    pos
-}
-
-fn decode_attr_entities(raw: &str, decoded: &mut String, max_attr_bytes: usize) -> Option<SpanRef> {
-    let out_start = decoded.len();
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    let mut copy_start = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'&' {
-            if i > copy_start {
-                decoded.push_str(&raw[copy_start..i]);
-            }
-            let after = &raw[i + 1..];
-            let semi = after.find(';')?;
-            let name = &after[..semi];
-            match name {
-                "amp" => decoded.push('&'),
-                "lt" => decoded.push('<'),
-                "gt" => decoded.push('>'),
-                "quot" => decoded.push('"'),
-                "apos" => decoded.push('\''),
-                _ if name.starts_with('#') => {
-                    decoded.push(parse_char_ref(&name[1..])?);
-                }
-                _ => return None,
-            }
-            if decoded.len() - out_start > max_attr_bytes {
-                return None;
-            }
-            i += semi + 2;
-            copy_start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if copy_start < bytes.len() {
-        decoded.push_str(&raw[copy_start..]);
-    }
-    let len = decoded.len() - out_start;
-    if len > max_attr_bytes || decoded.len() > MAX_INDEX {
-        return None;
-    }
-    Some(SpanRef::from_decoded(out_start, len))
-}
-
-fn try_parse_rels_fast(
-    source: String,
-    start_offset: usize,
-    max_attr_bytes: usize,
-) -> std::result::Result<RelsIndex, String> {
-    let mut decoded = String::new();
-    let mut dense_rids: Vec<RelSpan> = Vec::new();
-    let mut sparse: HashMap<Text, RelSpan> = HashMap::new();
-    let mut internal: Vec<(SpanRef, SpanRef, SpanRef)> = Vec::new();
-
-    let ok = parse_rels_body(
-        &source,
-        start_offset,
-        max_attr_bytes,
-        &mut decoded,
-        &mut dense_rids,
-        &mut sparse,
-        &mut internal,
-    );
-    if ok {
-        Ok(RelsIndex {
-            source,
-            decoded,
-            dense_rids,
-            sparse,
-            internal,
-        })
-    } else {
-        Err(source)
-    }
-}
-
-fn parse_rels_body(
-    source: &str,
-    start_offset: usize,
-    max_attr_bytes: usize,
-    decoded: &mut String,
-    dense_rids: &mut Vec<RelSpan>,
-    sparse: &mut HashMap<Text, RelSpan>,
-    internal: &mut Vec<(SpanRef, SpanRef, SpanRef)>,
-) -> bool {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut pos = start_offset;
-    let max_dense_idx = (len / 32).clamp(64, MAX_DENSE_RIDS);
-
-    // Skip leading whitespace and XML declaration / PIs.
-    loop {
-        pos = rels_skip_ws(bytes, pos);
-        if pos + 1 >= len || bytes[pos] != b'<' {
-            return false;
-        }
-        if bytes[pos + 1] == b'?' {
-            let Some(rel) = source[pos + 2..].find("?>") else {
-                return false;
-            };
-            pos += 4 + rel;
-            continue;
-        }
-        break;
-    }
-
-    // Parse root `<Relationships ...>` tag (unprefixed only; prefixed falls back).
-    let root_start = pos + 1;
-    let mut p = root_start;
-    while p < len && !matches!(bytes[p], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
-        if bytes[p] == b':' || bytes[p] == b'<' {
-            return false;
-        }
-        p += 1;
-    }
-    let root_name = &bytes[root_start..p];
-    if root_name.is_empty() {
-        return false;
-    }
-    // Validate root attributes (duplicate names and `max_attr_bytes`) up to `>` or `/>`.
-    let mut root_empty = false;
-    let mut root_attrs: [&[u8]; 8] = [b""; 8];
-    let mut root_attr_count = 0usize;
-    loop {
-        p = rels_skip_ws(bytes, p);
-        if p >= len {
-            return false;
-        }
-        if bytes[p] == b'>' {
-            p += 1;
-            break;
-        }
-        if bytes[p] == b'/' {
-            if p + 1 < len && bytes[p + 1] == b'>' {
-                p += 2;
-                root_empty = true;
-                break;
-            }
-            return false;
-        }
-        let ks = p;
-        while p < len
-            && !matches!(
-                bytes[p],
-                b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<'
-            )
-        {
-            p += 1;
-        }
-        if p == ks {
-            return false;
-        }
-        let attr_name = &bytes[ks..p];
-        if root_attrs[..root_attr_count].contains(&attr_name) || root_attr_count == root_attrs.len()
-        {
-            return false;
-        }
-        root_attrs[root_attr_count] = attr_name;
-        root_attr_count += 1;
-        p = rels_skip_ws(bytes, p);
-        if p >= len || bytes[p] != b'=' {
-            return false;
-        }
-        p = rels_skip_ws(bytes, p + 1);
-        if p >= len || !matches!(bytes[p], b'"' | b'\'') {
-            return false;
-        }
-        let quote = bytes[p];
-        p += 1;
-        let vs = p;
-        while p < len && bytes[p] != quote {
-            if bytes[p] == b'<' || bytes[p] == b'&' {
-                return false;
-            }
-            p += 1;
-        }
-        if p >= len || p - vs > max_attr_bytes {
-            return false;
-        }
-        p += 1;
-    }
-    if root_empty {
-        return rels_skip_ws(bytes, p) == len;
-    }
-
-    pos = p;
-    loop {
-        pos = rels_skip_ws(bytes, pos);
-        if pos + 1 >= len || bytes[pos] != b'<' {
-            return false;
-        }
-        if bytes[pos + 1] == b'/' {
-            let close_start = pos + 2;
-            let close_end = close_start + root_name.len();
-            if close_end >= len || &bytes[close_start..close_end] != root_name {
-                return false;
-            }
-            let after = rels_skip_ws(bytes, close_end);
-            if after >= len || bytes[after] != b'>' {
-                return false;
-            }
-            return rels_skip_ws(bytes, after + 1) == len;
-        }
-        if bytes[pos + 1] == b'!' || bytes[pos + 1] == b'?' {
-            return false;
-        }
-
-        let name_start = pos + 1;
-        let mut np = name_start;
-        while np < len && !matches!(bytes[np], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
-            if bytes[np] == b'<' {
-                return false;
-            }
-            np += 1;
-        }
-        let tag_name = &bytes[name_start..np];
-        if tag_name.len() != 12
-            || crate::xml::load_u64_slice(&tag_name[..8]) != u64::from_ne_bytes(*b"Relation")
-            || crate::xml::load_u64_slice(&tag_name[4..12]) != u64::from_ne_bytes(*b"tionship")
-        {
-            return false;
-        }
-
-        let mut id_span: Option<SpanRef> = None;
-        let mut kind_span: Option<SpanRef> = None;
-        let mut target_span: Option<SpanRef> = None;
-        let mut external = false;
-        let mut seen_target_mode = false;
-        let empty;
-
-        pos = np;
-        loop {
-            pos = rels_skip_ws(bytes, pos);
-            if pos >= len {
-                return false;
-            }
-            let b = bytes[pos];
-            if b == b'>' {
-                pos += 1;
-                empty = false;
-                break;
-            }
-            if b == b'/' {
-                if pos + 1 < len && bytes[pos + 1] == b'>' {
-                    pos += 2;
-                    empty = true;
-                    break;
-                }
-                return false;
-            }
-            let ks = pos;
-            while pos < len
-                && !matches!(
-                    bytes[pos],
-                    b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>' | b'<'
-                )
-            {
-                pos += 1;
-            }
-            let ke = pos;
-            if ke == ks {
-                return false;
-            }
-            let key = &bytes[ks..ke];
-            // Bail to full XML parser if `xmlns` or prefixed attributes appear on `<Relationship>`.
-            if key.contains(&b':') || key == b"xmlns" {
-                return false;
-            }
-            pos = rels_skip_ws(bytes, pos);
-            if pos >= len || bytes[pos] != b'=' {
-                return false;
-            }
-            pos = rels_skip_ws(bytes, pos + 1);
-            if pos >= len {
-                return false;
-            }
-            let quote = bytes[pos];
-            if quote != b'"' && quote != b'\'' {
-                return false;
-            }
-            pos += 1;
-            let vs = pos;
-            let mut has_amp = false;
-            if len - pos >= 8 {
-                let q_splat = u64::from_ne_bytes([quote; 8]);
-                let (chunks, _) = bytes[pos..].as_chunks::<8>();
-                for &chunk in chunks {
-                    let w = u64::from_ne_bytes(chunk);
-                    let m = swar_eq_mask(w, q_splat)
-                        | swar_eq_mask(w, 0x2626_2626_2626_2626)
-                        | swar_eq_mask(w, 0x3C3C_3C3C_3C3C_3C3C);
-                    if m != 0 {
-                        if cfg!(target_endian = "little") {
-                            pos += (m.trailing_zeros() >> 3) as usize;
-                        }
-                        break;
-                    }
-                    pos += 8;
-                }
-            }
-            while pos < len {
-                let vb = bytes[pos];
-                if vb <= b'<' {
-                    if vb == quote {
-                        break;
-                    }
-                    if vb == b'&' {
-                        has_amp = true;
-                    } else if vb == b'<' {
-                        return false;
-                    }
-                }
-                pos += 1;
-            }
-            if pos >= len {
-                return false;
-            }
-            let ve = pos;
-            pos += 1;
-
-            let span = if !has_amp {
-                let vlen = ve - vs;
-                if vlen > max_attr_bytes {
-                    return false;
-                }
-                SpanRef::from_source(vs, vlen)
-            } else {
-                let Some(sp) = decode_attr_entities(&source[vs..ve], decoded, max_attr_bytes)
-                else {
-                    return false;
-                };
-                sp
-            };
-
-            match key.len() {
-                2 if key[0] == b'I' && key[1] == b'd' => {
-                    if id_span.is_some() {
-                        return false;
-                    }
-                    id_span = Some(span);
-                }
-                4 if key[0] == b'T' && key[1] == b'y' && key[2] == b'p' && key[3] == b'e' => {
-                    if kind_span.is_some() {
-                        return false;
-                    }
-                    kind_span = Some(span);
-                }
-                6 if key[0] == b'T'
-                    && key[1] == b'a'
-                    && key[2] == b'r'
-                    && key[3] == b'g'
-                    && key[4] == b'e'
-                    && key[5] == b't' =>
-                {
-                    if target_span.is_some() {
-                        return false;
-                    }
-                    target_span = Some(span);
-                }
-                10 if crate::xml::load_u64_slice(&key[..8]) == u64::from_ne_bytes(*b"TargetMo")
-                    && key[8] == b'd'
-                    && key[9] == b'e' =>
-                {
-                    if seen_target_mode {
-                        return false;
-                    }
-                    seen_target_mode = true;
-                    external = span
-                        .resolve(source, decoded)
-                        .eq_ignore_ascii_case("External");
-                }
-                _ => return false,
-            }
-        }
-
-        if !empty {
-            pos = rels_skip_ws(bytes, pos);
-            const CLOSE: &[u8] = b"</Relationship";
-            if pos + CLOSE.len() >= len || &bytes[pos..pos + CLOSE.len()] != CLOSE {
-                return false;
-            }
-            pos = rels_skip_ws(bytes, pos + CLOSE.len());
-            if pos >= len || bytes[pos] != b'>' {
-                return false;
-            }
-            pos += 1;
-        }
-
-        if let (Some(id_sp), Some(kind_sp), Some(target_sp)) = (id_span, kind_span, target_span) {
-            let entry = RelSpan::new(target_sp, external);
-            let id_str = id_sp.resolve(source, decoded);
-            let replaced = if let Some(idx) = parse_dense_rid(id_str)
-                && idx < max_dense_idx
-            {
-                if idx >= dense_rids.len() {
-                    dense_rids.resize(idx + 1, RelSpan::EMPTY);
-                }
-                let prev = dense_rids[idx];
-                dense_rids[idx] = entry;
-                prev.is_present()
-            } else {
-                sparse.insert(Text::from(id_str), entry).is_some()
-            };
-            if replaced {
-                internal.retain(|&(prev_id, _, _)| prev_id.resolve(source, decoded) != id_str);
-            }
-            if !external {
-                internal.push((id_sp, kind_sp, target_sp));
-            }
-        }
-    }
-}
+pub(super) use self::rels::{RelRef, RelsIndex};
 
 #[derive(Clone, Copy)]
 pub(super) enum PartRels<'a> {
     Loaded(&'a RelsIndex),
     Lazy(&'a OnceCell<RelsIndex>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PartScope<'p> {
+    pub(super) ns: &'p DocxNs,
+    pub(super) path: &'p str,
+    pub(super) rels: PartRels<'p>,
+}
+
+struct ImageMeta<'a> {
+    width: Option<Text>,
+    height: Option<Text>,
+    descr: &'a str,
+    title: &'a str,
 }
 
 impl<'a> PartRels<'a> {
@@ -1238,17 +632,14 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_drawing(
         &mut self,
         drawing: ElemRef<'_>,
-        ns: &DocxNs,
-        part_path: &str,
-        rels: PartRels<'_>,
+        scope: PartScope<'_>,
         atoms: &mut Vec<RunAtom>,
-        extra_blocks: &mut Vec<Block>,
-        caption_blocks: &mut Vec<Block>,
+        extra: &mut ParaExtra,
     ) -> Result<()> {
+        let ns = scope.ns;
         for container in drawing.elements() {
             if !ns.is_wp(container, "inline") && !ns.is_wp(container, "anchor") {
                 continue;
@@ -1280,11 +671,22 @@ impl<'a, 'b> Converter<'a, 'b> {
 
             let blip_rid = find_blip_rid(container, ns);
             if let Some(rid) = blip_rid
-                && let Some(img) =
-                    self.load_image(rid, part_path, rels, width, height, descr, title)?
+                && let Some(img) = self.load_image(
+                    rid,
+                    scope,
+                    ImageMeta {
+                        width,
+                        height,
+                        descr,
+                        title,
+                    },
+                )?
             {
                 let wrapped = if let Some(lrid) = link_rid
-                    && let Some(rel) = rels.get(lrid, part_path, self.archive, self.context)?
+                    && let Some(rel) =
+                        scope
+                            .rels
+                            .get(lrid, scope.path, self.archive, self.context)?
                 {
                     if rel.target.starts_with('#') {
                         self.has_hash_links = true;
@@ -1302,56 +704,39 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
 
             if let Some(txbx) = find_txbx_content(container, ns) {
-                let items = self.parse_body_children(txbx, ns, part_path, rels)?;
-                let is_cap = items.iter().any(|it| {
-                    matches!(it, BodyItem::Para(p) if is_caption_style(&p.style_names) || p.has_seq_any)
-                });
-                let blocks = self.build_blocks(items, false, true)?;
-                if is_cap {
-                    caption_blocks.extend(blocks);
-                } else {
-                    extra_blocks.extend(blocks);
-                }
+                self.push_text_box(txbx, scope, extra)?;
             }
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_vml_pict(
         &mut self,
         pict: ElemRef<'_>,
-        ns: &DocxNs,
-        part_path: &str,
-        rels: PartRels<'_>,
+        scope: PartScope<'_>,
         atoms: &mut Vec<RunAtom>,
-        extra_blocks: &mut Vec<Block>,
-        caption_blocks: &mut Vec<Block>,
+        extra: &mut ParaExtra,
     ) -> Result<()> {
+        let ns = scope.ns;
         let mut stack = vec![pict];
         while let Some(el) = stack.pop() {
             if ns.is_v(el, "imagedata") {
                 if let Some(rid) = ns.r_attr(el, "id") {
                     let title = el.attr_local("title").unwrap_or("");
-                    if let Some(img) =
-                        self.load_image(rid, part_path, rels, None, None, "", title)?
-                    {
+                    let meta = ImageMeta {
+                        width: None,
+                        height: None,
+                        descr: "",
+                        title,
+                    };
+                    if let Some(img) = self.load_image(rid, scope, meta)? {
                         atoms.push(RunAtom::Inline(Box::new(img)));
                     }
                 }
                 continue;
             }
             if ns.is_w(el, "txbxContent") {
-                let items = self.parse_body_children(el, ns, part_path, rels)?;
-                let is_cap = items.iter().any(|it| {
-                    matches!(it, BodyItem::Para(p) if is_caption_style(&p.style_names) || p.has_seq_any)
-                });
-                let blocks = self.build_blocks(items, false, true)?;
-                if is_cap {
-                    caption_blocks.extend(blocks);
-                } else {
-                    extra_blocks.extend(blocks);
-                }
+                self.push_text_box(el, scope, extra)?;
                 continue;
             }
             let start = stack.len();
@@ -1361,18 +746,39 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn push_text_box(
+        &mut self,
+        content: ElemRef<'_>,
+        scope: PartScope<'_>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let items = self.parse_body_children(content, scope.ns, scope.path, scope.rels)?;
+        let is_cap = items.iter().any(|it| {
+            matches!(it, BodyItem::Para(p) if is_caption_style(&p.style_names) || p.has_seq_any)
+        });
+        let blocks = self.build_blocks(items, false, true)?;
+        if is_cap {
+            extra.caption_blocks.extend(blocks);
+        } else {
+            extra.extra_blocks.extend(blocks);
+        }
+        Ok(())
+    }
+
     fn load_image(
         &mut self,
         rid: &str,
-        part_path: &str,
-        rels: PartRels<'_>,
-        width: Option<Text>,
-        height: Option<Text>,
-        descr: &str,
-        title: &str,
+        scope: PartScope<'_>,
+        meta: ImageMeta<'_>,
     ) -> Result<Option<Inline>> {
-        let Some(rel) = rels.get(rid, part_path, self.archive, self.context)? else {
+        let ImageMeta {
+            width,
+            height,
+            descr,
+            title,
+        } = meta;
+        let part_path = scope.path;
+        let Some(rel) = scope.rels.get(rid, part_path, self.archive, self.context)? else {
             return Ok(None);
         };
         let mut kvs = Vec::new();

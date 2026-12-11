@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use weavon_ast::{Attr, Block, Inline, MathType, Text};
+use weavon_ast::{Attr, Inline, MathType, Text};
 use weavon_core::{Error, Result, TrackChanges};
 
-use super::parts::{NoteKind, PartRels, choose_alternate_content};
-use super::{ChangeInfo, Converter};
+use super::parts::{NoteKind, PartScope, choose_alternate_content};
+use super::{ChangeInfo, Converter, ParaExtra};
 use crate::ns::DocxNs;
 use crate::omml::omml_to_tex;
 use crate::styles::{RunFlag, RunProps};
@@ -47,19 +47,20 @@ pub(super) enum RunAtom {
     Inline(Box<Inline>),
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct RunMode {
+    pub(super) deleted: bool,
+    pub(super) link: bool,
+}
+
 impl<'a, 'b> Converter<'a, 'b> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_inline_element(
         &mut self,
         el: ElemRef<'_>,
-        ns: &DocxNs,
-        part_path: &str,
-        rels: PartRels<'_>,
-        in_deleted: bool,
-        in_link: bool,
+        scope: PartScope<'_>,
+        mode: RunMode,
         out: &mut Vec<RawInline>,
-        extra_blocks: &mut Vec<Block>,
-        caption_blocks: &mut Vec<Block>,
+        extra: &mut ParaExtra,
     ) -> Result<()> {
         if self.depth > self.context.limits.max_nesting_depth {
             return Err(Error::Parse(
@@ -74,105 +75,22 @@ impl<'a, 'b> Converter<'a, 'b> {
             self.charge_expanded_node()?;
         }
 
+        let ns = scope.ns;
         if ns.in_w(el) {
             match el.known_tag() {
-                KnownTag::R => {
-                    self.parse_run(
-                        el,
-                        ns,
-                        part_path,
-                        rels,
-                        in_deleted,
-                        in_link,
-                        out,
-                        extra_blocks,
-                        caption_blocks,
-                    )?;
-                }
-                KnownTag::Hyperlink => {
-                    let native = self.context.compat_mode().is_native();
-                    let rid = ns.r_attr(el, "id");
-                    let anchor = ns.w_attr(el, "anchor");
-                    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> drops a hyperlink with neither attribute.
-                    if !native && rid.is_none() && anchor.is_none() {
-                        return Ok(());
-                    }
-                    let base_url = match rid {
-                        Some(rid) => rels
-                            .get(rid, part_path, self.archive, self.context)?
-                            .map(|r| r.target),
-                        None => None,
-                    };
-                    let target = match (base_url, anchor) {
-                        (Some(u), Some(a)) if !a.is_empty() => {
-                            let mut out = Text::new(u);
-                            out.push('#');
-                            out.push_str(a);
-                            out
-                        }
-                        (Some(u), _) => Text::new(u),
-                        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps a link with an empty target when
-                        // the relationship is missing, and ignores the anchor.
-                        (None, _) if !native && rid.is_some() => Text::default(),
-                        (None, Some(a)) if !native || !a.is_empty() => {
-                            let mut out = Text::default();
-                            out.push('#');
-                            out.push_str(a);
-                            out
-                        }
-                        _ => Text::default(),
-                    };
-                    let title = Text::new(ns.w_attr(el, "tooltip").unwrap_or(""));
-                    let mut inner = Vec::with_capacity(1);
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            in_deleted,
-                            true,
-                            &mut inner,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
-                    if native && target.is_empty() {
-                        out.extend(inner);
-                    } else {
-                        if target.starts_with('#') {
-                            self.has_hash_links = true;
-                        }
-                        out.push(RawInline::Link {
-                            target,
-                            title,
-                            items: inner,
-                        });
-                    }
-                }
+                KnownTag::R => self.parse_run(el, scope, mode, out, extra)?,
+                KnownTag::Hyperlink => self.parse_hyperlink(el, scope, mode, out, extra)?,
                 KnownTag::FldSimple => {
                     let instr = Text::new(ns.w_attr(el, "instr").unwrap_or(""));
                     let is_hl = instr.trim().to_ascii_uppercase().starts_with("HYPERLINK ");
                     out.push(RawInline::FldBegin);
                     out.push(RawInline::FldInstr(instr));
                     out.push(RawInline::FldSeparate);
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            in_deleted,
-                            in_link || is_hl,
-                            out,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
+                    let mode = RunMode {
+                        link: mode.link || is_hl,
+                        ..mode
+                    };
+                    self.parse_inline_children(el, scope, mode, out, extra)?;
                     out.push(RawInline::FldEnd);
                 }
                 KnownTag::BookmarkStart => {
@@ -191,107 +109,12 @@ impl<'a, 'b> Converter<'a, 'b> {
                         }
                     }
                 }
-                KnownTag::Ins | KnownTag::MoveTo => match self.options.track_changes {
-                    TrackChanges::RejectChanges => {}
-                    TrackChanges::AcceptChanges => {
-                        let mut inner = Vec::new();
-                        self.depth += 1;
-                        for c in el.elements() {
-                            self.parse_inline_element(
-                                c,
-                                ns,
-                                part_path,
-                                rels,
-                                false,
-                                in_link,
-                                &mut inner,
-                                extra_blocks,
-                                caption_blocks,
-                            )?;
-                        }
-                        self.depth -= 1;
-                        let has_fld_begin = inner.iter().any(|r| matches!(r, RawInline::FldBegin));
-                        if has_fld_begin {
-                            out.extend(inner);
-                        } else {
-                            out.extend(
-                                inner
-                                    .into_iter()
-                                    .filter(|r| !matches!(r, RawInline::FldInstr(_))),
-                            );
-                        }
-                    }
-                    TrackChanges::AllChanges => {
-                        let info = parse_change_info(el, ns);
-                        let mut inner = Vec::new();
-                        self.depth += 1;
-                        for c in el.elements() {
-                            self.parse_inline_element(
-                                c,
-                                ns,
-                                part_path,
-                                rels,
-                                false,
-                                in_link,
-                                &mut inner,
-                                extra_blocks,
-                                caption_blocks,
-                            )?;
-                        }
-                        self.depth -= 1;
-                        self.has_tracked_changes = true;
-                        out.push(RawInline::Tracked {
-                            class: "insertion",
-                            info,
-                            items: inner,
-                        });
-                    }
-                },
-                KnownTag::Del | KnownTag::MoveFrom => match self.options.track_changes {
-                    TrackChanges::AcceptChanges => {}
-                    TrackChanges::RejectChanges => {
-                        self.depth += 1;
-                        for c in el.elements() {
-                            self.parse_inline_element(
-                                c,
-                                ns,
-                                part_path,
-                                rels,
-                                true,
-                                in_link,
-                                out,
-                                extra_blocks,
-                                caption_blocks,
-                            )?;
-                        }
-                        self.depth -= 1;
-                    }
-                    TrackChanges::AllChanges => {
-                        let info = parse_change_info(el, ns);
-                        let mut inner = Vec::new();
-                        self.depth += 1;
-                        for c in el.elements() {
-                            self.parse_inline_element(
-                                c,
-                                ns,
-                                part_path,
-                                rels,
-                                true,
-                                in_link,
-                                &mut inner,
-                                extra_blocks,
-                                caption_blocks,
-                            )?;
-                        }
-                        self.depth -= 1;
-                        self.has_tracked_changes = true;
-                        out.push(RawInline::Tracked {
-                            class: "deletion",
-                            info,
-                            items: inner,
-                        });
-                    }
-                },
+                KnownTag::Ins | KnownTag::MoveTo => {
+                    self.parse_inserted(el, scope, mode, out, extra)?;
+                }
+                KnownTag::Del | KnownTag::MoveFrom => {
+                    self.parse_deleted(el, scope, mode, out, extra)?;
+                }
                 KnownTag::CommentRangeStart => {
                     if let Some(span) = self.comment_start(el, ns)? {
                         self.has_comments = true;
@@ -304,59 +127,9 @@ impl<'a, 'b> Converter<'a, 'b> {
                         out.push(RawInline::Inline(span));
                     }
                 }
-                KnownTag::Sdt => {
-                    let checkbox = ns
-                        .w_child_tag(el, KnownTag::SdtPr)
-                        .and_then(|pr| pr.elements().find(|&c| ns.is_w14(c, "checkbox")))
-                        .and_then(|cb| cb.elements().find(|&c| ns.is_w14(c, "checked")))
-                        .and_then(|ch| ch.attr_local("val"));
-                    if let Some(val) = checkbox {
-                        let sym = if val == "1" { "\u{2612}" } else { "\u{2610}" };
-                        let t_start = self.run_text_buf.len();
-                        self.run_text_buf.push_str(sym);
-                        let t_end = self.run_text_buf.len();
-                        let start = self.run_atoms.len();
-                        self.run_atoms.push(RunAtom::Text(t_start..t_end));
-                        out.push(RawInline::Run {
-                            props: RunProps::default(),
-                            atoms: start..self.run_atoms.len(),
-                        });
-                        return Ok(());
-                    }
-                    if let Some(content) = ns.w_child_tag(el, KnownTag::SdtContent) {
-                        self.depth += 1;
-                        for c in content.elements() {
-                            self.parse_inline_element(
-                                c,
-                                ns,
-                                part_path,
-                                rels,
-                                in_deleted,
-                                in_link,
-                                out,
-                                extra_blocks,
-                                caption_blocks,
-                            )?;
-                        }
-                        self.depth -= 1;
-                    }
-                }
+                KnownTag::Sdt => self.parse_sdt_inline(el, scope, mode, out, extra)?,
                 KnownTag::SmartTag | KnownTag::CustomXml => {
-                    self.depth += 1;
-                    for c in el.elements() {
-                        self.parse_inline_element(
-                            c,
-                            ns,
-                            part_path,
-                            rels,
-                            in_deleted,
-                            in_link,
-                            out,
-                            extra_blocks,
-                            caption_blocks,
-                        )?;
-                    }
-                    self.depth -= 1;
+                    self.parse_inline_children(el, scope, mode, out, extra)?;
                 }
                 _ => {}
             }
@@ -374,38 +147,205 @@ impl<'a, 'b> Converter<'a, 'b> {
             && ns.is_mc(el, "AlternateContent")
             && let Some(chosen) = choose_alternate_content(el, ns)
         {
-            self.depth += 1;
-            for c in chosen.elements() {
-                self.parse_inline_element(
-                    c,
-                    ns,
-                    part_path,
-                    rels,
-                    in_deleted,
-                    in_link,
-                    out,
-                    extra_blocks,
-                    caption_blocks,
-                )?;
-            }
-            self.depth -= 1;
+            self.parse_inline_children(chosen, scope, mode, out, extra)?;
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn parse_inline_children(
+        &mut self,
+        parent: ElemRef<'_>,
+        scope: PartScope<'_>,
+        mode: RunMode,
+        out: &mut Vec<RawInline>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        self.depth += 1;
+        for c in parent.elements() {
+            self.parse_inline_element(c, scope, mode, out, extra)?;
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn parse_hyperlink(
+        &mut self,
+        el: ElemRef<'_>,
+        scope: PartScope<'_>,
+        mode: RunMode,
+        out: &mut Vec<RawInline>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let ns = scope.ns;
+        let native = self.context.compat_mode().is_native();
+        let rid = ns.r_attr(el, "id");
+        let anchor = ns.w_attr(el, "anchor");
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> drops a hyperlink with neither attribute.
+        if !native && rid.is_none() && anchor.is_none() {
+            return Ok(());
+        }
+        let base_url = match rid {
+            Some(rid) => scope
+                .rels
+                .get(rid, scope.path, self.archive, self.context)?
+                .map(|r| r.target),
+            None => None,
+        };
+        let target = match (base_url, anchor) {
+            (Some(u), Some(a)) if !a.is_empty() => {
+                let mut out = Text::new(u);
+                out.push('#');
+                out.push_str(a);
+                out
+            }
+            (Some(u), _) => Text::new(u),
+            // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps a link with an empty target when
+            // the relationship is missing, and ignores the anchor.
+            (None, _) if !native && rid.is_some() => Text::default(),
+            (None, Some(a)) if !native || !a.is_empty() => {
+                let mut out = Text::default();
+                out.push('#');
+                out.push_str(a);
+                out
+            }
+            _ => Text::default(),
+        };
+        let title = Text::new(ns.w_attr(el, "tooltip").unwrap_or(""));
+        let mut inner = Vec::with_capacity(1);
+        let mode = RunMode { link: true, ..mode };
+        self.parse_inline_children(el, scope, mode, &mut inner, extra)?;
+        if native && target.is_empty() {
+            out.extend(inner);
+        } else {
+            if target.starts_with('#') {
+                self.has_hash_links = true;
+            }
+            out.push(RawInline::Link {
+                target,
+                title,
+                items: inner,
+            });
+        }
+        Ok(())
+    }
+
+    fn parse_inserted(
+        &mut self,
+        el: ElemRef<'_>,
+        scope: PartScope<'_>,
+        mode: RunMode,
+        out: &mut Vec<RawInline>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let mode = RunMode {
+            deleted: false,
+            ..mode
+        };
+        match self.options.track_changes {
+            TrackChanges::RejectChanges => {}
+            TrackChanges::AcceptChanges => {
+                let mut inner = Vec::new();
+                self.parse_inline_children(el, scope, mode, &mut inner, extra)?;
+                let has_fld_begin = inner.iter().any(|r| matches!(r, RawInline::FldBegin));
+                if has_fld_begin {
+                    out.extend(inner);
+                } else {
+                    out.extend(
+                        inner
+                            .into_iter()
+                            .filter(|r| !matches!(r, RawInline::FldInstr(_))),
+                    );
+                }
+            }
+            TrackChanges::AllChanges => {
+                let info = parse_change_info(el, scope.ns);
+                let mut inner = Vec::new();
+                self.parse_inline_children(el, scope, mode, &mut inner, extra)?;
+                self.has_tracked_changes = true;
+                out.push(RawInline::Tracked {
+                    class: "insertion",
+                    info,
+                    items: inner,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_deleted(
+        &mut self,
+        el: ElemRef<'_>,
+        scope: PartScope<'_>,
+        mode: RunMode,
+        out: &mut Vec<RawInline>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let mode = RunMode {
+            deleted: true,
+            ..mode
+        };
+        match self.options.track_changes {
+            TrackChanges::AcceptChanges => {}
+            TrackChanges::RejectChanges => {
+                self.parse_inline_children(el, scope, mode, out, extra)?;
+            }
+            TrackChanges::AllChanges => {
+                let info = parse_change_info(el, scope.ns);
+                let mut inner = Vec::new();
+                self.parse_inline_children(el, scope, mode, &mut inner, extra)?;
+                self.has_tracked_changes = true;
+                out.push(RawInline::Tracked {
+                    class: "deletion",
+                    info,
+                    items: inner,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_sdt_inline(
+        &mut self,
+        el: ElemRef<'_>,
+        scope: PartScope<'_>,
+        mode: RunMode,
+        out: &mut Vec<RawInline>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let ns = scope.ns;
+        let checkbox = ns
+            .w_child_tag(el, KnownTag::SdtPr)
+            .and_then(|pr| pr.elements().find(|&c| ns.is_w14(c, "checkbox")))
+            .and_then(|cb| cb.elements().find(|&c| ns.is_w14(c, "checked")))
+            .and_then(|ch| ch.attr_local("val"));
+        if let Some(val) = checkbox {
+            let sym = if val == "1" { "\u{2612}" } else { "\u{2610}" };
+            let t_start = self.run_text_buf.len();
+            self.run_text_buf.push_str(sym);
+            let t_end = self.run_text_buf.len();
+            let start = self.run_atoms.len();
+            self.run_atoms.push(RunAtom::Text(t_start..t_end));
+            out.push(RawInline::Run {
+                props: RunProps::default(),
+                atoms: start..self.run_atoms.len(),
+            });
+            return Ok(());
+        }
+        if let Some(content) = ns.w_child_tag(el, KnownTag::SdtContent) {
+            self.parse_inline_children(content, scope, mode, out, extra)?;
+        }
+        Ok(())
+    }
+
     fn parse_run(
         &mut self,
         el: ElemRef<'_>,
-        ns: &DocxNs,
-        part_path: &str,
-        rels: PartRels<'_>,
-        in_deleted: bool,
-        in_link: bool,
+        scope: PartScope<'_>,
+        mode: RunMode,
         out: &mut Vec<RawInline>,
-        extra_blocks: &mut Vec<Block>,
-        caption_blocks: &mut Vec<Block>,
+        extra: &mut ParaExtra,
     ) -> Result<()> {
+        let ns = scope.ns;
         let mut children = el.elements();
         let Some(first) = children.next() else {
             return Ok(());
@@ -459,7 +399,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
             let props = self
                 .styles
-                .resolve_run_el(Some(first), ns, self.keep_styles(), in_link);
+                .resolve_run_el(Some(first), ns, self.keep_styles(), mode.link);
             push_run_text(
                 &mut self.run_atoms,
                 &mut self.run_text_buf,
@@ -491,7 +431,7 @@ impl<'a, 'b> Converter<'a, 'b> {
             ns.w_child_tag(el, KnownTag::RPr),
             ns,
             self.keep_styles(),
-            in_link,
+            mode.link,
         );
 
         for child in el.elements() {
@@ -505,131 +445,129 @@ impl<'a, 'b> Converter<'a, 'b> {
             if self.in_expanded_note_or_comment() {
                 self.charge_expanded_node()?;
             }
-            match tag {
-                KnownTag::T => {
-                    let raw_text = self.run_text(child)?;
-                    if !raw_text.is_empty() {
-                        push_run_text(
-                            &mut self.run_atoms,
-                            &mut self.run_text_buf,
-                            out,
-                            &props,
-                            &raw_text,
-                            props.font(),
-                        );
-                    }
-                }
-                KnownTag::DelText if in_deleted => {
-                    let raw_text = self.run_text(child)?;
-                    if !raw_text.is_empty() {
-                        push_run_text(
-                            &mut self.run_atoms,
-                            &mut self.run_text_buf,
-                            out,
-                            &props,
-                            &raw_text,
-                            props.font(),
-                        );
-                    }
-                }
-                KnownTag::Tab => {
-                    push_run_atom(&mut self.run_atoms, out, &props, RunAtom::Tab);
-                }
-                KnownTag::Br | KnownTag::Cr => {
-                    push_run_atom(&mut self.run_atoms, out, &props, RunAtom::LineBreak);
-                }
-                KnownTag::SoftHyphen => {
-                    push_run_plain_str(
+            self.push_run_child(child, scope, mode, &props, out, extra)?;
+        }
+        Ok(())
+    }
+
+    fn push_run_child(
+        &mut self,
+        child: ElemRef<'_>,
+        scope: PartScope<'_>,
+        mode: RunMode,
+        props: &RunProps,
+        out: &mut Vec<RawInline>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let ns = scope.ns;
+        match child.known_tag() {
+            KnownTag::T => {
+                let raw_text = self.run_text(child)?;
+                if !raw_text.is_empty() {
+                    push_run_text(
                         &mut self.run_atoms,
                         &mut self.run_text_buf,
                         out,
-                        &props,
-                        "\u{00AD}",
+                        props,
+                        &raw_text,
+                        props.font(),
                     );
                 }
-                KnownTag::NoBreakHyphen => {
-                    push_run_plain_str(
-                        &mut self.run_atoms,
-                        &mut self.run_text_buf,
-                        out,
-                        &props,
-                        "\u{2011}",
-                    );
-                }
-                KnownTag::Sym => {
-                    let font = ns.w_attr(child, "font");
-                    if let Some(hex) = ns.w_attr(child, "char")
-                        && let Some(decoded) = decode_symbol(font, hex)
-                    {
-                        push_run_plain_str(
-                            &mut self.run_atoms,
-                            &mut self.run_text_buf,
-                            out,
-                            &props,
-                            &decoded,
-                        );
-                    }
-                }
-                KnownTag::FldChar => match ns.w_attr(child, "fldCharType") {
-                    Some("begin") => out.push(RawInline::FldBegin),
-                    Some("separate") => out.push(RawInline::FldSeparate),
-                    Some("end") => out.push(RawInline::FldEnd),
-                    _ => {}
-                },
-                KnownTag::InstrText => {
-                    let text = self.run_text(child)?;
-                    out.push(RawInline::FldInstr(Text::new(text.as_ref())));
-                }
-                KnownTag::DelInstrText
-                    if in_deleted && self.options.track_changes != TrackChanges::AcceptChanges =>
-                {
-                    let text = self.run_text(child)?;
-                    out.push(RawInline::FldInstr(Text::new(text.as_ref())));
-                }
-                KnownTag::FootnoteReference => {
-                    if let Some(id) = ns.w_attr(child, "id") {
-                        let note = self.expand_note(NoteKind::Footnote, id)?;
-                        out.push(RawInline::Inline(note));
-                    }
-                }
-                KnownTag::EndnoteReference => {
-                    if let Some(id) = ns.w_attr(child, "id") {
-                        let note = self.expand_note(NoteKind::Endnote, id)?;
-                        out.push(RawInline::Inline(note));
-                    }
-                }
-                KnownTag::Drawing => {
-                    let mut drawing_atoms = Vec::new();
-                    self.parse_drawing(
-                        child,
-                        ns,
-                        part_path,
-                        rels,
-                        &mut drawing_atoms,
-                        extra_blocks,
-                        caption_blocks,
-                    )?;
-                    for atom in drawing_atoms {
-                        push_run_atom(&mut self.run_atoms, out, &props, atom);
-                    }
-                }
-                KnownTag::Pict | KnownTag::Object => {
-                    let mut pict_atoms = Vec::new();
-                    self.parse_vml_pict(
-                        child,
-                        ns,
-                        part_path,
-                        rels,
-                        &mut pict_atoms,
-                        extra_blocks,
-                        caption_blocks,
-                    )?;
-                    for atom in pict_atoms {
-                        push_run_atom(&mut self.run_atoms, out, &props, atom);
-                    }
-                }
-                _ => {}
             }
+            KnownTag::DelText if mode.deleted => {
+                let raw_text = self.run_text(child)?;
+                if !raw_text.is_empty() {
+                    push_run_text(
+                        &mut self.run_atoms,
+                        &mut self.run_text_buf,
+                        out,
+                        props,
+                        &raw_text,
+                        props.font(),
+                    );
+                }
+            }
+            KnownTag::Tab => {
+                push_run_atom(&mut self.run_atoms, out, props, RunAtom::Tab);
+            }
+            KnownTag::Br | KnownTag::Cr => {
+                push_run_atom(&mut self.run_atoms, out, props, RunAtom::LineBreak);
+            }
+            KnownTag::SoftHyphen => {
+                push_run_plain_str(
+                    &mut self.run_atoms,
+                    &mut self.run_text_buf,
+                    out,
+                    props,
+                    "\u{00AD}",
+                );
+            }
+            KnownTag::NoBreakHyphen => {
+                push_run_plain_str(
+                    &mut self.run_atoms,
+                    &mut self.run_text_buf,
+                    out,
+                    props,
+                    "\u{2011}",
+                );
+            }
+            KnownTag::Sym => {
+                let font = ns.w_attr(child, "font");
+                if let Some(hex) = ns.w_attr(child, "char")
+                    && let Some(decoded) = decode_symbol(font, hex)
+                {
+                    push_run_plain_str(
+                        &mut self.run_atoms,
+                        &mut self.run_text_buf,
+                        out,
+                        props,
+                        &decoded,
+                    );
+                }
+            }
+            KnownTag::FldChar => match ns.w_attr(child, "fldCharType") {
+                Some("begin") => out.push(RawInline::FldBegin),
+                Some("separate") => out.push(RawInline::FldSeparate),
+                Some("end") => out.push(RawInline::FldEnd),
+                _ => {}
+            },
+            KnownTag::InstrText => {
+                let text = self.run_text(child)?;
+                out.push(RawInline::FldInstr(Text::new(text.as_ref())));
+            }
+            KnownTag::DelInstrText
+                if mode.deleted && self.options.track_changes != TrackChanges::AcceptChanges =>
+            {
+                let text = self.run_text(child)?;
+                out.push(RawInline::FldInstr(Text::new(text.as_ref())));
+            }
+            KnownTag::FootnoteReference => {
+                if let Some(id) = ns.w_attr(child, "id") {
+                    let note = self.expand_note(NoteKind::Footnote, id)?;
+                    out.push(RawInline::Inline(note));
+                }
+            }
+            KnownTag::EndnoteReference => {
+                if let Some(id) = ns.w_attr(child, "id") {
+                    let note = self.expand_note(NoteKind::Endnote, id)?;
+                    out.push(RawInline::Inline(note));
+                }
+            }
+            KnownTag::Drawing => {
+                let mut drawing_atoms = Vec::new();
+                self.parse_drawing(child, scope, &mut drawing_atoms, extra)?;
+                for atom in drawing_atoms {
+                    push_run_atom(&mut self.run_atoms, out, props, atom);
+                }
+            }
+            KnownTag::Pict | KnownTag::Object => {
+                let mut pict_atoms = Vec::new();
+                self.parse_vml_pict(child, scope, &mut pict_atoms, extra)?;
+                for atom in pict_atoms {
+                    push_run_atom(&mut self.run_atoms, out, props, atom);
+                }
+            }
+            _ => {}
         }
         Ok(())
     }

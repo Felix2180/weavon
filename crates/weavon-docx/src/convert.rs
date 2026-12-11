@@ -1,14 +1,18 @@
 //! Main DOCX-to-Pandoc AST conversion pipeline.
 
 mod blocks;
+mod body_stream;
 mod document;
+mod fast;
 mod fields;
 mod formatting;
+mod package;
 mod parts;
 mod runs;
 mod tables;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use weavon_archive::opc::resolve_target;
@@ -21,25 +25,31 @@ use weavon_core::{
 };
 
 use self::blocks::{is_caption_style, is_source_code_style};
+use self::body_stream::BodyStream;
 use self::document::{
     apply_identifiers_and_bookmarks, drop_unmatched_comment_ends, extract_metadata,
     join_change_spans, nest_comment_ends,
 };
 use self::fields::is_caption_label;
 use self::formatting::{flatten_code_inlines, push_text_tokens, trim_para_edges_in_place};
+use self::package::{
+    DocParts, PartSource, has_revisions, main_part_path, map_open_error, map_read_error,
+    map_xml_error, optional_part, record_shadow, snapshot_package,
+};
 use self::parts::{
-    CommentsPart, NoteKind, NotesPart, PartRels, choose_alternate_content, is_vml_rule,
+    CommentsPart, NoteKind, NotesPart, PartRels, PartScope, choose_alternate_content, is_vml_rule,
     load_comments_part, load_notes_part, load_optional_part, load_optional_part_bytes,
     load_part_rels, main_child_part, parse_relationships,
 };
-use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
+use self::runs::{RawInline, RunAtom, RunMode, make_change_span, parse_change_info};
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::{omml_fast_runs_to_tex, omml_to_tex};
 use crate::styles::{FastRunStyle, ParaProps, StyleNames, StyleSheet, heading_info};
 use crate::xml::{
-    CompactDoc, ElemRef, FastLink, FastPara, FastRun, FastTable, FastTableCell, FastTableRow,
-    FastTextKind, KnownTag, StreamError, stream_docx_body,
+    Arena, BodySink, CompactDoc, ElemRef, FastLink, FastParaView, FastRun, FastTableCell,
+    FastTableRow, FastTableView, FastText, FastTextKind, KnownTag, StreamError, SymId,
+    stream_docx_body,
 };
 
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
@@ -64,39 +74,14 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         err.native_refusal("DOCX", mode)
             .unwrap_or_else(|| map_open_error(err))
     })?;
-    let source = if context.preserve_office_shadow() {
-        context.office_shadow = None;
-        let mut entries = BTreeMap::new();
-        let names: Vec<_> = zip.entry_names().into_iter().map(str::to_owned).collect();
-        for name in names {
-            context.check_deadline()?;
-            if let Some(bytes) = zip.read(&name).map_err(map_read_error)? {
-                entries.insert(name, bytes);
-            }
-        }
-        Some(Arc::new(SourcePackage { entries }))
-    } else {
-        None
-    };
+    let source = snapshot_package(&mut zip, context)?;
     let mut archive = match &source {
         Some(source) => PartSource::Snapshot(source),
         None => PartSource::Zip(Box::new(zip)),
     };
     let xml_limits = XmlLimits::for_document(context);
 
-    let root_rels_bytes = archive
-        .read("_rels/.rels")
-        .map_err(map_read_error)?
-        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits)?;
-    let root_rels = parse_relationships(&root_rels_doc);
-    let main_target = root_rels
-        .iter()
-        .find(|r| !r.external && r.kind.ends_with("/officeDocument"))
-        .map(|r| r.target.as_str())
-        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    drop(root_rels_doc);
+    let main_part = main_part_path(&mut archive, &xml_limits)?;
 
     // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the relationships of the main part from `word/_rels/`
     // and resolves their targets against `word/`, wherever the main part is.
@@ -110,28 +95,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         )
     };
     let doc_rels = load_part_rels(&mut archive, &rels_part, &xml_limits)?;
-    let child = |kind| main_child_part(&rels_part, &doc_rels, kind, native);
-    let styles = load_optional_part(&mut archive, child("/styles"), &xml_limits)?
-        .map(|doc| StyleSheet::parse(&doc))
-        .unwrap_or_default();
-    let numbering = match load_optional_part_bytes(&mut archive, child("/numbering")) {
-        Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits))?,
-        None => None,
-    }
-    .unwrap_or_default();
-
-    let footnotes = load_notes_part(&mut archive, child("/footnotes"), "footnote", &xml_limits)?;
-    let endnotes = load_notes_part(&mut archive, child("/endnotes"), "endnote", &xml_limits)?;
-    let comments = load_comments_part(&mut archive, child("/comments"), &xml_limits)?;
+    let parts = DocParts::load(&mut archive, &rels_part, &doc_rels, native, &xml_limits)?;
 
     let main_bytes = archive
         .read(&main_part)
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
 
-    let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
-    let max_expanded_text_bytes = context.limits.max_archive_size;
-    let native = context.compat_mode().is_native();
     let native_features = native || options.native_features;
     // Accept and reject modes must regenerate revision-bearing documents.
     // Replaying the package could also restore revisions outside the body.
@@ -142,189 +112,49 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         })
         .map(|source| OfficeShadow::new(OfficeFamily::Docx, Arc::clone(source)));
     let replay = shadow.is_some();
-    let mut raw_xml = replay.then(Vec::new);
-    let mut conv = Converter {
-        archive: &mut archive,
+    let mut conv = Converter::new(
+        &mut archive,
         shadow,
         context,
         options,
-        styles: &styles,
-        numbering: &numbering,
-        footnotes: &footnotes,
-        endnotes: &endnotes,
-        comments: &comments,
-        active_notes: Default::default(),
-        active_comments: HashSet::new(),
-        expanded_nodes_used: 0,
-        max_expanded_nodes,
-        expanded_text_bytes_used: 0,
-        max_expanded_text_bytes,
-        media_cache: HashMap::new(),
-        raw_scratch: Vec::new(),
-        run_atoms: Vec::new(),
-        run_text_buf: String::with_capacity(512),
-        inline_scratch: Vec::with_capacity(64),
-        table_cells_used: 0,
-        depth: 0,
-        page_width: DEFAULT_PAGE_WIDTH,
-        references: BTreeMap::new(),
-        loose_comments: native_features.then(Vec::new),
-        has_anchors: false,
-        anchor_count: 0,
-        has_hash_links: false,
-        heading_bookmarks: Vec::new(),
-        has_notes: false,
-        has_tracked_changes: false,
-        has_comments: false,
-        has_mergeable_para: false,
-        moved_mark_text: Vec::new(),
-        has_needs_normalize: false,
-        has_meta_divs: false,
-        has_headings: false,
-        has_nested_headings: false,
-        has_bibl: false,
-        needs_post_trim: false,
-        in_code_para: false,
-    };
+        &parts,
+        native_features,
+    );
 
-    let has_external_tables =
-        footnotes.has_tables() || endnotes.has_tables() || comments.has_tables();
-    let mut raw_items: Vec<BodyItem> = Vec::with_capacity(if replay {
-        (main_bytes.len() / 512).min(16_384)
-    } else {
-        64
-    });
-    let mut streamed_blocks: Vec<Block> = if replay {
-        Vec::new()
-    } else {
-        Vec::with_capacity((main_bytes.len() / 512).min(16_384))
+    let notes_or_comments_have_tables = parts.notes_or_comments_have_tables();
+    let capacity = (main_bytes.len() / 512).min(16_384);
+    let mut stream = BodyStream {
+        conv: &mut conv,
+        ns: DocxNs::default(),
+        page_width: DEFAULT_PAGE_WIDTH,
+        raw_items: Vec::with_capacity(if replay { capacity } else { 64 }),
+        streamed_blocks: if replay {
+            Vec::new()
+        } else {
+            Vec::with_capacity(capacity)
+        },
+        list_counters: ListCounters::new(),
+        raw_xml: replay.then(Vec::new),
+        doc_rels: &doc_rels,
+        rels_part: &rels_part,
     };
-    let mut list_counters = ListCounters::new();
     let found_body = stream_docx_body(
         main_bytes,
         &xml_limits,
-        has_external_tables,
-        |root, arena| {
-            let main_ns = DocxNs::from_arena(arena);
-            if main_ns.w_uri == 0 || !main_ns.is_w(root, "document") || root.prefix() != Some("w") {
-                return Err(Error::Some(DOC_ERROR.into()));
-            }
-            Ok((
-                main_ns.w_uri,
-                (
-                    main_ns,
-                    DEFAULT_PAGE_WIDTH,
-                    &mut conv,
-                    &mut raw_items,
-                    &mut streamed_blocks,
-                    &mut list_counters,
-                    &mut raw_xml,
-                ),
-            ))
-        },
-        |sect, (main_ns, page_width, _, _, _, _, _)| {
-            *page_width = extract_page_width_from_sect(sect, main_ns);
-        },
-        |fp,
-         runs,
-         links,
-         source,
-         decoded,
-         (_main_ns, page_width, conv, raw_items, streamed_blocks, list_counters, raw_xml)| {
-            conv.page_width = *page_width;
-            conv.depth = 1;
-            let res = conv.try_fast_paragraph(
-                fp,
-                runs,
-                links,
-                source,
-                decoded,
-                &doc_rels,
-                raw_items,
-                if raw_xml.is_none() {
-                    Some((streamed_blocks, list_counters))
-                } else {
-                    None
-                },
-            );
-            conv.depth = 0;
-            let handled = res?;
-            if handled && let Some(raw) = raw_xml.as_mut() {
-                raw.push(Some(Arc::<str>::from(&source[fp.raw_start..fp.raw_end])));
-            }
-            Ok(handled)
-        },
-        |ft,
-         grid_widths,
-         rows,
-         cells,
-         runs,
-         links,
-         source,
-         decoded,
-         (_main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
-            if raw_xml.is_some() {
-                return Ok(false);
-            }
-            conv.page_width = *page_width;
-            conv.depth = 1;
-            let res = conv.try_fast_table(
-                ft,
-                grid_widths,
-                rows,
-                cells,
-                runs,
-                links,
-                source,
-                decoded,
-                &doc_rels,
-                raw_items,
-            );
-            conv.depth = 0;
-            res
-        },
-        |child, (main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
-            let empty = raw_xml.is_none()
-                && main_ns.is_w(child, "p")
-                && !child.has_element_children()
-                && conv.drops_empty_paragraph();
-            if empty && raw_items.is_empty() {
-                return Ok(());
-            }
-            conv.page_width = *page_width;
-            conv.depth = 1;
-            let start = raw_items.len();
-            let res = conv.parse_body_element(
-                child,
-                main_ns,
-                &rels_part,
-                PartRels::Loaded(&doc_rels),
-                raw_items,
-            );
-            conv.depth = 0;
-            if empty
-                && let [.., before, last] = raw_items.as_slice()
-                && raw_items.len() == start + 1
-                && repeats_empty_paragraph(before, last)
-            {
-                raw_items.pop();
-            }
-            if let Some(raw) = raw_xml.as_mut() {
-                if raw_items.len() == start + 1
-                    && (main_ns.is_w(child, "p") || main_ns.is_w(child, "tbl"))
-                {
-                    raw.push(child.raw_xml().map(Arc::<str>::from));
-                } else {
-                    raw.resize(raw_items.len(), None);
-                }
-            }
-            res
-        },
+        notes_or_comments_have_tables,
+        &mut stream,
     )
     .map_err(|err| match err {
         StreamError::Xml(xml_err) => map_xml_error(xml_err),
         StreamError::App(app_err) => app_err,
     })?;
+    let BodyStream {
+        mut raw_items,
+        mut streamed_blocks,
+        mut list_counters,
+        raw_xml,
+        ..
+    } = stream;
     if !found_body {
         return Err(Error::Some(DOC_ERROR.into()));
     }
@@ -350,23 +180,14 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         blocks.push(Block::Para(loose));
         loose_added = true;
     }
-    let has_anchors = conv.has_anchors;
-    let anchor_count = conv.anchor_count;
-    let has_hash_links = conv.has_hash_links;
-    let heading_bookmarks = std::mem::take(&mut conv.heading_bookmarks);
-    let has_notes = conv.has_notes;
-    let has_tracked_changes = conv.has_tracked_changes;
-    let has_comments = conv.has_comments;
-    let has_meta_divs = conv.has_meta_divs;
-    let has_headings = conv.has_headings;
-    let has_nested_headings = conv.has_nested_headings;
+    let facts = conv.take_facts();
     let needs_post_trim =
-        conv.needs_post_trim || has_meta_divs || has_tracked_changes || loose_added;
+        facts.needs_post_trim || facts.has_meta_divs || facts.has_tracked_changes || loose_added;
     let references: Vec<MetaValue> = conv.references.into_values().collect();
     let shadow = conv.shadow.take();
 
     let pre_metadata_len = blocks.len();
-    let mut meta = if has_meta_divs {
+    let mut meta = if facts.has_meta_divs {
         extract_metadata(&mut blocks, !native)
     } else {
         if needs_post_trim {
@@ -380,57 +201,34 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     }
     // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> joins the parts of a change before it removes the
     // bookmarks that no link uses.
-    if has_tracked_changes {
+    if facts.has_tracked_changes {
         join_change_spans(&mut blocks);
     }
-    if has_headings || has_notes || has_anchors || anchor_count > 0 || !heading_bookmarks.is_empty()
+    if facts.has_headings
+        || facts.has_notes
+        || facts.has_anchors
+        || facts.anchor_count > 0
+        || !facts.heading_bookmarks.is_empty()
     {
-        apply_identifiers_and_bookmarks(
-            &mut blocks,
-            options,
-            anchor_count,
-            has_hash_links,
-            has_nested_headings,
-            &heading_bookmarks,
-            meta_blocks,
-            native,
-        );
+        apply_identifiers_and_bookmarks(&mut blocks, options, &facts, meta_blocks, native);
     }
     let mut doc = Pandoc { meta, blocks };
-    if options.track_changes == TrackChanges::AllChanges && has_comments {
+    if options.track_changes == TrackChanges::AllChanges && facts.has_comments {
         if native_features {
             drop_unmatched_comment_ends(&mut doc);
         }
         nest_comment_ends(&mut doc, context.limits.max_nesting_depth);
     }
 
-    if let (Some(mut shadow), Some(raw), Some(origins)) = (shadow, raw_xml, provenance) {
-        for (block, origin) in doc.blocks.iter().zip(origins.into_iter().skip(meta_blocks)) {
-            let Some(original) = origin.and_then(|range| raw.get(range)) else {
-                continue;
-            };
-            if let [Some(xml)] = original {
-                shadow.record_block(block, Arc::clone(xml));
-            } else if original.iter().all(Option::is_some) {
-                let xml: String = original.iter().filter_map(Option::as_deref).collect();
-                shadow.record_block(block, xml);
-            }
-        }
-        shadow
-            .blocks
-            .entry(crate::shadow::document_hash(&doc))
-            .or_default();
-        for &(key, separator) in crate::writer::CORE_PROPERTY_SEPARATORS {
-            if let Some(value) = doc.meta.0.get(key) {
-                let text = crate::writer::metadata::core_value(value, separator);
-                shadow
-                    .blocks
-                    .entry(crate::shadow::meta_property_hash(key, &text))
-                    .or_default();
-            }
-        }
-        shadow.archive = Some(Arc::from(bytes));
-        context.office_shadow = Some(shadow);
+    if let (Some(shadow), Some(raw), Some(origins)) = (shadow, raw_xml, provenance) {
+        context.office_shadow = Some(record_shadow(
+            shadow,
+            &raw,
+            origins,
+            &doc,
+            meta_blocks,
+            bytes,
+        ));
     }
     Ok(doc)
 }
@@ -460,72 +258,6 @@ fn strip_caption_separator(inlines: &mut Vec<Inline>) {
     }
 }
 
-enum PartSource<'a> {
-    Zip(Box<Archive<'a>>),
-    Snapshot(&'a SourcePackage),
-}
-
-impl PartSource<'_> {
-    fn read(&mut self, path: &str) -> std::result::Result<Option<Vec<u8>>, ArchiveError> {
-        match self {
-            Self::Zip(zip) => zip.read(path),
-            Self::Snapshot(source) => Ok(source.entries.get(path).cloned()),
-        }
-    }
-}
-
-/// Returns `true` when `bytes` begins with UTF-8/UTF-16 XML markup.
-fn looks_like_xml(bytes: &[u8]) -> bool {
-    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if trimmed.starts_with(&[0xFF, 0xFE]) || trimmed.starts_with(&[0xFE, 0xFF]) {
-        return true;
-    }
-    trimmed
-        .iter()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|&b| b == b'<')
-}
-
-// Scan local tag names so an alternate XML prefix or non-`.xml` part path
-// cannot hide a revision. If an XML part uses UTF-16, do not replay it in
-// accept or reject mode.
-fn has_revisions(source: &SourcePackage, main_part: &str) -> bool {
-    source.entries.iter().any(|(path, bytes)| {
-        let is_xml_part = path == main_part
-            || path.ends_with(".xml")
-            || (!path.starts_with("word/media/")
-                && !path.starts_with("word/embeddings/")
-                && looks_like_xml(bytes));
-        is_xml_part
-            && (bytes.contains(&0)
-                || bytes.split(|&byte| byte == b'<').skip(1).any(|tag| {
-                    let name = tag
-                        .split(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'>'))
-                        .next()
-                        .unwrap_or_default();
-                    matches!(
-                        name.rsplit(|&byte| byte == b':').next().unwrap_or_default(),
-                        b"ins"
-                            | b"del"
-                            | b"moveFrom"
-                            | b"moveTo"
-                            | b"rPrChange"
-                            | b"pPrChange"
-                            | b"sectPrChange"
-                            | b"tblPrChange"
-                            | b"tblGridChange"
-                            | b"tblPrExChange"
-                            | b"trPrChange"
-                            | b"tcPrChange"
-                            | b"cellIns"
-                            | b"cellDel"
-                            | b"cellMerge"
-                            | b"numberingChange"
-                    )
-                }))
-    })
-}
-
 fn extract_page_width_from_sect(sect: ElemRef<'_>, ns: &DocxNs) -> f64 {
     let Some(pg_sz) = ns.w_child_tag(sect, KnownTag::PgSz) else {
         return DEFAULT_PAGE_WIDTH;
@@ -546,76 +278,6 @@ fn extract_page_width_from_sect(sect: ElemRef<'_>, ns: &DocxNs) -> f64 {
     match (w, left, right, gutter) {
         (Some(w), Some(l), Some(r), Some(g)) if w > l + r + g => w - l - r - g,
         _ => DEFAULT_PAGE_WIDTH,
-    }
-}
-
-fn map_open_error(err: ArchiveError) -> Error {
-    match err {
-        ArchiveError::InputTooLarge { .. }
-        | ArchiveError::TooManyEntries { .. }
-        | ArchiveError::DuplicateNames
-        | ArchiveError::EntryTooLarge { .. }
-        | ArchiveError::TotalTooLarge { .. }
-        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string().into()),
-        ArchiveError::NotEnoughBytes
-        | ArchiveError::NoCentralDirectory
-        | ArchiveError::Truncated
-        | ArchiveError::CompoundFile(_)
-        | ArchiveError::Corrupt { .. }
-        | ArchiveError::Malformed(_)
-        | ArchiveError::Write { .. } => {
-            Error::Some(format!("couldn't unpack docx container: {err}").into())
-        }
-    }
-}
-
-fn map_read_error(err: ArchiveError) -> Error {
-    match err {
-        ArchiveError::EntryTooLarge { .. }
-        | ArchiveError::TotalTooLarge { .. }
-        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string().into()),
-        _ => Error::Some(DOC_ERROR.into()),
-    }
-}
-
-fn map_xml_error(err: XmlError) -> Error {
-    if let Some(refusal) = err.native_refusal("DOCX") {
-        return refusal;
-    }
-    match err {
-        XmlError::NotUtf8 { byte, .. } => Error::Fatal(
-            format!(
-                "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
-            )
-            .into(),
-        ),
-        XmlError::Depth(limit) => {
-            Error::Parse(format!("DOCX XML nesting exceeded limit of {limit} levels").into())
-        }
-        XmlError::EntityBudget => Error::Parse("DOCX XML entity expansion exceeded limit".into()),
-        XmlError::DomBudget => Error::Parse("DOCX XML DOM allocation exceeded limit".into()),
-        _ => Error::Some(DOC_ERROR.into()),
-    }
-}
-
-fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
-    CompactDoc::parse_bytes(bytes, limits).map_err(map_xml_error)
-}
-
-/// Returns the result of parsing an optional part. A syntax error drops the
-/// part, as Pandoc does. A resource limit and, in native mode, an external
-/// entity stop the conversion, so that the output does not lose the part
-/// without a message.
-fn optional_part<T>(parsed: std::result::Result<T, XmlError>) -> Result<Option<T>> {
-    match parsed {
-        Ok(part) => Ok(Some(part)),
-        Err(
-            err @ (XmlError::Depth(_)
-            | XmlError::EntityBudget
-            | XmlError::DomBudget
-            | XmlError::ExternalEntity { .. }),
-        ) => Err(map_xml_error(err)),
-        Err(_) => Ok(None),
     }
 }
 
@@ -760,6 +422,20 @@ fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
     }
 }
 
+struct BodyFacts {
+    anchor_count: usize,
+    has_anchors: bool,
+    has_hash_links: bool,
+    heading_bookmarks: Vec<(usize, Text)>,
+    has_notes: bool,
+    has_tracked_changes: bool,
+    has_comments: bool,
+    has_meta_divs: bool,
+    has_headings: bool,
+    has_nested_headings: bool,
+    needs_post_trim: bool,
+}
+
 struct Converter<'a, 'b> {
     archive: &'a mut PartSource<'b>,
     shadow: Option<OfficeShadow>,
@@ -826,6 +502,77 @@ struct Converter<'a, 'b> {
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
+    fn new(
+        archive: &'a mut PartSource<'b>,
+        shadow: Option<OfficeShadow>,
+        context: &'a mut Context,
+        options: &'a ReaderOptions,
+        parts: &'a DocParts,
+        native_features: bool,
+    ) -> Self {
+        let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
+        let max_expanded_text_bytes = context.limits.max_archive_size;
+        Converter {
+            archive,
+            shadow,
+            context,
+            options,
+            styles: &parts.styles,
+            numbering: &parts.numbering,
+            footnotes: &parts.footnotes,
+            endnotes: &parts.endnotes,
+            comments: &parts.comments,
+            active_notes: Default::default(),
+            active_comments: HashSet::new(),
+            expanded_nodes_used: 0,
+            max_expanded_nodes,
+            expanded_text_bytes_used: 0,
+            max_expanded_text_bytes,
+            media_cache: HashMap::new(),
+            raw_scratch: Vec::new(),
+            run_atoms: Vec::new(),
+            run_text_buf: String::with_capacity(512),
+            inline_scratch: Vec::with_capacity(64),
+            table_cells_used: 0,
+            depth: 0,
+            page_width: DEFAULT_PAGE_WIDTH,
+            references: BTreeMap::new(),
+            loose_comments: native_features.then(Vec::new),
+            has_anchors: false,
+            anchor_count: 0,
+            has_hash_links: false,
+            heading_bookmarks: Vec::new(),
+            has_notes: false,
+            has_tracked_changes: false,
+            has_comments: false,
+            has_mergeable_para: false,
+            moved_mark_text: Vec::new(),
+            has_needs_normalize: false,
+            has_meta_divs: false,
+            has_headings: false,
+            has_nested_headings: false,
+            has_bibl: false,
+            needs_post_trim: false,
+            in_code_para: false,
+        }
+    }
+
+    fn take_facts(&mut self) -> BodyFacts {
+        BodyFacts {
+            anchor_count: self.anchor_count,
+            has_anchors: self.has_anchors,
+            has_hash_links: self.has_hash_links,
+            heading_bookmarks: std::mem::take(&mut self.heading_bookmarks),
+            has_notes: self.has_notes,
+            has_tracked_changes: self.has_tracked_changes,
+            has_comments: self.has_comments,
+            has_meta_divs: self.has_meta_divs,
+            has_headings: self.has_headings,
+            has_nested_headings: self.has_nested_headings,
+            needs_post_trim: self.needs_post_trim,
+        }
+    }
+
     fn keep_styles(&self) -> bool {
         self.shadow.is_some() || self.options.extensions.contains(Extension::Styles)
     }
@@ -964,721 +711,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_fast_runs<'s>(
-        &mut self,
-        runs: &[FastRun],
-        links: &[FastLink],
-        source: &'s str,
-        decoded: &str,
-        doc_rels: &parts::RelsIndex,
-        keep_styles: bool,
-        allow_notes_and_bookmarks: bool,
-        defer_heading_bm: bool,
-        deferred_heading_bms: &mut Vec<&'s str>,
-    ) -> Result<Option<(Vec<Inline>, bool)>> {
-        let mut scratch = std::mem::take(&mut self.inline_scratch);
-        scratch.clear();
-        let mut has_non_ws = false;
-        let mut prev_is_fmt = false;
-        let mut bailed = false;
-        let mut str_merge_floor = 0usize;
-
-        for (run_idx, &run) in runs.iter().enumerate() {
-            match run {
-                FastRun::Space => {
-                    if !matches!(scratch.last(), Some(Inline::Space | Inline::SoftBreak)) {
-                        scratch.push(Inline::Space);
-                    }
-                    prev_is_fmt = false;
-                }
-                FastRun::Text {
-                    kind,
-                    text_start,
-                    text_len_and_flags,
-                } => {
-                    let (text, is_ascii) =
-                        FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                    if !is_ascii && has_pua_char(text) {
-                        bailed = true;
-                        break;
-                    }
-                    if text.is_empty() {
-                        continue;
-                    }
-                    if kind == FastTextKind::Plain {
-                        has_non_ws |= push_text_tokens(text, &mut scratch, str_merge_floor);
-                        prev_is_fmt = false;
-                    } else {
-                        if prev_is_fmt || has_edge_ws(text) {
-                            bailed = true;
-                            break;
-                        }
-                        let mut inner = Vec::with_capacity(3);
-                        push_text_tokens(text, &mut inner, 0);
-                        scratch.push(if kind == FastTextKind::Bold {
-                            Inline::Strong(inner)
-                        } else {
-                            Inline::Emph(inner)
-                        });
-                        has_non_ws = true;
-                        prev_is_fmt = true;
-                    }
-                }
-                FastRun::Styled {
-                    style_start,
-                    style_len,
-                    text_start,
-                    text_len_and_flags,
-                } => {
-                    let (text, is_ascii) =
-                        FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                    if !is_ascii && has_pua_char(text) {
-                        bailed = true;
-                        break;
-                    }
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let sid = &source[style_start as usize..(style_start + style_len) as usize];
-                    match self.styles.classify_run_style_fast(sid, keep_styles, false) {
-                        FastRunStyle::PlainCode => {
-                            if matches!(scratch.last(), Some(Inline::Code(_))) {
-                                bailed = true;
-                                break;
-                            }
-                            scratch.push(Inline::code(Attr::default(), text.into()));
-                            has_non_ws = true;
-                            prev_is_fmt = false;
-                        }
-                        FastRunStyle::Plain => {
-                            has_non_ws |= push_text_tokens(text, &mut scratch, str_merge_floor);
-                            prev_is_fmt = false;
-                        }
-                        FastRunStyle::Other => {
-                            bailed = true;
-                            break;
-                        }
-                    }
-                }
-                FastRun::Hyperlink(link_idx) => {
-                    let link = links[link_idx as usize];
-                    let (text, is_ascii) = FastRun::resolve_text(
-                        link.text_start,
-                        link.text_len_and_flags,
-                        source,
-                        decoded,
-                    );
-                    if text.is_empty() || (!is_ascii && has_pua_char(text)) || has_edge_ws(text) {
-                        bailed = true;
-                        break;
-                    }
-                    let rid_start = link.rid_start as usize;
-                    let rid = &source[rid_start..rid_start + link.rid_len as usize];
-                    let Some(rel) = doc_rels.get(rid) else {
-                        bailed = true;
-                        break;
-                    };
-                    if rel.target.is_empty() {
-                        bailed = true;
-                        break;
-                    }
-                    if rel.target.starts_with('#') {
-                        self.has_hash_links = true;
-                    }
-                    if link.style_len > 0 {
-                        let sid_start = link.style_start as usize;
-                        let sid = &source[sid_start..sid_start + link.style_len as usize];
-                        if self.styles.classify_run_style_fast(sid, keep_styles, true)
-                            != FastRunStyle::Plain
-                        {
-                            bailed = true;
-                            break;
-                        }
-                    }
-                    let mut inner = Vec::with_capacity(3);
-                    push_text_tokens(text, &mut inner, 0);
-                    let tip_start = link.tip_start as usize;
-                    let tip = &source[tip_start..tip_start + link.tip_len as usize];
-                    scratch.push(Inline::link(
-                        Attr::default(),
-                        inner,
-                        Target::new(rel.target, tip),
-                    ));
-                    has_non_ws = true;
-                    prev_is_fmt = false;
-                }
-                FastRun::LineBreak => {
-                    scratch.push(Inline::LineBreak);
-                    prev_is_fmt = false;
-                }
-                FastRun::OMath { start, end } => {
-                    let body = &source[start as usize..end as usize];
-                    let tex = omml_fast_runs_to_tex(body);
-                    scratch.push(Inline::Math(MathType::InlineMath, tex));
-                    has_non_ws = true;
-                    prev_is_fmt = false;
-                }
-                FastRun::Bookmark {
-                    name_start,
-                    name_len,
-                } if allow_notes_and_bookmarks => {
-                    let ns = name_start as usize;
-                    let name = &source[ns..ns + name_len as usize];
-                    if name.eq_ignore_ascii_case("_GoBack") {
-                        bailed = true;
-                        break;
-                    }
-                    let next_is_space = matches!(runs.get(run_idx + 1), Some(FastRun::Space));
-                    let prev_is_space =
-                        matches!(scratch.last(), Some(Inline::Space | Inline::SoftBreak));
-                    if defer_heading_bm && !prev_is_space && !next_is_space {
-                        deferred_heading_bms.push(name);
-                        // Preserve inline boundary separation at the bookmark so adjacent
-                        // plain text runs do not coalesce into a single `Str`.
-                        str_merge_floor = scratch.len();
-                    } else {
-                        if prev_is_fmt {
-                            bailed = true;
-                            break;
-                        }
-                        self.has_anchors = true;
-                        self.anchor_count += 1;
-                        scratch.push(Inline::span(
-                            Attr::new(name, vec!["anchor".into()], vec![]),
-                            Vec::new(),
-                        ));
-                        has_non_ws = true;
-                        prev_is_fmt = false;
-                    }
-                }
-                FastRun::FootnoteRef { id_start, id_len } if allow_notes_and_bookmarks => {
-                    let ids = id_start as usize;
-                    let id = &source[ids..ids + id_len as usize];
-                    let note = self.expand_note(NoteKind::Footnote, id)?;
-                    scratch.push(note);
-                    has_non_ws = true;
-                    prev_is_fmt = false;
-                }
-                FastRun::EndnoteRef { id_start, id_len } if allow_notes_and_bookmarks => {
-                    let ids = id_start as usize;
-                    let id = &source[ids..ids + id_len as usize];
-                    let note = self.expand_note(NoteKind::Endnote, id)?;
-                    scratch.push(note);
-                    has_non_ws = true;
-                    prev_is_fmt = false;
-                }
-                FastRun::Bookmark { .. }
-                | FastRun::FootnoteRef { .. }
-                | FastRun::EndnoteRef { .. } => {
-                    bailed = true;
-                    break;
-                }
-            }
-        }
-
-        if bailed {
-            scratch.clear();
-            self.inline_scratch = scratch;
-            return Ok(None);
-        }
-        let exact = if scratch.is_empty() {
-            Vec::new()
-        } else {
-            let mut exact = Vec::with_capacity(scratch.len());
-            exact.append(&mut scratch);
-            exact
-        };
-        self.inline_scratch = scratch;
-        Ok(Some((exact, has_non_ws)))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn try_fast_table(
-        &mut self,
-        ft: &FastTable,
-        grid_widths: &[f64],
-        rows: &[FastTableRow],
-        cells: &[FastTableCell],
-        runs: &[FastRun],
-        links: &[FastLink],
-        source: &str,
-        decoded: &str,
-        doc_rels: &parts::RelsIndex,
-        out: &mut Vec<BodyItem>,
-    ) -> Result<bool> {
-        self.context.check_deadline()?;
-        if self.shadow.is_some()
-            || self.keep_styles()
-            || self.empty_paragraphs()
-            || self.context.limits.max_nesting_depth < 4
-            || rows.is_empty()
-            || grid_widths.len() >= self.context.limits.max_table_cells
-            || self.loose_comments.as_ref().is_some_and(|l| !l.is_empty())
-        {
-            return Ok(false);
-        }
-        let num_cols = (rows[0].cell_end - rows[0].cell_start) as usize;
-        if num_cols == 0 || (!grid_widths.is_empty() && num_cols > grid_widths.len()) {
-            return Ok(false);
-        }
-        let num_rows = rows.len();
-        let total_cells = num_rows.saturating_mul(num_cols);
-        if self.table_cells_used.saturating_add(total_cells) > self.context.limits.max_table_cells {
-            return Ok(false);
-        }
-
-        // Verify uniform row width and contiguous leading header rows.
-        let mut header_count = 0usize;
-        let mut saw_body_row = false;
-        for row in rows {
-            if (row.cell_end - row.cell_start) as usize != num_cols {
-                return Ok(false);
-            }
-            if row.is_header {
-                if saw_body_row {
-                    return Ok(false);
-                }
-                header_count += 1;
-            } else {
-                saw_body_row = true;
-            }
-        }
-        if header_count == 0 && ft.tbl_look_first_row {
-            header_count = 1;
-        }
-
-        // Validate every cell's paragraph style (caching the previous style slice
-        // since almost all cells share e.g. `"Compact"`).
-        let mut last_checked_style: Option<&str> = None;
-        let mut checked_empty_style = false;
-        for cell in cells {
-            let sid = (cell.style_len > 0).then(|| {
-                &source[cell.style_start as usize..(cell.style_start + cell.style_len) as usize]
-            });
-            if let Some(s) = sid {
-                if last_checked_style == Some(s) {
-                    continue;
-                }
-            } else if checked_empty_style {
-                continue;
-            }
-            let ok = self.styles.with_para_style(sid, |cached| match cached {
-                Some((p, names, _)) => {
-                    !p.drop_cap
-                        && p.num_pr.is_none()
-                        && p.indent_left.is_none()
-                        && !is_caption_style(names)
-                        && !is_source_code_style(names)
-                        && !names.is_blockquote()
-                        && !names.is_def_term()
-                        && !names.is_def_body()
-                        && !names.is_heading()
-                        && sid
-                            .or(p.style_id.as_deref())
-                            .is_none_or(|id| self.numbering.by_style_id(id).is_none())
-                }
-                None => sid.is_none(),
-            });
-            if !ok {
-                return Ok(false);
-            }
-            if let Some(s) = sid {
-                last_checked_style = Some(s);
-            } else {
-                checked_empty_style = true;
-            }
-        }
-
-        let saved_anchors = self.anchor_count;
-        let saved_has_anchors = self.has_anchors;
-        let saved_has_hash_links = self.has_hash_links;
-        let saved_has_notes = self.has_notes;
-        let saved_expanded_nodes = self.expanded_nodes_used;
-        let saved_expanded_bytes = self.expanded_text_bytes_used;
-
-        let mut head_rows = Vec::with_capacity(header_count);
-        let mut body_rows = Vec::with_capacity(num_rows - header_count);
-        let mut unused_bms = Vec::new();
-
-        for (r_idx, row) in rows.iter().enumerate() {
-            let mut out_cells = Vec::with_capacity(num_cols);
-            for cell in &cells[row.cell_start as usize..row.cell_end as usize] {
-                let cell_runs = &runs[cell.run_start as usize..cell.run_end as usize];
-                let Some((mut inlines, _)) = self.render_fast_runs(
-                    cell_runs,
-                    links,
-                    source,
-                    decoded,
-                    doc_rels,
-                    false,
-                    false,
-                    false,
-                    &mut unused_bms,
-                )?
-                else {
-                    self.anchor_count = saved_anchors;
-                    self.has_anchors = saved_has_anchors;
-                    self.has_hash_links = saved_has_hash_links;
-                    self.has_notes = saved_has_notes;
-                    self.expanded_nodes_used = saved_expanded_nodes;
-                    self.expanded_text_bytes_used = saved_expanded_bytes;
-                    return Ok(false);
-                };
-                trim_para_edges_in_place(&mut inlines);
-                let content = if inlines.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Block::Plain(inlines)]
-                };
-                out_cells.push(weavon_ast::Cell {
-                    attr: Attr::default(),
-                    align: cell.align,
-                    row_span: 1,
-                    col_span: 1,
-                    content,
-                });
-            }
-            let ast_row = weavon_ast::Row {
-                attr: Attr::default(),
-                cells: out_cells,
-            };
-            if r_idx < header_count {
-                head_rows.push(ast_row);
-            } else {
-                body_rows.push(ast_row);
-            }
-        }
-
-        // Column alignments come from the first body row, else from the
-        // first row.
-        let mut col_specs = Vec::with_capacity(num_cols);
-        let body_cells = rows
-            .get(if header_count < num_rows {
-                header_count
-            } else {
-                0
-            })
-            .map(|r| &cells[r.cell_start as usize..r.cell_end as usize]);
-        if !grid_widths.is_empty() && ft.grid_widths_valid {
-            let columns = grid_widths.len();
-            let base = (self.page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0);
-            let total: f64 = grid_widths.iter().map(|&w| w / base).sum();
-            for (c_idx, &w) in grid_widths.iter().take(num_cols).enumerate() {
-                let mut f = w / base;
-                if total > 1.0 {
-                    f /= total;
-                }
-                let width = if f == 0.0 {
-                    weavon_ast::ColWidth::ColWidthDefault
-                } else {
-                    weavon_ast::ColWidth::ColWidth(f)
-                };
-                let align =
-                    body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
-                col_specs.push(weavon_ast::ColSpec { align, width });
-            }
-        } else {
-            for c_idx in 0..num_cols {
-                let align =
-                    body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
-                col_specs.push(weavon_ast::ColSpec {
-                    align,
-                    width: weavon_ast::ColWidth::ColWidthDefault,
-                });
-            }
-        }
-
-        self.table_cells_used += total_cells;
-        let table = Box::new(Table {
-            attr: Attr::default(),
-            caption: weavon_ast::Caption::default(),
-            col_specs,
-            head: weavon_ast::TableHead {
-                attr: Attr::default(),
-                rows: head_rows,
-            },
-            bodies: vec![weavon_ast::TableBody {
-                attr: Attr::default(),
-                row_head_columns: 0,
-                head: Vec::new(),
-                body: body_rows,
-            }],
-            foot: weavon_ast::TableFoot::default(),
-        });
-        out.push(BodyItem::Table(table, None));
-        Ok(true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn try_fast_paragraph(
-        &mut self,
-        fp: &FastPara,
-        runs: &[FastRun],
-        links: &[FastLink],
-        source: &str,
-        decoded: &str,
-        doc_rels: &parts::RelsIndex,
-        out: &mut Vec<BodyItem>,
-        direct: Option<(&mut Vec<Block>, &mut ListCounters)>,
-    ) -> Result<bool> {
-        self.context.check_deadline()?;
-        if self.context.limits.max_nesting_depth < 1
-            || self.loose_comments.as_ref().is_some_and(|l| !l.is_empty())
-            || !self.moved_mark_text.is_empty()
-        {
-            return Ok(false);
-        }
-        let style_id = (fp.style_len > 0).then(|| {
-            let start = fp.style_start as usize;
-            &source[start..start + fp.style_len as usize]
-        });
-
-        enum ParaRoute {
-            DirectPara,
-            DirectHeader(i64, Option<Text>),
-            Buffered(Box<(ParaProps, StyleNames)>),
-        }
-
-        let can_direct = direct.is_some()
-            && self.shadow.is_none()
-            && !self.has_mergeable_para
-            && !self.has_bibl
-            && !self.keep_styles()
-            && !fp.has_num_pr
-            && self.loose_comments.as_ref().is_none_or(Vec::is_empty);
-
-        let Some((is_code_para, route)) = self.styles.with_para_style(style_id, |cached| {
-            if let Some((p, names, style_left)) = cached {
-                if p.drop_cap || is_caption_style(names) {
-                    return None;
-                }
-                let is_code = is_source_code_style(names);
-                if can_direct
-                    && !is_code
-                    && p.num_pr.is_none()
-                    && p.indent_left.is_none()
-                    && !names.is_blockquote()
-                    && !names.is_def_term()
-                    && !names.is_def_body()
-                    && !names.is_compact()
-                    && names.meta_key().is_none()
-                    && style_id
-                        .or(p.style_id.as_deref())
-                        .is_none_or(|sid| self.numbering.by_style_id(sid).is_none())
-                {
-                    let route = if let Some((level, custom_class)) = heading_info(names) {
-                        ParaRoute::DirectHeader(level, custom_class)
-                    } else {
-                        ParaRoute::DirectPara
-                    };
-                    Some((false, route))
-                } else {
-                    let mut props = p.clone();
-                    props.has_explicit_style = style_id.is_some();
-                    props.style_indent_left = style_left;
-                    Some((
-                        is_code,
-                        ParaRoute::Buffered(Box::new((props, names.clone()))),
-                    ))
-                }
-            } else if style_id.is_none() {
-                let route = if can_direct {
-                    ParaRoute::DirectPara
-                } else {
-                    ParaRoute::Buffered(Box::new((ParaProps::default(), StyleNames::new())))
-                };
-                Some((false, route))
-            } else {
-                let sid = style_id.unwrap_or_default();
-                let names = StyleNames::from_vec(vec![Text::from(sid)]);
-                if is_caption_style(&names) {
-                    return None;
-                }
-                let is_code = is_source_code_style(&names);
-                let props = ParaProps {
-                    has_explicit_style: true,
-                    ..ParaProps::default()
-                };
-                Some((is_code, ParaRoute::Buffered(Box::new((props, names)))))
-            }
-        }) else {
-            return Ok(false);
-        };
-
-        let saved_anchors = self.anchor_count;
-        let saved_has_anchors = self.has_anchors;
-        let saved_has_hash_links = self.has_hash_links;
-        let saved_has_notes = self.has_notes;
-        let saved_has_comments = self.has_comments;
-        let saved_expanded_nodes = self.expanded_nodes_used;
-        let saved_expanded_bytes = self.expanded_text_bytes_used;
-        let mut deferred_heading_bms: Vec<&str> = Vec::new();
-        let defer_heading_bm =
-            matches!(route, ParaRoute::DirectHeader(..)) && !self.context.compat_mode().is_native();
-
-        macro_rules! bail_fast {
-            () => {{
-                self.anchor_count = saved_anchors;
-                self.has_anchors = saved_has_anchors;
-                self.has_hash_links = saved_has_hash_links;
-                self.has_notes = saved_has_notes;
-                self.has_comments = saved_has_comments;
-                if let Some(loose) = self.loose_comments.as_mut() {
-                    loose.clear();
-                }
-                self.expanded_nodes_used = saved_expanded_nodes;
-                self.expanded_text_bytes_used = saved_expanded_bytes;
-                return Ok(false);
-            }};
-        }
-
-        let mut has_non_ws = false;
-        let mut inlines = if is_code_para {
-            let mut code = Text::with_capacity(runs.len().saturating_mul(16));
-            for &run in runs {
-                match run {
-                    FastRun::Space => code.push(' '),
-                    FastRun::LineBreak => code.push('\n'),
-                    FastRun::Bookmark { .. } => {}
-                    FastRun::Hyperlink(_)
-                    | FastRun::FootnoteRef { .. }
-                    | FastRun::EndnoteRef { .. }
-                    | FastRun::OMath { .. } => bail_fast!(),
-                    FastRun::Text {
-                        text_start,
-                        text_len_and_flags,
-                        ..
-                    }
-                    | FastRun::Styled {
-                        text_start,
-                        text_len_and_flags,
-                        ..
-                    } => {
-                        let (text, is_ascii) =
-                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                        if !is_ascii && has_pua_char(text) {
-                            bail_fast!();
-                        }
-                        code.push_str(text);
-                    }
-                }
-            }
-            if code.is_empty() {
-                Vec::new()
-            } else {
-                has_non_ws = true;
-                vec![Inline::Str(code)]
-            }
-        } else {
-            let keep_styles = self.keep_styles();
-            let Some((rendered, non_ws)) = self.render_fast_runs(
-                runs,
-                links,
-                source,
-                decoded,
-                doc_rels,
-                keep_styles,
-                true,
-                defer_heading_bm,
-                &mut deferred_heading_bms,
-            )?
-            else {
-                bail_fast!();
-            };
-            has_non_ws = non_ws;
-            if self.loose_comments.as_ref().is_some_and(|l| !l.is_empty()) {
-                // A note expanded inside this paragraph left pending loose comments;
-                // fall back to the general path so attachment matches exact scope.
-                bail_fast!();
-            }
-            if !deferred_heading_bms.is_empty() && !has_non_ws {
-                // Empty heading with bookmark: bail to general path so bookmark semantics match.
-                bail_fast!();
-            }
-            rendered
-        };
-
-        let (mut props, style_names) = match (route, has_non_ws, direct) {
-            (ParaRoute::DirectHeader(level, custom_class), true, Some((blocks, list_counters))) => {
-                if !out.is_empty() {
-                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
-                }
-                self.has_headings = true;
-                if !self.keep_heading_edges() {
-                    trim_para_edges_in_place(&mut inlines);
-                }
-                let block_idx = blocks.len();
-                for name in deferred_heading_bms {
-                    self.heading_bookmarks.push((block_idx, Text::from(name)));
-                }
-                blocks.push(Block::header(
-                    level,
-                    Attr::new("", custom_class.into_iter().collect(), Vec::new()),
-                    inlines,
-                ));
-                return Ok(true);
-            }
-            (ParaRoute::DirectPara, true, Some((blocks, list_counters))) => {
-                if !out.is_empty() {
-                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
-                }
-                trim_para_edges_in_place(&mut inlines);
-                blocks.push(Block::Para(inlines));
-                return Ok(true);
-            }
-            (ParaRoute::DirectPara, false, Some(_))
-                if inlines.is_empty() && out.is_empty() && self.drops_empty_paragraph() =>
-            {
-                return Ok(true);
-            }
-            (ParaRoute::DirectPara | ParaRoute::DirectHeader(..), _, _) => {
-                self.styles.resolve_para_by_id(style_id)
-            }
-            (ParaRoute::Buffered(pair), _, _) => *pair,
-        };
-        if fp.has_num_pr {
-            let num_start = fp.num_id_start as usize;
-            let num_id = &source[num_start..num_start + fp.num_id_len as usize];
-            props.num_pr = Some(crate::styles::NumPr {
-                num_id: Text::from(num_id),
-                ilvl: fp.ilvl,
-            });
-        } else if props.num_pr.is_none()
-            && let Some(sid) = style_id.or(props.style_id.as_deref())
-            && let Some((nid, ilvl)) = self.numbering.by_style_id(sid)
-        {
-            props.num_pr = Some(crate::styles::NumPr {
-                num_id: Text::from(nid),
-                ilvl,
-            });
-        }
-
-        if let Some(loose) = self
-            .loose_comments
-            .as_mut()
-            .filter(|loose| !loose.is_empty())
-        {
-            inlines.splice(0..0, loose.drain(..));
-        }
-
-        out.push(BodyItem::Para(ParsedPara {
-            props,
-            style_names,
-            inlines,
-            mark_change: ParaMarkChange::None,
-            extra: None,
-            has_seq_any: false,
-            is_bibl_start: false,
-            is_bibl_end: false,
-            rule: false,
-            only_rule: false,
-            needs_normalize: false,
-            holds_moved_text: false,
-        }));
-        Ok(true)
-    }
-
     fn parse_paragraph(
         &mut self,
         el: ElemRef<'_>,
@@ -1739,8 +771,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         let atom_start = self.run_atoms.len();
         let text_start = self.run_text_buf.len();
         let mut raw_inlines = std::mem::take(&mut self.raw_scratch);
-        let mut extra_blocks = Vec::new();
-        let mut caption_blocks = Vec::new();
+        let mut extra = ParaExtra::default();
+        let scope = PartScope {
+            ns,
+            path: part_path,
+            rels,
+        };
 
         let prev_in_code_para = self.in_code_para;
         self.in_code_para = is_code_para;
@@ -1765,14 +801,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
                 self.parse_inline_element(
                     child,
-                    ns,
-                    part_path,
-                    rels,
-                    false,
-                    false,
+                    scope,
+                    RunMode::default(),
                     &mut raw_inlines,
-                    &mut extra_blocks,
-                    &mut caption_blocks,
+                    &mut extra,
                 )?;
             }
             Ok(())
@@ -1828,13 +860,10 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         }
 
-        let extra = if extra_blocks.is_empty() && caption_blocks.is_empty() {
+        let extra = if extra.extra_blocks.is_empty() && extra.caption_blocks.is_empty() {
             None
         } else {
-            Some(Box::new(ParaExtra {
-                extra_blocks,
-                caption_blocks,
-            }))
+            Some(Box::new(extra))
         };
         let vml_rule = p_pr_el.is_none() && is_vml_rule(el, ns);
         Ok(ParsedPara {
