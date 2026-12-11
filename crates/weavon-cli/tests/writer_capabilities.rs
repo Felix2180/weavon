@@ -268,7 +268,6 @@ fn standalone_output_preserves_the_oracle_result_or_reports_the_scope_gap() {
                                 | "mediawiki"
                                 | "muse"
                                 | "org"
-                                | "rst"
                                 | "typst"
                         ))
         {

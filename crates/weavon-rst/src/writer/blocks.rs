@@ -1,5 +1,7 @@
 use crate::CrateResult as Result;
-use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
+use weavon_ast::{
+    Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
+};
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
 use weavon_layout::{Doc, Parts, hang, literal, nest, nowrap, prefixed, real_length, vcat};
@@ -61,20 +63,10 @@ impl Writer<'_> {
             if matches!(block, Block::BlockQuote(_)) && prev.is_some_and(takes_indent) {
                 doc = literal("..").above_blank(doc);
             }
-            if matches!(prev, Some(Block::Plain(_)))
-                && !matches!(
-                    block,
-                    Block::BulletList(_)
-                        | Block::OrderedList(..)
-                        | Block::RawBlock(..)
-                        | Block::DefinitionList(_)
-                        | Block::Table(_)
-                )
-                && !matches!(block, Block::CodeBlock(b) if code_language(&b.0).is_some())
-            {
-                out.push_below(doc);
-            } else {
+            if joins_with_blank(prev, block) {
                 out.push_below_blank(doc);
+            } else {
+                out.push_below(doc);
             }
             prev = Some(block);
         }
@@ -140,7 +132,7 @@ impl Writer<'_> {
             }
             Block::RawBlock(b) => {
                 let (format, body) = &**b;
-                if format == "rst" {
+                if is_rst(format) {
                     literal(body)
                 } else {
                     let format = if format == "tex" {
@@ -336,6 +328,38 @@ pub(super) fn code_language(attr: &Attr) -> Option<&str> {
                 "numberLines" | "number-lines" | "number" | "literate"
             )
         })
+}
+
+/// Whether a raw block in `format` goes into the output as it is.
+fn is_rst(format: &Format) -> bool {
+    format == "rst"
+}
+
+fn joins_with_blank(prev: Option<&Block>, block: &Block) -> bool {
+    prev.is_none_or(ends_with_blank) || leads_with_blank(block)
+}
+
+pub(super) fn leads_with_blank(block: &Block) -> bool {
+    match block {
+        Block::BulletList(_)
+        | Block::OrderedList(..)
+        | Block::DefinitionList(_)
+        | Block::Table(_)
+        | Block::HorizontalRule
+        | Block::Div(..) => true,
+        Block::CodeBlock(b) => code_language(&b.0).is_some(),
+        Block::RawBlock(b) => !is_rst(&b.0),
+        Block::BlockQuote(blocks) => blocks.first().is_some_and(leads_with_blank),
+        _ => false,
+    }
+}
+
+pub(super) fn ends_with_blank(block: &Block) -> bool {
+    match block {
+        Block::Plain(_) => false,
+        Block::RawBlock(b) => !is_rst(&b.0),
+        _ => true,
+    }
 }
 
 fn takes_indent(block: &Block) -> bool {

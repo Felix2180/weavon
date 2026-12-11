@@ -3,10 +3,13 @@ use std::cell::RefCell;
 use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_layout::{Doc, literal};
+use weavon_layout::{Doc, Parts, blankline, cr, empty, literal};
 use weavon_templates::Val;
 
-use super::{Writer, blocks::code_language};
+use super::{
+    Writer,
+    blocks::{code_language, ends_with_blank, leads_with_blank},
+};
 
 impl Writer<'_> {
     pub(super) fn standalone(&mut self, doc: &Pandoc) -> Result<String> {
@@ -56,8 +59,7 @@ impl Writer<'_> {
                 .context
                 .template_body(template, &mut fields, self.width())
             {
-                self.render_blocks_into(&doc.blocks, 0, true, &mut out)?;
-                self.append_definitions(&mut out)?;
+                self.body_into(&doc.blocks, &mut out)?;
                 if let Some(text) = self.context.finish_template_body(out)? {
                     return Ok(text);
                 }
@@ -68,8 +70,8 @@ impl Writer<'_> {
                 .map_err(Into::into);
             }
         }
-        let mut body = self.render_blocks(&doc.blocks, 0, true)?;
-        self.append_definitions(&mut body)?;
+        let mut body = Doc::default();
+        self.body_into(&doc.blocks, &mut body)?;
         fields.insert("body", Val::Simple(body));
         if self.raw_tex {
             fields.insert("rawtex", Val::Bool(true));
@@ -78,6 +80,34 @@ impl Writer<'_> {
             .context
             .render_template_owned(template, fields, self.width()))
         .map_err(Into::into)
+    }
+
+    /// Adds the body of a template with its definitions, and the blank lines
+    /// of its first and last part.
+    fn body_into(&mut self, blocks: &[Block], out: &mut impl Parts) -> Result<()> {
+        if blocks.first().is_some_and(leads_with_blank) {
+            out.push(blankline());
+        }
+        self.render_blocks_into(blocks, 0, true, out)?;
+        let end = self.body_end(blocks.last());
+        self.append_definitions(out)?;
+        out.push(end);
+        Ok(())
+    }
+
+    fn body_end(&self, last_block: Option<&Block>) -> Doc {
+        let line_end = || cr() + cr();
+        if !self.images.is_empty() {
+            line_end()
+        } else if !self.links.is_empty() {
+            empty()
+        } else if !self.notes.is_empty() {
+            line_end()
+        } else if last_block.is_some_and(ends_with_blank) {
+            blankline()
+        } else {
+            empty()
+        }
     }
 }
 
