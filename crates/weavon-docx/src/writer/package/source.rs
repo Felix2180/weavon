@@ -16,8 +16,9 @@ use super::{
     override_mime, parse_part, relationships, size_error, to_usize, wrapped, zip_error,
 };
 use crate::ns::DocxNs;
-use crate::writer::LinkPart;
 use crate::writer::metadata;
+use crate::writer::xml::{Budget, Xml};
+use crate::writer::{LinkPart, PartLinks};
 use crate::xml::CompactDoc;
 
 const CORE_PATH: &str = "docProps/core.xml";
@@ -373,55 +374,19 @@ pub(super) fn finish(
     if let Some(body) = binding.document.root.child(W, "body") {
         merge_namespaces(&mut document, "<w:body", body);
     }
-    let mut updates: Vec<(String, Vec<u8>)> = vec![(binding.main.clone(), document.into_bytes())];
-    let set_update = |updates: &mut Vec<(String, Vec<u8>)>, key: String, val: Vec<u8>| {
-        if let Some((_, existing)) = updates.iter_mut().find(|(k, _)| *k == key) {
-            *existing = val;
-        } else {
-            updates.push((key, val));
-        }
-    };
     let mut types = renderer.budget.xml();
-    let new_styles = reference
-        .styles
-        .is_none()
-        .then(|| reserve_part(&mut renderer, &binding.main, &mut types, "styles", STYLES))
-        .transpose()?;
-    let new_numbering = renderer
-        .numbering
-        .has_lists()
-        .then(|| {
-            reserve_part(
-                &mut renderer,
-                &binding.main,
-                &mut types,
-                "numbering",
-                NUMBERING,
-            )
-        })
-        .transpose()?;
-    let comments_path = (!renderer.comments.is_empty())
-        .then(|| {
-            reserve_part(
-                &mut renderer,
-                &binding.main,
-                &mut types,
-                "comments",
-                "word/comments.xml",
-            )
-        })
-        .transpose()?;
-    let footnotes_path = (!renderer.notes.is_empty())
-        .then(|| {
-            reserve_part(
-                &mut renderer,
-                &binding.main,
-                &mut types,
-                "footnotes",
-                "word/footnotes.xml",
-            )
-        })
-        .transpose()?;
+    let new_parts = NewParts::reserve(
+        &mut renderer,
+        reference.styles.is_none(),
+        &binding.main,
+        &mut types,
+    )?;
+    let mut update = PackageUpdate {
+        package: &package,
+        budget: &renderer.budget,
+        context: renderer.context,
+        parts: vec![(binding.main.clone(), document.into_bytes())],
+    };
 
     // Keep these parts byte for byte unless rendering added content to them.
     let styles = reference.part_path(&binding.main, STYLES, "styles");
@@ -430,22 +395,16 @@ pub(super) fn finish(
         if let (Some(original), Some(root)) = (package.get(&styles), reference.styles.take())
             && !additions.is_empty()
         {
-            set_update(
-                &mut updates,
-                styles,
-                append_children(original, &root.root, &additions)?,
-            );
+            update.set(styles, append_children(original, &root.root, &additions)?);
         }
-    } else if let Some(path) = new_styles {
-        set_update(
-            &mut updates,
+    } else if let Some(path) = new_parts.styles {
+        update.set(
             path,
             renderer.styles.finish(None, &renderer.budget)?.into_bytes(),
         );
     }
-    if let Some(path) = new_numbering {
-        set_update(
-            &mut updates,
+    if let Some(path) = new_parts.numbering {
+        update.set(
             path,
             renderer
                 .numbering
@@ -454,51 +413,159 @@ pub(super) fn finish(
         );
     }
 
-    for (kind, part, path, prefix, content) in [
-        (
-            "comments",
-            LinkPart::Comments,
-            comments_path,
-            "",
-            renderer.comments,
-        ),
-        (
-            "footnotes",
-            LinkPart::Footnotes,
-            footnotes_path,
-            crate::writer::notes::SEPARATORS,
-            renderer.notes,
-        ),
-    ] {
-        let Some(path) = path else { continue };
-        let bytes = if let Some(original) = package.get(&path) {
-            let mut root = parse_part(original, &path, renderer.context)?;
+    let notes = [
+        NotePart {
+            kind: "comments",
+            part: LinkPart::Comments,
+            path: new_parts.comments,
+            prefix: "",
+            content: renderer.comments,
+        },
+        NotePart {
+            kind: "footnotes",
+            part: LinkPart::Footnotes,
+            path: new_parts.footnotes,
+            prefix: crate::writer::notes::SEPARATORS,
+            content: renderer.notes,
+        },
+    ];
+    for note in notes {
+        update.note_part(
+            note,
+            renderer.part_links.as_ref(),
+            &renderer.updated_comment_ids,
+        )?;
+    }
+    for (_, image) in renderer.media {
+        let path = weavon_data::concat2("word/", &(image.target));
+        if !package.entries.contains_key(&path) {
+            content_type(&mut types, &path, &image.mime);
+        }
+        update.set(path, image.bytes);
+    }
+    update.main_relationships(
+        &binding.main,
+        &mut renderer.relations[reference.relations.len()..],
+    )?;
+
+    let shadow = renderer
+        .replay
+        .as_ref()
+        .map(|replay| &replay.shadow)
+        .ok_or_else(size_error)?;
+    update.core_part(&binding.core, meta, shadow, stamp, &mut types)?;
+    update.content_types(types.into_string()?, binding.types)?;
+    write_package(&package, &update.parts, update.context, stamp)
+}
+
+/// The parts that rendering needs and the source package does not have.
+struct NewParts {
+    styles: Option<String>,
+    numbering: Option<String>,
+    comments: Option<String>,
+    footnotes: Option<String>,
+}
+
+impl NewParts {
+    fn reserve(
+        renderer: &mut Renderer<'_>,
+        needs_styles: bool,
+        main: &str,
+        types: &mut Xml,
+    ) -> Result<Self> {
+        let styles = needs_styles
+            .then(|| reserve_part(renderer, main, types, "styles", STYLES))
+            .transpose()?;
+        let numbering = renderer
+            .numbering
+            .has_lists()
+            .then(|| reserve_part(renderer, main, types, "numbering", NUMBERING))
+            .transpose()?;
+        let comments = (!renderer.comments.is_empty())
+            .then(|| reserve_part(renderer, main, types, "comments", "word/comments.xml"))
+            .transpose()?;
+        let footnotes = (!renderer.notes.is_empty())
+            .then(|| reserve_part(renderer, main, types, "footnotes", "word/footnotes.xml"))
+            .transpose()?;
+        Ok(Self {
+            styles,
+            numbering,
+            comments,
+            footnotes,
+        })
+    }
+}
+
+/// The rendered comments or footnotes, and the path of their part.
+struct NotePart {
+    kind: &'static str,
+    part: LinkPart,
+    path: Option<String>,
+    prefix: &'static str,
+    content: Xml,
+}
+
+/// The parts that replace or add to the parts of the source package.
+struct PackageUpdate<'r> {
+    package: &'r SourcePackage,
+    budget: &'r Budget,
+    context: &'r Context,
+    parts: Vec<(String, Vec<u8>)>,
+}
+
+impl PackageUpdate<'_> {
+    fn set(&mut self, key: String, val: Vec<u8>) {
+        if let Some((_, existing)) = self.parts.iter_mut().find(|(k, _)| *k == key) {
+            *existing = val;
+        } else {
+            self.parts.push((key, val));
+        }
+    }
+
+    /// Adds the rendered content of `note` to its part, and the links of
+    /// the content to the relationships of the part.
+    fn note_part(
+        &mut self,
+        note: NotePart,
+        part_links: Option<&[PartLinks; 2]>,
+        updated_comment_ids: &[u64],
+    ) -> Result<()> {
+        let NotePart {
+            kind,
+            part,
+            path,
+            prefix,
+            content,
+        } = note;
+        let Some(path) = path else { return Ok(()) };
+        let bytes = if let Some(original) = self.package.get(&path) {
+            let mut root = parse_part(original, &path, self.context)?;
             let mut updated = String::new();
-            let original =
-                if matches!(part, LinkPart::Comments) && !renderer.updated_comment_ids.is_empty() {
-                    root.root.children.retain(|node| {
-                        !matches!(node, XmlNode::Element(comment)
-                        if comment.name.ns.as_deref() == Some(W) && comment.name.local == "comment"
-                            && comment.attr(W, "id").and_then(|id| id.parse().ok())
-                                .is_some_and(|id| renderer.updated_comment_ids.contains(&id)))
-                    });
-                    root.root.write_to(&mut updated);
-                    updated.as_bytes()
-                } else {
-                    original
-                };
+            let original = if matches!(part, LinkPart::Comments) && !updated_comment_ids.is_empty()
+            {
+                root.root.children.retain(|node| {
+                    !matches!(node, XmlNode::Element(comment)
+                    if comment.name.ns.as_deref() == Some(W) && comment.name.local == "comment"
+                        && comment.attr(W, "id").and_then(|id| id.parse().ok())
+                            .is_some_and(|id| updated_comment_ids.contains(&id)))
+                });
+                root.root.write_to(&mut updated);
+                updated.as_bytes()
+            } else {
+                original
+            };
             append_children(original, &root.root, &content.into_string()?)?
         } else {
-            wrapped(&renderer.budget, kind, prefix, content)?.into_bytes()
+            wrapped(self.budget, kind, prefix, content)?.into_bytes()
         };
-        if let Some(parts) = &renderer.part_links
+        if let Some(parts) = part_links
             && let Some(links) = parts.get(part as usize)
             && !links.relations.is_empty()
         {
             let rels_path = rels_part_for(&path);
-            let xml = relationships(&renderer.budget, links.relations.iter(), |_| true)?;
-            let bytes = if let Some(original) = package.get(&rels_path) {
-                let root = parse_part(original, &rels_path, renderer.context)?;
+            let xml = relationships(self.budget, links.relations.iter(), |_| true)?;
+            let bytes = if let Some(original) = self.package.get(&rels_path) {
+                let root = parse_part(original, &rels_path, self.context)?;
                 append_children(
                     original,
                     &root.root,
@@ -507,61 +574,68 @@ pub(super) fn finish(
             } else {
                 xml.into_bytes()
             };
-            set_update(&mut updates, rels_path, bytes);
+            self.set(rels_path, bytes);
         }
-        set_update(&mut updates, path, bytes);
-    }
-    for (_, image) in renderer.media {
-        let path = weavon_data::concat2("word/", &(image.target));
-        if !package.entries.contains_key(&path) {
-            content_type(&mut types, &path, &image.mime);
-        }
-        set_update(&mut updates, path, image.bytes);
+        self.set(path, bytes);
+        Ok(())
     }
 
-    let rels_path = rels_part_for(&binding.main);
-    let additions = &mut renderer.relations[reference.relations.len()..];
-    if binding.main != DOC {
-        for rel in additions
-            .iter_mut()
-            .filter(|rel| is_kind(rel, "image") && !rel.external)
-        {
-            rel.target = weavon_data::concat2("/word/", &(rel.target)).into();
+    /// Adds the relationships that rendering made to the relationships of
+    /// the main part.
+    fn main_relationships(&mut self, main: &str, additions: &mut [Relationship]) -> Result<()> {
+        let rels_path = rels_part_for(main);
+        if main != DOC {
+            for rel in additions
+                .iter_mut()
+                .filter(|rel| is_kind(rel, "image") && !rel.external)
+            {
+                rel.target = weavon_data::concat2("/word/", &(rel.target)).into();
+            }
         }
-    }
-    if !additions.is_empty() {
-        let xml = relationships(&renderer.budget, additions.iter(), |_| true)?;
+        if additions.is_empty() {
+            return Ok(());
+        }
+        let xml = relationships(self.budget, additions.iter(), |_| true)?;
         let bytes = if let (Some(original), Some(children)) =
-            (package.get(&rels_path), relationship_children(&xml))
+            (self.package.get(&rels_path), relationship_children(&xml))
         {
-            let root = parse_part(original, &rels_path, renderer.context)?;
+            let root = parse_part(original, &rels_path, self.context)?;
             append_children(original, &root.root, children)?
         } else {
             xml.into_bytes()
         };
-        set_update(&mut updates, rels_path, bytes);
+        self.set(rels_path, bytes);
+        Ok(())
     }
 
-    let shadow = renderer
-        .replay
-        .as_ref()
-        .map(|replay| &replay.shadow)
-        .ok_or_else(size_error)?;
-    if let Some(core_bytes) = update_core_properties(
-        &package,
-        &binding.core,
-        meta,
-        shadow,
-        stamp,
-        &renderer.budget,
-        renderer.context,
-    )? {
-        if !package.entries.contains_key(&binding.core) {
+    /// Updates the core properties part when the metadata changed, and adds
+    /// the part to the package when the source package does not have it.
+    fn core_part(
+        &mut self,
+        core: &str,
+        meta: &Meta,
+        shadow: &OfficeShadow,
+        stamp: i64,
+        types: &mut Xml,
+    ) -> Result<()> {
+        let Some(core_bytes) = update_core_properties(
+            self.package,
+            core,
+            meta,
+            shadow,
+            stamp,
+            self.budget,
+            self.context,
+        )?
+        else {
+            return Ok(());
+        };
+        if !self.package.entries.contains_key(core) {
             if let Some(mime) = override_mime(CORE_PATH) {
-                content_type(&mut types, &binding.core, &mime);
+                content_type(types, core, &mime);
             }
-            if let Some(original_root_rels) = package.get("_rels/.rels") {
-                let root = parse_part(original_root_rels, "_rels/.rels", renderer.context)?;
+            if let Some(original_root_rels) = self.package.get("_rels/.rels") {
+                let root = parse_part(original_root_rels, "_rels/.rels", self.context)?;
                 let existing = parse_relationships(&root);
                 if !existing
                     .iter()
@@ -575,13 +649,12 @@ pub(super) fn finish(
                     let rel = Relationship {
                         id: format!("rId{next_id}").into(),
                         kind: CORE_REL_KIND.into(),
-                        target: binding.core.clone().into(),
+                        target: core.to_owned().into(),
                         external: false,
                     };
-                    let xml = relationships(&renderer.budget, [&rel], |_| false)?;
+                    let xml = relationships(self.budget, [&rel], |_| false)?;
                     if let Some(children) = relationship_children(&xml) {
-                        set_update(
-                            &mut updates,
+                        self.set(
                             "_rels/.rels".into(),
                             append_children(original_root_rels, &root.root, children)?,
                         );
@@ -589,12 +662,16 @@ pub(super) fn finish(
                 }
             }
         }
-        set_update(&mut updates, binding.core.clone(), core_bytes);
+        self.set(core.to_owned(), core_bytes);
+        Ok(())
     }
 
-    let types = types.into_string()?;
-    if !types.is_empty() {
-        let (original, root) = match (package.get(TYPES), binding.types) {
+    /// Adds the new content type entries to the content types part.
+    fn content_types(&mut self, types: String, source_types: Option<XmlDoc>) -> Result<()> {
+        if types.is_empty() {
+            return Ok(());
+        }
+        let (original, root) = match (self.package.get(TYPES), source_types) {
             (Some(original), Some(types)) => (original, types),
             _ => {
                 return Err(Error::Parse(
@@ -602,13 +679,9 @@ pub(super) fn finish(
                 ));
             }
         };
-        set_update(
-            &mut updates,
-            TYPES.into(),
-            append_children(original, &root.root, &types)?,
-        );
+        self.set(TYPES.into(), append_children(original, &root.root, &types)?);
+        Ok(())
     }
-    write_package(&package, &updates, renderer.context, stamp)
 }
 
 fn update_core_properties(
@@ -617,7 +690,7 @@ fn update_core_properties(
     meta: &Meta,
     shadow: &OfficeShadow,
     stamp: i64,
-    budget: &crate::writer::xml::Budget,
+    budget: &Budget,
     context: &Context,
 ) -> Result<Option<Vec<u8>>> {
     let any_modified = CORE_PROPERTIES.iter().any(|&(key, _, _, _, separator)| {
@@ -720,7 +793,7 @@ fn core_child_mut<'a>(
 fn reserve_part(
     renderer: &mut Renderer<'_>,
     main: &str,
-    types: &mut crate::writer::xml::Xml,
+    types: &mut Xml,
     kind: &str,
     fallback: &str,
 ) -> Result<String> {

@@ -7,7 +7,7 @@ use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify_meta;
 use weavon_core::{Error, Result, Term};
 use weavon_layout::literal;
-use weavon_templates::{Template, Val};
+use weavon_templates::{Context as TemplateContext, Template, Val};
 
 use super::Renderer;
 use super::blocks::Flow;
@@ -73,10 +73,40 @@ impl Renderer<'_> {
                 Ok(literal(out.into_string()?))
             },
         )?;
+        self.abstract_fields(&mut fields, doc, flow)?;
+        let title_style_ids = self.title_style_ids(&mut fields)?;
+        self.contents_fields(&mut fields, doc, flow)?;
+        let body_xml = body.into_string()?;
+        fields.insert("body", Val::text(body_xml.clone()));
+        fields.insert("sectpr", Val::text(section));
+        let mut rendered = self.render_template(&fields)?;
+        if self.native && bidi {
+            let abstract_title = match fields.get("abstract-title") {
+                Some(Val::Simple(doc)) => Some(doc.render(None)),
+                _ => None,
+            };
+            rendered = inject_bidi_on_title_block(
+                &rendered,
+                &title_style_ids,
+                abstract_title.as_deref(),
+                &body_xml,
+            );
+        }
+        self.budget.charge(rendered.len())?;
+        Ok(rendered)
+    }
+
+    /// Renders an inline abstract as a paragraph, and the abstract title.
+    fn abstract_fields(
+        &mut self,
+        fields: &mut TemplateContext,
+        doc: &Pandoc,
+        flow: Flow<'_>,
+    ) -> Result<()> {
         let first = self.first;
         if !self.options.variables.0.contains_key("abstract")
             && matches!(
-                abstract_meta,
+                doc.meta.0.get("abstract"),
                 Some(MetaValue::MetaInlines(_) | MetaValue::MetaString(_))
             )
             && let Some(Val::Simple(value)) = fields.0.remove("abstract")
@@ -102,6 +132,11 @@ impl Renderer<'_> {
             encoded.escaped(&label);
             fields.insert("abstract-title", Val::text(encoded.into_string()?));
         }
+        Ok(())
+    }
+
+    /// Adds the style ID fields of the title block. Returns the style IDs.
+    fn title_style_ids(&mut self, fields: &mut TemplateContext) -> Result<Vec<String>> {
         let mut title_style_ids = Vec::with_capacity(5);
         for (field, name) in [
             ("title", "Title"),
@@ -119,6 +154,17 @@ impl Renderer<'_> {
                 Val::text(style_id),
             );
         }
+        Ok(title_style_ids)
+    }
+
+    /// Adds the table of contents, the list of figures and the list of
+    /// tables when they are on, and removes them when they are off.
+    fn contents_fields(
+        &mut self,
+        fields: &mut TemplateContext,
+        doc: &Pandoc,
+        flow: Flow<'_>,
+    ) -> Result<()> {
         let toc = self.options.table_of_contents || meta_truthy(&doc.meta, "toc");
         if toc {
             let gallery = "Table of Contents";
@@ -179,9 +225,11 @@ impl Renderer<'_> {
                 fields.0.remove(field);
             }
         }
-        let body_xml = body.into_string()?;
-        fields.insert("body", Val::text(body_xml.clone()));
-        fields.insert("sectpr", Val::text(section));
+        Ok(())
+    }
+
+    /// Renders the template, or the default template, with `fields`.
+    fn render_template(&mut self, fields: &TemplateContext) -> Result<String> {
         let fallback;
         let template = if let Some(template) = &self.options.template {
             template
@@ -201,29 +249,10 @@ impl Renderer<'_> {
             .remaining()
             .min(usize::try_from(self.context.limits.max_output_size).unwrap_or(usize::MAX));
         let work_limit = limit.saturating_mul(4);
-        let rendered = template.render_limited_width(
-            &fields,
-            None,
-            work_limit,
-            limit,
-            self.context.deadline(),
-        );
+        let rendered =
+            template.render_limited_width(fields, None, work_limit, limit, self.context.deadline());
         self.context.check_deadline()?;
-        let mut rendered = rendered.ok_or_else(size_error)?;
-        if self.native && bidi {
-            let abstract_title = match fields.get("abstract-title") {
-                Some(Val::Simple(doc)) => Some(doc.render(None)),
-                _ => None,
-            };
-            rendered = inject_bidi_on_title_block(
-                &rendered,
-                &title_style_ids,
-                abstract_title.as_deref(),
-                &body_xml,
-            );
-        }
-        self.budget.charge(rendered.len())?;
-        Ok(rendered)
+        rendered.ok_or_else(size_error)
     }
 
     fn contents(
