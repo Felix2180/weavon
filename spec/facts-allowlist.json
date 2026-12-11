@@ -2707,7 +2707,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/layout.rs",
+      "path": "crates/weavon-pdf/src/embedded/layout/columns.rs",
       "text": "/// or invalid (`0%`, negative, NaN, infinite, non-numeric).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -5977,7 +5977,7 @@
       "reason": "code comment, test fixture, or tool constant (256 KiB)"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/layout.rs",
+      "path": "crates/weavon-pdf/src/embedded/layout/table_widths.rs",
       "text": "// Pull back to the nearest span-safe cut if it keeps at least 45% width.",
       "class": "not-a-fact",
       "reason": "code comment, test fixture, or tool constant (45%)"
