@@ -37,9 +37,14 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 `build/lpeg.rs` writes a copy of each LPeg file to the build folder and changes
 the copy. The files in `lpeg-1.1.0/` stay unchanged.
 
-- `lpvm.c` and `lpcap.c` check the limits of the state in their loops.
-  The capture list of a match is a userdata that the garbage collector
-  owns (`src/bridge.c`).
+- `lpvm.c`, `lpcap.c` and `lptree.c` check the limits of the state in
+  their loops. The capture walks of `findopen`, `nextcap`, `findback` and
+  `substcap` charge their steps when they end, and `stringcap` charges the
+  length of its format (`lpcap.c`). `newtree` charges the size of each new
+  tree, and `correctassociativity` charges each node that it moves
+  (`lptree.c`). `runtimecap` removes the old values of a match-time
+  capture with one rotation (`lpcap.c`). The capture list of a match is a
+  userdata that the garbage collector owns (`src/bridge.c`).
 - `pushnestedvalues` and `numcap` check the Lua stack before they push a
   value after the values of nested captures (`lpcap.c`).
 - The garbage collector owns the compiled code of a pattern. The code is a
@@ -76,7 +81,11 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
   a first byte (`lpcode.c`).
 - The captures of a match also stop with the Lua error "subcapture nesting
   too deep" when the C stack of the thread has less than
-  `WEAVON_LPEG_RESERVE` bytes left (`lpcap.c`).
+  `WEAVON_LPEG_RESERVE` bytes left (`lpcap.c`). String and substitution
+  captures do this check at each level of nesting. The check compares the
+  frame of the capture with the field `stacklow` of `CapState`, the lowest
+  address of the C stack, which the walk of the captures reads when it starts
+  (`lpcap.h`, `lpcap.c`, `lpvm.c`).
 
 ## Changes to Lua 5.4.8
 

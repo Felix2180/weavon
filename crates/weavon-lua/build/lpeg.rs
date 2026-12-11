@@ -28,58 +28,9 @@ pub(super) fn generate(lpeg_dir: &Path, out: &Path) -> std::io::Result<()> {
         }
         std::fs::write(folder.join(name), text)?;
     }
-    std::fs::write(folder.join("weavon_lpeg.h"), WEAVON_LPEG_H)?;
+    std::fs::write(folder.join("weavon_lpeg.h"), include_str!("weavon_lpeg.h"))?;
     Ok(())
 }
-
-const WEAVON_LPEG_H: &str = r#"#ifndef weavon_lpeg_h
-#define weavon_lpeg_h
-
-#include <stdint.h>
-
-#include "lua.h"
-#include "weavon_poll.h"
-
-#if defined(__OPTIMIZE__)
-#define WEAVON_LPEG_RESERVE	(64 * 1024)
-#else
-#define WEAVON_LPEG_RESERVE	(128 * 1024)
-#endif
-
-#define WEAVON_LPEG_MAXDEPTH	3000
-
-#define WEAVON_LPEG_GRAMMARCOST	32
-
-#define WEAVON_LPEG_KTABLE_UV	1
-#define WEAVON_LPEG_CODE_UV	2
-
-typedef enum WeavonLpegStop {
-  WEAVON_LPEG_GO,
-  WEAVON_LPEG_DEEP,
-  WEAVON_LPEG_LIMIT
-} WeavonLpegStop;
-
-typedef struct WeavonLpegWalk {
-  lua_State *L;
-  int cost;
-  WeavonLpegStop stop;
-} WeavonLpegWalk;
-
-extern size_t weavon_stack_left (const void *at);
-extern int weavon_call_without_gc (lua_State *L,
-                                  void (*f) (lua_State *L, void *ud), void *ud);
-extern int weavon_charge_work_quiet (lua_State *L, unsigned int steps);
-
-int weavon_lpeg_short (void);
-WeavonLpegWalk weavon_lpeg_begin (lua_State *L);
-void weavon_lpeg_raise_stop (lua_State *L);
-void weavon_lpeg_end (lua_State *L, WeavonLpegWalk saved);
-int weavon_lpeg_descend (void);
-void weavon_lpeg_descend_or_raise (lua_State *L, int cost);
-void weavon_lpeg_leave (int cost);
-
-#endif
-"#;
 
 type Patches = &'static [(&'static str, &'static str)];
 
@@ -92,6 +43,7 @@ fn patches(name: &str) -> Patches {
         "lptree.c" => LPTREE_C,
         "lpvm.c" => LPVM_C,
         "lpcap.c" => LPCAP_C,
+        "lpcap.h" => LPCAP_H,
         _ => &[],
     }
 }
@@ -448,6 +400,7 @@ static TTree *newtree (lua_State *L, lua_Integer len) {
   Pattern *p;
   if (len < 1 || len > MAXTREESIZE)
     luaL_error(L, "pattern too large");
+  weavon_charge_nodes(L, len);
   p = (Pattern *)lua_newuserdatauv(L,
         offsetof(Pattern, tree) + (size_t)len * sizeof(TTree), WEAVON_LPEG_CODE_UV);
   luaL_setmetatable(L, PATTERN_T);
@@ -569,6 +522,12 @@ static Instruction *getcode (lua_State *L, Pattern *p, int idx) {
 
 static WEAVON_TLS WeavonLpegWalk weavon_walk;
 
+static void weavon_charge_nodes (lua_State *L, lua_Integer nodes) {
+  size_t bytes = (size_t)nodes * sizeof(TTree);
+  if (bytes >= 4096u)
+    weavon_charge_work(L, (unsigned int)(bytes >> WEAVON_BYTE_STEP_SHIFT));
+}
+
 static int toodeep (int cost) {
   char here;
   size_t left = weavon_stack_left(&here);
@@ -578,10 +537,10 @@ static int toodeep (int cost) {
 }
 
 
-int weavon_lpeg_short (void) {
+size_t weavon_lpeg_stacklow (void) {
   char here;
   size_t left = weavon_stack_left(&here);
-  return left != SIZE_MAX && left < WEAVON_LPEG_RESERVE;
+  return left == SIZE_MAX ? 0 : (size_t)(uintptr_t)&here - left;
 }
 
 
@@ -838,12 +797,44 @@ static Instruction *prepcompile (lua_State *L, Pattern *p, int idx) {
     walkprotected(L, fixwalk, &walk);
 "#,
     ),
+    (
+        "static void correctassociativity (TTree *tree) {\n  TTree *t1 = sib1(tree);\n  assert(tree->tag == TChoice || tree->tag == TSeq);\n  while (t1->tag == tree->tag) {\n",
+        "static void correctassociativity (lua_State *L, TTree *tree) {\n  TTree *t1 = sib1(tree);\n  assert(tree->tag == TChoice || tree->tag == TSeq);\n  while (t1->tag == tree->tag) {\n    weavon_charge_nodes(L, t1->u.ps);\n",
+    ),
+    (
+        "      correctassociativity(t);\n",
+        "      correctassociativity(L, t);\n",
+    ),
+    (
+        "  for (i = 1; i <= n1; i++) {\n    lua_rawgeti(L, idx1, i);\n",
+        "  for (i = 1; i <= n1; i++) {\n    WEAVON_POLL(L);\n    lua_rawgeti(L, idx1, i);\n",
+    ),
+    (
+        "  while (l--) {\n    setchar(buff, (byte)(*s));\n",
+        "  while (l--) {\n    WEAVON_POLL(L);\n    setchar(buff, (byte)(*s));\n",
+    ),
+    (
+        "  for (arg = 1; arg <= top; arg++) {\n    int c;\n",
+        "  for (arg = 1; arg <= top; arg++) {\n    int c;\n    WEAVON_POLL(L);\n",
+    ),
+    (
+        "    for (c = (byte)r[0]; c <= (byte)r[1]; c++)\n      setchar(buff, c);\n",
+        "    for (c = (byte)r[0]; c <= (byte)r[1]; c++) {\n      WEAVON_POLL(L);\n      setchar(buff, c);\n    }\n",
+    ),
+    (
+        "  while (lua_next(L, arg) != 0) {\n",
+        "  while (lua_next(L, arg) != 0) {\n    WEAVON_POLL(L);\n",
+    ),
 ];
 
 const LPVM_C: Patches = &[
     (
+        "        cs.reclevel = 0; cs.L = L;\n",
+        "        cs.reclevel = 0; cs.L = L;\n        cs.stacklow = weavon_lpeg_stacklow();\n",
+    ),
+    (
         "#include \"lauxlib.h\"\n",
-        "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n",
+        "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n#include \"weavon_lpeg.h\"\n",
     ),
     (
         "    newc = (Capture *)lua_newuserdata(L, newsize * sizeof(Capture));\n    memcpy(newc, capture, captop * sizeof(Capture));\n    *capsize = newsize;\n    lua_replace(L, caplistidx(ptop));\n    return newc;\n",
@@ -859,7 +850,16 @@ const LPVM_C: Patches = &[
     ),
 ];
 
+const LPCAP_H: Patches = &[(
+    "  int reclevel;  /* recursion level */\n} CapState;\n",
+    "  int reclevel;  /* recursion level */\n  size_t stacklow;  /* lowest address of the C stack, or 0 */\n} CapState;\n",
+)];
+
 const LPCAP_C: Patches = &[
+    (
+        "    cs.ocap = cs.cap = capture; cs.L = L; cs.reclevel = 0;\n",
+        "    cs.ocap = cs.cap = capture; cs.L = L; cs.reclevel = 0;\n    cs.stacklow = weavon_lpeg_stacklow();\n",
+    ),
     (
         "#include \"lauxlib.h\"\n",
         "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n#include \"weavon_lpeg.h\"\n",
@@ -870,7 +870,7 @@ const LPCAP_C: Patches = &[
     ),
     (
         "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n",
-        "  if (cs->reclevel++ > MAXRECLEVEL || weavon_lpeg_short())\n    return luaL_error(L, \"subcapture nesting too deep\");\n  WEAVON_POLL(L);\n",
+        "  if (cs->reclevel++ > MAXRECLEVEL || weavon_lpeg_short(cs->stacklow))\n    return luaL_error(L, \"subcapture nesting too deep\");\n  WEAVON_POLL(L);\n",
     ),
     (
         "  Capture *capture = (Capture *)lua_touserdata(L, caplistidx(ptop));\n",
@@ -887,5 +887,61 @@ const LPCAP_C: Patches = &[
     (
         "  if (n == 0) {  /* no capture values? */\n    lua_pushinteger(L, r - s + 1);  /* return only end position */\n    n = 1;\n  }\n  return n;\n",
         "  if (n == 0) {  /* no capture values? */\n    lua_pushinteger(L, r - s + 1);  /* return only end position */\n    n = 1;\n  }\n  weavon_lpeg_caplist_free(L, caplistidx(ptop));\n  return n;\n",
+    ),
+    (
+        "static Capture *findopen (Capture *cap) {\n  int n = 0;  /* number of closes waiting an open */\n  for (;;) {\n    cap--;\n    if (isclosecap(cap)) n++;  /* one more open to skip */\n    else if (isopencap(cap))\n      if (n-- == 0) return cap;\n",
+        "static Capture *findopen (lua_State *L, Capture *cap) {\n  Capture *last = cap;\n  int n = 0;  /* number of closes waiting an open */\n  for (;;) {\n    cap--;\n    if (isclosecap(cap)) n++;  /* one more open to skip */\n    else if (isopencap(cap))\n      if (n-- == 0) {\n        weavon_lpeg_polls(L, (size_t)(last - cap));\n        return cap;\n      }\n",
+    ),
+    (
+        "      cap = findopen(cap);  /* skip nested captures */\n",
+        "      cap = findopen(L, cap);  /* skip nested captures */\n",
+    ),
+    (
+        "  Capture *open = findopen(close);  /* get open group capture */\n",
+        "  Capture *open = findopen(L, close);  /* get open group capture */\n",
+    ),
+    (
+        "        if (n-- == 0) break;\n    }\n    cs->cap = cap + 1;  /* + 1 to skip last close */\n",
+        "        if (n-- == 0) break;\n    }\n    weavon_lpeg_polls(cs->L, (size_t)(cap - cs->cap));\n    cs->cap = cap + 1;  /* + 1 to skip last close */\n",
+    ),
+    (
+        "      ;  /* skip captures inside current one */\n    cs->cap = next;\n",
+        "      ;  /* skip captures inside current one */\n    weavon_lpeg_polls(cs->L, (size_t)(next - cap));\n    cs->cap = next;\n",
+    ),
+    (
+        "  Capture *cap = ref;\n  while (cap-- > cs->ocap) {  /* repeat until end of list */\n",
+        "  Capture *cap = ref;\n  size_t steps = 0;\n  while (cap-- > cs->ocap) {  /* repeat until end of list */\n    steps++;\n",
+    ),
+    (
+        "        lua_pop(L, 2);  /* remove reference name and group name */\n        return cap;\n",
+        "        lua_pop(L, 2);  /* remove reference name and group name */\n        weavon_lpeg_polls(L, steps);\n        return cap;\n",
+    ),
+    (
+        "  luaL_error(L, \"back reference '%s' not found\", lua_tostring(L, -1));\n",
+        "  weavon_lpeg_polls(L, steps);\n  luaL_error(L, \"back reference '%s' not found\", lua_tostring(L, -1));\n",
+    ),
+    (
+        "  lua_newtable(L);\n  while (capinside(head, cs->cap)) {\n",
+        "  lua_newtable(L);\n  while (capinside(head, cs->cap)) {\n    WEAVON_POLL(L);\n",
+    ),
+    (
+        "    int i;\n    for (i = id; i <= otop; i++)\n      lua_remove(L, id);  /* remove old dynamic captures */\n    *rem = otop - id + 1;  /* total number of dynamic captures removed */\n",
+        "    *rem = otop - id + 1;  /* total number of dynamic captures removed */\n    lua_rotate(L, id, -*rem);\n    lua_pop(L, *rem);\n",
+    ),
+    (
+        "  for (i = 0; i < len; i++) {  /* traverse format string */\n",
+        "  weavon_lpeg_polls(cs->L, len);\n  for (i = 0; i < len; i++) {  /* traverse format string */\n",
+    ),
+    (
+        "  Capture *head = cs->cap++;\n  while (capinside(head, cs->cap)) {\n    Capture *cap = cs->cap;\n",
+        "  Capture *head = cs->cap++;\n  size_t steps = 0;\n  while (capinside(head, cs->cap)) {\n    Capture *cap = cs->cap;\n    steps++;\n",
+    ),
+    (
+        "  /* add last piece of text */\n",
+        "  weavon_lpeg_polls(cs->L, steps);\n  /* add last piece of text */\n",
+    ),
+    (
+        "    case Cstring:\n      stringcap(b, cs);  /* add capture directly to buffer */\n      return 1;\n    case Csubst:\n      substcap(b, cs);  /* add capture directly to buffer */\n      return 1;\n",
+        "    case Cstring: case Csubst: {\n      if (weavon_lpeg_short(cs->stacklow))\n        return luaL_error(cs->L, \"subcapture nesting too deep\");\n      if (captype(cs->cap) == Cstring)\n        stringcap(b, cs);  /* add capture directly to buffer */\n      else\n        substcap(b, cs);  /* add capture directly to buffer */\n      return 1;\n    }\n",
     ),
 ];
