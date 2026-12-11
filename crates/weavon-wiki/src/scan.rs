@@ -49,6 +49,12 @@ impl<V> PosMap<V> {
     pub(crate) fn contains_key(&self, key: &usize) -> bool {
         self.0.binary_search_by_key(key, |(k, _)| *k).is_ok()
     }
+
+    fn next_key(&self, at: usize) -> Option<usize> {
+        self.0
+            .get(self.0.partition_point(|(k, _)| *k < at))
+            .map(|(k, _)| *k)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,6 +99,14 @@ impl<'a> Scan<'a> {
 
     pub(crate) fn region(&self, at: usize, end: usize) -> Option<Region> {
         self.regions.get(&at).copied().filter(|r| r.end <= end)
+    }
+
+    /// Returns the first position at or after `at` where a tag or a region starts.
+    pub(crate) fn next_mark(&self, at: usize) -> Option<usize> {
+        [self.tags.next_key(at), self.regions.next_key(at)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub(crate) fn skip(&self, at: usize, end: usize) -> usize {
