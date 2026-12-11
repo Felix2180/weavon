@@ -9,7 +9,9 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-const HTML: &[u8] = b"<h1 id=\"hi\">Hi</h1>\n";
+mod eol;
+
+const HTML: &str = "<h1 id=\"hi\">Hi</h1>\n";
 
 fn run(mode: &str, args: &[&str], ghcrts: Option<&str>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_weavon"));
@@ -53,7 +55,7 @@ fn rts_blocks_are_removed_where_the_oracle_removes_them() {
     ] {
         let output = compat(args, None);
         assert_eq!(output.status.code(), Some(0), "{args:?} {output:?}");
-        assert_eq!(output.stdout, HTML, "{args:?}");
+        assert_eq!(output.stdout, eol::native(HTML).as_bytes(), "{args:?}");
         assert!(output.stderr.is_empty(), "{args:?} {output:?}");
     }
 }
@@ -63,7 +65,7 @@ fn ghcrts_options_are_read_as_the_oracle_reads_them() {
     for ghcrts in ["-K512m", "-M3g -A64m", ""] {
         let output = compat(&["-t", "html"], Some(ghcrts));
         assert_eq!(output.status.code(), Some(0), "{ghcrts:?} {output:?}");
-        assert_eq!(output.stdout, HTML, "{ghcrts:?}");
+        assert_eq!(output.stdout, eol::native(HTML).as_bytes(), "{ghcrts:?}");
     }
 }
 
@@ -152,8 +154,8 @@ fn each_kind_of_rts_option_gives_the_result_of_the_oracle() {
         let output = compat(&["+RTS", option, "-RTS", "-t", "html"], None);
         assert_eq!(output.status.code(), Some(code), "{option} {output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), error, "{option}");
-        let html: &[u8] = if code == 0 { HTML } else { b"" };
-        assert_eq!(output.stdout, html, "{option}");
+        let html = if code == 0 { eol::native(HTML) } else { String::new() };
+        assert_eq!(output.stdout, html.as_bytes(), "{option}");
     }
 }
 
@@ -204,5 +206,5 @@ fn native_mode_reads_no_rts_options() {
     assert_ne!(output.status.code(), Some(0), "{output:?}");
     let output = run("native", &["-t", "html"], Some("foo"));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(output.stdout, HTML);
+    assert_eq!(output.stdout, eol::native(HTML).as_bytes());
 }

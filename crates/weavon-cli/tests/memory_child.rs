@@ -13,6 +13,8 @@ use std::process::{Command, Output, Stdio};
 
 use weavon::memory::MEMORY_EXIT_CODE;
 
+mod eol;
+
 const HEAP_MESSAGE: &str = "weavon: Heap exhausted;\nweavon: Current maximum heap size is 33554432 bytes (32 MB).\nweavon: Use `+RTS -M<size>' to increase it.\n";
 
 fn folder(name: &str) -> PathBuf {
@@ -84,7 +86,7 @@ fn the_child_reads_the_standard_input_and_writes_the_standard_output() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+            eol::native("<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n"),
             "{args:?}"
         );
     }
@@ -301,7 +303,7 @@ fn a_file_named_like_a_child_marker_converts_as_a_file() {
         let output = weavon(&dir, &[name, "-t", "html"], b"");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "<h1 id=\"hi\">Hi</h1>\n",
+            eol::native("<h1 id=\"hi\">Hi</h1>\n"),
             "{name}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
