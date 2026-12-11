@@ -578,9 +578,10 @@ mod windows {
     ///
     /// `Get-Acl` reads the target of a link, so the script reads the owner
     /// and the access control list of a symbolic link or a junction itself
-    /// through `link!`. A NULL access control list gives each account full
-    /// access, so the script writes it as a rule that gives `Everyone` the
-    /// generic all right.
+    /// through `link!`. After the `E` line of each path, the script writes
+    /// the access part of its security descriptor in SDDL form as an `S`
+    /// line, so that [`parse_windows`] can see an entry with no access
+    /// control list or with a NULL list.
     const SCRIPT: &str = concat!(
         "$ErrorActionPreference='Stop';\
         [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
@@ -601,8 +602,7 @@ mod windows {
         $k='F';if($i.LinkType -eq 'SymbolicLink' -or $i.LinkType -eq 'Junction'){$k='L'}elseif($i.PSIsContainer){$k='D'};\
         if($k -eq 'L'){$a=L $p}else{$a=Get-Acl -LiteralPath $p};$o=$a.GetOwner($t);\
         W ('E '+$k+' '+$o.Value+' '+(N $o));\
-        if($a.GetSecurityDescriptorSddlForm('Access') -match 'NO_ACCESS_CONTROL'){\
-        W ('A 0 268435456 0 S-1-1-0 '+(N (New-Object System.Security.Principal.SecurityIdentifier 'S-1-1-0')))};\
+        W ('S '+$a.GetSecurityDescriptorSddlForm('Access'));\
         foreach($r in $a.GetAccessRules($true,$true,$t)){\
         W ('A '+$r.AccessControlType.value__+' '+$r.FileSystemRights.value__+' '+$r.PropagationFlags.value__+' '+$r.IdentityReference.Value+' '+(N $r.IdentityReference))}};\
         W '.'}catch{W ('X '+($_.Exception.Message -replace '\\s+',' '))}}"
@@ -825,13 +825,24 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
 /// `/etc/nsswitch.conf`, reads the accounts and the groups only from local
 /// sources. A clause in brackets, such as `[NOTFOUND=return]`, is an action
 /// and not a source. A clause with no closing bracket counts as a remote
-/// source.
+/// source. A line that ends with a backslash can continue on the next line,
+/// so a text with such a line counts as remote.
 #[cfg_attr(
     not(all(unix, not(target_os = "macos"))),
     allow(dead_code, reason = "tested on each system")
 )]
 fn local_name_service(nsswitch: &str) -> bool {
-    const LOCAL: &[&str] = &["files", "compat", "systemd", "mymachines", "altfiles"];
+    const LOCAL: &[&str] = &[
+        "files",
+        "compat",
+        "systemd",
+        "mymachines",
+        "altfiles",
+        "usrfiles",
+    ];
+    if nsswitch.lines().any(|line| line.trim_end().ends_with('\\')) {
+        return false;
+    }
     nsswitch.lines().all(|line| {
         let line = line.split('#').next().unwrap_or_default();
         let Some((database, sources)) = line.split_once(':') else {
@@ -910,11 +921,19 @@ fn nfs4_acl_writers(bytes: &[u8], group_name: &str) -> Option<Vec<Principal>> {
 }
 
 /// Reads the output of the PowerShell script of the Windows host: one
-/// `E kind sid name` line for each path, and one `A type rights propagation
-/// sid name` line for each rule of its access control list. A deny entry
-/// and an entry that applies only to children do not count.
+/// `E kind sid name` line for each path, one `S sddl` line with the access
+/// part of its security descriptor, and one `A type rights propagation sid
+/// name` line for each rule of its access control list. A deny entry and an
+/// entry that applies only to children do not count.
+///
+/// Windows gives each account full access to an entry with no access
+/// control list or with a NULL list. So each entry starts with a grant of
+/// the generic all right to `Everyone`, and only an `S` line with a list
+/// (`D:` and no `NO_ACCESS_CONTROL`) removes the grant. An entry with no
+/// `S` line keeps it.
 #[cfg_attr(not(windows), allow(dead_code, reason = "tested on each system"))]
 fn parse_windows(output: &str) -> Vec<EntryAccess> {
+    const GENERIC_ALL: u32 = 0x1000_0000;
     let account = |sid: &str, name: Option<&str>| WindowsAccount {
         sid: sid.into(),
         name: name.unwrap_or_default().trim().into(),
@@ -923,6 +942,15 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
     for line in output.lines() {
         let mut fields = line.trim_end().splitn(6, ' ');
         match fields.next() {
+            Some("S") => {
+                let sddl = fields.next().unwrap_or_default();
+                if sddl.starts_with("D:")
+                    && !sddl.contains("NO_ACCESS_CONTROL")
+                    && let Some(entry) = entries.last_mut()
+                {
+                    entry.grants.clear();
+                }
+            }
             Some("E") => {
                 let (Some(kind), Some(sid)) = (fields.next(), fields.next()) else {
                     continue;
@@ -935,7 +963,10 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
                         _ => PathKind::File,
                     },
                     owner: account(sid, Some(&rest.join(" "))),
-                    grants: Vec::new(),
+                    grants: vec![WindowsGrant {
+                        account: account("S-1-1-0", Some("Everyone")),
+                        rights: GENERIC_ALL,
+                    }],
                 });
             }
             Some("A") => {
@@ -1085,7 +1116,7 @@ mod tests {
             let [EntryAccess::Windows(entry)] = entries.as_slice() else {
                 unreachable!("one entry for {access:?}");
             };
-            assert_eq!(entry.grants, [everyone.clone()], "{access:?}");
+            assert_eq!(entry.grants, std::slice::from_ref(&everyone), "{access:?}");
         }
     }
 

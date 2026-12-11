@@ -16,11 +16,13 @@
   account can add a file to the folder that holds the program.
 - On Linux, the check of a trusted program reads the NFSv4 access control
   list, and fails for a program on an SMB or CIFS network share.
+- On Linux, a line of `/etc/nsswitch.conf` that ends with a backslash makes
+  the check of a trusted program treat the accounts as remote.
 
 ### Fixed
 
 - On macOS, an access control list entry that only the children of a folder
   inherit no longer makes `weavon trust` refuse the folder.
 - On Linux, an action in brackets in `/etc/nsswitch.conf`, such as
-  `[NOTFOUND=return]`, no longer hides your private group from the check of
-  a trusted program.
+  `[NOTFOUND=return]`, and the source `usrfiles` no longer hide your private
+  group from the check of a trusted program.
