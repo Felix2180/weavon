@@ -60,6 +60,8 @@ const BOUNDED: &[(&str, &str, &str)] = &[
     ),
     ("lstrlib.c", "lua_number2strx", "for (i = 0; i < n; i++)"),
     ("lstrlib.c", "getnum", "do {"),
+    // The caller charges the bytes that weavon_memeq compares.
+    ("lstrlib.c", "weavon_memeq", "while (n - done > block) {"),
     // At most MAXINTSIZE bytes of one integer, or the bytes of one float.
     ("lstrlib.c", "packint", "for (i = 1; i < size; i++) {"),
     (

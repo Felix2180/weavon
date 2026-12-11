@@ -587,6 +587,22 @@ fn zip_work_counts_its_buffers_against_the_memory_limit() {
 }
 
 #[test]
+fn a_zip_read_collects_garbage_before_it_refuses() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let result = sandboxed_with(
+        "local f = io.open('/srv/in/text.zip', 'rb') local bytes = f:read('a') f:close() \
+         do local garbage = {} for i = 1, 36 do garbage[i] = ('x'):rep((1 << 20) + i) end end \
+         local archive = pandoc.zip.Archive(bytes) return 'done'",
+        &mut sandbox_context_with(vec![("/srv/in/text.zip", text_archive(16))]),
+        limits,
+    );
+    assert_eq!(result.as_deref(), Ok("done"));
+}
+
+#[test]
 fn the_limits_stop_an_endless_loop_and_a_memory_bomb() {
     let limits = RuntimeLimits {
         max_instructions: Some(5_000_000),

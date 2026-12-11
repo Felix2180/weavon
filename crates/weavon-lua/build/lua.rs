@@ -85,6 +85,7 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         "#define WEAVON_BYTE_STEP_SHIFT 6\n",
         "#define WEAVON_ORDER_STEP_SHIFT 5\n",
         "#define WEAVON_VALUE_STEP_SHIFT 2\n",
+        "#define WEAVON_SPACE_STEP_SHIFT 3\n",
         "#define WEAVON_POLL(L) \\\n",
         "  do { \\\n",
         "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
@@ -168,11 +169,11 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "static const char *lmemfind (const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
-                "static const char *lmemfind (lua_State *L, const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
+                "static int weavon_memeq (const char *a, const char *b, size_t n,\n                         size_t *work) {\n  size_t done = 0, block = 64;\n  while (n - done > block) {\n    if (memcmp(a + done, b + done, block) != 0) {\n      *work += done + block;\n      return 0;\n    }\n    done += block;\n    if (block < ((size_t)1 << 20))\n      block <<= 1;\n  }\n  *work += n;\n  return memcmp(a + done, b + done, n - done) == 0;\n}\n\n\nstatic const char *lmemfind (lua_State *L, const char *s1, size_t l1,\n                               const char *s2, size_t l2) {\n",
             ),
             (
-                "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n",
-                "    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n      WEAVON_POLL(L);\n",
+                "    const char *init;  /* to search for a '*s2' inside 's1' */\n    l2--;  /* 1st char will be checked by 'memchr' */\n    l1 = l1-l2;  /* 's2' cannot be found after that */\n    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n      init++;   /* 1st char is already checked */\n      if (memcmp(init, s2+1, l2) == 0)\n        return init-1;\n",
+                "    const char *init;  /* to search for a '*s2' inside 's1' */\n    size_t work = 0;\n    if (l1 >= 4096u)\n      weavon_charge_work(L, (unsigned int)((l1 >> WEAVON_BYTE_STEP_SHIFT) < 100000000u\n                                           ? (l1 >> WEAVON_BYTE_STEP_SHIFT) : 100000000u));\n    l2--;  /* 1st char will be checked by 'memchr' */\n    l1 = l1-l2;  /* 's2' cannot be found after that */\n    while (l1 > 0 && (init = (const char *)memchr(s1, *s2, l1)) != NULL) {\n      int equal;\n      WEAVON_POLL(L);\n      init++;   /* 1st char is already checked */\n      equal = weavon_memeq(init, s2+1, l2, &work);\n      if (work >= 4096u) {\n        weavon_charge_work(L, (unsigned int)(work >> WEAVON_BYTE_STEP_SHIFT));\n        work = 0;\n      }\n      if (equal)\n        return init-1;\n",
             ),
             (
                 "    const char *s2 = lmemfind(s + init, ls - init, p, lp);\n",
@@ -436,7 +437,7 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             ),
             (
                 "    if (b_str2int(s, (int)base, &n) == s + l) {\n",
-                "    if (b_str2int(L, s, (int)base, &n) == s + l) {\n",
+                "    if (l >= 4096u)\n      weavon_charge_work(L, (unsigned int)((l >> WEAVON_SPACE_STEP_SHIFT) < 100000000u\n                                           ? (l >> WEAVON_SPACE_STEP_SHIFT) : 100000000u));\n    if (b_str2int(L, s, (int)base, &n) == s + l) {\n",
             ),
             (
                 "  else {  /* error (message is on top of the stack) */\n    luaL_pushfail(L);\n",
