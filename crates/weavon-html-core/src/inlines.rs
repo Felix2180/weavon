@@ -1,4 +1,5 @@
 use super::*;
+use std::ops::ControlFlow;
 
 /// Configuration flags for [`fast_plain_inlines_loop`].
 #[derive(Clone, Copy)]
@@ -361,7 +362,7 @@ fn fast_line_steps<'a>(
                     && is_plain_attr_val(&b.2.title)
                     && b.0.classes.first().is_none_or(|c| is_plain_attr_val(c)) =>
             {
-                if let Some(step) = fast_line_link(fast, b, wraps) {
+                if let ControlFlow::Break(step) = fast_line_link(fast, b, wraps) {
                     break step;
                 }
                 *i += 1;
@@ -397,7 +398,7 @@ fn fast_line_link<'a>(
     fast: &mut FastLine<'_>,
     b: &'a (weavon_ast::Attr, Vec<Inline>, weavon_ast::Target),
     wraps: bool,
-) -> Option<InlineStep<'a>> {
+) -> ControlFlow<InlineStep<'a>> {
     let cp = fast.checkpoint();
     let class =
         b.0.classes
@@ -442,11 +443,11 @@ fn fast_line_link<'a>(
     {
         fast.rollback(cp);
         if is_plain_ascii_slice(&b.1, wraps) {
-            return Some(InlineStep::LinkOverflow(url, class, title, &b.1));
+            return ControlFlow::Break(InlineStep::LinkOverflow(url, class, title, &b.1));
         }
-        return Some(InlineStep::Done);
+        return ControlFlow::Break(InlineStep::Done);
     }
-    None
+    ControlFlow::Continue(())
 }
 
 #[inline]
