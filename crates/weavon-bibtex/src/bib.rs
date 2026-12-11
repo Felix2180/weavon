@@ -38,6 +38,15 @@ struct Record<'a> {
 }
 
 impl<'a> Record<'a> {
+    fn option(&self, key: &str, value: &str) -> bool {
+        self.get("options").is_some_and(|options| {
+            options
+                .split(',')
+                .filter_map(|item| item.split_once('='))
+                .any(|(k, v)| k.trim() == key && v.trim() == value)
+        })
+    }
+
     fn get(&self, key: &str) -> Option<&'a str> {
         self.entry
             .fields
@@ -221,15 +230,17 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
         string(&mut map, "language", lang);
     }
     titles(&record, &mut map, kind)?;
-    let option = |key: &str, value: &str| {
-        record.get("options").is_some_and(|options| {
-            options
-                .split(',')
-                .filter_map(|item| item.split_once('='))
-                .any(|(k, v)| k.trim() == key && v.trim() == value)
-        })
-    };
-    let use_prefix = option("useprefix", "true")
+    name_fields(&record, &mut map)?;
+    plain_fields(&record, &mut map)?;
+    series_fields(&record, &mut map, kind)?;
+    publication_fields(&record, &mut map, kind)?;
+    identifier_fields(&record, &mut map, kind);
+    date_fields(&record, &mut map);
+    Ok(MetaValue::MetaMap(map))
+}
+
+fn name_fields(record: &Record<'_>, map: &mut Fields) -> Result<()> {
+    let use_prefix = record.option("useprefix", "true")
         || record
             .get("options")
             .is_some_and(|options| options.split(',').any(|part| part.trim() == "useprefix"));
@@ -246,11 +257,15 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
             } else {
                 field
             };
-            if let Some(name) = names::bib(value, use_prefix, limits)? {
+            if let Some(name) = names::bib(value, use_prefix, record.limits)? {
                 map.insert(weavon_core::shared::text_from(target), name);
             }
         }
     }
+    Ok(())
+}
+
+fn plain_fields(record: &Record<'_>, map: &mut Fields) -> Result<()> {
     for (key, field) in [
         ("abstract", "abstract"),
         ("edition", "edition"),
@@ -270,15 +285,19 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
                 record.field(value, true)?
             };
             clear_nocase(&mut parts);
-            insert(&mut map, field, parts);
+            insert(map, field, parts);
         }
     }
     if let Some(value) = record.first(&["annotation", "annote"]) {
-        insert(&mut map, "annote", record.field(value, false)?);
+        insert(map, "annote", record.field(value, false)?);
     }
     if let Some(value) = record.get("eventtitle") {
-        insert(&mut map, "event", record.title(value, true)?);
+        insert(map, "event", record.title(value, true)?);
     }
+    Ok(())
+}
+
+fn series_fields(record: &Record<'_>, map: &mut Fields, kind: &str) -> Result<()> {
     if let Some(value) = record.get("series") {
         let localized = bibstring(value);
         let parts = if localized != value {
@@ -304,22 +323,26 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
         } else {
             record.title(value, true)?
         };
-        insert(&mut map, "collection-title", parts);
+        insert(map, "collection-title", parts);
     }
-    let genre = record.get("type").or(match entry.kind.as_str() {
+    Ok(())
+}
+
+fn publication_fields(record: &Record<'_>, map: &mut Fields, kind: &str) -> Result<()> {
+    let genre = record.get("type").or(match record.entry.kind.as_str() {
         "phdthesis" => Some("phdthesis"),
         "mastersthesis" => Some("mathesis"),
         _ => None,
     });
     if let Some(genre) = genre {
-        string(&mut map, "genre", bibstring(genre));
+        string(map, "genre", bibstring(genre));
     }
     if let Some(volume) = record.get("volume") {
         let volume = record.get("part").map_or_else(
             || volume.to_owned(),
             |part| weavon_data::concat3(volume, ".", part),
         );
-        insert(&mut map, "volume", record.field(&volume, false)?);
+        insert(map, "volume", record.field(&volume, false)?);
     }
     if let Some(pages) = record.get("pages") {
         let mut parts = record.field(pages, false)?;
@@ -328,25 +351,25 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
                 *text = weavon_core::shared::text_owned(text.replace('–', "-"));
             }
         });
-        insert(&mut map, "page", parts);
+        insert(map, "page", parts);
     }
     let mut issue = Vec::new();
     if let Some(number) = record.get("number") {
         match kind {
             "article-journal" => issue = record.field(number, false)?,
             "report" | "patent" | "legislation" => {
-                insert(&mut map, "number", record.field(number, false)?)
+                insert(map, "number", record.field(number, false)?)
             }
             _ if record.get("series").is_some() => {
-                insert(&mut map, "collection-number", record.field(number, false)?)
+                insert(map, "collection-number", record.field(number, false)?)
             }
-            _ => insert(&mut map, "number", record.field(number, false)?),
+            _ => insert(map, "number", record.field(number, false)?),
         }
     }
     if let Some(value) = record.get("issue") {
         join(&mut issue, record.field(value, false)?, ",");
     }
-    insert(&mut map, "issue", issue);
+    insert(map, "issue", issue);
     let mut publisher = Vec::new();
     for field in [
         "school",
@@ -366,28 +389,34 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
             join(&mut publisher, parts, ";");
         }
     }
-    insert(&mut map, "publisher", publisher);
+    insert(map, "publisher", publisher);
     if let Some(value) = record
         .get("address")
-        .or_else(|| latex.then(|| record.get("location")).flatten())
+        .or_else(|| record.latex.then(|| record.get("location")).flatten())
     {
         let target = if kind == "patent" {
             "jurisdiction"
         } else {
             "publisher-place"
         };
-        insert(&mut map, target, record.list(value, true)?);
+        insert(map, target, record.list(value, true)?);
     }
     let mut note = Vec::new();
     if let Some(value) = record.get("note") {
         note = record.field(value, false)?;
     }
-    if latex && let Some(value) = record.get("addendum") {
+    if record.latex
+        && let Some(value) = record.get("addendum")
+    {
         join(&mut note, record.field(value, false)?, ".");
     }
-    insert(&mut map, "note", note);
+    insert(map, "note", note);
+    Ok(())
+}
+
+fn identifier_fields(record: &Record<'_>, map: &mut Fields, kind: &str) {
     if record.get("url").is_none()
-        && (!option("url", "false") || kind == "webpage")
+        && (!record.option("url", "false") || kind == "webpage")
         && let Some(id) = record.get("eprint")
         && let Some(provider) = record.first(&["eprinttype", "archiveprefix"])
     {
@@ -398,26 +427,29 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
             _ => None,
         };
         if let Some(base) = base {
-            string(&mut map, "url", weavon_data::concat2(base, id));
+            string(map, "url", weavon_data::concat2(base, id));
         }
     }
     for key in ["doi", "isbn", "issn", "url", "pmid", "pmcid"] {
-        let show = !option(key, "false") || key == "url" && kind == "webpage";
+        let show = !record.option(key, "false") || key == "url" && kind == "webpage";
         if show && let Some(value) = record.get(key) {
-            string(&mut map, key, value);
+            string(map, key, value);
         }
     }
+}
+
+fn date_fields(record: &Record<'_>, map: &mut Fields) {
     if let Some(date) = record
         .get("date")
         .and_then(date_string)
-        .or_else(|| year_month_day(&record))
+        .or_else(|| year_month_day(record))
     {
-        string(&mut map, "issued", date);
+        string(map, "issued", date);
     } else if let Some(year) = record.get("year") {
-        string(&mut map, "issued", year);
+        string(map, "issued", year);
         if year == "forthcoming" {
             insert(
-                &mut map,
+                map,
                 "status",
                 vec![Inline::Str(weavon_core::shared::text_from(year))],
             );
@@ -429,24 +461,23 @@ fn convert(entry: &syntax::Entry, latex: bool, limits: &Limits) -> Result<MetaVa
         ("eventdate", "event-date"),
     ] {
         if let Some(date) = record.get(key).and_then(date_string) {
-            string(&mut map, target, date);
+            string(map, target, date);
         }
     }
     if !map.contains_key("original-date")
         && let Some(date) = record.get("origyear").and_then(date_string)
     {
-        string(&mut map, "original-date", date);
+        string(map, "original-date", date);
     }
     if let Some(value) = record.get("pubstate") {
         insert(
-            &mut map,
+            map,
             "status",
             vec![Inline::Str(weavon_core::shared::text_from(bibstring(
                 value,
             )))],
         );
     }
-    Ok(MetaValue::MetaMap(map))
 }
 
 fn titles(record: &Record<'_>, map: &mut Fields, kind: &str) -> Result<()> {
