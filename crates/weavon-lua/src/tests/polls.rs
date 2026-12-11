@@ -309,6 +309,17 @@ fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
             "local s = ('1'):rep(MB) for _ = 1, 20 do tonumber(s, 2) end",
         ),
         (
+            "tonumber spaces",
+            Mode::Restricted,
+            "local s = (' '):rep(8 * MB) for _ = 1, 100 do tonumber(s, 10) end",
+        ),
+        (
+            "plain find",
+            Mode::Restricted,
+            "local s, n = ('a'):rep(MB), ('a'):rep(4096) .. 'b' \
+             for _ = 1, 3 do string.find(s, n, 1, true) end",
+        ),
+        (
             "lpeg.S",
             Mode::Restricted,
             "local s = ('x'):rep(MB) for _ = 1, 20 do lpeg.S(s) end",
@@ -372,6 +383,21 @@ fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
         })
         .collect();
     assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn a_plain_find_charges_the_bytes_that_it_compares() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(50_000_000),
+        max_memory: Some(128 << 20),
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    let result = run(
+        &runtime,
+        "local s, n = ('ab'):rep(1 << 21), 'a' .. ('c'):rep(65535) \
+         for _ = 1, 5 do assert(not string.find(s, n, 1, true)) end",
+    );
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[test]

@@ -65,7 +65,14 @@ impl Host for MemoryHost {
 /// `allowed.example`. `/secret.txt` and the variable `HIDDEN` exist outside
 /// the policy.
 fn sandbox_context() -> Context {
+    sandbox_context_with(Vec::new())
+}
+
+fn sandbox_context_with(files: Vec<(&str, Vec<u8>)>) -> Context {
     let mut pure = PureHost::default();
+    for (path, bytes) in files {
+        pure.files.insert(path.into(), bytes);
+    }
     for (path, text) in [
         ("/secret.txt", "top secret"),
         ("/srv/in/a.txt", "line one\nline two\n42 3.5\n"),
@@ -469,6 +476,114 @@ fn each_sandbox_function_takes_text_longer_than_the_pattern_limit() {
         return table.concat(results, ' ')
         "#);
     assert_eq!(result, "7 7 refused line one searched /srv/out/big.lua");
+}
+
+fn text_archive(mib: usize) -> Vec<u8> {
+    let mut text = Vec::with_capacity((mib + 1) << 20);
+    let mut line = 0u64;
+    while text.len() < mib << 20 {
+        line += 1;
+        text.extend_from_slice(format!("line {line}\n").as_bytes());
+    }
+    let mut writer = weavon_archive::zip::ArchiveWriter::with_input_limit(u64::MAX);
+    writer
+        .write_smallest_with_time("text.txt", &text, Some(0))
+        .unwrap();
+    writer.finish().unwrap()
+}
+
+fn big_archive() -> Vec<u8> {
+    static ARCHIVE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    ARCHIVE.get_or_init(|| text_archive(40)).clone()
+}
+
+const READ_BIG_ARCHIVE: &str = "local f = io.open('/srv/in/big.zip', 'rb') \
+    local bytes = f:read('a') f:close() f = nil collectgarbage() collectgarbage()";
+
+#[test]
+fn zip_work_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(256 << 20),
+    };
+    let mut missed = Vec::new();
+    for (name, work) in [
+        (
+            "read",
+            format!("{READ_BIG_ARCHIVE} pandoc.zip.Archive(bytes)"),
+        ),
+        (
+            "write",
+            "local lines = {} for n = 1, 100000 do lines[n] = 'line ' .. n end \
+             local text = table.concat(lines, '\\n'):rep(15) \
+             pandoc.zip.Archive({pandoc.zip.Entry('a.txt', text, 0)}):bytestring()"
+                .to_string(),
+        ),
+    ] {
+        let result = sandboxed_with(
+            &format!("{work} return 'done'"),
+            &mut sandbox_context_with(vec![("/srv/in/big.zip", big_archive())]),
+            limits,
+        );
+        let text = format!("{result:?}");
+        if !text.contains(crate::INSTRUCTION_LIMIT_MESSAGE) {
+            missed.push(format!("{name}: {text}"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+fn noise() -> Vec<u8> {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut bytes = Vec::with_capacity(8 << 20);
+    while bytes.len() < 8 << 20 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn zip_work_counts_its_buffers_against_the_memory_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let mut missed = Vec::new();
+    for (name, file, work) in [
+        (
+            "read",
+            "big.zip",
+            "local archive = pandoc.zip.Archive(bytes)",
+        ),
+        (
+            "write",
+            "noise.bin",
+            "local entries = {} \
+             for i = 1, 4 do entries[i] = pandoc.zip.Entry('e' .. i, bytes, 0) end \
+             local archive = pandoc.zip.Archive(entries):bytestring()",
+        ),
+    ] {
+        let result = sandboxed_with(
+            &format!(
+                "local f = io.open('/srv/in/{file}', 'rb') local bytes = f:read('a') \
+                 f:close() f = nil collectgarbage() collectgarbage() \
+                 local ok, message = pcall(function() {work} end) \
+                 return ok and 'done' or message"
+            ),
+            &mut sandbox_context_with(vec![
+                ("/srv/in/big.zip", big_archive()),
+                ("/srv/in/noise.bin", noise()),
+            ]),
+            limits,
+        );
+        if result.as_deref().ok() != Some("not enough memory") {
+            missed.push(format!("{name}: {result:?}"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
 #[test]
