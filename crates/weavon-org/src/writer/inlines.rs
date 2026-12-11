@@ -1,4 +1,5 @@
 use crate::CrateResult as Result;
+use std::borrow::Cow;
 use weavon_ast::{CitationMode, Inline, MathType, QuoteType, Target};
 use weavon_core::{Extension, LogMessage, WrapOption};
 use weavon_layout::{Doc, after_break, cr, hang, literal, space};
@@ -30,16 +31,19 @@ impl Render<'_> {
         let smart = self.enabled(Extension::Smart) || self.enabled(Extension::SmartQuotes);
         let rendered = match inline {
             Inline::Str(text) => {
-                let mut text = text.clone();
-                if self.enabled(Extension::SpecialStrings) || self.enabled(Extension::Smart) {
-                    text = weavon_ast::Text::from(
+                let special =
+                    self.enabled(Extension::SpecialStrings) || self.enabled(Extension::Smart);
+                let text = if special && text.contains(['—', '–', '…', '’', '\u{ad}']) {
+                    Cow::Owned(
                         text.replace('—', "---")
                             .replace('–', "--")
                             .replace('…', "...")
                             .replace('’', "'")
                             .replace('\u{ad}', "\\-"),
-                    );
-                }
+                    )
+                } else {
+                    Cow::Borrowed(&**text)
+                };
                 let escape = text.starts_with(['*', '#', '|']);
                 if escape {
                     after_break("\u{200b}") + literal(text)
