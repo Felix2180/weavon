@@ -202,7 +202,7 @@ pub(super) fn decode_png(
     budget: Budget,
     work: &mut usize,
 ) -> std::result::Result<(Image, usize, u32, u32), Failure> {
-    let (kind, data, mut pos) = png_chunk(bytes, PNG_SIGNATURE.len())?;
+    let (kind, data, pos) = png_chunk(bytes, PNG_SIGNATURE.len())?;
     if kind != b"IHDR" {
         return skip("the PNG file does not start with a header chunk");
     }
@@ -210,6 +210,110 @@ pub(super) fn decode_png(
         return skip("the PNG file has an invalid header chunk");
     }
     let header = parse_png_header(data)?;
+    let PngChunks {
+        palette,
+        transparency,
+        layout,
+        compressed,
+    } = read_png_chunks(bytes, pos, &header, context, budget, work)?;
+    let Some(layout) = layout else {
+        return skip("the PNG file has no image data");
+    };
+    if header.color_type == 3 && palette.is_none() {
+        return skip("the indexed PNG file has no palette");
+    }
+    let PngLayout {
+        raw_len,
+        dst_w,
+        dst_h,
+        out_channels,
+        has_alpha,
+        color_len,
+        alpha_len,
+        cost,
+        ..
+    } = layout;
+    let width = header.width as usize;
+    let height = header.height as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    let bits = header.channels() * usize::from(header.depth);
+    let filter_step = (bits / 8).max(1);
+
+    let limit = u64::try_from(raw_len).unwrap_or(u64::MAX).saturating_add(1);
+    let mut reader = ZlibDecoder::new(compressed.as_slice()).take(limit);
+    let _reserve_hint = inflate_reserve(compressed.len(), raw_len);
+
+    let rows = PngRows {
+        header: &header,
+        palette,
+        transparency,
+        width,
+        height,
+        dw,
+        dh,
+        out_channels,
+        has_alpha,
+        filter_step,
+        color_len,
+        alpha_len,
+    };
+    let (color, alpha) = if header.interlace == 0 {
+        rows.sequential(&mut reader, context)?
+    } else if dw == width && dh == height {
+        rows.interlaced(&mut reader, context)?
+    } else {
+        rows.interlaced_scaled(&mut reader, context)?
+    };
+
+    let mut extra = [0u8; 1];
+    match reader.read(&mut extra) {
+        Ok(0) => {}
+        Ok(_) => return skip("the PNG image data is longer than the header allows"),
+        Err(_) => return skip("the PNG image data is corrupt"),
+    }
+    drop(compressed);
+    context.check_deadline()?;
+    let opaque = alpha.iter().all(|&value| value == 255);
+    let alpha = if has_alpha && !opaque {
+        Some(zlib(&alpha)?)
+    } else {
+        None
+    };
+    let image = Image {
+        width: dst_w,
+        height: dst_h,
+        color: if out_channels == 3 {
+            ColorSpace::Rgb
+        } else {
+            ColorSpace::Gray
+        },
+        filter: Filter::Flate,
+        data: zlib(&color)?,
+        inverted: false,
+        alpha,
+        natural: (0.0, 0.0),
+        form: None,
+        baseline: None,
+    };
+    Ok((image, cost, header.width, header.height))
+}
+
+struct PngChunks<'a> {
+    palette: Option<&'a [u8]>,
+    transparency: Option<&'a [u8]>,
+    layout: Option<PngLayout>,
+    compressed: Vec<u8>,
+}
+
+fn read_png_chunks<'a>(
+    bytes: &'a [u8],
+    mut pos: usize,
+    header: &PngHeader,
+    context: &Context,
+    budget: Budget,
+    work: &mut usize,
+) -> std::result::Result<PngChunks<'a>, Failure> {
     let mut palette: Option<&[u8]> = None;
     let mut transparency: Option<&[u8]> = None;
     let mut layout: Option<PngLayout> = None;
@@ -239,7 +343,7 @@ pub(super) fn decode_png(
                 let layout = match &mut layout {
                     Some(layout) => layout,
                     None => {
-                        let new = PngLayout::new(&header, transparency.is_some(), budget)?;
+                        let new = PngLayout::new(header, transparency.is_some(), budget)?;
                         *work = work.saturating_add(new.work_cost);
                         layout.insert(new)
                     }
@@ -260,35 +364,50 @@ pub(super) fn decode_png(
         }
         pos = next;
     }
-    let Some(layout) = layout else {
-        return skip("the PNG file has no image data");
-    };
-    if header.color_type == 3 && palette.is_none() {
-        return skip("the indexed PNG file has no palette");
-    }
-    let PngLayout {
-        raw_len,
-        dst_w,
-        dst_h,
-        out_channels,
-        has_alpha,
-        color_len,
-        alpha_len,
-        cost,
-        ..
-    } = layout;
-    let width = header.width as usize;
-    let height = header.height as usize;
-    let dw = dst_w as usize;
-    let dh = dst_h as usize;
-    let bits = header.channels() * usize::from(header.depth);
-    let filter_step = (bits / 8).max(1);
+    Ok(PngChunks {
+        palette,
+        transparency,
+        layout,
+        compressed,
+    })
+}
 
-    let limit = u64::try_from(raw_len).unwrap_or(u64::MAX).saturating_add(1);
-    let mut reader = ZlibDecoder::new(compressed.as_slice()).take(limit);
-    let _reserve_hint = inflate_reserve(compressed.len(), raw_len);
+struct PngRows<'a> {
+    header: &'a PngHeader,
+    palette: Option<&'a [u8]>,
+    transparency: Option<&'a [u8]>,
+    width: usize,
+    height: usize,
+    dw: usize,
+    dh: usize,
+    out_channels: usize,
+    has_alpha: bool,
+    filter_step: usize,
+    color_len: usize,
+    alpha_len: usize,
+}
 
-    let (color, alpha) = if header.interlace == 0 {
+impl PngRows<'_> {
+    fn sequential<R: Read>(
+        &self,
+        reader: &mut R,
+        context: &Context,
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), Failure> {
+        let PngRows {
+            header,
+            palette,
+            transparency,
+            width,
+            height,
+            dw,
+            dh,
+            out_channels,
+            has_alpha,
+            filter_step,
+            color_len,
+            alpha_len,
+            ..
+        } = *self;
         let stride = header.row_stride(width).unwrap_or(0);
         let mut scanline = vec![0u8; stride + 1];
         let mut prev_row = vec![0u8; stride];
@@ -299,7 +418,7 @@ pub(super) fn decode_png(
                 if row % 64 == 0 {
                     context.check_deadline()?;
                 }
-                read_png_scanline(&mut reader, &mut scanline)?;
+                read_png_scanline(reader, &mut scanline)?;
                 let filter = scanline[0];
                 let current = &mut scanline[1..];
                 unfilter(
@@ -310,7 +429,7 @@ pub(super) fn decode_png(
                 )?;
                 convert_row(
                     current,
-                    &header,
+                    header,
                     width,
                     palette,
                     transparency,
@@ -335,7 +454,7 @@ pub(super) fn decode_png(
                     if sy.is_multiple_of(64) {
                         context.check_deadline()?;
                     }
-                    read_png_scanline(&mut reader, &mut scanline)?;
+                    read_png_scanline(reader, &mut scanline)?;
                     let filter = scanline[0];
                     let current = &mut scanline[1..];
                     unfilter(
@@ -348,7 +467,7 @@ pub(super) fn decode_png(
                     row_alpha.clear();
                     convert_row(
                         current,
-                        &header,
+                        header,
                         width,
                         palette,
                         transparency,
@@ -393,8 +512,27 @@ pub(super) fn decode_png(
                 }
             }
         }
-        (color, alpha)
-    } else if dw == width && dh == height {
+        Ok((color, alpha))
+    }
+
+    fn interlaced<R: Read>(
+        &self,
+        reader: &mut R,
+        context: &Context,
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), Failure> {
+        let PngRows {
+            header,
+            palette,
+            transparency,
+            width,
+            height,
+            out_channels,
+            has_alpha,
+            filter_step,
+            color_len,
+            alpha_len,
+            ..
+        } = *self;
         let mut color = vec![0u8; color_len];
         let mut alpha = vec![255u8; alpha_len];
         let mut row_color = Vec::new();
@@ -418,7 +556,7 @@ pub(super) fn decode_png(
                 if py % 64 == 0 {
                     context.check_deadline()?;
                 }
-                read_png_scanline(&mut reader, &mut scanline)?;
+                read_png_scanline(reader, &mut scanline)?;
                 let filter = scanline[0];
                 let current = &mut scanline[1..];
                 unfilter(
@@ -431,7 +569,7 @@ pub(super) fn decode_png(
                 row_alpha.clear();
                 convert_row(
                     current,
-                    &header,
+                    header,
                     pw,
                     palette,
                     transparency,
@@ -451,8 +589,29 @@ pub(super) fn decode_png(
                 }
             }
         }
-        (color, alpha)
-    } else {
+        Ok((color, alpha))
+    }
+
+    fn interlaced_scaled<R: Read>(
+        &self,
+        reader: &mut R,
+        context: &Context,
+    ) -> std::result::Result<(Vec<u8>, Vec<u8>), Failure> {
+        let PngRows {
+            header,
+            palette,
+            transparency,
+            width,
+            height,
+            dw,
+            dh,
+            out_channels,
+            has_alpha,
+            filter_step,
+            color_len,
+            alpha_len,
+            ..
+        } = *self;
         let mut acc_c = vec![0u64; dw * dh * out_channels];
         let mut acc_a = vec![0u64; if has_alpha { dw * dh } else { 0 }];
         let mut acc_n = vec![0u64; dw * dh];
@@ -477,7 +636,7 @@ pub(super) fn decode_png(
                 if py % 64 == 0 {
                     context.check_deadline()?;
                 }
-                read_png_scanline(&mut reader, &mut scanline)?;
+                read_png_scanline(reader, &mut scanline)?;
                 let filter = scanline[0];
                 let current = &mut scanline[1..];
                 unfilter(
@@ -490,7 +649,7 @@ pub(super) fn decode_png(
                 row_alpha.clear();
                 convert_row(
                     current,
-                    &header,
+                    header,
                     pw,
                     palette,
                     transparency,
@@ -539,40 +698,8 @@ pub(super) fn decode_png(
                 }
             }
         }
-        (color, alpha)
-    };
-
-    let mut extra = [0u8; 1];
-    match reader.read(&mut extra) {
-        Ok(0) => {}
-        Ok(_) => return skip("the PNG image data is longer than the header allows"),
-        Err(_) => return skip("the PNG image data is corrupt"),
+        Ok((color, alpha))
     }
-    drop(compressed);
-    context.check_deadline()?;
-    let opaque = alpha.iter().all(|&value| value == 255);
-    let alpha = if has_alpha && !opaque {
-        Some(zlib(&alpha)?)
-    } else {
-        None
-    };
-    let image = Image {
-        width: dst_w,
-        height: dst_h,
-        color: if out_channels == 3 {
-            ColorSpace::Rgb
-        } else {
-            ColorSpace::Gray
-        },
-        filter: Filter::Flate,
-        data: zlib(&color)?,
-        inverted: false,
-        alpha,
-        natural: (0.0, 0.0),
-        form: None,
-        baseline: None,
-    };
-    Ok((image, cost, header.width, header.height))
 }
 
 pub(super) fn parse_png_header(data: &[u8]) -> std::result::Result<PngHeader, Failure> {
