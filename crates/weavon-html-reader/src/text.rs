@@ -146,7 +146,7 @@ pub(crate) fn quoted_text_inlines(
     context: Option<QuoteType>,
     out: &mut Inlines,
 ) {
-    if mode != TextMode::Pre && plain_words(text, mode, extensions, out) {
+    if mode != TextMode::Pre && plain_words(text, mode, extensions, out) == PlainWords::Converted {
         return;
     }
     weavon_html_reader_cold::special::convert_text_cold(
@@ -341,11 +341,16 @@ pub(crate) fn plain_words_trimmed_edges(
 
 /// Converts a text with no special character and no character that
 /// `legacy_character` changes, as `convert` does, without a character list.
-/// Returns false and appends nothing for another text.
-fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inlines) -> bool {
+/// Returns `PlainWords::Special` and appends nothing for another text.
+fn plain_words(
+    text: &str,
+    mode: TextMode,
+    extensions: Extensions,
+    out: &mut Inlines,
+) -> PlainWords {
     let bytes = text.as_bytes();
     if bytes.is_empty() {
-        return true;
+        return PlainWords::Converted;
     }
     let dollars = extensions.contains(Extension::TexMathDollars);
     let backslash = extensions.contains(Extension::TexMathSingleBackslash)
@@ -357,13 +362,20 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
         return words_mapping_legacy(text, legacy, out);
     }
     if has_special_byte(bytes, dollars, backslash, smart, legacy) {
-        return false;
+        return PlainWords::Special;
     }
-    split_words(text, out)
+    split_words(text, out);
+    PlainWords::Converted
+}
+
+#[derive(PartialEq, Eq)]
+enum PlainWords {
+    Converted,
+    Special,
 }
 
 #[inline(always)]
-fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> bool {
+fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> PlainWords {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -400,7 +412,7 @@ fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> bool {
                 }
                 if cls == 3 {
                     if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
-                        return false;
+                        return PlainWords::Special;
                     }
                     i += 1;
                     continue;
@@ -523,7 +535,7 @@ fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> bool {
             }
         }
     }
-    true
+    PlainWords::Converted
 }
 
 #[inline(always)]
@@ -562,7 +574,7 @@ fn has_special_byte(
 }
 
 #[inline(always)]
-fn split_words(text: &str, out: &mut Inlines) -> bool {
+fn split_words(text: &str, out: &mut Inlines) {
     let bytes = text.as_bytes();
     // The white space characters are ASCII, so each run ends at a character boundary.
     // Only the first piece can join the previous inline in `out`; all following
@@ -624,7 +636,6 @@ fn split_words(text: &str, out: &mut Inlines) -> bool {
                 .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
         }
     }
-    true
 }
 
 /// The attribute names of HTML that keep a `data-` prefix: Pandoc removes the
