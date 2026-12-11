@@ -53,7 +53,15 @@ pub(crate) fn syntax() -> Syntax {
         .context("String SQ", SpecialString, |c| {
             c.rule(M::Re(r"\\[\\']"), Char, Stay)
                 .rule(M::Char('\''), Other, Pop(1))
-        })
+        });
+    let lang = quote_like_contexts(lang);
+    let lang = heredoc_and_transliteration_contexts(lang);
+    let lang = pattern_text_contexts(lang);
+    bracket_contexts(lang).build()
+}
+
+fn quote_like_contexts(lang: Lang) -> Lang {
+    lang
         // Quote-like operators. A context ends at the delimiter of the
         // rule that pushed it (capture 1).
         .context("Pattern", Other, |c| {
@@ -141,6 +149,10 @@ pub(crate) fn syntax() -> Syntax {
             )
         })
         .context("Interpolation", String, interpolation)
+}
+
+fn heredoc_and_transliteration_contexts(lang: Lang) -> Lang {
+    lang
         // Here documents: the rest of the start line is a keyword.
         .context("Heredoc Start", Normal, |c| {
             c.rule(
@@ -187,6 +199,10 @@ pub(crate) fn syntax() -> Syntax {
                 .rule(M::Re(r"\\."), Other, Stay)
                 .line_end(Pop(1))
         })
+}
+
+fn pattern_text_contexts(lang: Lang) -> Lang {
+    lang
         // The start of a pattern after `m`: the delimiter chooses the
         // context. `Raku` pushes it for `m:P5`.
         .context("find_pattern", Other, |c| {
@@ -221,8 +237,7 @@ pub(crate) fn syntax() -> Syntax {
         .context("Character Class", BaseN, |c| {
             c.rule(M::Re(r"\\."), BaseN, Stay)
                 .rule(M::Char(']'), Char, Pop(1))
-        });
-    bracket_contexts(lang).build()
+        })
 }
 
 /// The rules of code.

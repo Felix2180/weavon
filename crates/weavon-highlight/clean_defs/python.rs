@@ -8,7 +8,7 @@ use crate::token::TokenType::{self, *};
 
 #[cold]
 pub(crate) fn syntax() -> Syntax {
-    Lang::new(super::PYTHON)
+    let lang = Lang::new(super::PYTHON)
         .list("builtins", BUILTINS)
         .list("control flow", CONTROL_FLOW)
         .list("exceptions", EXCEPTIONS)
@@ -165,7 +165,12 @@ pub(crate) fn syntax() -> Syntax {
         // The line after a string without its closing quote is an error.
         .context("Unfinished String", Error, |c| {
             c.rule(M::Re(".+"), Error, Pop(1))
-        })
+        });
+    string_body_contexts(lang).build()
+}
+
+fn string_body_contexts(lang: Lang) -> Lang {
+    lang
         // A backslash that starts no escape is an error; the character
         // after it stays text.
         .context("Escape", Normal, |c| {
@@ -246,7 +251,6 @@ pub(crate) fn syntax() -> Syntax {
             c.rule(M::Re(r"\{[^{}]*\}"), Normal, Stay)
                 .rule(M::Char('}'), SpecialChar, Pop(2))
         })
-        .build()
 }
 
 /// The closing quote of a string context: the capture of the rule that
