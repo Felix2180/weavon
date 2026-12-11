@@ -1037,7 +1037,7 @@ mod tests {
         let local = [
             "passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n",
             "passwd: files [SUCCESS=return NOTFOUND=continue] systemd\n",
-            "hosts: files dns\n# passwd: ldap\npasswd:\tcompat\n",
+            "hosts: files dns\n# passwd: ldap\npasswd:\tfiles\n",
             "passwd: files usrfiles\ngroup: usrfiles files\n",
             "",
         ];
@@ -1054,6 +1054,23 @@ mod tests {
         for text in remote {
             assert!(!local_name_service(text), "{text}");
         }
+    }
+
+    #[test]
+    fn compat_and_a_directory_source_of_initgroups_count_as_remote() {
+        let remote = [
+            "passwd: compat\n",
+            "group: compat\n",
+            "passwd: files\ngroup: files\npasswd_compat: ldap\n",
+            "passwd: compat\npasswd_compat: ldap\n",
+            "passwd: files\ngroup: files\ninitgroups: files ldap\n",
+        ];
+        for text in remote {
+            assert!(!local_name_service(text), "{text}");
+        }
+        assert!(local_name_service(
+            "passwd: files\ngroup: files\ninitgroups: files\n"
+        ));
     }
 
     fn nfs4_acl(entries: &[(u32, u32, u32, &str)]) -> Vec<u8> {
