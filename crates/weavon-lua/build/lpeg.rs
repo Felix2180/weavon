@@ -956,6 +956,14 @@ const LPCAP_C: Patches = &[
         "  Capture *capture = (Capture *)weavon_lpeg_caplist(L, caplistidx(ptop));\n",
     ),
     (
+        "  if (addextra || n == 0) {  /* need extra? */\n    lua_pushlstring(",
+        "  if (addextra || n == 0) {  /* need extra? */\n    luaL_checkstack(cs->L, 1, \"too many captures\");\n    lua_pushlstring(",
+    ),
+    (
+        "      lua_pushvalue(cs->L, -(n - idx + 1));  /* get selected capture */\n",
+        "      luaL_checkstack(cs->L, 1, \"too many captures\");\n      lua_pushvalue(cs->L, -(n - idx + 1));  /* get selected capture */\n",
+    ),
+    (
         "  if (n == 0) {  /* no capture values? */\n    lua_pushinteger(L, r - s + 1);  /* return only end position */\n    n = 1;\n  }\n  return n;\n",
         "  if (n == 0) {  /* no capture values? */\n    lua_pushinteger(L, r - s + 1);  /* return only end position */\n    n = 1;\n  }\n  weavon_lpeg_caplist_free(L, caplistidx(ptop));\n  return n;\n",
     ),

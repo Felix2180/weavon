@@ -38,6 +38,8 @@ the copy. The files in `lpeg-1.1.0/` stay unchanged.
 - `lpvm.c` and `lpcap.c` check the limits of the state in their loops.
   The capture list of a match is a userdata that the garbage collector
   owns (`src/bridge.c`).
+- `pushnestedvalues` and `numcap` check the Lua stack before they push a
+  value after the values of nested captures (`lpcap.c`).
 - The garbage collector owns the compiled code of a pattern. The code is a
   userdata in user value 2 of the pattern, with a metatable that only
   `lpcode.c` sets (`lpcode.c`, `lptree.c`). `Pattern` has no field `code`

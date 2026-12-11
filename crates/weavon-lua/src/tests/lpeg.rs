@@ -472,3 +472,46 @@ fn a_walk_of_a_pattern_tree_counts_against_the_instruction_limit() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
+fn child_matches_nested_captures_in_new_coroutines() {
+    const SCRIPT: &str = r#"
+        local p = lpeg.P'a'
+        for _ = 1, 150 do p = lpeg.C(p) end
+        local results = {}
+        for _ = 1, 20 do
+          local values = table.pack(coroutine.wrap(lpeg.match)(p, 'a'))
+          results[#results + 1] = values.n .. ' '
+            .. tostring(table.concat(values, '', 1, values.n) == string.rep('a', 150))
+          collectgarbage()
+        end
+        return table.concat(results, ' ', 1, 2)
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        println!("{mode:?} {}", eval(&state(mode), SCRIPT));
+    }
+}
+
+/// A match gives the values of nested captures after the captures that it
+/// pushes first, so it checks the Lua stack before each value. A new
+/// coroutine has a small Lua stack, and each match there gives all values.
+#[cfg(unix)]
+#[test]
+fn a_match_of_nested_captures_gives_each_value_in_a_new_coroutine() {
+    let output = super::host::run_child_test(
+        "tests::lpeg::child_matches_nested_captures_in_new_coroutines",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for mode in ["Restricted", "Sandboxed"] {
+        assert!(
+            stdout.contains(&format!("{mode} 150 true 150 true\n")),
+            "{stdout}"
+        );
+    }
+}

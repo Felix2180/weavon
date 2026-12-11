@@ -6,6 +6,7 @@
 - An LPeg pattern that is too deep for the C stack or too large for LPeg
   gives a Lua error, also with `--sandbox`. The work of LPeg on a pattern
   counts against the limits of the script.
+- LPeg checks the Lua stack before it gives each value of a match.
 
 ### Fixed
 
