@@ -877,6 +877,25 @@ fn a_stream_of_parts_renders_as_the_joined_document() {
 }
 
 #[test]
+fn a_stream_longer_than_a_part_renders_as_the_joined_document() {
+    let mut rng = Rng(0x0DDB_A11C_AFE5_EED5);
+    for _ in 0..60 {
+        let width = [None, Some(1), Some(4), Some(10)][rng.below(4)];
+        let mut stream = Stream::new(width);
+        let mut joined = Doc::default();
+        while crate::item_count(&joined) < 3 * PART_ITEMS {
+            let part = match rng.below(4) {
+                0 => [blankline(), cr(), space()][rng.below(3)].clone(),
+                _ => random_doc(&mut rng, 0),
+            };
+            stream.push(part.clone());
+            joined += part;
+        }
+        assert_eq!(stream.finish(), joined.render(width));
+    }
+}
+
+#[test]
 fn a_body_streamed_into_a_split_document_renders_as_the_whole() {
     const MARK: &str = "<body>";
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
