@@ -585,6 +585,37 @@ mod tests {
         }
     }
 
+    const OTHER_VERSION_CHILD: &str = "a_child_of_another_version_sends_its_version";
+
+    #[test]
+    fn a_child_of_another_version_sends_its_version() {
+        if std::env::args().any(|argument| argument == WORKER_ARGUMENT) {
+            let value = std::env::var(CHANNEL_VARIABLE).unwrap();
+            let (port, key) = value.split_once(' ').unwrap();
+            let mut channel =
+                TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse().unwrap())).unwrap();
+            channel.write_all(key.as_bytes()).unwrap();
+            write_frame(&mut channel, &[b"weavon 0.0.1 (worker protocol 1)"]).unwrap();
+            let _ = read_frame(&mut BufReader::new(channel), MAX_SETTINGS);
+            process::exit(0);
+        }
+    }
+
+    #[test]
+    fn a_child_of_another_version_does_not_start() {
+        let program = std::env::current_exe().unwrap();
+        let limit = MemoryLimit::from_bytes(1 << 30);
+        let Err(error) = Child::start(&program, limit, OTHER_VERSION_CHILD, b"") else {
+            panic!("a child of another version started");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("weavon 0.0.1 (worker protocol 1)"),
+            "{error}"
+        );
+    }
+
     const SLOW_EXIT_CHILD: &str = "a_slow_exit_child_closes_its_channel";
 
     #[test]

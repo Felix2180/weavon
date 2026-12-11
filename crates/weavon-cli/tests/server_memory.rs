@@ -30,7 +30,11 @@ impl Drop for Server {
 }
 
 fn start(options: &[&str]) -> (Server, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
+    start_program(env!("CARGO_BIN_EXE_weavon").as_ref(), options)
+}
+
+fn start_program(program: &std::path::Path, options: &[&str]) -> (Server, String) {
+    let mut child = Command::new(program)
         .args(["server", "--port", "0"])
         .args(options)
         .env_remove("WEAVON_COMPAT")
@@ -368,6 +372,72 @@ fn a_request_larger_than_the_memory_limit_keeps_each_worker() {
     assert_eq!(status, 413, "{body}");
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(workers(&server), before);
+}
+
+fn get(address: &str, target: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(address).expect("the server accepts");
+    write!(
+        stream,
+        "GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap_or((&reply, ""));
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap_or_else(|| panic!("no status in {head:?}"));
+    (status, body.to_owned())
+}
+
+/// The program of a running server moves, for example in an upgrade, and
+/// each worker ends. On Linux the server starts new workers from the
+/// program that runs. On other systems no new worker can start: the
+/// server writes the failed start to its log and `/healthz` gives 503 until
+/// the program is back.
+#[cfg(unix)]
+#[test]
+fn a_server_whose_program_moved_reports_its_workers() {
+    let dir = std::env::temp_dir().join(format!("weavon-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("weavon");
+    std::fs::copy(env!("CARGO_BIN_EXE_weavon"), &program).unwrap();
+    let (mut server, address) = start_program(&program, &[]);
+    let before = replaced_workers(&server, &[]);
+    assert_eq!(get(&address, "/healthz").0, 200);
+
+    let moved = dir.join("weavon-moved");
+    std::fs::rename(&program, &moved).unwrap();
+    for pid in &before {
+        let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        assert!(killed.unwrap().success());
+    }
+    let (status, body) = get(&address, "/healthz");
+    if cfg!(target_os = "linux") {
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = post(
+            &address,
+            "/v1/convert?from=markdown&to=html",
+            "text/markdown",
+            b"*a*",
+        );
+        assert_eq!((status, body.as_str()), (200, "<p><em>a</em></p>\n"));
+    } else {
+        assert_eq!(status, 503, "{body}");
+        let mut log = String::new();
+        server.1.read_line(&mut log).unwrap();
+        assert!(
+            log.starts_with("weavon: a conversion process did not start: "),
+            "{log}"
+        );
+        std::fs::rename(&moved, &program).unwrap();
+        assert_eq!(get(&address, "/healthz").0, 200);
+    }
+    drop(server);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
