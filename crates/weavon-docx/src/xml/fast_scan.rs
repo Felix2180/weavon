@@ -83,8 +83,6 @@ impl FastRun {
     }
 }
 
-/// The text that the runs of a fast paragraph or table point into: the part
-/// source, the entity-decoded text, and the hyperlinks.
 #[derive(Clone, Copy)]
 pub(crate) struct FastText<'s> {
     pub source: &'s str,
@@ -93,7 +91,6 @@ pub(crate) struct FastText<'s> {
 }
 
 impl<'s> FastText<'s> {
-    /// Returns the run text at `text_start` and whether it is ASCII.
     #[inline(always)]
     pub(crate) fn text(self, text_start: u32, len_and_flags: u32) -> (&'s str, bool) {
         let start = text_start as usize;
@@ -109,7 +106,6 @@ impl<'s> FastText<'s> {
         )
     }
 
-    /// Returns the source text at `start` with `len` bytes.
     #[inline(always)]
     pub(crate) fn slice(self, start: u32, len: u32) -> &'s str {
         let start = start as usize;
@@ -117,7 +113,6 @@ impl<'s> FastText<'s> {
     }
 }
 
-/// A direct zero-arena `<w:p>` paragraph with its runs.
 #[derive(Clone, Copy)]
 pub(crate) struct FastParaView<'s> {
     pub para: &'s FastPara,
@@ -125,7 +120,6 @@ pub(crate) struct FastParaView<'s> {
     pub text: FastText<'s>,
 }
 
-/// A direct zero-arena `<w:tbl>` table with its grid, rows, cells and runs.
 #[derive(Clone, Copy)]
 pub(crate) struct FastTableView<'s> {
     pub table: &'s FastTable,
@@ -557,13 +551,10 @@ pub(super) fn scan_fast_omath(
     None
 }
 
-/// The source text and the prefix facts that the zero-arena fast scanners read.
 #[derive(Clone, Copy)]
 pub(super) struct FastScan<'s> {
     pub(super) source: &'s str,
-    /// The `r` prefix is bound to the relationships namespace.
     pub(super) r_bound: bool,
-    /// The `m` prefix is bound to the math namespace.
     pub(super) m_bound: bool,
     pub(super) max_attr_bytes: usize,
 }
@@ -575,8 +566,6 @@ impl<'s> FastScan<'s> {
     }
 }
 
-/// The DOM nodes and bytes that one fast-scanned paragraph or table adds,
-/// and the most that the parser has left.
 pub(super) struct FastBudget {
     pub(super) nodes: usize,
     pub(super) bytes: usize,
@@ -614,8 +603,6 @@ impl FastBudget {
     }
 }
 
-/// The output buffers of the fast scanners. The stream reuses them for each
-/// body child.
 pub(super) struct FastBuffers {
     pub(super) runs: Vec<FastRun>,
     pub(super) links: Vec<FastLink>,

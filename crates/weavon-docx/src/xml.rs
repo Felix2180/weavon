@@ -280,7 +280,6 @@ mod tests {
 
     const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
-    /// A sink that takes the root namespace and ignores the body.
     struct NoopSink;
 
     impl BodySink for NoopSink {
@@ -292,11 +291,11 @@ mod tests {
 
         fn sect_pr(&mut self, _sect: ElemRef<'_>) {}
 
-        fn fast_para(&mut self, _view: FastParaView<'_>) -> Result<bool, ()> {
+        fn try_fast_para(&mut self, _view: FastParaView<'_>) -> Result<bool, ()> {
             Ok(false)
         }
 
-        fn fast_table(&mut self, _view: FastTableView<'_>) -> Result<bool, ()> {
+        fn try_fast_table(&mut self, _view: FastTableView<'_>) -> Result<bool, ()> {
             Ok(false)
         }
 

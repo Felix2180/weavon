@@ -282,7 +282,6 @@ fn try_parse_rels_fast(
     })
 }
 
-/// The lookup tables that the fast scan of a relationships part fills.
 #[derive(Default)]
 struct RelsTables {
     decoded: String,
@@ -292,8 +291,6 @@ struct RelsTables {
 }
 
 impl RelsTables {
-    /// Adds `rel`. A later relationship with the same `Id` replaces the
-    /// earlier one.
     fn insert(&mut self, source: &str, rel: RelFields, max_dense_idx: usize) {
         let entry = RelSpan::new(rel.target, rel.external);
         let id_str = rel.id.resolve(source, &self.decoded);
@@ -320,7 +317,6 @@ impl RelsTables {
     }
 }
 
-/// The attributes of one `<Relationship>` element.
 struct RelFields {
     id: SpanRef,
     kind: SpanRef,
@@ -328,8 +324,6 @@ struct RelFields {
     external: bool,
 }
 
-/// Scans the relationships part. `None` means that the full XML parser must
-/// read the part.
 fn parse_rels_body(
     source: &str,
     start_offset: usize,
@@ -360,8 +354,6 @@ fn parse_rels_body(
     }
 }
 
-/// Skips the whitespace, the XML declaration and the processing
-/// instructions before the root tag. Returns the position of its `<`.
 fn rels_skip_prolog(source: &str, mut pos: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     loop {
@@ -377,9 +369,6 @@ fn rels_skip_prolog(source: &str, mut pos: usize) -> Option<usize> {
     }
 }
 
-/// Scans the unprefixed root tag at `pos` and checks its attributes for
-/// duplicate names and `max_attr_bytes`. Returns the root name, the position
-/// after the tag and whether the tag is empty.
 fn rels_scan_root(bytes: &[u8], pos: usize, max_attr_bytes: usize) -> Option<(&[u8], usize, bool)> {
     let len = bytes.len();
     let root_start = pos + 1;
@@ -453,8 +442,6 @@ fn rels_scan_root(bytes: &[u8], pos: usize, max_attr_bytes: usize) -> Option<(&[
     }
 }
 
-/// Checks the closing root tag whose name starts at `close_start`, and that
-/// only whitespace follows it.
 fn rels_close_root(bytes: &[u8], close_start: usize, root_name: &[u8]) -> Option<()> {
     let len = bytes.len();
     let close_end = close_start + root_name.len();
@@ -468,8 +455,6 @@ fn rels_close_root(bytes: &[u8], close_start: usize, root_name: &[u8]) -> Option
     (rels_skip_ws(bytes, after + 1) == len).then_some(())
 }
 
-/// Scans one `<Relationship>` element at `pos`. Returns its fields when it
-/// has an `Id`, a `Type` and a `Target`, and the position after it.
 fn rels_scan_relationship(
     source: &str,
     pos: usize,
@@ -626,8 +611,6 @@ fn rels_scan_relationship(
     Some((rel, pos))
 }
 
-/// Scans a quoted attribute value whose quote is at `pos`. Returns the start
-/// and the end of the value, and whether it holds an entity reference.
 fn rels_scan_attr_value(bytes: &[u8], mut pos: usize) -> Option<(usize, usize, bool)> {
     let len = bytes.len();
     if pos >= len {

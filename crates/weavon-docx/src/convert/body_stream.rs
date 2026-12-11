@@ -1,8 +1,5 @@
 use super::*;
 
-/// The sink of the streamed main document part. It turns each direct child
-/// of `<w:body>` into body items, or into blocks when the reader does not
-/// replay the package.
 pub(super) struct BodyStream<'c, 'a, 'b> {
     pub(super) conv: &'c mut Converter<'a, 'b>,
     pub(super) ns: DocxNs,
@@ -10,7 +7,6 @@ pub(super) struct BodyStream<'c, 'a, 'b> {
     pub(super) raw_items: Vec<BodyItem>,
     pub(super) streamed_blocks: Vec<Block>,
     pub(super) list_counters: ListCounters,
-    /// The source XML of each body item, when the reader replays the package.
     pub(super) raw_xml: Option<Vec<Option<Arc<str>>>>,
     pub(super) doc_rels: &'c parts::RelsIndex,
     pub(super) rels_part: &'c str,
@@ -32,7 +28,7 @@ impl BodySink for BodyStream<'_, '_, '_> {
         self.page_width = extract_page_width_from_sect(sect, &self.ns);
     }
 
-    fn fast_para(&mut self, view: FastParaView<'_>) -> Result<bool> {
+    fn try_fast_para(&mut self, view: FastParaView<'_>) -> Result<bool> {
         self.conv.page_width = self.page_width;
         self.conv.depth = 1;
         let direct = if self.raw_xml.is_none() {
@@ -54,7 +50,7 @@ impl BodySink for BodyStream<'_, '_, '_> {
         Ok(handled)
     }
 
-    fn fast_table(&mut self, view: FastTableView<'_>) -> Result<bool> {
+    fn try_fast_table(&mut self, view: FastTableView<'_>) -> Result<bool> {
         if self.raw_xml.is_some() {
             return Ok(false);
         }

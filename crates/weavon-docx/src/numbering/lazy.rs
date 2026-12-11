@@ -98,28 +98,23 @@ fn try_parse_lazy_borrowed(
     Some(scan.into_parts(source))
 }
 
-/// The top-level children of `w:numbering` that the lazy parser keeps.
 #[derive(Default)]
 struct NumberingScan<'s> {
     abstract_nums: HashMap<Text, Vec<(i64, LevelDef)>>,
     raw_nums: Vec<(&'s str, NumIndexEntry)>,
     any_p_style: bool,
-    /// The lowest and the highest numeric `w:numId`, to choose the dense
-    /// index.
-    numeric: Option<(u32, u32)>,
+    num_id_range: Option<(u32, u32)>,
 }
 
 impl<'s> NumberingScan<'s> {
     fn push_num(&mut self, num_id: &'s str, entry: NumIndexEntry) {
         if let Some(id) = parse_ascii_u32(num_id) {
-            let (min, max) = self.numeric.unwrap_or((u32::MAX, 0));
-            self.numeric = Some((min.min(id), max.max(id)));
+            let (min, max) = self.num_id_range.unwrap_or((u32::MAX, 0));
+            self.num_id_range = Some((min.min(id), max.max(id)));
         }
         self.raw_nums.push((num_id, entry));
     }
 
-    /// Maps each paragraph style that a level names to the first numbering
-    /// instance and level that use it.
     fn style_to_num(&self, source: &str) -> HashMap<Text, (Text, i64)> {
         let mut style_to_num: HashMap<Text, (Text, i64)> = HashMap::new();
         if !self.any_p_style {
@@ -143,7 +138,7 @@ impl<'s> NumberingScan<'s> {
     fn into_parts(self, source: &str) -> LazyParts {
         let style_to_num = self.style_to_num(source);
         let dense_range = self
-            .numeric
+            .num_id_range
             .filter(|&(min, max)| ((max - min) as usize) < MAX_DENSE_NUM_IDS);
         let (dense_base, mut dense_nums, mut sparse_nums) = match dense_range {
             Some((min, max)) => (
@@ -174,8 +169,6 @@ impl<'s> NumberingScan<'s> {
     }
 }
 
-/// Scans the children of `w:numbering` from `pos` up to its close tag and
-/// the end of the source.
 fn scan_numbering_children(
     source: &str,
     mut pos: usize,

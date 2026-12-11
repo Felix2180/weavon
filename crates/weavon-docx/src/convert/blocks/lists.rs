@@ -162,7 +162,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok((block, idx))
     }
 
-    /// Returns the blocks of a new list item from its paragraph `p`.
     fn list_item_entry(&self, p: &mut ParsedPara, kind: ListKind) -> Vec<Block> {
         let mut inlines = std::mem::take(&mut p.inlines);
         if let ListKind::Bullet {
@@ -195,9 +194,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         entry
     }
 
-    /// Adds the source-code continuation paragraph at `idx` to the open list
-    /// item `last`. Without kept styles it joins the source-code
-    /// continuations that follow. Returns the next index.
     fn continue_with_code(
         &self,
         items: &mut [BodyItem],
@@ -252,9 +248,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         end
     }
 
-    /// Adds the block-quote continuation that starts at `idx` to the open
-    /// list item `last`. Without kept styles it takes the block-quote
-    /// continuations that follow. Returns the next index.
     fn continue_with_quote(
         &self,
         items: &mut [BodyItem],
@@ -351,25 +344,18 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 }
 
-/// The root of a list that `consume_list` takes: the numbering instance,
-/// the level and the resolved level of its first item.
 pub(super) struct ListRoot<'n, 's> {
     pub(super) num_id: &'n str,
     pub(super) ilvl: i64,
     pub(super) resolved: ResolvedListItem<'s>,
 }
 
-/// The open item of a list, which continuation paragraphs join.
 #[derive(Clone, Copy)]
 struct OpenItem {
     root_ilvl: i64,
-    /// The left indent of the paragraph of the item.
     indent: Option<i64>,
 }
 
-/// Returns the start number of a list: the start override, else one after
-/// the last number of the same abstract numbering at this level, else the
-/// start of the level.
 fn list_start_number(resolved: &ResolvedListItem<'_>, ilvl: i64, counters: &ListCounters) -> i64 {
     match &resolved.kind {
         ListKind::Ordered { start, .. } => {
@@ -388,9 +374,6 @@ fn list_start_number(resolved: &ResolvedListItem<'_>, ilvl: i64, counters: &List
     }
 }
 
-/// Whether `p` continues the open list item: it is not a heading, and its
-/// numbering is a dummy or deeper, or its left indent is the indent of the
-/// item.
 fn is_list_continuation(p: &ParsedPara, root_ilvl: i64, item_indent: Option<i64>) -> bool {
     !p.style_names.is_heading()
         && (p
@@ -401,7 +384,6 @@ fn is_list_continuation(p: &ParsedPara, root_ilvl: i64, item_indent: Option<i64>
             || (p.props.indent_left.is_some() && p.props.indent_left == item_indent))
 }
 
-/// Adds the plain continuation paragraph `p` to the open list item `last`.
 fn continue_with_para(p: &mut ParsedPara, last: &mut Vec<Block>) {
     let mut inlines = std::mem::take(&mut p.inlines);
     trim_para_edges_in_place(&mut inlines);

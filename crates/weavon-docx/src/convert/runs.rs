@@ -47,12 +47,9 @@ pub(super) enum RunAtom {
     Inline(Box<Inline>),
 }
 
-/// The run context of an inline element: inside a deletion, inside a link.
 #[derive(Clone, Copy, Default)]
 pub(super) struct RunMode {
-    /// `w:delText` and `w:delInstrText` count as text.
     pub(super) deleted: bool,
-    /// Run styles resolve as the runs of a hyperlink.
     pub(super) link: bool,
 }
 
@@ -155,7 +152,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Parses each child element of `parent` one nesting level deeper.
     fn parse_inline_children(
         &mut self,
         parent: ElemRef<'_>,
@@ -233,7 +229,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Parses a `w:ins` or `w:moveTo` for the track-changes mode.
     fn parse_inserted(
         &mut self,
         el: ElemRef<'_>,
@@ -277,7 +272,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Parses a `w:del` or `w:moveFrom` for the track-changes mode.
     fn parse_deleted(
         &mut self,
         el: ElemRef<'_>,
@@ -310,8 +304,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Parses an inline `w:sdt`: a check box gives its symbol, other content
-    /// controls give their content.
     fn parse_sdt_inline(
         &mut self,
         el: ElemRef<'_>,
@@ -458,7 +450,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Pushes one child of a run with the properties `props`.
     fn push_run_child(
         &mut self,
         child: ElemRef<'_>,

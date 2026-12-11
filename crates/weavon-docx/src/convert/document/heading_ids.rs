@@ -125,30 +125,21 @@ pub(in crate::convert) fn apply_identifiers_and_bookmarks(
     }
 }
 
-/// One pass that gives identifiers to the headings, strips their anchors
-/// and records the bookmarks that move to a heading identifier.
 struct HeadingIds<'o> {
     options: &'o ReaderOptions,
     auto_ids: bool,
-    /// The headings hold anchor spans to strip.
     has_anchors: bool,
-    /// Each bookmark of a heading retargets to the heading identifier.
     record_retarget: bool,
-    /// The bookmarks that fast direct headings deferred, by raw block index.
     heading_bookmarks: &'o [(usize, Text)],
-    /// The number of metadata blocks that left the start of the body.
     meta_blocks: usize,
     bookmark_cursor: usize,
     id_set: DocxIdSet,
     retarget: HashMap<Text, Text>,
     scratch: Text,
-    /// The number of anchors stripped from headings.
     stripped: usize,
 }
 
 impl HeadingIds<'_> {
-    /// Gives identifiers to the headings of `blocks`. Without nested headings
-    /// only the top-level headings are walked.
     fn assign(&mut self, blocks: &mut [Block], has_nested_headings: bool) {
         if !has_nested_headings {
             if !self.has_anchors && self.auto_ids {
@@ -189,8 +180,6 @@ impl HeadingIds<'_> {
         }
     }
 
-    /// Records the deferred bookmarks of the block at `idx` as retargets to
-    /// its heading identifier.
     fn register_deferred(&mut self, idx: usize, block: &Block) {
         let raw_idx = idx + self.meta_blocks;
         let bookmarks = self.heading_bookmarks;
@@ -218,8 +207,6 @@ impl HeadingIds<'_> {
         }
     }
 
-    /// Walks `block`. With `walk_inlines`, the walk also enters inlines, so
-    /// it finds the headings inside notes.
     fn block(&mut self, block: &mut Block, walk_inlines: bool) {
         match block {
             Block::Header(b) => {

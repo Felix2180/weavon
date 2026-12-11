@@ -96,7 +96,6 @@ impl Renderer<'_> {
         Ok(rendered)
     }
 
-    /// Renders an inline abstract as a paragraph, and the abstract title.
     fn abstract_fields(
         &mut self,
         fields: &mut TemplateContext,
@@ -135,7 +134,6 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    /// Adds the style ID fields of the title block. Returns the style IDs.
     fn title_style_ids(&mut self, fields: &mut TemplateContext) -> Result<Vec<String>> {
         let mut title_style_ids = Vec::with_capacity(5);
         for (field, name) in [
@@ -157,8 +155,6 @@ impl Renderer<'_> {
         Ok(title_style_ids)
     }
 
-    /// Adds the table of contents, the list of figures and the list of
-    /// tables when they are on, and removes them when they are off.
     fn contents_fields(
         &mut self,
         fields: &mut TemplateContext,
@@ -228,7 +224,6 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    /// Renders the template, or the default template, with `fields`.
     fn render_template(&mut self, fields: &TemplateContext) -> Result<String> {
         let fallback;
         let template = if let Some(template) = &self.options.template {

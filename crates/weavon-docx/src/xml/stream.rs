@@ -6,42 +6,26 @@ pub enum StreamError<E> {
     App(E),
 }
 
-/// The receiver of a streamed DOCX `word/document.xml` body.
 pub(crate) trait BodySink {
-    /// The error that a method of the sink returns to stop the stream.
     type Error;
 
-    /// Checks the `<w:document>` root and returns the interned URI of its `w`
-    /// namespace. The stream calls the other methods only after this one.
     fn root(&mut self, root: ElemRef<'_>, arena: &Arena) -> Result<SymId, Self::Error>;
 
-    /// Takes the first direct `<w:sectPr>` child of `<w:body>`. The stream
-    /// looks ahead for it before the first table, or before the first body
-    /// child when the notes or comments have tables.
     fn sect_pr(&mut self, sect: ElemRef<'_>);
 
-    /// Takes a direct `<w:p>` child that the stream scanned without arena
-    /// nodes. Returns `false` to get the paragraph again through `body_child`.
-    fn fast_para(&mut self, view: FastParaView<'_>) -> Result<bool, Self::Error>;
+    fn try_fast_para(&mut self, view: FastParaView<'_>) -> Result<bool, Self::Error>;
 
-    /// Takes a direct `<w:tbl>` child that the stream scanned without arena
-    /// nodes. Returns `false` to get the table again through `body_child`.
-    fn fast_table(&mut self, view: FastTableView<'_>) -> Result<bool, Self::Error>;
+    fn try_fast_table(&mut self, view: FastTableView<'_>) -> Result<bool, Self::Error>;
 
-    /// Takes each other direct child element of `<w:body>`.
     fn body_child(&mut self, child: ElemRef<'_>) -> Result<(), Self::Error>;
 }
 
-/// Streams a DOCX `word/document.xml` part into `sink` with a single reused
-/// compact arena. The arena holds one direct child of `<w:body>` at a time,
-/// and eligible `<w:p>` and `<w:tbl>` children skip the arena.
-///
 /// Falls back to full [`CompactDoc::parse_bytes`] only when the input contains
 /// an internal `<!DOCTYPE`.
 pub(crate) fn stream_docx_body<S: BodySink>(
     bytes: Vec<u8>,
     limits: &XmlLimits,
-    has_external_tables: bool,
+    notes_or_comments_have_tables: bool,
     sink: &mut S,
 ) -> Result<bool, StreamError<S::Error>> {
     let (source, start_offset) = decode_owned_utf8(bytes).map_err(StreamError::Xml)?;
@@ -86,24 +70,18 @@ pub(crate) fn stream_docx_body<S: BodySink>(
     state
         .charge_dom(0, source.len())
         .map_err(StreamError::Xml)?;
-    let mut stream = StreamState::new(has_external_tables);
+    let mut stream = StreamState::new(notes_or_comments_have_tables);
     let streamed = state.stream_body(&source, &mut arena, &mut stream, sink)?;
     limits.commit(state.dom.used());
     Ok(streamed)
 }
 
-/// The state of one streamed `word/document.xml` body.
 struct StreamState {
-    /// The notes or comments have tables, so the first direct `<w:sectPr>`
-    /// is looked up before the first body child.
-    has_external_tables: bool,
-    /// The interned URI of the `w` namespace of the root.
+    notes_or_comments_have_tables: bool,
     w_uri: SymId,
-    /// The sink accepted the root, so it takes the body children.
     root_seen: bool,
     found_body: bool,
     in_body: bool,
-    /// The `w`, `r` and `m` prefixes of `<w:body>` are bound to their namespaces.
     w_bound: bool,
     r_bound: bool,
     m_bound: bool,
@@ -112,9 +90,9 @@ struct StreamState {
 }
 
 impl StreamState {
-    pub(super) fn new(has_external_tables: bool) -> Self {
+    pub(super) fn new(notes_or_comments_have_tables: bool) -> Self {
         Self {
-            has_external_tables,
+            notes_or_comments_have_tables,
             w_uri: 0,
             root_seen: false,
             found_body: false,
@@ -232,8 +210,6 @@ impl ParserState {
         Ok(st.found_body)
     }
 
-    /// Parses an end tag. When it closes a direct child of `<w:body>`, gives
-    /// the child to the sink and resets the arena.
     fn stream_end_tag<S: BodySink>(
         &mut self,
         source: &str,
@@ -256,9 +232,6 @@ impl ParserState {
         Ok(())
     }
 
-    /// Gives the direct `<w:body>` child `id` to the sink, after the first
-    /// direct `<w:sectPr>` when the stream has not given that yet, and resets
-    /// the arena.
     fn emit_body_child<S: BodySink>(
         &mut self,
         source: &str,
@@ -283,8 +256,6 @@ impl ParserState {
         Ok(())
     }
 
-    /// Parses the root element `<w:document>`: materializes it temporarily so
-    /// the sink can check it.
     fn stream_root_start<S: BodySink>(
         &mut self,
         source: &str,
@@ -313,7 +284,6 @@ impl ParserState {
         Ok(())
     }
 
-    /// Parses a direct child of `<w:document>` and finds the first `<w:body>`.
     fn stream_document_child<S: BodySink>(
         &mut self,
         source: &str,
@@ -348,14 +318,13 @@ impl ParserState {
             top.elem_id = NONE;
             top.last_child = NONE;
         }
-        if st.in_body && st.has_external_tables && !st.sect_pr_resolved && st.root_seen {
+        if st.in_body && st.notes_or_comments_have_tables && !st.sect_pr_resolved && st.root_seen {
             self.resolve_first_direct_sect_pr(source, arena, st.w_uri, sink);
             st.sect_pr_resolved = true;
         }
         Ok(())
     }
 
-    /// Whether the innermost binding of `prefix` names a namespace that `is_ns` accepts.
     fn prefix_bound(&self, arena: &Arena, prefix: &str, is_ns: impl Fn(SymId) -> bool) -> bool {
         self.ns_bindings
             .iter()
@@ -364,13 +333,10 @@ impl ParserState {
             .is_some_and(|&(_, u)| is_ns(u))
     }
 
-    /// The fast budget of one direct body child: what the DOM charge has left.
     fn fast_budget(&self) -> FastBudget {
         FastBudget::new(self.dom.left() / NODE_RECORD_BYTES, self.dom.left())
     }
 
-    /// Gives a common direct `<w:p>` child to the sink without arena nodes.
-    /// Returns `false` when the general path must parse it.
     fn try_stream_fast_para<S: BodySink>(
         &mut self,
         source: &str,
@@ -397,7 +363,7 @@ impl ParserState {
             runs: &st.buffers.runs,
             text: st.buffers.text(source),
         };
-        if !sink.fast_para(view).map_err(StreamError::App)? {
+        if !sink.try_fast_para(view).map_err(StreamError::App)? {
             return Ok(false);
         }
         self.dom.add(node_bytes(para.add_nodes, para.add_bytes));
@@ -405,8 +371,6 @@ impl ParserState {
         Ok(true)
     }
 
-    /// Gives a simple direct `<w:tbl>` child to the sink without arena nodes.
-    /// Returns `false` when the general path must parse it.
     fn try_stream_fast_table<S: BodySink>(
         &mut self,
         source: &str,
@@ -445,7 +409,7 @@ impl ParserState {
             runs: &buffers.runs,
             text: buffers.text(source),
         };
-        if !sink.fast_table(view).map_err(StreamError::App)? {
+        if !sink.try_fast_table(view).map_err(StreamError::App)? {
             return Ok(false);
         }
         self.dom.add(node_bytes(table.add_nodes, table.add_bytes));

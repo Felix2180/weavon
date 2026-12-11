@@ -119,7 +119,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                 FastRun::Bookmark {
                     name_start,
                     name_len,
-                } if mode.notes_and_bookmarks => {
+                } if mode.allow_notes_and_bookmarks => {
                     let name = text.slice(name_start, name_len);
                     if name.eq_ignore_ascii_case("_GoBack") {
                         bailed = true;
@@ -148,14 +148,14 @@ impl<'a, 'b> Converter<'a, 'b> {
                         prev_is_fmt = false;
                     }
                 }
-                FastRun::FootnoteRef { id_start, id_len } if mode.notes_and_bookmarks => {
+                FastRun::FootnoteRef { id_start, id_len } if mode.allow_notes_and_bookmarks => {
                     let note =
                         self.expand_note(NoteKind::Footnote, text.slice(id_start, id_len))?;
                     scratch.push(note);
                     has_non_ws = true;
                     prev_is_fmt = false;
                 }
-                FastRun::EndnoteRef { id_start, id_len } if mode.notes_and_bookmarks => {
+                FastRun::EndnoteRef { id_start, id_len } if mode.allow_notes_and_bookmarks => {
                     let note = self.expand_note(NoteKind::Endnote, text.slice(id_start, id_len))?;
                     scratch.push(note);
                     has_non_ws = true;
@@ -186,8 +186,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(Some((exact, has_non_ws)))
     }
 
-    /// Renders a fast hyperlink run. Returns `None` when the general path
-    /// must render the paragraph.
     fn fast_link(
         &mut self,
         link: FastLink,
@@ -223,7 +221,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         ))
     }
 
-    /// Records the counters that a fast path restores when it falls back.
     fn fast_snapshot(&self) -> FastSnapshot {
         FastSnapshot {
             anchor_count: self.anchor_count,
@@ -370,9 +367,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(true)
     }
 
-    /// Checks the paragraph style of each fast table cell. The check of the
-    /// previous style is cached, since almost all cells share a style such
-    /// as `"Compact"`.
     fn fast_cell_styles_ok(&self, cells: &[FastTableCell], text: FastText<'_>) -> bool {
         let mut last_checked_style: Option<&str> = None;
         let mut checked_empty_style = false;
@@ -525,9 +519,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(true)
     }
 
-    /// Chooses how a fast paragraph with the style `style_id` goes to the
-    /// output. Returns whether the paragraph is source code, and the route,
-    /// or `None` when the general path must parse it.
     fn fast_para_route(
         &self,
         style_id: Option<&str>,
@@ -590,9 +581,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         })
     }
 
-    /// Renders the runs of a fast paragraph. Returns the inlines and whether
-    /// they hold more than white space, or `None` when the general path must
-    /// parse the paragraph.
     fn fast_para_inlines<'s>(
         &mut self,
         view: FastParaView<'s>,
@@ -613,7 +601,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
         let mode = FastRunMode {
             keep_styles: self.keep_styles(),
-            notes_and_bookmarks: true,
+            allow_notes_and_bookmarks: true,
             defer_heading_bookmarks,
         };
         let Some((rendered, has_non_ws)) =
@@ -633,8 +621,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(Some((rendered, has_non_ws)))
     }
 
-    /// Sets the numbering of a fast paragraph: its own `w:numPr`, else the
-    /// numbering of its style, else the numbering that names its style.
     fn set_fast_para_num_pr(
         &self,
         view: FastParaView<'_>,
@@ -659,37 +645,27 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 }
 
-/// How a fast paragraph goes to the output.
 enum ParaRoute {
-    /// Straight to the output blocks as a `Para`.
     DirectPara,
-    /// Straight to the output blocks as a `Header` with this level and class.
     DirectHeader(i64, Option<Text>),
-    /// To the body items, with these properties and style names.
     Buffered(Box<(ParaProps, StyleNames)>),
 }
 
-/// What the fast run renderer takes.
 #[derive(Clone, Copy)]
 struct FastRunMode {
     keep_styles: bool,
-    /// Bookmarks and note references give inlines. Else they stop the fast path.
-    notes_and_bookmarks: bool,
-    /// A bookmark between two non-space runs goes to the heading bookmarks.
+    allow_notes_and_bookmarks: bool,
     defer_heading_bookmarks: bool,
 }
 
 impl FastRunMode {
-    /// The mode of a fast table cell.
     const CELL: Self = Self {
         keep_styles: false,
-        notes_and_bookmarks: false,
+        allow_notes_and_bookmarks: false,
         defer_heading_bookmarks: false,
     };
 }
 
-/// The converter counters that a fast path restores when it falls back to
-/// the general path.
 #[derive(Clone, Copy)]
 struct FastSnapshot {
     anchor_count: usize,
@@ -701,8 +677,6 @@ struct FastSnapshot {
     expanded_text_bytes_used: u64,
 }
 
-/// Returns the number of leading header rows of a fast table, or `None`
-/// when a row has a different width or a header row follows a body row.
 fn fast_table_header_count(
     rows: &[FastTableRow],
     num_cols: usize,
@@ -729,8 +703,6 @@ fn fast_table_header_count(
     Some(header_count)
 }
 
-/// Returns the column specifications of a fast table. The widths come from
-/// `grid_widths` when it is not empty, and the alignments from `body_cells`.
 fn fast_col_specs(
     grid_widths: &[f64],
     body_cells: Option<&[FastTableCell]>,
@@ -772,8 +744,6 @@ fn fast_col_specs(
         .collect()
 }
 
-/// Returns the plain text of a fast source-code paragraph, or `None` when a
-/// run is not text, a space, a line break or a bookmark.
 fn fast_code_text(runs: &[FastRun], text: FastText<'_>) -> Option<Text> {
     let mut code = Text::with_capacity(runs.len().saturating_mul(16));
     for &run in runs {

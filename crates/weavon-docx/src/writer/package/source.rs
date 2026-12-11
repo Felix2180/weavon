@@ -458,7 +458,6 @@ pub(super) fn finish(
     write_package(&package, &update.parts, update.context, stamp)
 }
 
-/// The parts that rendering needs and the source package does not have.
 struct NewParts {
     styles: Option<String>,
     numbering: Option<String>,
@@ -496,7 +495,6 @@ impl NewParts {
     }
 }
 
-/// The rendered comments or footnotes, and the path of their part.
 struct NotePart {
     kind: &'static str,
     part: LinkPart,
@@ -505,7 +503,6 @@ struct NotePart {
     content: Xml,
 }
 
-/// The parts that replace or add to the parts of the source package.
 struct PackageUpdate<'r> {
     package: &'r SourcePackage,
     budget: &'r Budget,
@@ -522,8 +519,6 @@ impl PackageUpdate<'_> {
         }
     }
 
-    /// Adds the rendered content of `note` to its part, and the links of
-    /// the content to the relationships of the part.
     fn note_part(
         &mut self,
         note: NotePart,
@@ -580,8 +575,6 @@ impl PackageUpdate<'_> {
         Ok(())
     }
 
-    /// Adds the relationships that rendering made to the relationships of
-    /// the main part.
     fn main_relationships(&mut self, main: &str, additions: &mut [Relationship]) -> Result<()> {
         let rels_path = rels_part_for(main);
         if main != DOC {
@@ -608,8 +601,6 @@ impl PackageUpdate<'_> {
         Ok(())
     }
 
-    /// Updates the core properties part when the metadata changed, and adds
-    /// the part to the package when the source package does not have it.
     fn core_part(
         &mut self,
         core: &str,
@@ -666,7 +657,6 @@ impl PackageUpdate<'_> {
         Ok(())
     }
 
-    /// Adds the new content type entries to the content types part.
     fn content_types(&mut self, types: String, source_types: Option<XmlDoc>) -> Result<()> {
         if types.is_empty() {
             return Ok(());

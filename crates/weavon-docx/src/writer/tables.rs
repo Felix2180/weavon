@@ -16,15 +16,11 @@ struct Span {
     cols: usize,
 }
 
-/// A row of a table section, and where it is in the section.
 #[derive(Clone, Copy)]
 struct RowSpec<'r> {
     row: &'r Row,
-    /// Whether the row repeats as a header row on each page.
     header: bool,
-    /// The number of row head columns of the section.
     row_head: usize,
-    /// The number of rows that a vertical merge from this row can span.
     rows_left: usize,
 }
 

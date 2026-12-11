@@ -31,8 +31,6 @@ pub(super) enum PartRels<'a> {
     Lazy(&'a OnceCell<RelsIndex>),
 }
 
-/// The part that an element comes from: its namespaces, its path and its
-/// relationships.
 #[derive(Clone, Copy)]
 pub(super) struct PartScope<'p> {
     pub(super) ns: &'p DocxNs,
@@ -40,7 +38,6 @@ pub(super) struct PartScope<'p> {
     pub(super) rels: PartRels<'p>,
 }
 
-/// The size and the text of an image.
 pub(super) struct ImageMeta<'a> {
     pub(super) width: Option<Text>,
     pub(super) height: Option<Text>,
@@ -749,8 +746,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Adds the blocks of a text box to the caption blocks when a paragraph
-    /// of it is a caption, else to the extra blocks.
     fn push_text_box(
         &mut self,
         content: ElemRef<'_>,

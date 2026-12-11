@@ -340,8 +340,6 @@ impl ParserState {
         Ok((empty, ns_decl_count, has_pending_attrs))
     }
 
-    /// Rejects an `xmlns` attribute at `key_start..key_end` that the start
-    /// tag already declares. A tag with many declarations moves to a set.
     fn check_xmlns_duplicate<'s>(
         &mut self,
         source: &'s str,
@@ -393,9 +391,6 @@ impl ParserState {
         Ok(())
     }
 
-    /// Scans `="value"` after an attribute name at `pos`, with optional white
-    /// space around `=`. Returns the value span, whether the value holds `&`,
-    /// and the position after the closing quote.
     fn scan_attr_value(
         &mut self,
         source: &str,

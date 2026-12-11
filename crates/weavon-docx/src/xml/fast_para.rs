@@ -1,9 +1,5 @@
 use super::*;
 
-/// Scans a common `<w:p>...</w:p>` paragraph directly from validated XML bytes
-/// into `out.runs` without allocating `Arena` nodes. Returns `Ok(None)` on any uncommon
-/// construct so the caller falls back cleanly to the general DOM path, or
-/// `Err(XmlError::DomBudget)` immediately if the XML budget is exceeded.
 pub(super) fn scan_fast_para(
     scan: FastScan<'_>,
     tag_start: usize,
@@ -91,9 +87,6 @@ pub(super) fn scan_fast_para(
     }))
 }
 
-/// Scans the runs, bookmarks, math and hyperlinks of a fast paragraph up to
-/// `</w:p>`. Returns the position after `</w:p>`, or `None` when a child is
-/// not one that the fast path takes.
 pub(super) fn scan_fast_para_runs(
     scan: FastScan<'_>,
     mut p: usize,
@@ -135,14 +128,11 @@ pub(super) fn scan_fast_para_runs(
     Ok(None)
 }
 
-/// The text form of a fast run before its `<w:t>`.
 enum RunKind {
     Text(FastTextKind),
     Styled(u32, u32),
 }
 
-/// Scans one `<w:r>` run whose content starts at `p` and pushes it to
-/// `out.runs`. Returns the position after `</w:r>`.
 #[inline(always)]
 fn scan_fast_run(
     scan: FastScan<'_>,
@@ -225,9 +215,6 @@ fn scan_fast_run(
     Ok(Some(after_r))
 }
 
-/// Scans the `<w:rPr>` at `p` of a fast run: one `w:rStyle`, or `w:b` or
-/// `w:i` with its complex-script twin. Returns the run kind and the position
-/// after `</w:rPr>`.
 fn scan_fast_run_props(
     scan: FastScan<'_>,
     mut p: usize,
@@ -267,15 +254,12 @@ fn scan_fast_run_props(
     eq8(bytes, p, b"</w:rPr>").then_some((kind, p + 8))
 }
 
-/// The kind of a note reference in a fast run.
 #[derive(Clone, Copy)]
 enum NoteRef {
     Footnote,
     Endnote,
 }
 
-/// Scans a `<w:footnoteReference w:id="..."/>` or `<w:endnoteReference
-/// w:id="..."/>` at `p` that ends its run. Returns the position after `</w:r>`.
 #[inline]
 fn scan_fast_note_ref(
     scan: FastScan<'_>,
@@ -306,8 +290,6 @@ fn scan_fast_note_ref(
     Ok(Some(after_ref + 6))
 }
 
-/// Scans `<w:bookmarkStart w:id="..." w:name="..." />` or
-/// `<w:bookmarkEnd w:id="..." />` at `p`. Returns the position after the tag.
 fn scan_fast_bookmark(
     scan: FastScan<'_>,
     p: usize,
@@ -389,8 +371,6 @@ fn scan_fast_bookmark(
     Ok(None)
 }
 
-/// Scans a simple `<m:oMath>...</m:oMath>` at `p`. Returns the position
-/// after `</m:oMath>`.
 fn scan_fast_math(
     scan: FastScan<'_>,
     p: usize,
@@ -410,10 +390,6 @@ fn scan_fast_math(
     Ok(Some(after))
 }
 
-/// Scans `<w:hyperlink r:id="..." [w:tooltip="..."]><w:r>[<w:rPr><w:rStyle
-/// w:val="..."/></w:rPr>]<w:t ...>TEXT</w:t></w:r></w:hyperlink>`, where
-/// `rid_start` is the start of the `r:id` value. Returns the position after
-/// `</w:hyperlink>`.
 fn scan_fast_hyperlink(
     scan: FastScan<'_>,
     rid_start: usize,

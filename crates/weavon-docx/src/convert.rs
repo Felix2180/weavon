@@ -121,7 +121,7 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         native_features,
     );
 
-    let has_external_tables = parts.has_external_tables();
+    let notes_or_comments_have_tables = parts.notes_or_comments_have_tables();
     let capacity = (main_bytes.len() / 512).min(16_384);
     let mut stream = BodyStream {
         conv: &mut conv,
@@ -138,11 +138,16 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         doc_rels: &doc_rels,
         rels_part: &rels_part,
     };
-    let found_body = stream_docx_body(main_bytes, &xml_limits, has_external_tables, &mut stream)
-        .map_err(|err| match err {
-            StreamError::Xml(xml_err) => map_xml_error(xml_err),
-            StreamError::App(app_err) => app_err,
-        })?;
+    let found_body = stream_docx_body(
+        main_bytes,
+        &xml_limits,
+        notes_or_comments_have_tables,
+        &mut stream,
+    )
+    .map_err(|err| match err {
+        StreamError::Xml(xml_err) => map_xml_error(xml_err),
+        StreamError::App(app_err) => app_err,
+    })?;
     let BodyStream {
         mut raw_items,
         mut streamed_blocks,
@@ -417,7 +422,6 @@ fn reset_deeper_lists(counters: &mut ListCounters, level: i64) {
     }
 }
 
-/// What the converter saw in the body, for the passes after the body.
 struct BodyFacts {
     anchor_count: usize,
     has_anchors: bool,

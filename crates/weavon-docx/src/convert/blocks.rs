@@ -246,8 +246,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    /// Emits the table at `place` (its index, its list level and the index
-    /// of its caption paragraph) with its caption. Returns the next index.
     fn emit_table(
         &mut self,
         merged: &mut [BodyItem],
@@ -275,8 +273,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         idx + 1 + usize::from(caption_idx.is_some())
     }
 
-    /// Emits the source-code paragraph at `idx`. Without kept styles it
-    /// joins the source-code paragraphs that follow. Returns the next index.
     fn emit_source_code(
         &mut self,
         merged: &mut [BodyItem],
@@ -324,9 +320,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         end
     }
 
-    /// Emits the paragraph at `idx` that has no text: an empty paragraph
-    /// when the reader keeps those, and its rule. Returns whether it emitted
-    /// a definition part.
     fn emit_empty_para(
         &mut self,
         merged: &mut [BodyItem],
@@ -365,7 +358,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         has_definition
     }
 
-    /// Emits the heading paragraph at `idx` with its level and class.
     fn emit_heading(
         &mut self,
         merged: &mut [BodyItem],
@@ -403,9 +395,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         blocks.extend(take_extra(merged, idx));
     }
 
-    /// Emits the block quote that starts at `idx`. Without kept styles it
-    /// takes the block-quote paragraphs that follow. Returns the next index
-    /// and whether it emitted a definition part.
     fn emit_blockquote(
         &mut self,
         merged: &mut [BodyItem],
@@ -502,8 +491,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         (end, has_definition)
     }
 
-    /// Emits the plain paragraph at `idx`. Returns whether it emitted a
-    /// definition part.
     fn emit_para(&mut self, merged: &mut [BodyItem], idx: usize, blocks: &mut Vec<Block>) -> bool {
         let BodyItem::Para(p) = &merged[idx] else {
             return false;

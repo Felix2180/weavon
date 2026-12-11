@@ -18,7 +18,6 @@ struct RawCell {
 }
 
 impl RawCell {
-    /// An empty cell that fills one grid column.
     fn empty() -> Self {
         RawCell {
             blocks: Vec::new(),
@@ -41,15 +40,9 @@ struct RawRow {
     cells: Vec<RawCell>,
 }
 
-/// The cells of the table on its grid of `max_cols` columns.
 struct CellGrid {
-    /// For each row and each grid column, the index of the cell in the row
-    /// that covers the column.
     map: Vec<Vec<Option<usize>>>,
-    /// For each cell, the number of rows that it spans.
     row_spans: Vec<Vec<usize>>,
-    /// For each cell, whether it continues a vertical merge and so is not
-    /// in the output.
     skip: Vec<Vec<bool>>,
 }
 
@@ -140,9 +133,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok((table, list_level))
     }
 
-    /// Reads the column widths of `w:tblGrid`, and whether they are all
-    /// valid. A grid column width that is not an integer makes all the
-    /// widths default; a zero width makes only its column default.
     fn table_grid(&self, tbl: ElemRef<'_>, ns: &DocxNs) -> Result<(Vec<f64>, bool)> {
         let mut grid_widths: Vec<f64> = Vec::new();
         let mut grid_widths_valid = true;
@@ -162,9 +152,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok((grid_widths, grid_widths_valid))
     }
 
-    /// Reads the row `tr` with the empty cells of `w:gridBefore` and
-    /// `w:gridAfter`. Returns the row and the number of grid columns that its
-    /// cells fill.
     fn read_table_row(
         &mut self,
         tr: ElemRef<'_>,
@@ -211,8 +198,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok((row, explicit_cells))
     }
 
-    /// Reads the cell `tc` and lowers `list_level` to the lowest list level
-    /// in the cell.
     fn read_table_cell(
         &mut self,
         tc: ElemRef<'_>,
@@ -257,9 +242,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         })
     }
 
-    /// Gives the table the columns of the first body row (else of the first
-    /// row), at most as many as the grid has, as Pandoc does. Pads or cuts
-    /// each row to that width, and returns it.
     fn fit_rows_to_grid(
         &mut self,
         raw_rows: &mut [RawRow],
@@ -300,9 +282,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(max_cols)
     }
 
-    /// Places the cells on the grid and resolves the vertical merges. A
-    /// merge does not cross from the head into the body, except with the
-    /// Office shadow.
     fn cell_grid(&self, raw_rows: &[RawRow], header_count: usize, max_cols: usize) -> CellGrid {
         let num_rows = raw_rows.len();
         let mut map: Vec<Vec<Option<usize>>> = vec![vec![None; max_cols]; num_rows];
@@ -371,7 +350,6 @@ impl<'a, 'b> Converter<'a, 'b> {
         }
     }
 
-    /// Returns the widths of the first `max_cols` grid columns.
     fn column_widths(&self, grid_widths: &[f64], max_cols: usize) -> Vec<ColWidth> {
         // Exact <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> ColWidth formula, over the whole grid:
         // fracs = [w / (page_width - 10*(n-1))], normalized by sum(fracs) if sum(fracs) > 1.0.
@@ -417,7 +395,6 @@ impl<'a, 'b> Converter<'a, 'b> {
     }
 }
 
-/// Marks the head rows and moves them to the start. Returns their count.
 fn mark_header_rows(raw_rows: &mut [RawRow], tbl_look_first_row: bool) -> usize {
     if tbl_look_first_row && let Some(first) = raw_rows.first_mut() {
         first.is_header = true;
@@ -440,8 +417,6 @@ fn mark_header_rows(raw_rows: &mut [RawRow], tbl_look_first_row: bool) -> usize 
     raw_rows.iter().take_while(|r| r.is_header).count()
 }
 
-/// Converts single-Para cells to Plain ONLY when every cell that the table
-/// keeps has at most one simple paragraph (oracle-verified).
 fn simplify_cells(raw_rows: &mut [RawRow]) {
     let all_simple_cells = raw_rows.iter().all(|r| {
         r.cells.iter().all(|c| {
@@ -462,8 +437,6 @@ fn simplify_cells(raw_rows: &mut [RawRow]) {
     }
 }
 
-/// Column alignments come from the first body row, else from the first
-/// row; each Cell keeps its own alignment.
 fn column_alignments(
     raw_rows: &[RawRow],
     grid: &CellGrid,
@@ -487,8 +460,6 @@ fn column_alignments(
     col_aligns
 }
 
-/// Builds the output rows without the cells that continue a vertical
-/// merge. Returns the head rows and the body rows.
 fn output_rows(
     raw_rows: Vec<RawRow>,
     grid: &CellGrid,

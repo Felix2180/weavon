@@ -1,7 +1,5 @@
 use super::*;
 
-/// Reads every entry of the package into a snapshot when the reader keeps
-/// the Office shadow, so the writer can replay the parts it does not change.
 pub(super) fn snapshot_package(
     zip: &mut Archive<'_>,
     context: &mut Context,
@@ -21,7 +19,6 @@ pub(super) fn snapshot_package(
     Ok(Some(Arc::new(SourcePackage { entries })))
 }
 
-/// Returns the path of the main document part from the package relationships.
 pub(super) fn main_part_path(
     archive: &mut PartSource<'_>,
     xml_limits: &XmlLimits,
@@ -40,8 +37,6 @@ pub(super) fn main_part_path(
     resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))
 }
 
-/// Records the source XML of each top-level block, and the hashes of the
-/// document and of its core properties, in the Office shadow.
 pub(super) fn record_shadow(
     mut shadow: OfficeShadow,
     raw: &[Option<Arc<str>>],
@@ -217,7 +212,6 @@ pub(super) fn optional_part<T>(parsed: std::result::Result<T, XmlError>) -> Resu
     }
 }
 
-/// The parts of the package that the main document refers to.
 pub(super) struct DocParts {
     pub(super) styles: StyleSheet,
     pub(super) numbering: Numbering,
@@ -255,7 +249,7 @@ impl DocParts {
         })
     }
 
-    pub(super) fn has_external_tables(&self) -> bool {
+    pub(super) fn notes_or_comments_have_tables(&self) -> bool {
         self.footnotes.has_tables() || self.endnotes.has_tables() || self.comments.has_tables()
     }
 }

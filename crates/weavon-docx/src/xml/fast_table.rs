@@ -1,8 +1,5 @@
 use super::*;
 
-/// Scans `<w:tblPr>...</w:tblPr>` containing only simple empty `w:*` property tags
-/// (e.g. `tblStyle`, `tblW`, `tblLook`, `tblInd`, `tblLayout`, `jc`), where `p` is
-/// after `<w:tblPr>`. Returns `Ok(Some((tbl_look_first_row, after_tbl_pr)))`.
 fn scan_fast_tbl_pr(
     scan: FastScan<'_>,
     mut p: usize,
@@ -215,9 +212,6 @@ pub(super) fn scan_fast_table(
     Ok(None)
 }
 
-/// Scans the `<w:gridCol>` children of a `<w:tblGrid>`, where `p` is after
-/// `<w:tblGrid>`, into `grid_widths`. Returns whether each width is a number,
-/// and the position after `</w:tblGrid>`.
 fn scan_fast_grid(
     scan: FastScan<'_>,
     mut p: usize,
@@ -255,9 +249,6 @@ fn scan_fast_grid(
     Ok(Some((grid_widths_valid, p)))
 }
 
-/// Scans a `<w:trPr>` that holds at most a `<w:tblHeader>`, where `p` is
-/// after `<w:trPr>`. Returns whether the row is a header row, and the
-/// position after `</w:trPr>`.
 fn scan_fast_row_props(
     scan: FastScan<'_>,
     mut p: usize,
@@ -284,8 +275,6 @@ fn scan_fast_row_props(
     (eq8(bytes, p, b"</w:trPr") && bytes.get(p + 8) == Some(&b'>')).then_some((is_header, p + 9))
 }
 
-/// Scans one `<w:tc>` that holds a single paragraph, where `p` is after
-/// `<w:tc>`, and pushes it to `out.cells`. Returns the position after `</w:tc>`.
 fn scan_fast_cell(
     scan: FastScan<'_>,
     mut p: usize,
