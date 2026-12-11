@@ -598,6 +598,33 @@ class RustCountTests(unittest.TestCase):
         )
         self.assertEqual(self.counts("format-string"), {"weavon-demo": 2})
 
+    def test_format_names_are_the_format_id_names_and_not_cargo_features(self) -> None:
+        write(self.root, "crates/weavon-data/data/cold/cli_info_input_formats.txt", "html\n")
+        write(
+            self.root,
+            "crates/weavon-core/src/format_id.rs",
+            'format_ids! {\n    Html => "html",\n    Obsidian => "obsidian",\n}\n',
+        )
+        write(
+            self.root,
+            "crates/weavon/src/formats.rs",
+            'const NATIVE_READERS: &[&str] = &[\n    #[cfg(feature = "reader-pdf")]\n    "obsidian",\n];\n'
+            'const NATIVE_WRITERS: &[&str] = &[];\n',
+        )
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            'fn a(f: &str) -> bool { f == "reader-pdf" }\n'
+            'fn b(f: &str) -> bool { f == "html" }\n'
+            'fn c(f: &[u8]) -> bool { f == b"html" }\n'
+            'fn d(f: &str) -> bool { f == "obsidian" }\n',
+        )
+        hits = hygiene.collect_findings(self.root, ["format-string"])["format-string"]
+        self.assertEqual(
+            [text.split(": ", 1)[0] for _, text in hits],
+            ["crates/weavon-demo/src/lib.rs:2", "crates/weavon-demo/src/lib.rs:4"],
+        )
+
     def test_tool_without_reader_counts(self) -> None:
         write(self.root, "tools/orphan.py", "print(1)\n")
         write(self.root, "tools/read_by_doc.py", "print(1)\n")
