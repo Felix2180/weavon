@@ -376,6 +376,9 @@ fn takes_indent(block: &Block) -> bool {
             | Block::CodeBlock(..)
             | Block::BlockQuote(_)
             | Block::Div(..)
+            | Block::Table(_)
+            | Block::RawBlock(..)
+            | Block::Figure(..)
     )
 }
 
