@@ -9,6 +9,10 @@
   drops the output and keeps each warning in the messages of the reply.
 - Without `--sandbox`, and with `--compat=pandoc`, a Lua script has the same
   access as Weavon itself, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+- Each long loop in a function of the Lua string, table, utf8 and base
+  libraries counts against the instruction limit of the script and stops
+  at its deadline. Examples are `string.pack`, `table.unpack` and
+  `utf8.codes`.
 
 ### Fixed
 

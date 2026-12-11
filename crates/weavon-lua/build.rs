@@ -336,7 +336,8 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     std::fs::write(out.join("weavon_poll.h"), poll_h)?;
 
     // 1. lstrlib.c: string.sub, reverse, lower, upper, rep, byte, char, format,
-    //    pattern matching/backtracking, plain find, gmatch, gsub.
+    //    pattern matching/backtracking, plain find, gmatch, gsub, pack, packsize,
+    //    unpack.
     let mut lstrlib = read_utf8_lf(&lua_dir.join("lstrlib.c"))?;
     for (needle, replacement) in [
         (
@@ -427,12 +428,56 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             "  while (n < max_s) {\n",
             "  while (n < max_s) {\n    WEAVON_POLL(L);\n",
         ),
+        (
+            "      do {  /* look for a ']' */\n        if (l_unlikely(p == ms->p_end))\n",
+            "      do {  /* look for a ']' */\n        WEAVON_POLL(ms->L);\n        if (l_unlikely(p == ms->p_end))\n",
+        ),
+        (
+            "static int matchbracketclass (int c, const char *p, const char *ec) {\n",
+            "static int matchbracketclass (MatchState *ms, int c, const char *p,\n                              const char *ec) {\n",
+        ),
+        (
+            "  while (++p < ec) {\n",
+            "  while (++p < ec) {\n    WEAVON_POLL(ms->L);\n",
+        ),
+        (
+            "      case '[': return matchbracketclass(c, p, ep-1);\n",
+            "      case '[': return matchbracketclass(ms, c, p, ep-1);\n",
+        ),
+        (
+            "            if (!matchbracketclass(uchar(previous), p, ep - 1) &&\n               matchbracketclass(uchar(*s), p, ep - 1)) {\n",
+            "            if (!matchbracketclass(ms, uchar(previous), p, ep - 1) &&\n               matchbracketclass(ms, uchar(*s), p, ep - 1)) {\n",
+        ),
+        (
+            "static int nospecials (const char *p, size_t l) {\n  size_t upto = 0;\n  do {\n",
+            "static int nospecials (lua_State *L, const char *p, size_t l) {\n  size_t upto = 0;\n  do {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "  if (find && (lua_toboolean(L, 4) || nospecials(p, lp))) {\n",
+            "  if (find && (lua_toboolean(L, 4) || nospecials(L, p, lp))) {\n",
+        ),
+        (
+            "  luaL_buffinit(L, &b);\n  while (*fmt != '\\0') {\n",
+            "  luaL_buffinit(L, &b);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "        while (len++ < (size_t)size)  /* pad extra space */\n          luaL_addchar(&b, LUAL_PACKPADBYTE);\n",
+            "        while (len++ < (size_t)size) {  /* pad extra space */\n          WEAVON_POLL(L);\n          luaL_addchar(&b, LUAL_PACKPADBYTE);\n        }\n",
+        ),
+        (
+            "  size_t totalsize = 0;  /* accumulate total size of result */\n  initheader(L, &h);\n  while (*fmt != '\\0') {\n",
+            "  size_t totalsize = 0;  /* accumulate total size of result */\n  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
+            "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
+        ),
     ] {
         lstrlib = patch_once(&lstrlib, "lstrlib.c", needle, replacement)?;
     }
     std::fs::write(out.join("lstrlib_inst.c"), lstrlib)?;
 
-    // 2. ltablib.c: table.insert, remove, move, concat, sort.
+    // 2. ltablib.c: table.insert, remove, move, concat, sort, pack, unpack.
     let mut ltablib = read_utf8_lf(&lua_dir.join("ltablib.c"))?;
     for (needle, replacement) in [
         (
@@ -475,12 +520,20 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             "  while (lo < up) {  /* loop for tail recursion */\n",
             "  while (lo < up) {  /* loop for tail recursion */\n    WEAVON_POLL(L);\n",
         ),
+        (
+            "  for (i = n; i >= 1; i--)  /* assign elements */\n    lua_seti(L, 1, i);\n",
+            "  for (i = n; i >= 1; i--) {  /* assign elements */\n    WEAVON_POLL(L);\n    lua_seti(L, 1, i);\n  }\n",
+        ),
+        (
+            "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n",
+            "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n    WEAVON_POLL(L);\n",
+        ),
     ] {
         ltablib = patch_once(&ltablib, "ltablib.c", needle, replacement)?;
     }
     std::fs::write(out.join("ltablib_inst.c"), ltablib)?;
 
-    // 3. lutf8lib.c: utf8.len, codepoint, char, offset.
+    // 3. lutf8lib.c: utf8.len, codepoint, char, offset, codes.
     let mut lutf8lib = read_utf8_lf(&lua_dir.join("lutf8lib.c"))?;
     for (needle, replacement) in [
         (
@@ -510,6 +563,18 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         (
             "       while (n > 0 && posi < (lua_Integer)len) {\n",
             "       while (n > 0 && posi < (lua_Integer)len) {\n         WEAVON_POLL(L);\n",
+        ),
+        (
+            "         do {  /* find beginning of previous character */\n",
+            "         do {  /* find beginning of previous character */\n           WEAVON_POLL(L);\n",
+        ),
+        (
+            "         do {  /* find beginning of next character */\n",
+            "         do {  /* find beginning of next character */\n           WEAVON_POLL(L);\n",
+        ),
+        (
+            "    while (iscontp(s + n)) n++;  /* go to next character */\n",
+            "    while (iscontp(s + n)) { WEAVON_POLL(L); n++; }  /* go to next character */\n",
         ),
     ] {
         lutf8lib = patch_once(&lutf8lib, "lutf8lib.c", needle, replacement)?;
@@ -566,7 +631,8 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     std::fs::write(out.join("lgc_inst.c"), lgc)?;
 
     // 7. lbaselib.c: pcall and xpcall cannot swallow a terminal stop, and
-    //    `setmetatable` gives the error of the finalizer rule.
+    //    `setmetatable` gives the error of the finalizer rule. print, warn and
+    //    tonumber poll in their loops.
     let mut lbaselib = read_utf8_lf(&lua_dir.join("lbaselib.c"))?;
     for (needle, replacement) in [
         (
@@ -580,6 +646,30 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         (
             "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
             "  if (l_unlikely(status != LUA_OK && status != LUA_YIELD)) {  /* error? */\n    if (weavon_is_stopped(L)) {\n      weavon_throw_stopped(L);\n    }\n    lua_pushboolean(L, 0);  /* first result (false) */\n",
+        ),
+        (
+            "  for (i = 1; i <= n; i++) {  /* for each argument */\n",
+            "  for (i = 1; i <= n; i++) {  /* for each argument */\n    WEAVON_POLL(L);\n",
+        ),
+        (
+            "  for (i = 2; i <= n; i++)\n    luaL_checkstring(L, i);  /* make sure all arguments are strings */\n",
+            "  for (i = 2; i <= n; i++) {\n    WEAVON_POLL(L);\n    luaL_checkstring(L, i);  /* make sure all arguments are strings */\n  }\n",
+        ),
+        (
+            "  for (i = 1; i < n; i++)  /* compose warning */\n    lua_warning(L, lua_tostring(L, i), 1);\n",
+            "  for (i = 1; i < n; i++) {  /* compose warning */\n    WEAVON_POLL(L);\n    lua_warning(L, lua_tostring(L, i), 1);\n  }\n",
+        ),
+        (
+            "static const char *b_str2int (const char *s, int base, lua_Integer *pn) {\n",
+            "static const char *b_str2int (lua_State *L, const char *s, int base,\n                               lua_Integer *pn) {\n",
+        ),
+        (
+            "  do {\n    int digit = (isdigit((unsigned char)*s)) ? *s - '0'\n",
+            "  do {\n    WEAVON_POLL(L);\n    int digit = (isdigit((unsigned char)*s)) ? *s - '0'\n",
+        ),
+        (
+            "    if (b_str2int(s, (int)base, &n) == s + l) {\n",
+            "    if (b_str2int(L, s, (int)base, &n) == s + l) {\n",
         ),
     ] {
         lbaselib = patch_once(&lbaselib, "lbaselib.c", needle, replacement)?;
