@@ -23,7 +23,7 @@ const TOUCH_ALL: &[u8] = b"local count = 0\n\
     function Block(el) count = count + #pandoc.utils.stringify(el) % 7; return el end\n\
     function Blocks(list) return list:walk{} end\n\
     function Meta(meta) return meta end\n\
-    function Pandoc(doc) assert(doc == doc:clone()); return doc:walk{traverse = 'topdown', Str = function(s) return s end} end";
+    function Pandoc(doc) assert(doc == doc:clone()); assert(pandoc.json.decode(pandoc.json.encode(doc)) == doc); return doc:walk{traverse = 'topdown', Str = function(s) return s end} end";
 
 fn nest(levels: usize, leaf: Block, wrap: impl Fn(Block) -> Block) -> Block {
     let mut block = leaf;
