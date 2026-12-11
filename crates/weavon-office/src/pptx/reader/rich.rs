@@ -5,9 +5,8 @@
 //! formatting, so that a PPTX file round-trips the inline content that the
 //! writer emits.
 
-use std::sync::Arc;
-
-use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode};
+use weavon_archive::omml::{M_NS_TRANSITIONAL as MATH, omml_element_to_tex};
+use weavon_archive::xml::XmlElement;
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Target, Text,
 };
@@ -15,7 +14,6 @@ use weavon_ast::{
 use crate::package::{A, RelIndex, internal_target, rel_attr};
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-const MATH: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 /// The `mc:Choice` requirements that this reader understands. A choice with
 /// other requirements gives the `mc:Fallback` content.
 const KNOWN_REQUIREMENTS: [&str; 2] = ["a14", "m"];
@@ -27,7 +25,6 @@ pub(super) struct RichText<'a> {
     pub rels: &'a RelIndex,
     /// The slide number for each slide part, for slide-jump links.
     pub slides: &'a [(String, usize)],
-    pub xml_limits: XmlLimits,
     pub max_depth: usize,
     pub native: bool,
 }
@@ -206,31 +203,18 @@ impl RichText<'_> {
         match element.name.local.as_str() {
             "oMathPara" => {
                 for math in element.children_ns(MATH, "oMath") {
-                    if let Some(tex) = self.tex(math) {
+                    if let Some(tex) = omml_element_to_tex(math, self.max_depth) {
                         pieces.push((None, Piece::Math(MathType::DisplayMath, tex)));
                     }
                 }
             }
             "oMath" => {
-                if let Some(tex) = self.tex(element) {
+                if let Some(tex) = omml_element_to_tex(element, self.max_depth) {
                     pieces.push((None, Piece::Math(MathType::InlineMath, tex)));
                 }
             }
             _ => {}
         }
-    }
-
-    /// Converts one `m:oMath` element to TeX with the OMML reader of DOCX.
-    fn tex(&self, math: &XmlElement) -> Option<Text> {
-        let mut root = math.clone();
-        for (prefix, uri) in used_namespaces(math) {
-            if !root.ns_decls.iter().any(|(known, _)| *known == prefix) {
-                root.ns_decls.push((prefix, uri));
-            }
-        }
-        let mut xml = String::new();
-        root.write_to(&mut xml);
-        weavon_docx::omml_xml_to_tex(&xml, &self.xml_limits, self.max_depth)
     }
 
     /// Returns the relationship id and target of the `a:hlinkClick` of a run.
@@ -388,33 +372,6 @@ fn is_monospace(typeface: &str) -> bool {
         .iter()
         .any(|known| name.starts_with(known))
         || name.contains("mono")
-}
-
-/// Returns each `(prefix, namespace)` pair that the subtree of `element`
-/// uses in its element and attribute names.
-fn used_namespaces(element: &XmlElement) -> Vec<(Option<Arc<str>>, Arc<str>)> {
-    let mut found = Vec::new();
-    let mut add = |prefix: &Option<Arc<str>>, ns: &Option<Arc<str>>| {
-        if let (Some(prefix), Some(ns)) = (prefix, ns)
-            && !found
-                .iter()
-                .any(|(known, _): &(Option<Arc<str>>, _)| known.as_deref() == Some(&**prefix))
-        {
-            found.push((Some(prefix.clone()), ns.clone()));
-        }
-    };
-    let mut stack = vec![element];
-    while let Some(element) = stack.pop() {
-        add(&element.name.prefix, &element.name.ns);
-        for (name, _) in &element.attrs {
-            add(&name.prefix, &name.ns);
-        }
-        stack.extend(element.children.iter().filter_map(|node| match node {
-            XmlNode::Element(child) => Some(child),
-            XmlNode::Text(_) => None,
-        }));
-    }
-    found
 }
 
 /// Groups the pieces of a paragraph into inlines: runs with one link become

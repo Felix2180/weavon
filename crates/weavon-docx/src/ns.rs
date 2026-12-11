@@ -12,10 +12,7 @@ pub const R_NS_TRANSITIONAL: &str =
 /// Strict OOXML relationship namespace URI.
 pub const R_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
-/// Standard Transitional OOXML math namespace URI.
-pub const M_NS_TRANSITIONAL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-/// Strict OOXML math namespace URI.
-pub const M_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/math";
+pub use weavon_archive::omml::{M_NS_STRICT, M_NS_TRANSITIONAL};
 
 /// DrawingML wordprocessingDrawing namespaces.
 pub const WP_NS_TRANSITIONAL: &str =
@@ -159,13 +156,6 @@ impl DocxNs {
             .or_else(|| el.attr_ns_id(R_STRICT_ID, local))
     }
 
-    /// Returns `true` if `el` is an OMML math element with local name `local`.
-    #[inline]
-    pub fn is_m(&self, el: ElemRef<'_>, local: &str) -> bool {
-        let ns = el.ns_id();
-        ns != 0 && (ns == M_TRANS_ID || ns == M_STRICT_ID || ns == self.m_uri) && el.local_is(local)
-    }
-
     /// Returns `true` if `el` is in the OMML math namespace.
     #[inline]
     pub fn in_m(&self, el: ElemRef<'_>) -> bool {
@@ -184,12 +174,6 @@ impl DocxNs {
         el.attr_ns_id(M_TRANS_ID, local)
             .or_else(|| el.attr_ns_id(M_STRICT_ID, local))
             .or_else(|| el.attr_unqualified(local))
-    }
-
-    /// Returns the first direct OMML child with local name `local`.
-    #[inline]
-    pub fn m_child<'a>(&self, el: ElemRef<'a>, local: &str) -> Option<ElemRef<'a>> {
-        el.elements().find(|&c| self.is_m(c, local))
     }
 
     /// Parses an OOXML boolean toggle element (`<w:b/>` => `true`, `val="0"|"false"|"off"|"none"` => `false`).

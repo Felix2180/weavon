@@ -206,6 +206,51 @@ pub struct XmlFragment {
     pub nodes: Vec<XmlNode>,
 }
 
+/// The tree bytes that one parse uses, against the budget of its limits.
+#[derive(Debug, Clone, Copy)]
+pub struct DomCharge {
+    budget: usize,
+    used: usize,
+}
+
+impl DomCharge {
+    /// Starts at zero bytes, with the bytes that `limits` still allows.
+    pub fn new(limits: &XmlLimits) -> Self {
+        Self {
+            budget: limits.remaining(),
+            used: 0,
+        }
+    }
+
+    /// Adds `bytes`, then returns [`XmlError::DomBudget`] when the total is
+    /// more than the budget.
+    #[inline]
+    pub fn charge(&mut self, bytes: usize) -> Result<(), XmlError> {
+        self.add(bytes);
+        if self.used > self.budget {
+            return Err(XmlError::DomBudget);
+        }
+        Ok(())
+    }
+
+    /// Adds `bytes` with no check. The next [`DomCharge::charge`] counts them.
+    #[inline]
+    pub fn add(&mut self, bytes: usize) {
+        self.used = self.used.saturating_add(bytes);
+    }
+
+    /// The bytes added.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    /// The bytes that stay in the budget.
+    #[inline]
+    pub fn left(&self) -> usize {
+        self.budget.saturating_sub(self.used)
+    }
+}
+
 /// A position in the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct XmlPos {
@@ -215,6 +260,29 @@ pub struct XmlPos {
     pub column: usize,
     /// Character offset, starting at 0.
     pub offset: usize,
+}
+
+impl XmlPos {
+    /// Returns the position of `byte_offset` in `input`. An offset inside a
+    /// character counts as the start of that character.
+    pub fn at(input: &str, byte_offset: usize) -> Self {
+        let prefix = &input[..floor_char_boundary(input, byte_offset)];
+        let mut pos = Self {
+            line: 1,
+            column: 1,
+            offset: 0,
+        };
+        for ch in prefix.chars() {
+            pos.offset += 1;
+            if ch == '\n' {
+                pos.line += 1;
+                pos.column = 1;
+            } else {
+                pos.column += 1;
+            }
+        }
+        pos
+    }
 }
 
 impl fmt::Display for XmlPos {
@@ -733,7 +801,7 @@ fn parse_nodes(
         default_namespaces,
     );
     parser.parse_stream(input, 0, None)?;
-    limits.commit(parser.dom_bytes);
+    limits.commit(parser.dom.used());
     Ok(parser.nodes)
 }
 
@@ -745,29 +813,10 @@ fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-fn position(input: &str, byte_offset: usize) -> XmlPos {
-    let prefix = &input[..floor_char_boundary(input, byte_offset)];
-    let mut pos = XmlPos {
-        line: 1,
-        column: 1,
-        offset: 0,
-    };
-    for ch in prefix.chars() {
-        pos.offset += 1;
-        if ch == '\n' {
-            pos.line += 1;
-            pos.column = 1;
-        } else {
-            pos.column += 1;
-        }
-    }
-    pos
-}
-
 fn syntax_at(input: &str, span: Range<usize>, detail: impl Into<Text>) -> XmlError {
     XmlError::Syntax {
-        start: position(input, span.start),
-        end: position(input, span.end),
+        start: XmlPos::at(input, span.start),
+        end: XmlPos::at(input, span.end),
         detail: detail.into(),
     }
 }
@@ -823,8 +872,7 @@ struct Parser<'a, 'pi> {
     /// identifier of an external one, `None` for an internal one.
     parameter_entities: BTreeMap<Text, Option<Text>>,
     entity_bytes: usize,
-    dom_budget: usize,
-    dom_bytes: usize,
+    dom: DomCharge,
     expanding: Vec<Text>,
     seen_doctype: bool,
     /// Changes each time a namespace binding starts or ends.
@@ -843,7 +891,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         on_pi: Option<PiCallback<'pi>>,
         default_namespaces: &[(&str, &str)],
     ) -> Self {
-        let dom_budget = limits.remaining();
+        let dom = DomCharge::new(&limits);
         let mut parser = Self {
             root_input,
             limits,
@@ -860,8 +908,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             external_system_ids: BTreeMap::new(),
             parameter_entities: BTreeMap::new(),
             entity_bytes: 0,
-            dom_budget,
-            dom_bytes: 0,
+            dom,
             expanding: Vec::new(),
             seen_doctype: false,
             ns_generation: 0,
@@ -900,19 +947,11 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         }
     }
 
-    fn charge_dom(&mut self, bytes: usize) -> Result<(), XmlError> {
-        self.dom_bytes = self.dom_bytes.saturating_add(bytes);
-        if self.dom_bytes > self.dom_budget {
-            return Err(XmlError::DomBudget);
-        }
-        Ok(())
-    }
-
     fn intern(&mut self, s: &str) -> Result<Arc<str>, XmlError> {
         match self.interned.binary_search_by(|a| a.as_ref().cmp(s)) {
             Ok(i) => Ok(Arc::clone(&self.interned[i])),
             Err(i) => {
-                self.charge_dom(SHARED_STR_BYTES.saturating_add(s.len()))?;
+                self.dom.charge(SHARED_STR_BYTES.saturating_add(s.len()))?;
                 let arc: Arc<str> = Arc::from(s);
                 self.interned.insert(i, Arc::clone(&arc));
                 Ok(arc)
@@ -931,8 +970,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
     }
 
     fn unknown_entity(&self, span: &Range<usize>, name: &str) -> XmlError {
-        let start = position(self.root_input, span.start);
-        let end = position(self.root_input, span.end);
+        let start = XmlPos::at(self.root_input, span.start);
+        let end = XmlPos::at(self.root_input, span.end);
         match self.external_system_ids.get(name) {
             Some(system_id) => XmlError::ExternalEntity {
                 start,
@@ -1117,7 +1156,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                     return Err(self.syntax_span(span.clone(), msg));
                 }
                 let uri = self.intern(&value)?;
-                self.charge_dom(NS_DECL_BYTES)?;
+                self.dom.charge(NS_DECL_BYTES)?;
                 self.push_ns(None, Arc::clone(&uri));
                 bound_prefixes.push(None);
                 self.ns_generation += 1;
@@ -1128,13 +1167,14 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 }
                 let p = self.intern(prefix)?;
                 let uri = self.intern(&value)?;
-                self.charge_dom(NS_DECL_BYTES)?;
+                self.dom.charge(NS_DECL_BYTES)?;
                 self.push_ns(Some(Arc::clone(&p)), Arc::clone(&uri));
                 bound_prefixes.push(Some(Arc::clone(&p)));
                 self.ns_generation += 1;
                 ns_decls.push((Some(p), uri));
             } else {
-                self.charge_dom(ATTR_BYTES + key.len().saturating_add(value.len()))?;
+                self.dom
+                    .charge(ATTR_BYTES + key.len().saturating_add(value.len()))?;
                 if attrs.capacity() == 0 {
                     attrs.reserve_exact(attr_bound.min(INITIAL_ATTR_RESERVE_MAX));
                 }
@@ -1148,7 +1188,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         }
 
         let elem_name = self.resolve_qname(raw_name, span)?;
-        self.charge_dom(NODE_BYTES + elem_name.local.len())?;
+        self.dom.charge(NODE_BYTES + elem_name.local.len())?;
         for (name, _) in &mut attrs {
             self.resolve_attr_qname(name, span)?;
         }
@@ -1224,7 +1264,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             return Err(self.syntax_span(span.clone(), "character data outside root element"));
         }
         let adding_node = !matches!(self.last_child(), Some(XmlNode::Text(_)));
-        self.charge_dom(usize::from(adding_node) * NODE_BYTES + text.len())?;
+        self.dom
+            .charge(usize::from(adding_node) * NODE_BYTES + text.len())?;
         if let Some(XmlNode::Text(prev)) = self.last_child() {
             prev.push_str(text);
         } else {
@@ -1614,7 +1655,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         if declared >= self.limits.max_entities {
             return Err(XmlError::EntityBudget);
         }
-        self.charge_dom(ENTITY_BYTES + name.len().saturating_add(system_id.map_or(0, str::len)))?;
+        self.dom
+            .charge(ENTITY_BYTES + name.len().saturating_add(system_id.map_or(0, str::len)))?;
         self.parameter_entities
             .insert(Text::from(name), system_id.map(Text::from));
         Ok(())
@@ -1631,8 +1673,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 && let Some(Some(system_id)) = self.parameter_entities.get(name)
             {
                 return Err(XmlError::ExternalEntity {
-                    start: position(self.root_input, span.start),
-                    end: position(self.root_input, span.end),
+                    start: XmlPos::at(self.root_input, span.start),
+                    end: XmlPos::at(self.root_input, span.end),
                     name: format!("%{name}").into(),
                     system_id: system_id.clone(),
                 });
@@ -1651,7 +1693,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         if self.entities.len() + self.external_system_ids.len() >= self.limits.max_entities {
             return Err(XmlError::EntityBudget);
         }
-        self.charge_dom(ENTITY_BYTES + name.len().saturating_add(value.len()))?;
+        self.dom
+            .charge(ENTITY_BYTES + name.len().saturating_add(value.len()))?;
         let table = if external {
             &mut self.external_system_ids
         } else {
@@ -1829,7 +1872,9 @@ fn check_xml_char_slice(bytes: &[u8], mut i: usize, end: usize) -> Option<(usize
     None
 }
 
-fn is_valid_xml_char(ch: char) -> bool {
+/// Returns `true` when XML 1.0 allows `ch` in a document.
+#[inline]
+pub fn is_valid_xml_char(ch: char) -> bool {
     let cp = u32::from(ch);
     cp == 0x9
         || cp == 0xA

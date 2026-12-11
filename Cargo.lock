@@ -1177,7 +1177,6 @@ dependencies = [
  "weavon-ast",
  "weavon-core",
  "weavon-data",
- "weavon-docx",
  "weavon-highlight",
  "weavon-math",
  "weavon-vector",

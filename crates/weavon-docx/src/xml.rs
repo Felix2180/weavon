@@ -11,7 +11,8 @@ use std::collections::HashSet;
 
 pub(crate) use weavon_archive::xml::first_invalid_xml_char;
 use weavon_archive::xml::{
-    self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions, XmlPos, check_xmlns_binding,
+    self, DomCharge, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions, XmlPos,
+    check_xmlns_binding,
 };
 use weavon_ast::Text;
 
@@ -38,6 +39,14 @@ const ELEMENT_OVERHEAD_BYTES: usize = 64;
 /// The memory of the smallest arena record. Each node of a part costs at
 /// least this much besides its charged bytes.
 const NODE_RECORD_BYTES: usize = std::mem::size_of::<TextData>();
+
+#[inline(always)]
+fn node_bytes(nodes: usize, bytes: usize) -> usize {
+    nodes
+        .saturating_mul(NODE_RECORD_BYTES)
+        .saturating_add(bytes)
+}
+
 /// An upper bound of the memory that a full parse charges for each input
 /// byte. The shortest element, `<a/>`, is 4 bytes and charges
 /// `ELEMENT_OVERHEAD_BYTES` plus 1, which is less than 18 times its length.
@@ -663,7 +672,7 @@ impl CompactDoc {
             state.charge_dom(0, source.len())?;
             let outcome = state.parse_all(&source, &mut arena)?;
             if let ParseOutcome::Done = outcome {
-                limits.commit(state.dom_used());
+                limits.commit(state.dom.used());
             }
             outcome
         };
@@ -1025,7 +1034,7 @@ where
         &mut on_fast_table,
         &mut on_body_child,
     )?;
-    limits.commit(state.dom_used());
+    limits.commit(state.dom.used());
     Ok(streamed)
 }
 
@@ -1342,9 +1351,7 @@ struct ParserState {
     attr_keys: Vec<(usize, usize)>,
     seen_root: bool,
     saw_tbl: bool,
-    dom_budget: usize,
-    dom_nodes: usize,
-    dom_bytes: usize,
+    dom: DomCharge,
 }
 
 impl ParserState {
@@ -1354,7 +1361,7 @@ impl ParserState {
         Self {
             content_start,
             pos: content_start,
-            dom_budget: limits.remaining(),
+            dom: DomCharge::new(&limits),
             limits,
             stack: Vec::with_capacity(32),
             ns_bindings,
@@ -1365,8 +1372,6 @@ impl ParserState {
             attr_keys: Vec::with_capacity(16),
             seen_root: false,
             saw_tbl: false,
-            dom_nodes: 0,
-            dom_bytes: 0,
         }
     }
 
@@ -1385,32 +1390,15 @@ impl ParserState {
     fn unknown_entity(&self, source: &str, start: usize, end: usize, name: &str) -> XmlError {
         let content = &source[self.content_start..];
         XmlError::UnknownEntity {
-            start: position(content, start.saturating_sub(self.content_start)),
-            end: position(content, end.saturating_sub(self.content_start)),
+            start: XmlPos::at(content, start.saturating_sub(self.content_start)),
+            end: XmlPos::at(content, end.saturating_sub(self.content_start)),
             name: Text::from(name),
         }
     }
 
     #[inline(always)]
     fn charge_dom(&mut self, nodes: usize, bytes: usize) -> Result<(), XmlError> {
-        self.dom_nodes = self.dom_nodes.saturating_add(nodes);
-        self.dom_bytes = self.dom_bytes.saturating_add(bytes);
-        if self.dom_used() > self.dom_budget {
-            return Err(XmlError::DomBudget);
-        }
-        Ok(())
-    }
-
-    #[inline(always)]
-    fn dom_used(&self) -> usize {
-        self.dom_nodes
-            .saturating_mul(NODE_RECORD_BYTES)
-            .saturating_add(self.dom_bytes)
-    }
-
-    #[inline(always)]
-    fn dom_left(&self) -> usize {
-        self.dom_budget.saturating_sub(self.dom_used())
+        self.dom.charge(node_bytes(nodes, bytes))
     }
 
     #[inline]
@@ -1760,8 +1748,8 @@ impl ParserState {
                                     r_bound,
                                     m_bound,
                                     self.limits.max_attr_bytes,
-                                    self.dom_left() / NODE_RECORD_BYTES,
-                                    self.dom_left(),
+                                    self.dom.left() / NODE_RECORD_BYTES,
+                                    self.dom.left(),
                                     &mut fast_runs,
                                     &mut fast_links,
                                     &mut fast_decoded,
@@ -1777,8 +1765,7 @@ impl ParserState {
                                 )
                                 .map_err(StreamError::App)?
                             {
-                                self.dom_nodes += fp.add_nodes;
-                                self.dom_bytes += fp.add_bytes;
+                                self.dom.add(node_bytes(fp.add_nodes, fp.add_bytes));
                                 self.pos = fp.raw_end;
                                 continue;
                             }
@@ -1796,8 +1783,8 @@ impl ParserState {
                                     r_bound,
                                     m_bound,
                                     self.limits.max_attr_bytes,
-                                    self.dom_left() / NODE_RECORD_BYTES,
-                                    self.dom_left(),
+                                    self.dom.left() / NODE_RECORD_BYTES,
+                                    self.dom.left(),
                                     &mut fast_grid_widths,
                                     &mut fast_tbl_rows,
                                     &mut fast_tbl_cells,
@@ -1829,8 +1816,7 @@ impl ParserState {
                                 )
                                 .map_err(StreamError::App)?
                                 {
-                                    self.dom_nodes += ft.add_nodes;
-                                    self.dom_bytes += ft.add_bytes;
+                                    self.dom.add(node_bytes(ft.add_nodes, ft.add_bytes));
                                     self.pos = ft.raw_end;
                                     continue;
                                 }
@@ -3137,18 +3123,7 @@ pub(crate) fn parse_char_ref(body: &str) -> Option<char> {
         body.parse::<u32>().ok()?
     };
     let ch = char::from_u32(parsed)?;
-    is_valid_xml_char(ch).then_some(ch)
-}
-
-#[inline]
-fn is_valid_xml_char(ch: char) -> bool {
-    let cp = u32::from(ch);
-    cp == 0x9
-        || cp == 0xA
-        || cp == 0xD
-        || (0x20..=0xD7FF).contains(&cp)
-        || (0xE000..=0xFFFD).contains(&cp)
-        || (0x10000..=0x10FFFF).contains(&cp)
+    xml::is_valid_xml_char(ch).then_some(ch)
 }
 
 #[inline(always)]
@@ -4534,37 +4509,10 @@ fn tag_name_ends_with_sect_pr(bytes: &[u8], start: usize) -> bool {
     bytes[start..pos].ends_with(b"sectPr")
 }
 
-fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
-    idx = idx.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
-fn position(input: &str, byte_offset: usize) -> XmlPos {
-    let prefix = &input[..floor_char_boundary(input, byte_offset)];
-    let mut pos = XmlPos {
-        line: 1,
-        column: 1,
-        offset: 0,
-    };
-    for ch in prefix.chars() {
-        pos.offset += 1;
-        if ch == '\n' {
-            pos.line += 1;
-            pos.column = 1;
-        } else {
-            pos.column += 1;
-        }
-    }
-    pos
-}
-
 fn syntax_at(input: &str, start: usize, end: usize, detail: impl Into<Text>) -> XmlError {
     XmlError::Syntax {
-        start: position(input, start),
-        end: position(input, end),
+        start: XmlPos::at(input, start),
+        end: XmlPos::at(input, end),
         detail: detail.into(),
     }
 }

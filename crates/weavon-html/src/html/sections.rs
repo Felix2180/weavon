@@ -837,7 +837,7 @@ impl Html<'_> {
             let known: Vec<(Text, Text)> = attr
                 .attributes
                 .iter()
-                .filter(|(key, _)| is_html4_heading_attribute(key.as_str()))
+                .filter(|(key, _)| html4_keeps_heading_attribute(key.as_str()))
                 .cloned()
                 .collect();
             attrs.extend(self.key_values(&known));
@@ -1011,7 +1011,7 @@ fn list_difference<T: Clone + Eq + std::hash::Hash>(items: &[T], remove: &[T]) -
 /// `tools/attributes.py` found these keys with the oracle.
 /// A `role` with a value that a heading permits stays on the heading.
 fn is_section_key(key: &str, value: &str) -> bool {
-    is_section_attribute(key) && !(key == "role" && HEADING_ROLES.contains(&value))
+    moves_to_section(key) && !(key == "role" && HEADING_ROLES.contains(&value))
 }
 
 /// The roles that stay on a heading, from the oracle probe of `tools/sections.py`.

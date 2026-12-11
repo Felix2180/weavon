@@ -210,10 +210,7 @@
       "weavon-docx": 20
     },
     "ignore-reason": {},
-    "helper-copy": {
-      "weavon-archive": 2,
-      "weavon-docx": 2
-    },
+    "helper-copy": {},
     "test-assert": {},
     "format-string": {
       "weavon": 88,

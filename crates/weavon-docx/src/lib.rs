@@ -32,8 +32,6 @@ mod xml;
 /// DOCX writer implementation.
 pub mod writer;
 
-pub use omml::omml_xml_to_tex;
-
 use std::sync::Arc;
 
 use weavon_ast::Pandoc;
