@@ -1,6 +1,3 @@
-//! The operations that read documents in native mode: `diff`, `chunk` and
-//! `lint`.
-
 use serde::Deserialize;
 use weavon::formats;
 use weavon::lint::{LintOptions, lint_document};

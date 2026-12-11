@@ -1,6 +1,3 @@
-//! The conversion pipeline of `convert` and its input, media, template and
-//! PDF steps.
-
 use std::collections::BTreeMap;
 
 use weavon::charts::{ChartOptions, expand_charts};

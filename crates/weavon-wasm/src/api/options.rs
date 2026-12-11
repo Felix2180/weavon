@@ -1,6 +1,3 @@
-//! The checks of the option fields of a convert request, and the reader
-//! and writer options that they give.
-
 use std::collections::BTreeMap;
 
 use weavon_ast::{MetaValue, Text};
@@ -39,8 +36,6 @@ fn exclusive_option<T>(
     }
 }
 
-/// The options of a convert request after the checks of
-/// [`parse_request_options`].
 pub(super) struct RequestOptions {
     pub(super) mode: CompatMode,
     math: HtmlMathMethod,
@@ -64,8 +59,6 @@ pub(super) struct RequestOptions {
     listings: bool,
 }
 
-/// Checks the option fields of a convert request. The first field that is
-/// not valid gives the error.
 pub(super) fn parse_request_options(request: &ConvertRequest) -> Result<RequestOptions, Failure> {
     let compat_raw = exclusive_option(
         request.compat.as_deref(),
@@ -161,7 +154,6 @@ pub(super) fn parse_request_options(request: &ConvertRequest) -> Result<RequestO
     })
 }
 
-/// Returns the reader options of a convert request.
 pub(super) fn reader_options(
     request: &ConvertRequest,
     options: &RequestOptions,
@@ -194,8 +186,6 @@ pub(super) fn reader_options(
     Ok(reader_options)
 }
 
-/// Returns the writer options of a convert request, without the template
-/// and the template variables.
 pub(super) fn writer_options(
     request: &ConvertRequest,
     options: RequestOptions,
