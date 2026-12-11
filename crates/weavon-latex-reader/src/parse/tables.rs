@@ -50,7 +50,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
         }
         let label = float.label.unwrap_or_default();
-        self.number_float(FloatKind::Figure, &label);
+        self.number_float(FloatKind::Figure, &label, 1);
         let mut attr = Attr {
             id: label,
             ..Attr::default()
@@ -83,11 +83,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let content = self.blocks(End::Environment(name));
         let float = self.floats.pop().unwrap_or_default();
         let mut content = content?;
-        if let Some(label) = &float.label {
-            self.number_float(FloatKind::Table, label);
-        }
+        let mut tables = 0;
         walk_blocks_mut(&mut content, |block| {
             if let Block::Table(table) = block {
+                tables += 1;
                 if let Some((short, long)) = float.caption.clone() {
                     table.caption = Caption {
                         short,
@@ -100,17 +99,20 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
         });
+        if let Some(label) = &float.label {
+            self.number_float(FloatKind::Table, label, tables);
+        }
         Ok(content)
     }
 
-    fn number_float(&mut self, kind: FloatKind, label: &str) {
-        if !label.is_empty() {
+    fn number_float(&mut self, kind: FloatKind, label: &str, floats: u64) {
+        if !label.is_empty() && floats > 0 {
             let chapter = self.sections.chapter();
             let count = self
                 .float_counts
                 .entry(FloatKey { chapter, kind })
                 .or_default();
-            *count += 1;
+            *count += floats;
             let count = *count;
             self.section_numbers
                 .push((label.into(), theorem::numbered(chapter, count)));
@@ -140,7 +142,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 };
             }
             if let Some(label) = float.label {
-                self.number_float(FloatKind::Table, &label);
+                self.number_float(FloatKind::Table, &label, 1);
                 remove_label_spans(&mut **table, &label);
                 table.attr.id = label;
             }

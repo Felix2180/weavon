@@ -22,6 +22,7 @@ mod lua;
 pub mod native;
 mod node;
 pub mod opts;
+mod rts;
 pub mod settings;
 mod steps;
 pub mod subcommands;
@@ -135,7 +136,7 @@ pub fn try_fast_version() -> Option<i32> {
     }
     let arg0 = arg0.to_string_lossy();
     let program = fast_version_program(&arg0)?;
-    let mode = resolve_fast_version_mode(program)?;
+    let mode = resolve_fast_version_mode(program).filter(|mode| rts::no_options(*mode))?;
     let display_program = if mode.is_native() { "weavon" } else { program };
     let dir = default_user_data_dir();
     let text = info::version_text(display_program, &dir);
@@ -186,8 +187,11 @@ fn resolve_fast_version_mode(program: &str) -> Option<CompatMode> {
 /// Runs the program with the given arguments and returns the exit code.
 ///
 /// The first argument is the program name.
-pub fn main_with_args(args: Vec<String>) -> i32 {
+pub fn main_with_args(mut args: Vec<String>) -> i32 {
     let program = program_name(&args);
+    if let Some(code) = rts::apply(&program, &mut args) {
+        return code;
+    }
     let rest = args.get(1..).unwrap_or_default();
     if is_main_thread_info_request(&program, rest) {
         if matches!(rest, [flag] if flag == "--version" || flag == "-v")

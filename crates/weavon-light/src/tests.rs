@@ -1350,3 +1350,147 @@ fn words_of(text: &str) -> Vec<Inline> {
     }
     xs
 }
+
+#[test]
+fn muse_writer_chooses_emphasis_tags_like_pandoc() {
+    let s = |text: &str| Inline::Str(text.into());
+    let em = |xs| Inline::Emph(xs);
+    let strong = |xs| Inline::Strong(xs);
+    let cases = [
+        (vec![em(vec![s("a"), Inline::Space])], "<em>a </em>\n"),
+        (vec![em(vec![Inline::Space, s("a")])], "<em> a</em>\n"),
+        (vec![em(vec![s("a\t")])], "<em>a\t</em>\n"),
+        (
+            vec![em(vec![s("a"), Inline::Space, s("")])],
+            "<em>a </em>\n",
+        ),
+        (vec![em(vec![])], "<em></em>\n"),
+        (vec![strong(vec![s(" a")])], "<strong> a</strong>\n"),
+        (vec![strong(vec![s("")])], "<strong></strong>\n"),
+        (vec![s("1"), strong(vec![s("a")])], "1<strong>a</strong>\n"),
+        (
+            vec![s("x"), strong(vec![s("a")]), s("y")],
+            "x<strong>a</strong>y\n",
+        ),
+        (
+            vec![strong(vec![s("a")]), s("#x")],
+            "<strong>a</strong><verbatim>#x</verbatim>\n",
+        ),
+        (vec![strong(vec![s("a")]), strong(vec![s("b")])], "**ab**\n"),
+        (
+            vec![strong(vec![s("a")]), strong(vec![s("b"), Inline::Space])],
+            "<strong>ab </strong>\n",
+        ),
+        (
+            vec![em(vec![s("a")]), strong(vec![s("b")])],
+            "*a*<strong>b</strong>\n",
+        ),
+        (
+            vec![strong(vec![s("a")]), em(vec![s("b")]), strong(vec![s("c")])],
+            "**a**<em>b</em>**c**\n",
+        ),
+        (
+            vec![s("c"), em(vec![s("a")]), strong(vec![s("b")])],
+            "c<em>a</em>**b**\n",
+        ),
+        (
+            vec![em(vec![strong(vec![s("a"), Inline::Space])])],
+            "*<strong>a </strong>*\n",
+        ),
+        (
+            vec![strong(vec![em(vec![s("a")]), Inline::Space])],
+            "<strong>*a* </strong>\n",
+        ),
+        (
+            vec![s("x"), Inline::Space, strong(vec![s("a")])],
+            "x **a**\n",
+        ),
+        (
+            vec![strong(vec![s("a")]), Inline::Space, strong(vec![s("b")])],
+            "**a** **b**\n",
+        ),
+        (vec![em(vec![em(vec![s("a")])])], "**a**\n"),
+    ];
+    for (inlines, expected) in cases {
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Para(inlines)],
+        };
+        let output = writer("muse")
+            .expect("Missing writer.")
+            .write(&doc, &WriterOptions::default(), &mut Context::pure())
+            .expect("Muse output");
+        assert_eq!(
+            String::from_utf8(output.into_bytes()).expect("UTF-8 output"),
+            expected
+        );
+    }
+    let header = Pandoc {
+        meta: Meta::default(),
+        blocks: vec![Block::header(
+            1,
+            Attr::default(),
+            vec![strong(vec![s("a")]), strong(vec![s("b")])],
+        )],
+    };
+    let output = writer("muse")
+        .expect("Missing writer.")
+        .write(&header, &WriterOptions::default(), &mut Context::pure())
+        .expect("Muse output");
+    assert_eq!(
+        String::from_utf8(output.into_bytes()).expect("UTF-8 output"),
+        "* **ab**\n"
+    );
+}
+
+#[test]
+fn muse_writer_skips_empty_strings_around_emphasis_like_pandoc() {
+    let s = |text: &str| Inline::Str(text.into());
+    let em = |xs| Inline::Emph(xs);
+    let strong = |xs| Inline::Strong(xs);
+    let cases = [
+        (
+            vec![s("x"), s(""), strong(vec![s("a")])],
+            "x<strong>a</strong>\n",
+        ),
+        (
+            vec![strong(vec![s("a")]), s(""), s("y")],
+            "<strong>a</strong>y\n",
+        ),
+        (
+            vec![em(vec![s("a")]), s(""), strong(vec![s("b")])],
+            "*a*<strong>b</strong>\n",
+        ),
+        (vec![em(vec![s("a")]), s(""), em(vec![s("b")])], "*ab*\n"),
+        (
+            vec![strong(vec![s("a")]), s(""), s(""), strong(vec![s("b")])],
+            "**ab**\n",
+        ),
+        (
+            vec![
+                s("x"),
+                s(""),
+                em(vec![s("a")]),
+                s(""),
+                em(vec![s("b")]),
+                s(""),
+                s("y"),
+            ],
+            "x<em>ab</em>y\n",
+        ),
+    ];
+    for (inlines, expected) in cases {
+        let doc = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![Block::Para(inlines)],
+        };
+        let output = writer("muse")
+            .expect("Missing writer.")
+            .write(&doc, &WriterOptions::default(), &mut Context::pure())
+            .expect("Muse output");
+        assert_eq!(
+            String::from_utf8(output.into_bytes()).expect("UTF-8 output"),
+            expected
+        );
+    }
+}

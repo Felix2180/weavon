@@ -14,21 +14,24 @@ pub enum SectionUnit {
 }
 
 impl SectionUnit {
+    pub const NAMES: [(&'static str, Self); 7] = [
+        ("part", Self::Part),
+        ("chapter", Self::Chapter),
+        ("section", Self::Section),
+        ("subsection", Self::Subsection),
+        ("subsubsection", Self::Subsubsection),
+        ("paragraph", Self::Paragraph),
+        ("subparagraph", Self::Subparagraph),
+    ];
+
     #[inline]
     pub fn from_name(name: &str) -> Option<Self> {
         if !matches!(name.as_bytes().first(), Some(b'p' | b'c' | b's')) {
             return None;
         }
-        Some(match name {
-            "part" => Self::Part,
-            "chapter" => Self::Chapter,
-            "section" => Self::Section,
-            "subsection" => Self::Subsection,
-            "subsubsection" => Self::Subsubsection,
-            "paragraph" => Self::Paragraph,
-            "subparagraph" => Self::Subparagraph,
-            _ => return None,
-        })
+        Self::NAMES
+            .iter()
+            .find_map(|&(known, unit)| (known == name).then_some(unit))
     }
 
     pub fn header_level(self) -> i64 {
