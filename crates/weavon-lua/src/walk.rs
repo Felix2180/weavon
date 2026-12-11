@@ -259,6 +259,14 @@ fn depth_error(cx: &Cx) -> PeekError {
     PeekError::throw(depth_message(cx.max_depth))
 }
 
+fn enter_level(cx: &Cx, level: usize) -> Peek<()> {
+    if level > cx.max_depth {
+        return Err(depth_error(cx));
+    }
+    crate::bridge::ensure_stack(0)?;
+    Ok(())
+}
+
 /// Checks that each element of `list` is at most at the depth limit when
 /// the list is at `level`. The recursion stops at the limit.
 fn check_list(cx: &Cx, list: ListRef, level: usize) -> Peek<()> {
@@ -269,9 +277,7 @@ fn check_list(cx: &Cx, list: ListRef, level: usize) -> Peek<()> {
     if empty {
         return Ok(());
     }
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     let children: Vec<ListRef> = match list {
         ListRef::Inlines(items) => items.iter().flat_map(inline_lists).collect(),
         ListRef::Blocks(items) => items.iter().flat_map(block_lists).collect(),
@@ -282,9 +288,7 @@ fn check_list(cx: &Cx, list: ListRef, level: usize) -> Peek<()> {
 }
 
 fn check_meta_value(cx: &Cx, value: &MetaValue, level: usize) -> Peek<()> {
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     match value {
         MetaValue::MetaMap(map) => map
             .values()
@@ -835,9 +839,7 @@ fn bottom_up_inlines(
     items: &[SInline],
     level: usize,
 ) -> Peek<Option<Vec<SInline>>> {
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     let mut out: Option<Vec<SInline>> = None;
     for (idx, inline) in items.iter().enumerate() {
         let walked = walk_inline_children(
@@ -910,9 +912,7 @@ fn bottom_up_blocks(
     items: &[SBlock],
     level: usize,
 ) -> Peek<Option<Vec<SBlock>>> {
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     let mut out: Option<Vec<SBlock>> = None;
     for (idx, block) in items.iter().enumerate() {
         let walked = walk_block_children(
@@ -984,9 +984,7 @@ fn top_down_inlines(
     items: &[SInline],
     level: usize,
 ) -> Peek<Option<Vec<SInline>>> {
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     let mut replaced_list: Option<Vec<SInline>> = None;
     if let Some(function) = filter.function("Inlines") {
         let (replaced, descend) = apply_to_inlines(cx, function, items, level)?;
@@ -1062,9 +1060,7 @@ fn top_down_blocks(
     items: &[SBlock],
     level: usize,
 ) -> Peek<Option<Vec<SBlock>>> {
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     let mut replaced_list: Option<Vec<SBlock>> = None;
     if let Some(function) = filter.function("Blocks") {
         let (replaced, descend) = apply_to_blocks(cx, function, items, level)?;
@@ -1140,9 +1136,7 @@ fn walk_meta_value(
     walk_inlines: WalkInlinesFn<'_>,
     walk_blocks: WalkBlocksFn<'_>,
 ) -> Peek<Option<SMetaValue>> {
-    if level > cx.max_depth {
-        return Err(depth_error(cx));
-    }
+    enter_level(cx, level)?;
     match value {
         SMetaValue::MetaMap(map) => {
             let mut out: Option<std::collections::BTreeMap<weavon_ast::Text, SMetaValue>> = None;

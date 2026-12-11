@@ -73,6 +73,10 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     push::set_value(&native, "json_null", json::null())?;
     push::set_value(&native, "os", push::text(lua, system_os())?)?;
     push::set_value(&native, "arch", push::text(lua, system_arch())?)?;
+    let full_mode = lua
+        .app_data_ref::<crate::Mode>()
+        .is_some_and(|mode| *mode == crate::Mode::Full);
+    push::set_value(&native, "full_mode", Value::Boolean(full_mode))?;
     let platform = weavon_core::search_path::Platform::current();
     push::set_value(
         &native,
@@ -414,7 +418,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
                 return one(push::text(lua, &text)?);
             }
             let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
-            let text = show_node(&node, cx.max_depth).unwrap_or_default();
+            let text = show_node(&node, cx.max_depth)?.unwrap_or_default();
             one(push::text(lua, &text)?)
         }
         "concat" => {
@@ -609,7 +613,7 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
                 lua,
                 1_000u64.saturating_add((stats.expanded_nodes as u64).saturating_mul(64)),
             )?;
-            let text = show_node(&node, cx.max_depth).unwrap_or_default();
+            let text = show_node(&node, cx.max_depth)?.unwrap_or_default();
             return Ok(push::text(lua, &text)?);
         }
         "normalize" => {

@@ -23,7 +23,7 @@ const TOUCH_ALL: &[u8] = b"local count = 0\n\
     function Block(el) count = count + #pandoc.utils.stringify(el) % 7; return el end\n\
     function Blocks(list) return list:walk{} end\n\
     function Meta(meta) return meta end\n\
-    function Pandoc(doc) assert(doc == doc:clone()); return doc:walk{traverse = 'topdown', Str = function(s) return s end} end";
+    function Pandoc(doc) assert(doc == doc:clone()); assert(pandoc.json.decode(pandoc.json.encode(doc)) == doc); return doc:walk{traverse = 'topdown', Str = function(s) return s end} end";
 
 fn nest(levels: usize, leaf: Block, wrap: impl Fn(Block) -> Block) -> Block {
     let mut block = leaf;
@@ -1294,9 +1294,19 @@ fn host_write_loop_stops_within_sandbox_budget() {
                   local d = pandoc.Pandoc{b[500]}\n\
                   while true do pandoc.write(d, 'html') end\n",
     };
-    let err = apply_filter(&mut doc, &filter, &env, &mut context)
-        .unwrap_err()
-        .to_string();
+    let stack_for_raised_limit = 16 << 20;
+    let err = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(stack_for_raised_limit)
+            .spawn_scoped(scope, || {
+                apply_filter(&mut doc, &filter, &env, &mut context)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+    .unwrap_err()
+    .to_string();
     assert!(
         err.contains(crate::INSTRUCTION_LIMIT_MESSAGE),
         "expected instruction limit stop, got: {err}"

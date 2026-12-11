@@ -13,7 +13,8 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
   a port of `citeproc` 0.14.1.1 (`src/Citeproc/Types.hs`,
   `src/Citeproc/CslJson.hs`), BSD-2-Clause.
 - The evaluation of a citation, the output and the case transformation
-  (`src/eval.rs`, `src/output.rs`, `src/case_transform.rs`): a port of
+  (`src/eval.rs`, `src/output.rs`, `src/output/punctuation.rs`,
+  `src/output/quotes.rs`, `src/case_transform.rs`): a port of
   `citeproc` 0.14.1.1 (`src/Citeproc/Eval.hs`, `src/Citeproc/Types.hs`,
   `src/Citeproc/Pandoc.hs`, `src/Citeproc/CaseTransform.hs`), BSD-2-Clause.
 - The evaluation of a whole document (`src/citeproc.rs`), the sort keys

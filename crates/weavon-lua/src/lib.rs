@@ -29,8 +29,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod bridge;
+mod c_os;
 mod chunks;
-mod clock;
 mod construct;
 mod convert;
 mod encodings;

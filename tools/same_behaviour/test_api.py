@@ -25,7 +25,7 @@ def document(*items, root_items):
 
 class ApiReader(unittest.TestCase):
     def entries(self, doc):
-        return part_api.Reader(doc).entries
+        return part_api.Reader(doc).describe_all()
 
     def test_move_into_a_private_module_with_a_re_export_is_no_difference(self):
         base = document(entry(1, "f", function()), root_items=[1])
@@ -79,6 +79,76 @@ class ApiReader(unittest.TestCase):
             part_api.compare("demo", self.entries(base), self.entries(added)),
         )
 
+    def test_methods_in_a_new_impl_block_are_no_difference(self):
+        def doc(*blocks):
+            target = {"resolved_path": {"id": 1, "path": "T", "args": None}}
+            struct = {"struct": {"kind": "unit", "generics": NO_GENERICS, "impls": [b for b, _ in blocks]}}
+            items = [entry(1, "T", struct)]
+            for block, names in blocks:
+                impl = {"impl": {"blanket_impl": None, "trait": None, "for": target, "generics": NO_GENERICS,
+                                 "items": [], "is_unsafe": False, "provided_trait_methods": [], "is_negative": False,
+                                 "is_synthetic": False}}
+                for offset, (name, visibility) in enumerate(names):
+                    items.append(entry(block * 10 + offset, name, function(), visibility))
+                    impl["impl"]["items"].append(block * 10 + offset)
+                items.append(entry(block, None, impl))
+            return document(*items, root_items=[1])
+
+        base = doc((2, [("a", "public"), ("b", "public"), ("p", "crate")]))
+        head = doc((2, [("a", "public")]), (3, [("b", "public")]), (4, [("p", "crate")]))
+        self.assertEqual(part_api.compare("demo", self.entries(base), self.entries(head)), [])
+        narrowed = doc((2, [("a", "public")]), (3, [("b", "crate")]))
+        self.assertEqual(
+            part_api.compare("demo", self.entries(base), self.entries(narrowed)),
+            ["api: demo: changed impl inherent for demo::T [31e7b4bb]"],
+        )
+
+    def test_a_method_moved_to_a_block_with_a_narrower_bound_is_a_difference(self):
+        param = {"name": "T", "kind": {"type": {"bounds": [], "default": None, "is_synthetic": False}}}
+        bound = {"trait_bound": {"trait": {"id": 99, "path": "Clone", "args": None}, "generic_params": [],
+                                 "modifier": "none"}}
+        bounded = {"name": "T", "kind": {"type": {"bounds": [bound], "default": None, "is_synthetic": False}}}
+        any_t, clone_t = {"params": [param], "where_predicates": []}, {"params": [bounded], "where_predicates": []}
+
+        def doc(*blocks):
+            target = {"resolved_path": {"id": 1, "path": "S", "args": None}}
+            struct = {"struct": {"kind": "unit", "generics": any_t, "impls": [b for b, _, _ in blocks]}}
+            items = [entry(1, "S", struct)]
+            for block, generics, names in blocks:
+                impl = {"impl": {"blanket_impl": None, "trait": None, "for": target, "generics": generics,
+                                 "items": [], "is_unsafe": False, "provided_trait_methods": [], "is_negative": False,
+                                 "is_synthetic": False}}
+                for offset, name in enumerate(names):
+                    items.append(entry(block * 10 + offset, name, function()))
+                    impl["impl"]["items"].append(block * 10 + offset)
+                items.append(entry(block, None, impl))
+            return document(*items, root_items=[1])
+
+        base = doc((2, any_t, ["a", "b"]), (3, clone_t, ["c"]))
+        head = doc((2, any_t, ["a"]), (3, clone_t, ["b", "c"]))
+        self.assertEqual(len(part_api.compare("demo", self.entries(base), self.entries(head))), 1)
+        same_shape_split = doc((2, any_t, ["a"]), (4, any_t, ["b"]), (3, clone_t, ["c"]))
+        self.assertEqual(part_api.compare("demo", self.entries(base), self.entries(same_shape_split)), [])
+
+    def test_a_type_of_another_crate_has_its_public_path(self):
+        def doc(path):
+            sig = {"inputs": [["x", {"resolved_path": {"id": 9, "path": "T", "args": None}}]], "output": None,
+                   "is_c_variadic": False}
+            f = {"function": {"sig": sig, "generics": NO_GENERICS, "header": {}, "has_body": True}}
+            result = document(entry(1, "f", f), root_items=[1])
+            result["paths"]["9"] = {"crate_id": 1, "path": path, "kind": "struct"}
+            return result
+
+        def entries(doc, aliases):
+            return part_api.Reader(doc).describe_all(aliases)
+
+        moved = {"dep::inner::T": "dep::T"}
+        base, head = doc(["dep", "T"]), doc(["dep", "inner", "T"])
+        self.assertEqual(part_api.compare("demo", entries(base, {}), entries(head, moved)), [])
+        self.assertEqual(
+            part_api.compare("demo", entries(base, {}), entries(head, {})), ["api: demo: changed demo::f"]
+        )
+
     def test_unknown_format_version_stops_the_part(self):
         doc = document(root_items=[])
         doc["format_version"] = 1
@@ -100,6 +170,16 @@ class ApiWithRustdoc(unittest.TestCase):
         base = self.api("pub fn a() {}\npub fn b() {}\n")
         head = self.api("pub fn a() {}\nfn b() {}\n")
         self.assertEqual(part_api.compare("demo", base, head), ["api: demo: removed demo::b"])
+
+    def test_impl_methods_in_a_child_module_are_no_difference_in_a_real_crate(self):
+        base = self.api("pub struct S;\nimpl S { pub fn a(&self) {} pub fn b(&self) {} fn c(&self) {} }\n")
+        head = self.api(
+            "pub struct S;\nimpl S { pub fn a(&self) {} }\n"
+            "mod more { impl super::S { pub fn b(&self) {} pub(crate) fn c(&self) {} } }\n"
+        )
+        self.assertEqual(part_api.compare("demo", base, head), [])
+        hidden = self.api("pub struct S;\nimpl S { pub fn a(&self) {} }\nmod more { impl super::S { fn b(&self) {} } }\n")
+        self.assertEqual(len(part_api.compare("demo", base, hidden)), 1)
 
     def test_move_to_a_child_module_is_no_difference_in_a_real_crate(self):
         base = self.api("pub struct S { pub x: u8 }\nimpl S { pub fn get(&self) -> u8 { self.x } }\n")

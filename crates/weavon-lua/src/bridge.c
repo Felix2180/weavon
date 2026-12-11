@@ -305,13 +305,28 @@ WEAVON_TLS unsigned int weavon_poll_counter = 0;
 static WEAVON_TLS int weavon_in_poll = 0;
 
 /* Rust callbacks implemented in src/bridge.rs (never panic, never longjmp). */
-extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned int steps, char *buf, size_t cap);
+extern size_t weavon_check_interrupt_rs(void *ctrl, unsigned long long steps, char *buf, size_t cap);
 extern int weavon_is_stopped_rs(void *ctrl);
 extern size_t weavon_stopped_message_rs(void *ctrl, char *buf, size_t cap);
 extern int weavon_check_alloc_rs(void *ctrl, size_t lua_used, size_t extra_bytes);
 extern void weavon_ctrl_drop_rs(void *ctrl);
+extern void weavon_taint_rs(void *ctrl);
 
 static int weavon_ctrl_key = 0;
+static int weavon_ctrl_mt_key = 0;
+static int weavon_files_key = 0;
+
+static void weavon_check_finalizer_call(lua_State *L, int idx, const void *key) {
+  int same = 0;
+  if (weavon_called_by_gc(L) && lua_getmetatable(L, idx)) {
+    lua_rawgetp(L, LUA_REGISTRYINDEX, key);
+    same = lua_rawequal(L, -1, -2);
+    lua_pop(L, 2);
+  }
+  if (!same) {
+    luaL_error(L, "only the garbage collector calls this finalizer");
+  }
+}
 
 static void *weavon_get_ctrl(lua_State *L) {
   void **slot;
@@ -327,13 +342,19 @@ static void *weavon_get_ctrl(lua_State *L) {
       ctrl = *slot;
     }
     lua_pop(L, 1);
+    /* 'debug.getlocal' reads a free slot below the next frame
+       ('luaG_findlocal' in ldebug.c). */
+    lua_pushnil(L);
+    lua_pop(L, 1);
   }
   weavon_in_poll = 0;
   return ctrl;
 }
 
 static int weavon_ctrl_gc(lua_State *L) {
-  void **slot = (void **)lua_touserdata(L, 1);
+  void **slot;
+  weavon_check_finalizer_call(L, 1, &weavon_ctrl_mt_key);
+  slot = (void **)lua_touserdata(L, 1);
   if (slot != NULL && *slot != NULL) {
     void *ptr = *slot;
     *slot = NULL;
@@ -348,9 +369,13 @@ static int weavon_ctrl_gc(lua_State *L) {
 int weavon_install_ctrl(lua_State *L) {
   void *ctrl = lua_touserdata(L, 1);
   void **slot;
-  lua_createtable(L, 0, 1);
+  lua_createtable(L, 0, 2);
   lua_pushcfunction(L, weavon_ctrl_gc);
   lua_setfield(L, -2, "__gc");
+  lua_pushboolean(L, 0);
+  lua_setfield(L, -2, "__metatable");
+  lua_pushvalue(L, -1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_ctrl_mt_key);
   slot = (void **)lua_newuserdatauv(L, sizeof(void *), 0);
   *slot = NULL;
   lua_insert(L, -2);
@@ -370,6 +395,33 @@ int weavon_is_stopped(lua_State *L) {
   return weavon_is_stopped_rs(ctrl);
 }
 
+void weavon_taint(lua_State *L) {
+  void *ctrl = weavon_get_ctrl(L);
+  if (ctrl != NULL) {
+    weavon_taint_rs(ctrl);
+  }
+}
+
+void weavon_track_file(lua_State *L) {
+  if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_files_key) == LUA_TTABLE) {
+    lua_pushvalue(L, -2);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, -3);
+  }
+  lua_pop(L, 1);
+}
+
+int weavon_track_files(lua_State *L) {
+  lua_newtable(L);
+  lua_createtable(L, 0, 1);
+  lua_pushliteral(L, "k");
+  lua_setfield(L, -2, "__mode");
+  lua_setmetatable(L, -2);
+  lua_pushvalue(L, -1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_files_key);
+  return 1;
+}
+
 void weavon_throw_stopped(lua_State *L) {
   char buf[512];
   size_t len = 0;
@@ -387,12 +439,13 @@ void weavon_throw_stopped(lua_State *L) {
 
 void weavon_charge_work(lua_State *L, unsigned int steps) {
   char buf[512];
+  unsigned long long debt = weavon_take_debt(L);
   void *ctrl = weavon_get_ctrl(L);
   size_t len;
   if (ctrl == NULL) {
     return;
   }
-  len = weavon_check_interrupt_rs(ctrl, steps, buf, sizeof(buf));
+  len = weavon_check_interrupt_rs(ctrl, steps + debt, buf, sizeof(buf));
   if (len > 0) {
     /* Uncatchable unwind is enforced by `weavon_is_stopped(L)` in
      * `ldebug.c`, `lfunc.c`, `lbaselib.c`, and `lcorolib.c`, so we never
@@ -400,6 +453,16 @@ void weavon_charge_work(lua_State *L, unsigned int steps) {
     lua_pushlstring(L, buf, len);
     lua_error(L);
   }
+}
+
+int weavon_charge_work_quiet(lua_State *L, unsigned int steps) {
+  char buf[512];
+  unsigned long long debt = weavon_take_debt(L);
+  void *ctrl = weavon_get_ctrl(L);
+  if (ctrl == NULL) {
+    return 0;
+  }
+  return weavon_check_interrupt_rs(ctrl, steps + debt, buf, sizeof(buf)) > 0;
 }
 
 void weavon_poll_interrupt(lua_State *L) {
@@ -430,7 +493,9 @@ static size_t weavon_lua_gc_bytes(lua_State *L) {
 }
 
 static int weavon_capbox_gc(lua_State *L) {
-  WeavonCapBox *box = (WeavonCapBox *)lua_touserdata(L, 1);
+  WeavonCapBox *box;
+  weavon_check_finalizer_call(L, 1, &weavon_capbox_mt_key);
+  box = (WeavonCapBox *)lua_touserdata(L, 1);
   if (box != NULL && box->ptr != NULL) {
     void *ud = NULL;
     lua_Alloc allocf = lua_getallocf(L, &ud);
@@ -446,9 +511,11 @@ static int weavon_capbox_gc(lua_State *L) {
 static void weavon_push_capbox_mt(lua_State *L) {
   if (lua_rawgetp(L, LUA_REGISTRYINDEX, &weavon_capbox_mt_key) != LUA_TTABLE) {
     lua_pop(L, 1);
-    lua_createtable(L, 0, 1);
+    lua_createtable(L, 0, 2);
     lua_pushcfunction(L, weavon_capbox_gc);
     lua_setfield(L, -2, "__gc");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
     lua_pushvalue(L, -1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &weavon_capbox_mt_key);
   }

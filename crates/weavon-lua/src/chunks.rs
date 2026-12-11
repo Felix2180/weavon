@@ -7,14 +7,14 @@ static STREAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chunks.bwt"));
 
 struct Bundle {
     raw: Vec<u8>,
-    ranges: [(usize, usize); 9],
+    ranges: [(usize, usize); 8],
 }
 
 fn bundle() -> &'static Bundle {
     static BUNDLE: OnceLock<Bundle> = OnceLock::new();
     BUNDLE.get_or_init(|| {
         let raw = weavon_core::decompress_bwt(STREAM).unwrap_or_default();
-        let mut ranges = [(0, 0); 9];
+        let mut ranges = [(0, 0); 8];
         let mut pos = 0usize;
         for slot in &mut ranges {
             let Some(len_bytes) = raw.get(pos..pos + 4) else {
@@ -70,14 +70,9 @@ pub(crate) fn restrict() -> &'static str {
     chunk_at(5)
 }
 
-/// The `__gc` finalizer guard (`src/no_finalizers.lua`).
-pub(crate) fn no_finalizers() -> &'static str {
-    chunk_at(6)
-}
-
 /// The `PANDOC_STATE` `__index` helper (`src/state_index.lua`).
 pub(crate) fn state_index() -> &'static str {
-    chunk_at(7)
+    chunk_at(6)
 }
 
 /// Splits `meta_tables.txt` on `---` separator lines, tolerating both LF and
@@ -117,7 +112,7 @@ fn split_meta_table_part(text: &str, index: usize) -> &str {
 }
 
 fn meta_table_part(index: usize) -> &'static str {
-    split_meta_table_part(chunk_at(8), index)
+    split_meta_table_part(chunk_at(7), index)
 }
 
 /// Packed `Object` type specs table.
@@ -169,7 +164,6 @@ mod tests {
             ("lpeg-1.1.0/re.lua", re()),
             ("src/sandbox.lua", sandbox()),
             ("src/restrict.lua", restrict()),
-            ("src/no_finalizers.lua", no_finalizers()),
             ("src/state_index.lua", state_index()),
         ];
         for (path, chunk) in chunks {
@@ -206,7 +200,7 @@ mod tests {
         }
         assert_eq!(meta_table_part(7), "");
 
-        let raw_lf = chunk_at(8);
+        let raw_lf = chunk_at(7);
         let crlf = raw_lf.replace('\n', "\r\n");
         let parsed: Vec<&str> = (0..7).map(|i| split_meta_table_part(&crlf, i)).collect();
         assert_eq!(

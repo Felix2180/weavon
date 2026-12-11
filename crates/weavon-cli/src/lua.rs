@@ -850,6 +850,111 @@ mod tests {
         assert!(has(&output.stderr, "<err\u{241b}>".as_bytes()));
     }
 
+    #[cfg(all(unix, feature = "lua"))]
+    #[test]
+    fn readers_and_writers_at_the_end_of_a_small_stack_give_a_result_or_a_lua_error() {
+        const CHILD: &str = "WEAVON_TEST_LUA_DEEP_FORMATS";
+        const SCRIPT: &str = r#"
+            function Pandoc(doc)
+              local inline = pandoc.Str('x')
+              for _ = 1, 120 do inline = pandoc.Emph({inline}) end
+              local block = pandoc.Plain({pandoc.Str('x')})
+              for _ = 1, 120 do block = pandoc.Div({block}) end
+              local list = pandoc.Plain({pandoc.Str('x')})
+              for _ = 1, 120 do list = pandoc.BulletList({{list}}) end
+              local cell = pandoc.Plain({pandoc.Str('x')})
+              for _ = 1, 120 do
+                local body = {attr = pandoc.Attr(), row_head_columns = 0, head = {},
+                  body = {pandoc.Row({pandoc.Cell({cell})})}}
+                cell = pandoc.Table(pandoc.Caption(), {{'AlignDefault', 0}}, pandoc.TableHead(), {body},
+                  pandoc.TableFoot())
+              end
+              local deep = pandoc.Pandoc({pandoc.Para({inline}), block, list, cell})
+              local calls = {}
+              for _, format in ipairs({'html', 'latex', 'native', 'markdown', 'docx', 'json', 'typst', 'rst', 'docbook', 'commonmark', 'jats', 'tei', 'fb2'}) do
+                calls[#calls + 1] = {'write ' .. format, function() return #pandoc.write(deep, format) end}
+              end
+              local sources = {
+                markdown = ('> '):rep(120) .. 'x',
+                html = ('<div>'):rep(120) .. 'x',
+                latex = ('\\emph{'):rep(60) .. 'x' .. ('}'):rep(60),
+                commonmark = ('> '):rep(120) .. 'x',
+              }
+              for format, source in pairs(sources) do
+                calls[#calls + 1] = {'read ' .. format, function() return #pandoc.read(source, format).blocks end}
+              end
+              local outcomes = {}
+              local nest
+              local cmt = lpeg.Cmt(lpeg.P(true), function()
+                pcall(nest)
+                for _, call in ipairs(calls) do
+                  local ok, result = pcall(call[2])
+                  local text = ok and 'ok' or tostring(result):match('C stack overflow')
+                    or tostring(result):match('error in error handling') or tostring(result):sub(1, 80)
+                  outcomes[call[1] .. ' ' .. text] = true
+                end
+                return true
+              end)
+              function nest() lpeg.match(cmt, '') end
+              nest()
+              local lines = {}
+              for line in pairs(outcomes) do lines[#lines + 1] = line end
+              table.sort(lines)
+              return pandoc.Pandoc({pandoc.Para({pandoc.Str(table.concat(lines, '; '))})})
+            end
+            "#;
+        if std::env::var_os(CHILD).is_some() {
+            let result = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(|| {
+                    let mut environment = weavon_lua::FilterEnvironment::new("html");
+                    environment.readers = weavon::formats::reader;
+                    environment.writers = weavon::formats::writer;
+                    let mut doc = Pandoc::default();
+                    let filter = weavon_lua::LuaFilter {
+                        path: "deep.lua",
+                        source: SCRIPT.as_bytes(),
+                    };
+                    weavon_lua::apply_filter(&mut doc, &filter, &environment, &mut Context::pure())
+                        .map(|()| format!("{:?}", doc.blocks))
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            println!("result {result:?}");
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lua::tests::readers_and_writers_at_the_end_of_a_small_stack_give_a_result_or_a_lua_error",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result = stdout
+            .lines()
+            .find(|line| line.contains("result Ok("))
+            .unwrap();
+        for call in [
+            "write html",
+            "write docx",
+            "write typst",
+            "write tei",
+            "read markdown",
+            "read latex",
+        ] {
+            assert!(result.contains(&format!("{call} ok")), "{result}");
+        }
+    }
+
     #[test]
     fn the_command_line_user_agent_replaces_the_default() {
         let mut settings = Settings {

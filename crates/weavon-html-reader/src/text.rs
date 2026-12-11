@@ -146,7 +146,7 @@ pub(crate) fn quoted_text_inlines(
     context: Option<QuoteType>,
     out: &mut Inlines,
 ) {
-    if mode != TextMode::Pre && plain_words(text, mode, extensions, out) {
+    if mode != TextMode::Pre && plain_words(text, mode, extensions, out) == PlainWords::Converted {
         return;
     }
     weavon_html_reader_cold::special::convert_text_cold(
@@ -341,11 +341,16 @@ pub(crate) fn plain_words_trimmed_edges(
 
 /// Converts a text with no special character and no character that
 /// `legacy_character` changes, as `convert` does, without a character list.
-/// Returns false and appends nothing for another text.
-fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inlines) -> bool {
+/// Returns `PlainWords::Special` and appends nothing for another text.
+fn plain_words(
+    text: &str,
+    mode: TextMode,
+    extensions: Extensions,
+    out: &mut Inlines,
+) -> PlainWords {
     let bytes = text.as_bytes();
     if bytes.is_empty() {
-        return true;
+        return PlainWords::Converted;
     }
     let dollars = extensions.contains(Extension::TexMathDollars);
     let backslash = extensions.contains(Extension::TexMathSingleBackslash)
@@ -354,175 +359,193 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
     let smart = extensions.contains(Extension::Smart);
     let legacy = mode != TextMode::Attribute;
     if !dollars && !backslash && !smart {
-        // Single-pass plain-word splitter: only falls back if a legacy CP1252
-        // control codepoint (U+0080..=U+009F, encoded as 0xC2 0x80..=0x9F) appears
-        // on the very first word; otherwise handles CP1252 inline.
-        let len = bytes.len();
-        let mut i = 0;
-        if !out.0.is_empty() {
-            let cls = WORD_CLASS[bytes[0] as usize];
-            let first = if cls == 1 || cls == 2 {
-                let mut has_nl = cls == 2;
-                i = 1;
-                while i < len {
-                    let c = WORD_CLASS[bytes[i] as usize];
-                    if c != 1 && c != 2 {
-                        break;
-                    }
-                    has_nl |= c == 2;
-                    i += 1;
-                }
-                if has_nl {
-                    Inline::SoftBreak
-                } else {
-                    Inline::Space
-                }
-            } else {
-                loop {
-                    while i < len && (bytes[i] as i8) > 0x20 {
-                        i += 1;
-                    }
-                    if i >= len {
-                        break;
-                    }
-                    let cls = WORD_CLASS[bytes[i] as usize];
-                    if cls == 0 {
-                        i += 1;
-                        continue;
-                    }
-                    if cls == 3 {
-                        if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
-                            return false;
-                        }
-                        i += 1;
-                        continue;
-                    }
+        return words_mapping_legacy(text, legacy, out);
+    }
+    if has_special_byte(bytes, dollars, backslash, smart, legacy) {
+        return PlainWords::Special;
+    }
+    split_words(text, out);
+    PlainWords::Converted
+}
+
+#[derive(PartialEq, Eq)]
+enum PlainWords {
+    Converted,
+    Special,
+}
+
+#[inline(always)]
+fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> PlainWords {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    if !out.0.is_empty() {
+        let cls = WORD_CLASS[bytes[0] as usize];
+        let first = if cls == 1 || cls == 2 {
+            let mut has_nl = cls == 2;
+            i = 1;
+            while i < len {
+                let c = WORD_CLASS[bytes[i] as usize];
+                if c != 1 && c != 2 {
                     break;
                 }
-                Inline::Str(weavon_ast::Text::new(&text[..i]))
-            };
-            out.push(first);
-        }
-        while i < len {
-            let b = bytes[i];
-            if (b as i8) > 0x20 {
-                let start = i;
+                has_nl |= c == 2;
+                i += 1;
+            }
+            if has_nl {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            }
+        } else {
+            loop {
+                while i < len && (bytes[i] as i8) > 0x20 {
+                    i += 1;
+                }
+                if i >= len {
+                    break;
+                }
+                let cls = WORD_CLASS[bytes[i] as usize];
+                if cls == 0 {
+                    i += 1;
+                    continue;
+                }
+                if cls == 3 {
+                    if legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
+                        return PlainWords::Special;
+                    }
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            Inline::Str(weavon_ast::Text::new(&text[..i]))
+        };
+        out.push(first);
+    }
+    while i < len {
+        let b = bytes[i];
+        if (b as i8) > 0x20 {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i] as i8) > 0x20 {
+                i += 1;
+            }
+            if i == len {
+                out.0
+                    .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+                break;
+            }
+            let sep = bytes[i];
+            if sep == b' ' || sep == b'\n' {
+                out.0
+                    .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+                if i + 1 < len && (bytes[i + 1] as i8) > 0x20 {
+                    out.0.push(if sep == b'\n' {
+                        Inline::SoftBreak
+                    } else {
+                        Inline::Space
+                    });
+                    i += 1;
+                }
+                continue;
+            }
+            let mut has_legacy = false;
+            loop {
+                let cls = WORD_CLASS[bytes[i] as usize];
+                if cls == 1 || cls == 2 {
+                    break;
+                }
+                if cls == 3 && legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n))
+                {
+                    has_legacy = true;
+                }
                 i += 1;
                 while i < len && (bytes[i] as i8) > 0x20 {
                     i += 1;
                 }
-                if i == len {
-                    out.0
-                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+                if i >= len {
                     break;
                 }
-                let sep = bytes[i];
-                if sep == b' ' || sep == b'\n' {
-                    out.0
-                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
-                    if i + 1 < len && (bytes[i + 1] as i8) > 0x20 {
-                        out.0.push(if sep == b'\n' {
-                            Inline::SoftBreak
-                        } else {
-                            Inline::Space
-                        });
-                        i += 1;
-                    }
-                    continue;
-                }
-                let mut has_legacy = false;
-                loop {
-                    let cls = WORD_CLASS[bytes[i] as usize];
-                    if cls == 1 || cls == 2 {
-                        break;
-                    }
-                    if cls == 3
-                        && legacy
-                        && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n))
-                    {
-                        has_legacy = true;
-                    }
-                    i += 1;
-                    while i < len && (bytes[i] as i8) > 0x20 {
-                        i += 1;
-                    }
-                    if i >= len {
-                        break;
-                    }
-                }
-                if has_legacy {
-                    let mut mapped = Text::with_capacity(i - start);
-                    for ch in text[start..i].chars() {
-                        mapped.push(legacy_character(ch));
-                    }
-                    out.0.push(Inline::Str(mapped));
-                } else {
-                    out.0
-                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
-                }
-                continue;
             }
-            let cls = WORD_CLASS[b as usize];
-            if cls == 1 || cls == 2 {
-                let mut has_nl = cls == 2;
-                i += 1;
-                if i < len && (bytes[i] as i8) <= 0x20 {
-                    let next_cls = WORD_CLASS[bytes[i] as usize];
-                    if next_cls == 1 || next_cls == 2 {
-                        has_nl |= next_cls == 2;
-                        i += 1;
-                        while i < len {
-                            let c = WORD_CLASS[bytes[i] as usize];
-                            if c != 1 && c != 2 {
-                                break;
-                            }
-                            has_nl |= c == 2;
-                            i += 1;
-                        }
-                    }
+            if has_legacy {
+                let mut mapped = Text::with_capacity(i - start);
+                for ch in text[start..i].chars() {
+                    mapped.push(legacy_character(ch));
                 }
-                out.0.push(if has_nl {
-                    Inline::SoftBreak
-                } else {
-                    Inline::Space
-                });
+                out.0.push(Inline::Str(mapped));
             } else {
-                let start = i;
-                let mut has_legacy = false;
-                loop {
-                    let c = WORD_CLASS[bytes[i] as usize];
-                    if c == 1 || c == 2 {
-                        break;
-                    }
-                    if c == 3
-                        && legacy
-                        && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n))
-                    {
-                        has_legacy = true;
-                    }
+                out.0
+                    .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+            }
+            continue;
+        }
+        let cls = WORD_CLASS[b as usize];
+        if cls == 1 || cls == 2 {
+            let mut has_nl = cls == 2;
+            i += 1;
+            if i < len && (bytes[i] as i8) <= 0x20 {
+                let next_cls = WORD_CLASS[bytes[i] as usize];
+                if next_cls == 1 || next_cls == 2 {
+                    has_nl |= next_cls == 2;
                     i += 1;
-                    while i < len && (bytes[i] as i8) > 0x20 {
+                    while i < len {
+                        let c = WORD_CLASS[bytes[i] as usize];
+                        if c != 1 && c != 2 {
+                            break;
+                        }
+                        has_nl |= c == 2;
                         i += 1;
                     }
-                    if i >= len {
-                        break;
-                    }
                 }
-                if has_legacy {
-                    let mut mapped = Text::with_capacity(i - start);
-                    for ch in text[start..i].chars() {
-                        mapped.push(legacy_character(ch));
-                    }
-                    out.0.push(Inline::Str(mapped));
-                } else {
-                    out.0
-                        .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
+            }
+            out.0.push(if has_nl {
+                Inline::SoftBreak
+            } else {
+                Inline::Space
+            });
+        } else {
+            let start = i;
+            let mut has_legacy = false;
+            loop {
+                let c = WORD_CLASS[bytes[i] as usize];
+                if c == 1 || c == 2 {
+                    break;
                 }
+                if c == 3 && legacy && bytes.get(i + 1).is_some_and(|n| (0x80..=0x9F).contains(n)) {
+                    has_legacy = true;
+                }
+                i += 1;
+                while i < len && (bytes[i] as i8) > 0x20 {
+                    i += 1;
+                }
+                if i >= len {
+                    break;
+                }
+            }
+            if has_legacy {
+                let mut mapped = Text::with_capacity(i - start);
+                for ch in text[start..i].chars() {
+                    mapped.push(legacy_character(ch));
+                }
+                out.0.push(Inline::Str(mapped));
+            } else {
+                out.0
+                    .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
             }
         }
-        return true;
     }
-    // A table finds the few bytes that can be special; exact lookahead decides.
+    PlainWords::Converted
+}
+
+#[inline(always)]
+fn has_special_byte(
+    bytes: &[u8],
+    dollars: bool,
+    backslash: bool,
+    smart: bool,
+    legacy: bool,
+) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -542,11 +565,17 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
                 _ => false,
             };
             if is_special {
-                return false;
+                return true;
             }
         }
         i += 1;
     }
+    false
+}
+
+#[inline(always)]
+fn split_words(text: &str, out: &mut Inlines) {
+    let bytes = text.as_bytes();
     // The white space characters are ASCII, so each run ends at a character boundary.
     // Only the first piece can join the previous inline in `out`; all following
     // pieces alternate between words and whitespace runs and never merge.
@@ -607,7 +636,6 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
                 .push(Inline::Str(weavon_ast::Text::new(&text[start..i])));
         }
     }
-    true
 }
 
 /// The attribute names of HTML that keep a `data-` prefix: Pandoc removes the

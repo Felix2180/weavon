@@ -157,6 +157,12 @@ impl ArchiveWriter {
         }
     }
 
+    /// Returns the number of bytes that the writer holds now, in the written
+    /// entries and in the central directory.
+    pub fn written_len(&self) -> usize {
+        self.out.len() + self.central.len()
+    }
+
     /// Writes an uncompressed (`Stored`) entry with the deterministic default
     /// DOS timestamp (`1980-01-01 00:00:00`) and no extra fields.
     pub fn write_stored(&mut self, name: &str, bytes: &[u8]) -> Result<(), ArchiveError> {

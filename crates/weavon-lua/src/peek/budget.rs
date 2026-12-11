@@ -93,6 +93,7 @@ impl Budget {
 
     fn charge(&self, nodes: usize, bytes: usize) -> Peek<()> {
         self.check()?;
+        crate::bridge::ensure_stack(0)?;
         let total = (
             self.total_nodes.get().checked_sub(nodes),
             self.total_bytes.get().checked_sub(bytes),

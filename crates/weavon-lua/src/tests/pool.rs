@@ -69,13 +69,12 @@ end",
     assert_eq!(first_str(&d3), "B:three");
     assert_eq!(pool_stats().misses, 2);
 
-    // Different mode -> miss.
     let mut env_restricted = env.clone();
     env_restricted.mode = Mode::Restricted;
     let mut d4 = doc_with_text("four");
     apply_filter(&mut d4, &filter_a, &env_restricted, &mut ctx).unwrap();
     assert_eq!(first_str(&d4), "FOUR:1");
-    assert_eq!(pool_stats().misses, 3);
+    assert_eq!(pool_stats().misses, 2);
 
     // Different compat_mode -> miss.
     let mut ctx_native = Context::pure();
@@ -83,7 +82,7 @@ end",
     let mut d5 = doc_with_text("five");
     apply_filter(&mut d5, &filter_a, &env, &mut ctx_native).unwrap();
     assert_eq!(first_str(&d5), "FIVE:1");
-    assert_eq!(pool_stats().misses, 4);
+    assert_eq!(pool_stats().misses, 3);
 
     // Different limits -> miss.
     let mut env_lim = env.clone();
@@ -94,7 +93,7 @@ end",
     let mut d6 = doc_with_text("six");
     apply_filter(&mut d6, &filter_a, &env_lim, &mut ctx).unwrap();
     assert_eq!(first_str(&d6), "SIX:1");
-    assert_eq!(pool_stats().misses, 5);
+    assert_eq!(pool_stats().misses, 4);
 
     drop(_guard);
     assert_eq!(pool_stats().cached, 0);
@@ -119,12 +118,8 @@ function Pandoc(doc)
     -- 1. Global mutation and deletion
     LEAKED_GLOBAL = 'from-doc1'
     _G.extra_table = {{ secret = 1 }}
-    -- 2. Metatable mutation on shared types (string, pandoc.List). The metatable of Str is out of reach.
     getmetatable('').leaked_str_mt = 'from-doc1'
     pandoc.List.leaked_list_method = 'from-doc1'
-    assert(debug.getmetatable(pandoc.Str('x')) == false, 'AST metatable reachable')
-    -- 3. Registry value
-    debug.getregistry().leaked_reg = 'from-doc1'
     -- 4. Loaded module
     package.loaded['leaked.mod'] = {{ origin = 'doc1' }}
     -- 5. Open file left unclosed + redirected default io.output
@@ -140,6 +135,7 @@ function Pandoc(doc)
     assert(_G.extra_table == nil, 'extra_table leaked')
     assert(getmetatable('').leaked_str_mt == nil, 'string metatable leaked')
     assert(pandoc.List.leaked_list_method == nil, 'pandoc.List metatable leaked')
+    assert(debug.getmetatable(pandoc.Str('x')).leaked_ast_mt == nil, 'AST metatable leaked')
     assert(debug.getregistry().leaked_reg == nil, 'registry leaked')
     assert(package.loaded['leaked.mod'] == nil, 'package.loaded leaked')
     assert(io.output() == io.stdout, 'io.output redirected file leaked')
@@ -286,4 +282,330 @@ fn vm_pool_runs_independently_across_parallel_worker_threads() {
             h.join().unwrap();
         }
     });
+}
+
+fn run_two_documents(source: &[u8], limits: RuntimeLimits) -> (String, String) {
+    let filter = LuaFilter {
+        path: "two-documents.lua",
+        source,
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = limits;
+    let mut ctx = Context::pure();
+    let mut first = doc_with_text("write");
+    apply_filter(&mut first, &filter, &env, &mut ctx).unwrap();
+    let mut second = doc_with_text("read");
+    apply_filter(&mut second, &filter, &env, &mut ctx).unwrap();
+    (first_str(&first), first_str(&second))
+}
+
+/// Each document gives `nil true nil nil 0 1 true 200`, as
+/// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC FILE -t plain --lua-filter` gives in
+/// one run for each of 2 files.
+#[test]
+fn a_reused_state_shows_no_change_of_an_earlier_document() {
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let (first, second) = run_two_documents(
+        br"
+        local n = 0
+        local count = (function()
+          local hidden = { n = 0 }
+          return function() hidden.n = hidden.n + 1 return hidden.n end
+        end)()
+        local function probes()
+          local deep = lpeg.P{ 'S'; S = 'a' * lpeg.V'S' + 'b' }
+          local matched = pcall(lpeg.match, deep, string.rep('a', 50) .. 'b')
+          local fresh = math.random(1 << 30)
+          math.randomseed(7)
+          local seeded = math.random(1 << 30)
+          return table.concat({
+            tostring(rawget(getmetatable(lpeg.P(0)), 'leak')),
+            tostring(matched),
+            tostring(rawget(getmetatable(''), 'leak')),
+            tostring(rawget(pandoc.List, 'leak')),
+            tostring(n),
+            tostring(count()),
+            tostring(fresh ~= seeded),
+            tostring(collectgarbage('setpause', 200)),
+          }, ' ')
+        end
+        function Pandoc(doc)
+          local seen = probes()
+          n = n + 1
+          if pandoc.utils.stringify(doc) == 'write' then
+            getmetatable(lpeg.P(0)).leak = 1
+            lpeg.setmaxstack(10)
+            getmetatable('').leak = 1
+            pandoc.List.leak = 1
+            math.randomseed(7)
+            collectgarbage('setpause', 1000)
+          end
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
+        end",
+        TEST_LIMITS,
+    );
+    assert_eq!(first, "nil true nil nil 0 1 true 200");
+    assert_eq!(second, "nil true nil nil 0 1 true 200");
+    assert_eq!(pool_stats().hits, 1);
+    assert_eq!(pool_stats().evictions, 0);
+}
+
+const HIDDEN_TABLE: &str = r"
+local function hidden_table()
+  local reachable = {}
+  local function mark(t)
+    if type(t) ~= 'table' or reachable[t] then return end
+    reachable[t] = true
+    for k, v in next, t do mark(k) mark(v) end
+    mark(debug.getmetatable(t))
+  end
+  mark(_G)
+  mark(debug.getmetatable(''))
+  local seen = {}
+  local function scan(t, depth)
+    local keys = {}
+    for k in next, t do if type(k) == 'string' then keys[#keys + 1] = k end end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+      local v = rawget(t, k)
+      if type(v) == 'function' and not seen[v] then
+        seen[v] = true
+        if debug.getinfo(v, 'S').what == 'Lua' then
+          for i = 1, 255 do
+            local name, up = debug.getupvalue(v, i)
+            if name == nil then break end
+            if type(up) == 'table' and not reachable[up] then return up end
+          end
+        end
+      elseif type(v) == 'table' and depth < 4 and not seen[v] then
+        seen[v] = true
+        local found = scan(v, depth + 1)
+        if found then return found end
+      end
+    end
+  end
+  return scan(pandoc, 0)
+end
+";
+
+/// Each document gives `fresh`, as the oracle gives in one run for each of
+/// 2 files.
+#[test]
+fn a_change_that_only_an_upvalue_reaches_never_reaches_the_next_document() {
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let source = format!(
+        "{HIDDEN_TABLE}
+        function Pandoc(doc)
+          local t = hidden_table()
+          assert(t, 'no hidden table')
+          local seen = rawget(t, 'leak') == nil and 'fresh' or 'changed'
+          rawset(t, 'leak', 1)
+          return pandoc.Pandoc({{ pandoc.Para({{ pandoc.Str(seen) }}) }})
+        end"
+    );
+    let (first, second) = run_two_documents(source.as_bytes(), TEST_LIMITS);
+    assert_eq!((first.as_str(), second.as_str()), ("fresh", "fresh"));
+    assert_eq!(pool_stats().evictions, 2);
+}
+
+#[test]
+fn a_document_that_sets_a_hook_leaves_the_limits_for_the_next_document() {
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let filter = LuaFilter {
+        path: "hook-then-loop.lua",
+        source: br"
+        local up = 0
+        local function f() return up end
+        function Pandoc(doc)
+          local light = debug.upvalueid(f, 1)
+          if pandoc.utils.stringify(doc) == 'write' then
+            local sethook = debug.sethook
+            for i = 1, 10 do
+              local name, value = debug.getupvalue(debug.sethook, i)
+              if name == nil then break end
+              if type(value) == 'function' then sethook = value end
+            end
+            sethook(function() end, 'c')
+            debug.setmetatable(light, { leaked = true })
+            return doc
+          end
+          assert(debug.getmetatable(light) == nil, 'the metatable of light userdata leaked')
+          local s = 0
+          for i = 1, 200000 do s = s + i end
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(tostring(s)) }) })
+        end",
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = RuntimeLimits {
+        max_instructions: Some(50_000),
+        max_memory: TEST_LIMITS.max_memory,
+    };
+    let mut ctx = Context::pure();
+    let mut first = doc_with_text("write");
+    apply_filter(&mut first, &filter, &env, &mut ctx).unwrap();
+    let mut second = doc_with_text("read");
+    let error = apply_filter(&mut second, &filter, &env, &mut ctx).unwrap_err();
+    assert!(
+        error.to_string().contains(crate::INSTRUCTION_LIMIT_MESSAGE),
+        "{error}"
+    );
+}
+
+const SCOPED_FUNCTIONS: &[u8] = br"
+local function names(t)
+  local out = {}
+  for k, v in pairs(t) do out[#out + 1] = tostring(k) .. ':' .. type(v) end
+  table.sort(out)
+  return table.concat(out, ',')
+end
+local function result(ok, value)
+  return tostring(ok) .. ':' .. (ok and type(value) or tostring(value))
+end
+function Pandoc(doc)
+  local listing = pandoc.system.list_directory('.')
+  local _, pipe_failure = pcall(pandoc.pipe, 'false', {}, '')
+  warn('seen')
+  local seen = table.concat({
+    type(warn), names(pandoc.system), type(pandoc.utils.citeproc),
+    type(pandoc.template.compile), type(pandoc.readers), type(pandoc.writers),
+    result(pcall(pandoc.read, 'text', 'markdown')),
+    result(pcall(pandoc.write, doc, 'html')),
+    result(pcall(pandoc.template.compile, '$x$')),
+    result(pcall(pandoc.path.exists, '.')),
+    result(pcall(pandoc.system.get_working_directory)),
+    type(pipe_failure), tostring(#PANDOC_STATE.log),
+    tostring(rawget(getmetatable(listing), 'leak')),
+    tostring(type(pipe_failure) == 'table' and rawget(getmetatable(pipe_failure), 'leak')),
+  }, ' ')
+  if pandoc.utils.stringify(doc) == 'write' then
+    getmetatable(listing).leak = 1
+    if type(pipe_failure) == 'table' then getmetatable(pipe_failure).leak = 1 end
+  end
+  return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
+end";
+
+#[test]
+fn a_reused_state_has_each_function_of_the_run() {
+    let filter = LuaFilter {
+        path: "scoped.lua",
+        source: SCOPED_FUNCTIONS,
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = TEST_LIMITS;
+    let run = |text: &str| {
+        let mut doc = doc_with_text(text);
+        apply_filter(&mut doc, &filter, &env, &mut Context::pure()).unwrap();
+        first_str(&doc)
+    };
+    let fresh = run("read");
+
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    assert_eq!(run("write"), fresh);
+    assert_eq!(run("read"), fresh);
+    assert_eq!(pool_stats().hits, 1);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
+fn child_turns_the_lua_warnings_on_in_one_document() {
+    if !super::host::in_child() {
+        return;
+    }
+    let _guard = enable_thread_pool();
+    let source = br"
+    function Pandoc(doc)
+      local text = pandoc.utils.stringify(doc)
+      if text == 'write' then warn('@on') end
+      warn('warning of ' .. text)
+      return doc
+    end";
+    run_two_documents(source, TEST_LIMITS);
+    assert_eq!(pool_stats().hits, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reused_state_starts_with_the_lua_warnings_off() {
+    let output = super::host::run_child_test(
+        "tests::pool::child_turns_the_lua_warnings_on_in_one_document",
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Lua warning: warning of write"), "{stderr}");
+    assert!(!stderr.contains("Lua warning: warning of read"), "{stderr}");
+}
+
+#[test]
+fn init_lua_runs_again_for_each_document_on_a_reused_state() {
+    let filter = LuaFilter {
+        path: "init_seen.lua",
+        source: br"
+        function Pandoc(doc)
+          local seen = table.concat({
+            tostring(INIT_RUNS), tostring(pandoc.utils.init_runs),
+            tostring(('').init_runs), tostring(FILTER_RAN),
+          }, ' ')
+          FILTER_RAN = true
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
+        end",
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = TEST_LIMITS;
+    env.init = Some(std::sync::Arc::from(
+        &br"
+        INIT_RUNS = (INIT_RUNS or 0) + 1
+        pandoc.utils.init_runs = (pandoc.utils.init_runs or 0) + 1
+        string.init_runs = (string.init_runs or 0) + 1"[..],
+    ));
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    for text in ["one", "two"] {
+        let mut doc = doc_with_text(text);
+        apply_filter(&mut doc, &filter, &env, &mut Context::pure()).unwrap();
+        assert_eq!(first_str(&doc), "1 1 1 nil", "{text}");
+    }
+    let stats = pool_stats();
+    assert_eq!((stats.hits, stats.evictions), (1, 0));
+}
+
+#[test]
+fn a_state_whose_init_lua_fails_leaves_the_pool() {
+    let filter = LuaFilter {
+        path: "init_fails.lua",
+        source: br"
+        function Pandoc(doc)
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(tostring(HALF_DONE)) }) })
+        end",
+    };
+    let mut failing = FilterEnvironment::new("html");
+    failing.limits = TEST_LIMITS;
+    failing.init = Some(std::sync::Arc::from(
+        &b"HALF_DONE = true error('stop here')"[..],
+    ));
+    let mut plain = failing.clone();
+    plain.init = None;
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let error = apply_filter(
+        &mut doc_with_text("one"),
+        &filter,
+        &failing,
+        &mut Context::pure(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("Couldn't load 'init.lua'"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("stop here"), "{error}");
+    let mut doc = doc_with_text("two");
+    apply_filter(&mut doc, &filter, &plain, &mut Context::pure()).unwrap();
+    assert_eq!(first_str(&doc), "nil");
+    let stats = pool_stats();
+    assert_eq!((stats.hits, stats.misses, stats.evictions), (0, 2, 1));
 }

@@ -1,14 +1,35 @@
 //! Log operations and the Lua representation of a log message.
 
 use mlua::{Lua, UserData, UserDataFields, Value};
-use weavon_core::LogMessage;
+use weavon_core::{LogMessage, SourcePos};
 
 use crate::construct::Call;
 use crate::filter::caller_position;
 use crate::host::Host;
 use crate::object::typed_fields;
 use crate::peek::{Peek, PeekError, mismatch};
+use crate::runtime::Mode;
 use crate::{json, push};
+
+const TEXT_BLOCK_BYTES: usize = 160;
+const LOG_ENTRY_BYTES: usize = 2 * std::mem::size_of::<LogMessage>() + TEXT_BLOCK_BYTES;
+
+pub(crate) fn keep_log_message(
+    lua: &Lua,
+    mode: Mode,
+    bytes: usize,
+    position: Option<&SourcePos>,
+) -> mlua::Result<()> {
+    crate::vfs::charge_bytes(lua, bytes)?;
+    if mode != Mode::Full {
+        let source = position.map_or(0, |position| position.source.len());
+        crate::tree::keep_lua(
+            lua,
+            bytes.saturating_add(source).saturating_add(LOG_ENTRY_BYTES),
+        )?;
+    }
+    Ok(())
+}
 
 struct LuaLogMessage(LogMessage);
 
@@ -38,6 +59,7 @@ pub(crate) fn call(host: &Host, call: &Call) -> Peek<Vec<Value>> {
         "info" | "warn" => {
             let text = call.text(0, "message")?;
             let position = caller_position(lua);
+            keep_log_message(lua, host.environment.mode, text.len(), position.as_ref())?;
             let message = if call.name == "info" {
                 LogMessage::ScriptingInfo(text, position)
             } else {

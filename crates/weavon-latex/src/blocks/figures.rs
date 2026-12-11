@@ -1,0 +1,326 @@
+use super::*;
+
+/// Appends the inlines of caption blocks, with a line break between two
+/// blocks. A list adds the inlines of its items with no break between them.
+/// The oracle gave each rule.
+fn caption_blocks<'b>(
+    blocks: &'b [Block],
+    out: &mut Vec<Cow<'b, Inline>>,
+    budget: usize,
+) -> Result<()> {
+    let budget = budget.checked_sub(1).ok_or_else(crate::too_deep)?;
+    for (index, block) in blocks.iter().enumerate() {
+        if index > 0 {
+            out.push(Cow::Borrowed(&LINE_BREAK));
+        }
+        caption_block(block, out, budget)?;
+    }
+    Ok(())
+}
+
+fn caption_block<'b>(
+    block: &'b Block,
+    out: &mut Vec<Cow<'b, Inline>>,
+    budget: usize,
+) -> Result<()> {
+    match block {
+        Block::Plain(inlines) | Block::Para(inlines) => {
+            out.extend(inlines.iter().map(Cow::Borrowed));
+        }
+        Block::Header(b) => {
+            let (_, _, inlines) = &**b;
+            out.extend(inlines.iter().map(Cow::Borrowed));
+        }
+        Block::LineBlock(lines) => {
+            for (index, line) in lines.iter().enumerate() {
+                if index > 0 {
+                    out.push(Cow::Borrowed(&LINE_BREAK));
+                }
+                out.extend(line.iter().map(Cow::Borrowed));
+            }
+        }
+        Block::CodeBlock(b) => {
+            let (attr, code) = &**b;
+            out.push(Cow::Owned(Inline::code(attr.clone(), code.clone())));
+        }
+        Block::RawBlock(b) => {
+            let (format, text) = &**b;
+            out.push(Cow::Owned(Inline::raw_inline(format.clone(), text.clone())));
+        }
+        Block::BlockQuote(blocks) => {
+            caption_blocks(blocks, out, budget)?;
+        }
+        Block::Div(b) => {
+            let (_, blocks) = &**b;
+            caption_blocks(blocks, out, budget)?;
+        }
+        Block::Figure(b) => {
+            let (_, _, blocks) = &**b;
+            caption_blocks(blocks, out, budget)?;
+        }
+        Block::BulletList(items) => {
+            for item in items {
+                caption_blocks(item, out, budget)?;
+            }
+        }
+        Block::OrderedList(b) => {
+            let (_, items) = &**b;
+            for item in items {
+                caption_blocks(item, out, budget)?;
+            }
+        }
+        Block::DefinitionList(items) => {
+            for (term, definitions) in items {
+                out.extend(term.iter().map(Cow::Borrowed));
+                out.push(Cow::Owned(Inline::Str(":".into())));
+                out.push(Cow::Borrowed(&SPACE));
+                for definition in definitions {
+                    caption_blocks(definition, out, budget)?;
+                }
+            }
+        }
+        Block::Table(table) => {
+            let rows = table
+                .head
+                .rows
+                .iter()
+                .chain(
+                    table
+                        .bodies
+                        .iter()
+                        .flat_map(|body| body.head.iter().chain(&body.body)),
+                )
+                .chain(&table.foot.rows);
+            for (index, row) in rows.enumerate() {
+                if index > 0 {
+                    out.push(Cow::Borrowed(&LINE_BREAK));
+                }
+                for cell in &row.cells {
+                    caption_blocks(&cell.content, out, budget)?;
+                }
+            }
+        }
+        Block::HorizontalRule => {}
+    }
+    Ok(())
+}
+
+impl LatexWriter<'_> {
+    pub(super) fn write_figure(
+        &mut self,
+        attr: &Attr,
+        caption: &Caption,
+        blocks: &[Block],
+    ) -> Result<()> {
+        if let [table @ Block::Table(_)] = blocks {
+            // A figure that holds only a table is the table.
+            return self.write_block(table);
+        }
+        if blocks.iter().any(|block| matches!(block, Block::Table(_))) {
+            // A table is a float itself: the figure gives no float around it.
+            return if blocks.len() > 1 {
+                self.write_subfigures(blocks)
+            } else {
+                self.write_blocks(blocks)
+            };
+        }
+        if self.in_minipage_env {
+            // A float cannot be in a minipage: the figure is centered text.
+            self.out.text("\\begin{center}");
+            self.out.cr();
+            let mut wrote = false;
+            self.write_vsep_item(&mut wrote, |w| w.write_blocks(blocks))?;
+            self.write_vsep_item(&mut wrote, |w| w.write_caption_text(&caption.long))?;
+            self.out.cr();
+            self.out.text("\\end{center}");
+            return Ok(());
+        }
+        let nested = self.in_figure_body;
+        let caption_above =
+            self.options.figure_caption_position == weavon_core::CaptionPosition::CaptionAbove;
+        let render_contents = |w: &mut Self| -> Result<()> {
+            if blocks.len() > 1 {
+                w.write_subfigures(blocks)
+            } else {
+                let was_in_body = w.in_figure_body;
+                w.in_figure_body = true;
+                let res = w.write_blocks(blocks);
+                w.in_figure_body = was_in_body;
+                res
+            }
+        };
+        if caption_above {
+            // Render body before caption so warnings and usage match Pandoc order.
+            let contents = self.record(render_contents)?;
+            if nested {
+                self.out.text("\\centering");
+            } else {
+                self.out.cr();
+                self.out.text("\\begin{figure}");
+                self.out.cr();
+                self.out.text("\\centering");
+            }
+            let ((), notes) = self.with_note_marks(|w| {
+                w.out.cr();
+                w.write_caption(caption, &attr.id)
+            })?;
+            if !contents.is_empty() {
+                self.out.cr();
+                self.emit(contents);
+            } else {
+                self.out.recycle(contents);
+            }
+            if !nested {
+                self.out.cr();
+                self.out.text("\\end{figure}");
+            }
+            if !notes.is_empty() {
+                self.out.cr();
+                self.write_footnote_texts(notes);
+            }
+            return Ok(());
+        }
+        // A float starts on a new line, also after the text of a note.
+        if nested {
+            self.out.text("\\centering");
+        } else {
+            self.out.cr();
+            self.out.text("\\begin{figure}");
+            self.out.cr();
+            self.out.text("\\centering");
+        }
+        self.out.cr();
+        render_contents(self)?;
+        let ((), notes) = self.with_note_marks(|w| {
+            w.out.cr();
+            w.write_caption(caption, &attr.id)
+        })?;
+        if !nested {
+            self.out.cr();
+            self.out.text("\\end{figure}");
+        }
+        if !notes.is_empty() {
+            self.out.cr();
+            self.write_footnote_texts(notes);
+        }
+        Ok(())
+    }
+
+    /// Renders the blocks of a figure that holds figures side by side.
+    fn write_subfigures(&mut self, blocks: &[Block]) -> Result<()> {
+        let width = crate::shared::show_fl(0.9 / blocks.len() as f64);
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                self.out.cr();
+                self.out.text("\\hfill");
+                self.out.cr();
+            }
+            let is_figure = matches!(block, Block::Figure(..));
+            let environment = if is_figure { "subfigure" } else { "minipage" };
+            self.out
+                .text_parts(&["\\begin{", environment, "}[t]{", &width, "\\linewidth}"]);
+            self.out.cr();
+            if is_figure {
+                let was_in_body = self.in_figure_body;
+                self.in_figure_body = true;
+                let res = self.write_block(block);
+                self.in_figure_body = was_in_body;
+                self.usage.subfigure = true;
+                res?;
+            } else {
+                self.write_block(block)?;
+            }
+            self.out.cr();
+            self.out.text_parts(&["\\end{", environment, "}"]);
+        }
+        Ok(())
+    }
+
+    /// Renders `\caption[short]{long}\label{id}`.
+    pub(crate) fn write_caption(&mut self, caption: &Caption, identifier: &str) -> Result<()> {
+        let was_in_caption = std::mem::replace(&mut self.in_caption, true);
+        let outer_saw_note = std::mem::replace(&mut self.saw_note, false);
+        // A caption starts a line, so a line break after code gets a strut.
+        self.empty_line = true;
+        let long = self.record(|w| w.write_caption_text(&caption.long));
+        let has_note = self.saw_note;
+        self.saw_note |= outer_saw_note;
+        let long = match long {
+            Ok(tape) => tape,
+            Err(err) => {
+                self.in_caption = was_in_caption;
+                return Err(err);
+            }
+        };
+        self.out.text("\\caption");
+        let short_result = match &caption.short {
+            Some(short) => {
+                self.out.text("[");
+                let res = self.write_inlines(short);
+                self.out.text("]");
+                res
+            }
+            None if has_note => {
+                self.out.text("[");
+                let res = self.without_notes(|w| w.write_caption_text(&caption.long));
+                self.out.text("]");
+                res
+            }
+            None => Ok(()),
+        };
+        self.in_caption = was_in_caption;
+        if let Err(err) = short_result {
+            self.out.recycle(long);
+            return Err(err);
+        }
+        self.out.text("{");
+        self.emit(long);
+        self.out.text("}");
+        if !identifier.is_empty() {
+            let label = to_label(identifier);
+            self.out.text_parts(&["\\label{", &label, "}"]);
+        }
+        Ok(())
+    }
+
+    /// Renders a repeated longtable caption `\caption[]{long}` with notes omitted.
+    pub(crate) fn write_repeated_caption(&mut self, caption: &Caption) -> Result<()> {
+        let was_in_caption = std::mem::replace(&mut self.in_caption, true);
+        self.empty_line = true;
+        self.out.text("\\caption[]{");
+        let result = self.without_notes(|w| w.write_caption_text(&caption.long));
+        self.in_caption = was_in_caption;
+        result?;
+        self.out.text("}");
+        Ok(())
+    }
+
+    pub(crate) fn write_caption_text(&mut self, blocks: &[Block]) -> Result<()> {
+        let mut inlines: Vec<Cow<'_, Inline>> = Vec::new();
+        let budget = self.max_depth.saturating_sub(self.depth);
+        caption_blocks(blocks, &mut inlines, budget)?;
+        self.write_inline_seq(inlines.iter().map(AsRef::as_ref))
+    }
+
+    /// Renders with notes left out, for a short caption.
+    pub(crate) fn without_notes<T>(
+        &mut self,
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let was_skipping = std::mem::replace(&mut self.skip_notes, true);
+        let result = render(self);
+        self.skip_notes = was_skipping;
+        result
+    }
+
+    /// Renders with notes, images and spans with an identifier left out.
+    pub(crate) fn without_invalid<T>(
+        &mut self,
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let was_skipping = std::mem::replace(&mut self.skip_invalid, true);
+        let result = render(self);
+        self.skip_invalid = was_skipping;
+        result
+    }
+}

@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use mlua::{AnyUserData, Lua, Table, UserData, UserDataFields, Value};
 use weavon_archive::{
     media::is_safe_media_path,
-    zip::{Archive, ArchiveLimits, ArchiveWriter},
+    zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter},
 };
 use weavon_core::{Context, PathKind, error::io_error};
 
@@ -15,10 +15,12 @@ use crate::mediabag::bytes;
 use crate::object::ensure_cache;
 use crate::peek::{Cx, Peek, PeekError, all_choices, is_none_or_nil, mismatch};
 use crate::push;
+use crate::tree::{check_can_alloc_peek, remaining_memory};
 
 const ARCHIVE: &str = "zip.Archive";
 const ENTRY: &str = "zip.Entry";
 const ENTRIES: &str = "ZipEntry list";
+const DEFLATE_STEPS_PER_BYTE: u64 = 8;
 
 struct LuaArchive(Vec<EntryContents>);
 
@@ -85,7 +87,27 @@ fn archive_entries(lua: &Lua, data: &AnyUserData) -> Peek<Value> {
     Ok(value)
 }
 
-fn from_bytes(lua: &Lua, bytes: &[u8], limits: ArchiveLimits) -> Peek<Vec<EntryContents>> {
+fn from_bytes(cx: &Cx, bytes: &[u8], limits: ArchiveLimits) -> Peek<Vec<EntryContents>> {
+    if let Some(entries) = read_entries_that_fit(cx, bytes, limits)? {
+        return Ok(entries);
+    }
+    let _ = cx.lua.gc_collect();
+    let _ = cx.lua.gc_collect();
+    read_entries_that_fit(cx, bytes, limits)?
+        .ok_or_else(|| PeekError::string_error("not enough memory".into()))
+}
+
+fn read_entries_that_fit(
+    cx: &Cx,
+    bytes: &[u8],
+    mut limits: ArchiveLimits,
+) -> Peek<Option<Vec<EntryContents>>> {
+    let memory_cap = remaining_memory(cx.lua)
+        .map(|left| left as u64 / 2)
+        .filter(|&cap| cap < limits.max_total);
+    if let Some(cap) = memory_cap {
+        limits.max_total = cap;
+    }
     let mut archive = Archive::open(bytes, limits).map_err(thrown)?;
     let paths = archive
         .entry_names()
@@ -98,14 +120,20 @@ fn from_bytes(lua: &Lua, bytes: &[u8], limits: ArchiveLimits) -> Peek<Vec<EntryC
     let mut entries = Vec::with_capacity(paths.len());
     for (index, path) in paths.into_iter().enumerate() {
         let time = archive.entry_modified(index).unwrap_or_default();
-        let contents = archive.read_index(index).map_err(thrown)?;
+        let contents = match archive.read_index(index) {
+            Err(ArchiveError::TotalTooLarge { limit }) if Some(limit) == memory_cap => {
+                return Ok(None);
+            }
+            contents => contents.map_err(thrown)?,
+        };
+        crate::runtime::charge_host_work(cx.lua, contents.len() as u64)?;
         entries.push(EntryContents {
             path,
-            contents: lua.create_string(contents)?,
+            contents: cx.lua.create_string(contents)?,
             modtime: time,
         });
     }
-    Ok(entries)
+    Ok(Some(entries))
 }
 
 fn archive(host: &Host, call: &Call) -> Peek<Value> {
@@ -115,7 +143,7 @@ fn archive(host: &Host, call: &Call) -> Peek<Value> {
         vec![]
     } else if let Ok(bytes) = bytes(call.cx, &value) {
         let limits = host.context(|context| Ok(ArchiveLimits::from_limits(&context.limits)))?;
-        from_bytes(lua, &bytes.as_bytes(), limits)?
+        from_bytes(call.cx, &bytes.as_bytes(), limits)?
     } else {
         call.required(0, "bytestring_or_entries", |v| {
             all_choices(call.cx.list(v, |entry| read_entry_value(call.cx, entry)))
@@ -185,14 +213,21 @@ fn bytestring(host: &Host, call: &Call) -> Peek<Value> {
     }
     let mut writer = ArchiveWriter::with_input_limit(limit);
     for entry in entries {
+        let contents = entry.contents.as_bytes();
+        crate::runtime::charge_host_work(
+            call.cx.lua,
+            (contents.len() as u64).saturating_mul(DEFLATE_STEPS_PER_BYTE),
+        )?;
+        check_can_alloc_peek(call.cx, writer.written_len().saturating_add(contents.len()))?;
         writer
-            .write_smallest_with_time(&entry.path, &entry.contents.as_bytes(), Some(entry.modtime))
+            .write_smallest_with_time(&entry.path, &contents, Some(entry.modtime))
             .map_err(thrown)?;
     }
     let bytes = writer.finish().map_err(thrown)?;
     if bytes.len() as u64 > limit {
         return Err(thrown("ZIP archive exceeds the size limit"));
     }
+    check_can_alloc_peek(call.cx, bytes.len().saturating_mul(2))?;
     Ok(Value::String(call.cx.lua.create_string(bytes)?))
 }
 

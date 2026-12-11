@@ -199,6 +199,24 @@ pub(crate) fn alloc_lua(lua: &Lua, bytes: usize) -> mlua::Result<Option<AstAlloc
     }))
 }
 
+struct Kept(AstAlloc);
+
+pub(crate) fn keep_lua(lua: &Lua, bytes: usize) -> mlua::Result<()> {
+    let Some(mut alloc) = alloc_lua(lua, bytes)? else {
+        return Ok(());
+    };
+    let added = lua.app_data_mut::<Kept>().map(|mut kept| {
+        kept.0.bytes = kept
+            .0
+            .bytes
+            .saturating_add(std::mem::take(&mut alloc.bytes));
+    });
+    if added.is_none() {
+        lua.set_app_data(Kept(alloc));
+    }
+    Ok(())
+}
+
 /// Accounts `bytes` of new Rust AST/host allocation inside a `Peek` conversion.
 pub(crate) fn alloc_peek(cx: &Cx, bytes: usize) -> Peek<Option<AstAlloc>> {
     alloc_lua(cx.lua, bytes).map_err(|err| match err {
@@ -745,6 +763,7 @@ impl SInline {
 }
 
 pub(crate) fn inlines_from_ast(lua: &Lua, items: &[Inline]) -> mlua::Result<Vec<SInline>> {
+    crate::bridge::ensure_stack(0)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         out.push(SInline::from_ast(lua, item)?);
@@ -1846,6 +1865,7 @@ impl SBlock {
 }
 
 pub(crate) fn blocks_from_ast(lua: &Lua, items: &[Block]) -> mlua::Result<Vec<SBlock>> {
+    crate::bridge::ensure_stack(0)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         out.push(SBlock::from_ast(lua, item)?);
@@ -1874,6 +1894,7 @@ pub(crate) enum SMetaValue {
 
 impl SMetaValue {
     pub(crate) fn from_ast(lua: &Lua, value: &MetaValue) -> mlua::Result<Self> {
+        crate::bridge::ensure_stack(0)?;
         Ok(match value {
             MetaValue::MetaMap(map) => {
                 let mut out = BTreeMap::new();

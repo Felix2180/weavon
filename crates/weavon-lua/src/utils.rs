@@ -435,10 +435,10 @@ fn match_form(chars: &[char], parts: &[Part]) -> Option<Fields> {
             Part::MonthAbbreviation | Part::MonthName => {
                 let (month, length) =
                     crate::vfs::MONTHS
-                        .split(' ')
+                        .iter()
                         .enumerate()
                         .find_map(|(month, name)| {
-                            let name = if matches!(part, Part::MonthAbbreviation) {
+                            let name: &str = if matches!(part, Part::MonthAbbreviation) {
                                 name.get(..3)?
                             } else {
                                 name
