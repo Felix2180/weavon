@@ -162,112 +162,126 @@ impl<'d> Layout<'d, '_> {
                 h += self.measure_table_total_height(table, w, depth)?;
                 Ok((h, para_gap))
             }
-            Block::Div(b) => {
-                let (attr, children) = &**b;
-                if Callout::from_block(&Block::div(attr.clone(), Vec::new())).is_some() {
-                    let pad = FrameKind::Callout {
-                        accent: TEXT,
-                        fill: TEXT,
-                    }
-                    .padding();
-                    let cw = if w - 20.0 >= MIN_WIDTH { w - 20.0 } else { w };
-                    let inner_h = self.measure_blocks_height(children, cw, depth + 1)?;
-                    return Ok((2.0 * pad + lh + self.s.font_size * 0.3 + inner_h, para_gap));
-                }
-                let style = self.resolve_div_style(attr);
-                let pushed = if style.text.has_any() {
-                    self.mods.push(Mod::Style(style.text.clone()));
-                    1
-                } else {
-                    0
-                };
-                let prev = self.push_ancestors(attr);
-                let measured = (|| -> Result<(f64, f64)> {
-                    let (pad_y, cw) = if style.has_box() {
-                        let (pad_y, pad_x) = style.resolved_padding();
-                        let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
-                        (pad_y, (w - 2.0 * hpad).max(1.0))
-                    } else {
-                        (0.0, w)
-                    };
-                    let inner_h = if style.display == Some(Display::Flex) {
-                        let col_gap = style.column_gap.unwrap_or(0.0).clamp(0.0, cw * 0.5);
-                        let row_gap = style.row_gap.unwrap_or(0.0).clamp(0.0, 144.0);
-                        match style.flex_direction {
-                            FlexDirection::Column => {
-                                let mut ch = 0.0f64;
-                                let mut visible_idx = 0usize;
-                                for child in children {
-                                    if self.is_hidden_block(child) {
-                                        continue;
-                                    }
-                                    if visible_idx > 0 {
-                                        ch += row_gap;
-                                    }
-                                    visible_idx += 1;
-                                    let cs = self.flex_item_style(child);
-                                    let iw = cs
-                                        .width
-                                        .and_then(|b| b.resolve(cw))
-                                        .or_else(|| cs.flex_basis.and_then(|b| b.resolve(cw)))
-                                        .map_or(cw, |bw| bw.clamp(MIN_COLUMN_WIDTH.min(cw), cw));
-                                    ch += self.measure_block_height(child, iw, depth + 1)?;
-                                }
-                                ch
-                            }
-                            FlexDirection::Row => {
-                                let rows = self.partition_flex_rows(
-                                    children,
-                                    cw,
-                                    col_gap,
-                                    style.flex_wrap,
-                                    depth + 1,
-                                )?;
-                                let mut ch = 0.0f64;
-                                for (r_idx, row_indices) in rows.iter().enumerate() {
-                                    if r_idx > 0 {
-                                        ch += row_gap;
-                                    }
-                                    let boxes = self.resolve_flex_row_boxes(
-                                        children,
-                                        row_indices,
-                                        0.0,
-                                        cw,
-                                        col_gap,
-                                        style.justify_content,
-                                        depth + 1,
-                                    )?;
-                                    let mut rh = 0.0f64;
-                                    for (&ci, &(_, iw)) in row_indices.iter().zip(&boxes) {
-                                        if let Some(child) = children.get(ci) {
-                                            rh = rh.max(self.measure_block_height(
-                                                child,
-                                                iw,
-                                                depth + 1,
-                                            )?);
-                                        }
-                                    }
-                                    ch += rh;
-                                }
-                                ch
-                            }
-                        }
-                    } else {
-                        self.measure_blocks_height(children, cw, depth + 1)?
-                    };
-                    let mt = style.margin_top.unwrap_or(0.0);
-                    let gap = style.margin_bottom.unwrap_or(para_gap);
-                    Ok((mt + 2.0 * pad_y + inner_h, gap))
-                })();
-                self.pop_ancestors(prev);
-                self.mods.truncate(self.mods.len().saturating_sub(pushed));
-                measured
-            }
+            Block::Div(b) => self.measure_div_height(b, w, depth, lh, para_gap),
             Block::RawBlock(_) => {
                 let (h, _) = self.block_initial_fit_height(block, w, 0.0, depth)?;
                 Ok((h, para_gap))
             }
         }
+    }
+
+    fn measure_div_height(
+        &mut self,
+        b: &'d (Attr, Vec<Block>),
+        w: f64,
+        depth: usize,
+        lh: f64,
+        para_gap: f64,
+    ) -> Result<(f64, f64)> {
+        let (attr, children) = b;
+        if Callout::from_block(&Block::div(attr.clone(), Vec::new())).is_some() {
+            let pad = FrameKind::Callout {
+                accent: TEXT,
+                fill: TEXT,
+            }
+            .padding();
+            let cw = if w - 20.0 >= MIN_WIDTH { w - 20.0 } else { w };
+            let inner_h = self.measure_blocks_height(children, cw, depth + 1)?;
+            return Ok((2.0 * pad + lh + self.s.font_size * 0.3 + inner_h, para_gap));
+        }
+        let style = self.resolve_div_style(attr);
+        let pushed = if style.text.has_any() {
+            self.mods.push(Mod::Style(style.text.clone()));
+            1
+        } else {
+            0
+        };
+        let prev = self.push_ancestors(attr);
+        let measured = self.measure_div_box(&style, children, w, depth, para_gap);
+        self.pop_ancestors(prev);
+        self.mods.truncate(self.mods.len().saturating_sub(pushed));
+        measured
+    }
+
+    fn measure_div_box(
+        &mut self,
+        style: &DivStyle,
+        children: &'d [Block],
+        w: f64,
+        depth: usize,
+        para_gap: f64,
+    ) -> Result<(f64, f64)> {
+        let (pad_y, cw) = if style.has_box() {
+            let (pad_y, pad_x) = style.resolved_padding();
+            let hpad = pad_x.min((w - MIN_COLUMN_WIDTH.min(w * 0.5)).max(0.0) / 2.0);
+            (pad_y, (w - 2.0 * hpad).max(1.0))
+        } else {
+            (0.0, w)
+        };
+        let inner_h = if style.display == Some(Display::Flex) {
+            let col_gap = style.column_gap.unwrap_or(0.0).clamp(0.0, cw * 0.5);
+            let row_gap = style.row_gap.unwrap_or(0.0).clamp(0.0, 144.0);
+            match style.flex_direction {
+                FlexDirection::Column => {
+                    let mut ch = 0.0f64;
+                    let mut visible_idx = 0usize;
+                    for child in children {
+                        if self.is_hidden_block(child) {
+                            continue;
+                        }
+                        if visible_idx > 0 {
+                            ch += row_gap;
+                        }
+                        visible_idx += 1;
+                        let cs = self.flex_item_style(child);
+                        let iw = cs
+                            .width
+                            .and_then(|b| b.resolve(cw))
+                            .or_else(|| cs.flex_basis.and_then(|b| b.resolve(cw)))
+                            .map_or(cw, |bw| bw.clamp(MIN_COLUMN_WIDTH.min(cw), cw));
+                        ch += self.measure_block_height(child, iw, depth + 1)?;
+                    }
+                    ch
+                }
+                FlexDirection::Row => {
+                    let rows = self.partition_flex_rows(
+                        children,
+                        cw,
+                        col_gap,
+                        style.flex_wrap,
+                        depth + 1,
+                    )?;
+                    let mut ch = 0.0f64;
+                    for (r_idx, row_indices) in rows.iter().enumerate() {
+                        if r_idx > 0 {
+                            ch += row_gap;
+                        }
+                        let boxes = self.resolve_flex_row_boxes(
+                            children,
+                            row_indices,
+                            0.0,
+                            cw,
+                            col_gap,
+                            style.justify_content,
+                            depth + 1,
+                        )?;
+                        let mut rh = 0.0f64;
+                        for (&ci, &(_, iw)) in row_indices.iter().zip(&boxes) {
+                            if let Some(child) = children.get(ci) {
+                                rh = rh.max(self.measure_block_height(child, iw, depth + 1)?);
+                            }
+                        }
+                        ch += rh;
+                    }
+                    ch
+                }
+            }
+        } else {
+            self.measure_blocks_height(children, cw, depth + 1)?
+        };
+        let mt = style.margin_top.unwrap_or(0.0);
+        let gap = style.margin_bottom.unwrap_or(para_gap);
+        Ok((mt + 2.0 * pad_y + inner_h, gap))
     }
 
     pub(super) fn measure_heading_lines(
