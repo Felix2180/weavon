@@ -1,6 +1,7 @@
 //! Tests of the Lua build, the two modes of the state and the depth limits.
 
 mod classic;
+#[cfg(unix)]
 mod cstack;
 mod debug;
 mod document_limits;
