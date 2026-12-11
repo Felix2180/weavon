@@ -437,14 +437,14 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-demo/src/include/data/json.rs", "fn f() {}\n" * 1001)
         self.assertEqual(self.counts("file-lines"), {"weavon-demo": 1})
 
-    def test_a_formats_file_without_the_format_lists_stops_the_rule_with_one_line(self) -> None:
-        write(self.root, "crates/weavon/src/formats.rs", "pub fn formats() {}\n")
+    def test_a_format_id_file_without_the_format_list_stops_the_rule_with_one_line(self) -> None:
+        write(self.root, "crates/weavon-core/src/format_id.rs", "pub enum FormatId {}\n")
         write(self.root, "crates/weavon-demo/src/lib.rs", 'fn f() -> bool {\n    name == "markdown"\n}\n')
         code, out, err = run_main("--root", str(self.root), "--no-baseline", "--rule", "format-string")
         self.assertEqual((code, out), (1, ""))
         self.assertEqual(err.count("\n"), 1, err)
-        self.assertIn("crates/weavon/src/formats.rs", err)
-        self.assertIn("NATIVE_", err)
+        self.assertIn("crates/weavon-core/src/format_id.rs", err)
+        self.assertIn("format_ids!", err)
 
     def test_cfg_test_child_module_file_is_a_test_file(self) -> None:
         write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn ok() {}\n#[cfg(test)]\nmod checks;\n")
@@ -586,7 +586,7 @@ class RustCountTests(unittest.TestCase):
         self.assertEqual([text for _, text in hits], ["crates/weavon-demo/tests/t.rs:4: test silent has no assertion"])
 
     def test_format_name_compared_as_string_counts(self) -> None:
-        write(self.root, "crates/weavon-data/data/cold/cli_info_input_formats.txt", "html\nmarkdown\n")
+        write(self.root, "crates/weavon-core/src/format_id.rs", 'format_ids! {\n    Html => "html",\n    Markdown => "markdown",\n}\n')
         write(
             self.root,
             "crates/weavon-demo/src/lib.rs",
