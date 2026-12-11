@@ -483,8 +483,7 @@ impl TrustedScripts {
     /// Refuses a program in the project folder that `weavon trust` did not
     /// record, and a recorded program that fails the rule or its hash. The
     /// rule runs before the hash, so that the start follows the hash
-    /// directly. The hash is of `contents`, the bytes that the caller runs,
-    /// or else of the file.
+    /// directly.
     fn check_program(
         &self,
         file: &str,
@@ -1108,8 +1107,6 @@ mod tests {
         }
     }
 
-    /// A project folder with the program `prog`, which holds `x`, and the
-    /// trust of its hash.
     #[cfg(unix)]
     fn recorded_program(name: &str) -> (std::path::PathBuf, String, TrustedScripts) {
         let folder = std::env::temp_dir().join(format!("weavon-{name}-{}", std::process::id()));

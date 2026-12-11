@@ -358,8 +358,7 @@ pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool
     render_terminal(diagnostics, sources, color).into_string()
 }
 
-/// Writes diagnostics as [`render_human`] does, as [`TerminalText`] for a
-/// sink that writes only such text to a terminal.
+/// Writes diagnostics as [`render_human`] does, as [`TerminalText`].
 pub fn render_terminal(
     diagnostics: &[Diagnostic],
     sources: &SourceMap,

@@ -177,9 +177,7 @@ impl Os {
     }
 
     /// Runs a program with arguments, writes `input` to its standard input,
-    /// and waits for its end. The system search path finds `program`. With
-    /// `guard`, the guard gives the file from the `PATH` of the child, or
-    /// refuses the start.
+    /// and waits for its end.
     pub(crate) fn run_process(
         &self,
         guard: Option<&dyn StartGuard>,
@@ -234,7 +232,6 @@ impl Os {
     }
 }
 
-/// `true` for the name of the variable `PATH`, in any letter case on Windows.
 fn is_path(name: &str) -> bool {
     if cfg!(windows) {
         name.eq_ignore_ascii_case("PATH")

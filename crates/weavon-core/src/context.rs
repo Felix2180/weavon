@@ -1405,8 +1405,7 @@ impl Context {
     }
 
     /// Runs `body` with no start guard, and then puts the guard back, also
-    /// when `body` panics. A step that the user names runs so, and not a
-    /// step that a trusted project file names.
+    /// when `body` panics.
     pub fn without_start_guard<T>(&mut self, body: impl FnOnce(&mut Context) -> T) -> T {
         struct Restore<'a> {
             context: &'a mut Context,
@@ -1425,9 +1424,8 @@ impl Context {
         body(restore.context)
     }
 
-    /// Checks the file `path` with the start guard, before a program that
-    /// the guard does not see runs it: the script of an interpreter or of
-    /// the shell, or a WebAssembly module.
+    /// Checks the file `path` with the start guard, before an interpreter or
+    /// the shell runs it as a script. The guard does not see such a start.
     ///
     /// # Errors
     ///
@@ -1436,9 +1434,9 @@ impl Context {
         self.inner.host.check_file(path)
     }
 
-    /// Checks `contents`, the bytes of the file `path` that the program
-    /// read and runs itself, with the start guard. A WebAssembly module runs
-    /// so.
+    /// Checks `contents`, the bytes of the file `path`, with the start
+    /// guard. Use it when the caller runs the bytes itself, for example a
+    /// WebAssembly module.
     ///
     /// # Errors
     ///

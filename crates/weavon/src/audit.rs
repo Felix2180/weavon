@@ -413,8 +413,8 @@ impl LossReport {
         }
     }
 
-    /// Writes the text form as [`TerminalText`] for a sink that writes only
-    /// such text to a terminal. `color` adds terminal colors.
+    /// Writes the text form as [`TerminalText`]. `color` adds terminal
+    /// colors.
     pub fn render_terminal(&self, color: bool) -> TerminalText {
         render::human(self, color)
     }

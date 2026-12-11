@@ -563,9 +563,7 @@ impl CustomScript {
         self.script.extensions(&spec.changes, &spec.name)
     }
 
-    /// Runs `body` on the script with the API version, the sandbox and the
-    /// start guard of the script.
-    fn call<T>(
+    fn run_scoped<T>(
         &mut self,
         context: &mut Context,
         body: impl FnOnce(&mut weavon_lua::CustomScript, &mut Context) -> T,
@@ -579,7 +577,7 @@ impl CustomScript {
 
     /// The text of the global `Template`, or `None` without it.
     pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
-        self.call(context, |script, context| {
+        self.run_scoped(context, |script, context| {
             Ok(script
                 .template(context)?
                 .map(weavon::ast::Text::into_string))
@@ -594,7 +592,7 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        self.call(context, |script, context| {
+        self.run_scoped(context, |script, context| {
             script.read_text(sources, options, extensions, context)
         })
     }
@@ -607,7 +605,7 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        self.call(context, |script, context| {
+        self.run_scoped(context, |script, context| {
             script.read_binary(bytes, options, extensions, context)
         })
     }
@@ -621,7 +619,7 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Output> {
-        self.call(context, |script, context| {
+        self.run_scoped(context, |script, context| {
             script.write(kind, doc, options, extensions, context)
         })
     }

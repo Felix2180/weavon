@@ -1,6 +1,3 @@
-//! The programs of a trusted project file: a JSON filter, a `pdf-engine`
-//! and a program that a Lua script starts.
-
 use super::Work;
 #[cfg(unix)]
 use super::converts;

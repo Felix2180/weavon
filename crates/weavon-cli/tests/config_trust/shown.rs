@@ -1,7 +1,3 @@
-//! The text of `weavon trust` shows each control character of a path as
-//! one visible character, so that a name in the project cannot hide a line
-//! of the text.
-
 #![cfg(unix)]
 
 use super::Work;

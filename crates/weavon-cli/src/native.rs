@@ -183,9 +183,7 @@ impl NativeSettings {
     }
 
     /// Returns `false` when a trusted project file is in use and does not
-    /// name `setting` as a filter, a custom script or a PDF engine. Only the
-    /// command line names such a step, so it runs with no start guard, as it
-    /// does with no trusted file.
+    /// name `setting` as a filter, a custom script or a PDF engine.
     pub fn guards(&self, setting: &str) -> bool {
         self.trusted
             .as_ref()

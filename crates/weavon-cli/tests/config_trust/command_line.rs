@@ -1,8 +1,3 @@
-//! A step that only the command line names: a filter, a Lua script or a
-//! PDF engine. It runs as it does in a project with no trusted file, also
-//! when it starts a program of the project that `weavon trust` did not
-//! record.
-
 #![cfg(unix)]
 
 use super::programs::executable;

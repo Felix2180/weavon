@@ -194,7 +194,7 @@ mod unix {
             .flatten()
             .map_or_else(|| meta.gid().to_string(), |group| group.name);
         let volume = if link { parent(path) } else { path };
-        if network_share(volume)? {
+        if network_volume(volume)? {
             return Err(io::Error::other(
                 "the entry is on a network volume, and only its server knows who can change it",
             ));
@@ -241,24 +241,20 @@ mod unix {
     /// the mode that Linux shows there do not show the access rules of the
     /// server.
     #[cfg(target_os = "linux")]
-    fn network_share(path: &str) -> io::Result<bool> {
+    fn network_volume(path: &str) -> io::Result<bool> {
         const SMB: [u32; 3] = [0x517B, 0xFF53_4D42, 0xFE53_4D42];
         let volume = nix::sys::statfs::statfs(path)?;
         Ok(SMB.contains(&(volume.filesystem_type().0 as u32)))
     }
 
-    /// `true` for an entry on a volume that macOS does not mark as local,
-    /// for example an SMB, NFS or WebDAV mount or a folder of the
-    /// automounter. The owner and the mode there do not show the access
-    /// rules of the server.
     #[cfg(target_os = "macos")]
-    fn network_share(path: &str) -> io::Result<bool> {
+    fn network_volume(path: &str) -> io::Result<bool> {
         let volume = nix::sys::statfs::statfs(path)?;
         Ok(!volume.flags().contains(nix::mount::MntFlags::MNT_LOCAL))
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    fn network_share(_path: &str) -> io::Result<bool> {
+    fn network_volume(_path: &str) -> io::Result<bool> {
         Ok(false)
     }
 
@@ -841,10 +837,9 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
 
 /// Returns `true` when the name service switch, from the text of
 /// `/etc/nsswitch.conf`, reads the accounts and the groups only from local
-/// sources. The databases are `passwd`, `group`, `passwd_compat`,
-/// `group_compat` and `initgroups`. The source `compat` reads the `+` and
-/// `-` lines of `/etc/passwd` from NIS or another directory, so it is not
-/// local. A clause in brackets, such as `[NOTFOUND=return]`, is an action
+/// sources. The source `compat` reads the `+` and `-` lines of
+/// `/etc/passwd` and `/etc/group` from NIS or another directory, so it is
+/// not local. A clause in brackets, such as `[NOTFOUND=return]`, is an action
 /// and not a source. A clause with no closing bracket counts as a remote
 /// source. The FreeBSD parser continues a line that ends with a backslash
 /// on the next line, so a text with such a line counts as remote.

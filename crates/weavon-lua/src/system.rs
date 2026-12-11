@@ -20,7 +20,6 @@ use crate::push;
 
 /// Runs the operation `name` of the prelude with its Lua arguments. The
 /// files use `host`; the copy, the environment and the processes use `os`.
-/// `guard` decides each start of `pandoc.pipe` and `pandoc.system.command`.
 pub(crate) fn call(
     cx: &Cx,
     host: &mut dyn Host,
