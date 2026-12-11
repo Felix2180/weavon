@@ -443,9 +443,11 @@ The converter runs the bytes of each Lua script that the trust check hashed. In 
 The record cannot control each thing that a trusted script does. A script can still do these things:
 
 - Read a file with `io.open` and run the text with `load`.
-- Run a program with `os.execute` or `io.popen`.
+- Run a shell command with `os.execute` or `io.popen`. Both give the command text to `/bin/sh -c`, or to `cmd.exe /c` on Windows, so Weavon cannot check the program that the shell starts.
 - Load a module from the working folder when the working folder is outside the project.
 - Change `package.searchers` or use the `debug` library to go around the checks of the code loaders.
+
+The check of the code loaders applies only to Lua. A JSON filter in Python or in another language loads its modules with the loader of that language. So a Python filter can import a module next to it that the record does not hold.
 
 JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts. Directly before each start of the program, it first checks who can change the program, then checks the hash, then starts the program. The system starts the program from its path. Only you and the administrators of the computer can change the program, each folder of its path, and each symbolic link of its path. So no other person can replace the program after the last hash check. Weavon does not start a private copy of the program, because only you and the administrators can change it.
 
@@ -454,7 +456,8 @@ JSON filters and `pdf-engine` programs of the project run from their path. Weavo
 - A group can write an entry only when it is an administrator group or your private group. A private group has your name, and no other account has it.
 - An access control list gives write access only to you, root, an administrator group, or your private group. On Linux, the check reads the POSIX access control list and the NFSv4 access control list.
 - On a macOS volume that ignores the owners of files, for example an external drive, the check passes only when the Mac has no other login account and no directory binding.
-- On Linux, a program on an SMB or CIFS network share fails the check, because only the server knows who can change it.
+- A program on a network volume fails the check, because only the server knows who can change it. On Linux, the check finds an SMB or CIFS mount. On macOS, it finds each volume that is not local, for example an SMB, NFS, or WebDAV mount.
+- On Linux, the check proves a private group only from local files. When `/etc/nsswitch.conf` also reads the accounts or the groups from another source, for example `ldap` or `compat`, an entry that your group can write fails the check.
 - On Windows, the owner of each entry and each account with write access is you, `SYSTEM`, `Administrators`, or `TrustedInstaller`. The check reads the owner and the access control list of a symbolic link or a junction itself, and then follows it. An entry with no access control list fails, because each account can change it.
 - On Windows, the right to add a file or a folder to a folder is not write access, with one exception. No other account can add a file to the folder that holds the program, because Windows loads a library from that folder before the folders of the system.
 
@@ -469,6 +472,12 @@ Trust a script only when you trust what it does.
 A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name. It does not record the hash of the program or check who can change it. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
 
 Inside the folder of `weavon.yaml`, no program starts that `weavon trust` did not record. This rule also applies to a program that the file starts without its name. Examples are the interpreter of a filter that is not executable, the PDF engine of the output format, and the LaTeX engines of `pdf-fallback: fragment`. When the `PATH` finds such a program in the project folder, for example `.venv/bin/python`, `weavon trust` records it and prints it. A folder of the `PATH` with a relative path, for example `.`, never gives a program for a conversion with a trusted `weavon.yaml`. The `curl` program of a remote fetch follows the same rule.
+
+The same rule applies to `pandoc.pipe` and `pandoc.system.command` of a Lua script that `weavon.yaml` names. `weavon trust` does not record a program that only a Lua script starts, so such a program in the project folder does not start. Put a helper program of a Lua script outside the project folder, or on a folder of the `PATH` outside it.
+
+A WebAssembly filter runs in the interpreter of Weavon. Weavon reads the module one time, and checks the hash of those bytes before it runs them.
+
+The rule applies only to the steps that `weavon.yaml` names. A filter, a custom reader or writer, or a PDF engine that only the command line names runs as in a folder with no trusted `weavon.yaml`. For example, `weavon --filter ./mine.sh doc.md` runs `./mine.sh` also when `weavon trust` did not record it.
 
 ## Legacy JSON filter compatibility with `--filter-api`
 

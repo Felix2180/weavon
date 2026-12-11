@@ -8,9 +8,9 @@
 - The JSON and SARIF loss reports, the JSON output of `weavon lint`, the
   JSON Lines chunks and the citation lock file write DEL and each C1 control
   character as a `\u` escape, as they did for the other control characters.
-- The text loss report and the text output of `weavon inspect` and
-  `weavon doctor` show each control character of a file name as one visible
-  character.
+- The text loss report and the text output of `weavon inspect`,
+  `weavon doctor`, and `weavon trust` show each control character of a file
+  name as one visible character.
 
 ### Added
 

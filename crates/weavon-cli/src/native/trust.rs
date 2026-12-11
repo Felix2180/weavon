@@ -563,6 +563,8 @@ pub enum GuardDecision {
 
 /// The guard of the code loaders of a trusted script. In each guarded
 /// folder, a loader runs a Lua file only when the record holds its hash.
+/// A JSON filter in Python or another language loads its modules with the
+/// loader of that language, which this guard does not see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LuaGuard {
     roots: Vec<String>,

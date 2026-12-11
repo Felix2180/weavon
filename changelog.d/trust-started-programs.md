@@ -17,10 +17,25 @@
 - On Linux, the check of a trusted program reads the NFSv4 access control
   list, and fails for a program on an SMB or CIFS network share.
 - On Linux, a line of `/etc/nsswitch.conf` that ends with a backslash makes
-  the check of a trusted program treat the accounts as remote.
+  the check of a trusted program treat the accounts as remote. The source
+  `compat` and a source other than local files for `initgroups`,
+  `passwd_compat`, or `group_compat` also count as remote.
+- On macOS, the check of a trusted program fails for a program on a volume
+  that is not local, for example an SMB, NFS, or WebDAV mount.
+- In a project with a trusted `weavon.yaml`, `pandoc.pipe` and
+  `pandoc.system.command` of a trusted Lua script follow the same rule for
+  the programs that they start. `os.execute` and `io.popen` give a shell
+  command to `/bin/sh -c`, or to `cmd.exe /c` on Windows, so Weavon cannot
+  check the program that the shell starts.
+- Weavon reads a WebAssembly filter one time, and checks the hash of those
+  bytes before the interpreter runs them.
 
 ### Fixed
 
+- A filter, a custom reader or writer, or a PDF engine that only the command
+  line names runs after `weavon trust` as in a folder with no trusted
+  `weavon.yaml`. For example, `weavon --filter ./mine.sh doc.md` runs
+  `./mine.sh`.
 - On macOS, an access control list entry that only the children of a folder
   inherit no longer makes `weavon trust` refuse the folder.
 - On Linux, an action in brackets in `/etc/nsswitch.conf`, such as

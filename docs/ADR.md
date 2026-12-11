@@ -1403,8 +1403,9 @@ and the [local licence](../third_party/licences/typst-codex.txt).
     Linux the check reads the POSIX ACL and the NFSv4 ACL
     (`system.nfs4_acl`). A macOS volume that ignores owners passes only
     when the Mac has no other login account and no directory binding. A
-    Linux SMB or CIFS mount fails, because only the server knows its
-    access rules.
+    network volume fails, because only the server knows its access rules:
+    an SMB or CIFS mount on Linux, and each volume without the `MNT_LOCAL`
+    flag on macOS.
   - Windows: the owner and each account with a right that can replace the
     entry is the user, `SYSTEM`, `Administrators`, or `TrustedInstaller`.
     On a folder, the rights to add a file or a folder do not count, because
