@@ -56,6 +56,14 @@ pub(in super::super) fn decode_gif(
         None
     };
 
+    let screen = GifScreen {
+        width,
+        height,
+        dst_w,
+        dst_h,
+        max_peak,
+        gct,
+    };
     let mut transparent_idx: Option<u8> = None;
     let mut blocks_seen = 0usize;
     while pos < bytes.len() {
@@ -65,174 +73,204 @@ pub(in super::super) fn decode_gif(
         }
         match bytes[pos] {
             0x3B => break,
-            0x21 => {
-                pos += 1;
-                let Some(&label) = bytes.get(pos) else {
-                    return skip("the GIF extension is truncated");
-                };
-                pos += 1;
-                if label == 0xF9 {
-                    let Some(&sz) = bytes.get(pos) else {
-                        return skip("the GIF graphics control extension is truncated");
-                    };
-                    pos += 1;
-                    if sz >= 4
-                        && let Some(ext) = bytes.get(pos..pos + usize::from(sz))
-                    {
-                        transparent_idx = if (ext[0] & 0x01) != 0 {
-                            Some(ext[3])
-                        } else {
-                            None
-                        };
-                    }
-                    pos = pos.saturating_add(usize::from(sz));
-                }
-                pos = skip_gif_subblocks(bytes, pos)?;
-            }
-            0x2C => {
-                if bytes.len().saturating_sub(pos) < 10 {
-                    return skip("the GIF image descriptor is truncated");
-                }
-                let left = usize::from(u16::from_le_bytes([bytes[pos + 1], bytes[pos + 2]]));
-                let top = usize::from(u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]));
-                let img_w = usize::from(u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]));
-                let img_h = usize::from(u16::from_le_bytes([bytes[pos + 7], bytes[pos + 8]]));
-                let img_packed = bytes[pos + 9];
-                pos += 10;
-                let has_lct = (img_packed & 0x80) != 0;
-                let interlaced = (img_packed & 0x40) != 0;
-                let lct = if has_lct {
-                    let len = (1usize << ((img_packed & 0x07) + 1)) * 3;
-                    let Some(slice) = bytes.get(pos..pos + len) else {
-                        return skip("the GIF local color table is truncated");
-                    };
-                    pos += len;
-                    Some(slice)
-                } else {
-                    None
-                };
-                let Some(palette) = lct.or(gct) else {
-                    return skip("the GIF frame has no color table");
-                };
-                let Some(&min_code_size) = bytes.get(pos) else {
-                    return skip("the GIF image data is truncated");
-                };
-                pos += 1;
-                if !(2..=8).contains(&min_code_size) {
-                    return skip(format!("invalid GIF LZW code size {min_code_size}"));
-                }
-                let expected_pixels = img_w.saturating_mul(img_h);
-                if expected_pixels == 0 || expected_pixels > MAX_INPUT_PIXELS {
-                    return skip("the GIF frame dimensions are invalid");
-                }
-                let sub_rect = left > 0
-                    || top > 0
-                    || left.saturating_add(img_w) < w
-                    || top.saturating_add(img_h) < h;
-                let need_alpha = transparent_idx.is_some() || sub_rect;
-                let canvas_bpp = if need_alpha { 4usize } else { 3usize };
-                let subblock_start = pos;
-                let mut lzw_payload_bytes = 0usize;
-                let mut scan_pos = subblock_start;
-                while let Some(&sub_len) = bytes.get(scan_pos) {
-                    scan_pos += 1;
-                    if sub_len == 0 {
-                        break;
-                    }
-                    let n = usize::from(sub_len);
-                    if bytes.get(scan_pos..scan_pos + n).is_none() {
-                        return skip("the GIF image sub-block is truncated");
-                    }
-                    lzw_payload_bytes = lzw_payload_bytes.checked_add(n).ok_or_else(|| {
-                        skip_str("the GIF image payload size overflows".to_owned())
-                    })?;
-                    scan_pos += n;
-                }
-                let frame_canvas_bytes = canvas_pixels.and_then(|p| p.checked_mul(canvas_bpp));
-                let downscale_bytes =
-                    downscale_output_bytes(width, height, dst_w, dst_h, 3, need_alpha);
-                let lzw_peak = lzw_payload_bytes.checked_add(expected_pixels);
-                let blit_peak = frame_canvas_bytes.and_then(|c| c.checked_add(expected_pixels));
-                let downscale_peak =
-                    frame_canvas_bytes.and_then(|c| downscale_bytes.and_then(|d| c.checked_add(d)));
-                let peak = match (lzw_peak, blit_peak, downscale_peak) {
-                    (Some(a), Some(b), Some(c)) => Some(a.max(b).max(c)),
-                    _ => None,
-                };
-                check_source_budget(peak, max_peak)?;
-
-                let mut lzw_data = Vec::with_capacity(lzw_payload_bytes);
-                while let Some(&sub_len) = bytes.get(pos) {
-                    pos += 1;
-                    if sub_len == 0 {
-                        break;
-                    }
-                    let n = usize::from(sub_len);
-                    let Some(chunk) = bytes.get(pos..pos + n) else {
-                        return skip("the GIF image sub-block is truncated");
-                    };
-                    lzw_data.extend_from_slice(chunk);
-                    pos += n;
-                }
-                let indices = gif_lzw_decode(&lzw_data, min_code_size, expected_pixels, context)?;
-                drop(lzw_data);
-                let mut color = vec![0u8; w * h * 3];
-                // Initialize uncovered logical-screen pixels as transparent whenever the first
-                // frame uses transparency or only paints a sub-rectangle of the canvas.
-                let mut alpha = need_alpha.then(|| vec![0u8; w * h]);
-                let mut src_row = 0usize;
-                let passes: &[(usize, usize)] = if interlaced {
-                    &[(0, 8), (4, 8), (2, 4), (1, 2)]
-                } else {
-                    &[(0, 1)]
-                };
-                for &(start_y, step_y) in passes {
-                    let mut ly = start_y;
-                    while ly < img_h {
-                        let dy = top.saturating_add(ly);
-                        if dy < h {
-                            for lx in 0..img_w {
-                                let dx = left.saturating_add(lx);
-                                if dx >= w {
-                                    continue;
-                                }
-                                let idx = indices.get(src_row * img_w + lx).copied().unwrap_or(0);
-                                let dst = dy * w + dx;
-                                if transparent_idx == Some(idx) {
-                                    if let Some(a) = alpha.as_mut() {
-                                        a[dst] = 0;
-                                    }
-                                } else {
-                                    let p = usize::from(idx) * 3;
-                                    if let Some(rgb) = palette.get(p..p + 3) {
-                                        color[dst * 3..dst * 3 + 3].copy_from_slice(rgb);
-                                    }
-                                    if let Some(a) = alpha.as_mut() {
-                                        a[dst] = 255;
-                                    }
-                                }
-                            }
-                        }
-                        src_row += 1;
-                        ly += step_y;
-                    }
-                }
-                drop(indices);
-                let alpha = alpha.filter(|a| a.iter().any(|&v| v != 255));
-                let (color, alpha) =
-                    downscale_buffers(width, height, 3, color, alpha, dst_w, dst_h);
-                return Ok(DecodedImage {
-                    width: dst_w,
-                    height: dst_h,
-                    color_space: ColorSpace::Rgb,
-                    color,
-                    alpha,
-                });
-            }
+            0x21 => pos = read_gif_extension(bytes, pos, &mut transparent_idx)?,
+            0x2C => return decode_gif_image(bytes, pos, &screen, transparent_idx, context),
             _ => pos += 1,
         }
     }
     skip("the GIF file contains no image frames")
+}
+
+fn read_gif_extension(
+    bytes: &[u8],
+    mut pos: usize,
+    transparent_idx: &mut Option<u8>,
+) -> Result<usize, Failure> {
+    pos += 1;
+    let Some(&label) = bytes.get(pos) else {
+        return skip("the GIF extension is truncated");
+    };
+    pos += 1;
+    if label == 0xF9 {
+        let Some(&sz) = bytes.get(pos) else {
+            return skip("the GIF graphics control extension is truncated");
+        };
+        pos += 1;
+        if sz >= 4
+            && let Some(ext) = bytes.get(pos..pos + usize::from(sz))
+        {
+            *transparent_idx = if (ext[0] & 0x01) != 0 {
+                Some(ext[3])
+            } else {
+                None
+            };
+        }
+        pos = pos.saturating_add(usize::from(sz));
+    }
+    skip_gif_subblocks(bytes, pos)
+}
+
+struct GifScreen<'a> {
+    width: u32,
+    height: u32,
+    dst_w: u32,
+    dst_h: u32,
+    max_peak: usize,
+    gct: Option<&'a [u8]>,
+}
+
+fn decode_gif_image(
+    bytes: &[u8],
+    mut pos: usize,
+    screen: &GifScreen<'_>,
+    transparent_idx: Option<u8>,
+    context: &Context,
+) -> Result<DecodedImage, Failure> {
+    let &GifScreen {
+        width,
+        height,
+        dst_w,
+        dst_h,
+        max_peak,
+        gct,
+    } = screen;
+    let w = width as usize;
+    let h = height as usize;
+    let canvas_pixels = w.checked_mul(h);
+    if bytes.len().saturating_sub(pos) < 10 {
+        return skip("the GIF image descriptor is truncated");
+    }
+    let left = usize::from(u16::from_le_bytes([bytes[pos + 1], bytes[pos + 2]]));
+    let top = usize::from(u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]));
+    let img_w = usize::from(u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]));
+    let img_h = usize::from(u16::from_le_bytes([bytes[pos + 7], bytes[pos + 8]]));
+    let img_packed = bytes[pos + 9];
+    pos += 10;
+    let has_lct = (img_packed & 0x80) != 0;
+    let interlaced = (img_packed & 0x40) != 0;
+    let lct = if has_lct {
+        let len = (1usize << ((img_packed & 0x07) + 1)) * 3;
+        let Some(slice) = bytes.get(pos..pos + len) else {
+            return skip("the GIF local color table is truncated");
+        };
+        pos += len;
+        Some(slice)
+    } else {
+        None
+    };
+    let Some(palette) = lct.or(gct) else {
+        return skip("the GIF frame has no color table");
+    };
+    let Some(&min_code_size) = bytes.get(pos) else {
+        return skip("the GIF image data is truncated");
+    };
+    pos += 1;
+    if !(2..=8).contains(&min_code_size) {
+        return skip(format!("invalid GIF LZW code size {min_code_size}"));
+    }
+    let expected_pixels = img_w.saturating_mul(img_h);
+    if expected_pixels == 0 || expected_pixels > MAX_INPUT_PIXELS {
+        return skip("the GIF frame dimensions are invalid");
+    }
+    let sub_rect =
+        left > 0 || top > 0 || left.saturating_add(img_w) < w || top.saturating_add(img_h) < h;
+    let need_alpha = transparent_idx.is_some() || sub_rect;
+    let canvas_bpp = if need_alpha { 4usize } else { 3usize };
+    let subblock_start = pos;
+    let mut lzw_payload_bytes = 0usize;
+    let mut scan_pos = subblock_start;
+    while let Some(&sub_len) = bytes.get(scan_pos) {
+        scan_pos += 1;
+        if sub_len == 0 {
+            break;
+        }
+        let n = usize::from(sub_len);
+        if bytes.get(scan_pos..scan_pos + n).is_none() {
+            return skip("the GIF image sub-block is truncated");
+        }
+        lzw_payload_bytes = lzw_payload_bytes
+            .checked_add(n)
+            .ok_or_else(|| skip_str("the GIF image payload size overflows".to_owned()))?;
+        scan_pos += n;
+    }
+    let frame_canvas_bytes = canvas_pixels.and_then(|p| p.checked_mul(canvas_bpp));
+    let downscale_bytes = downscale_output_bytes(width, height, dst_w, dst_h, 3, need_alpha);
+    let lzw_peak = lzw_payload_bytes.checked_add(expected_pixels);
+    let blit_peak = frame_canvas_bytes.and_then(|c| c.checked_add(expected_pixels));
+    let downscale_peak =
+        frame_canvas_bytes.and_then(|c| downscale_bytes.and_then(|d| c.checked_add(d)));
+    let peak = match (lzw_peak, blit_peak, downscale_peak) {
+        (Some(a), Some(b), Some(c)) => Some(a.max(b).max(c)),
+        _ => None,
+    };
+    check_source_budget(peak, max_peak)?;
+
+    let mut lzw_data = Vec::with_capacity(lzw_payload_bytes);
+    while let Some(&sub_len) = bytes.get(pos) {
+        pos += 1;
+        if sub_len == 0 {
+            break;
+        }
+        let n = usize::from(sub_len);
+        let Some(chunk) = bytes.get(pos..pos + n) else {
+            return skip("the GIF image sub-block is truncated");
+        };
+        lzw_data.extend_from_slice(chunk);
+        pos += n;
+    }
+    let indices = gif_lzw_decode(&lzw_data, min_code_size, expected_pixels, context)?;
+    drop(lzw_data);
+    let mut color = vec![0u8; w * h * 3];
+    // Initialize uncovered logical-screen pixels as transparent whenever the first
+    // frame uses transparency or only paints a sub-rectangle of the canvas.
+    let mut alpha = need_alpha.then(|| vec![0u8; w * h]);
+    let mut src_row = 0usize;
+    let passes: &[(usize, usize)] = if interlaced {
+        &[(0, 8), (4, 8), (2, 4), (1, 2)]
+    } else {
+        &[(0, 1)]
+    };
+    for &(start_y, step_y) in passes {
+        let mut ly = start_y;
+        while ly < img_h {
+            let dy = top.saturating_add(ly);
+            if dy < h {
+                for lx in 0..img_w {
+                    let dx = left.saturating_add(lx);
+                    if dx >= w {
+                        continue;
+                    }
+                    let idx = indices.get(src_row * img_w + lx).copied().unwrap_or(0);
+                    let dst = dy * w + dx;
+                    if transparent_idx == Some(idx) {
+                        if let Some(a) = alpha.as_mut() {
+                            a[dst] = 0;
+                        }
+                    } else {
+                        let p = usize::from(idx) * 3;
+                        if let Some(rgb) = palette.get(p..p + 3) {
+                            color[dst * 3..dst * 3 + 3].copy_from_slice(rgb);
+                        }
+                        if let Some(a) = alpha.as_mut() {
+                            a[dst] = 255;
+                        }
+                    }
+                }
+            }
+            src_row += 1;
+            ly += step_y;
+        }
+    }
+    drop(indices);
+    let alpha = alpha.filter(|a| a.iter().any(|&v| v != 255));
+    let (color, alpha) = downscale_buffers(width, height, 3, color, alpha, dst_w, dst_h);
+    Ok(DecodedImage {
+        width: dst_w,
+        height: dst_h,
+        color_space: ColorSpace::Rgb,
+        color,
+        alpha,
+    })
 }
 
 fn skip_gif_subblocks(bytes: &[u8], mut pos: usize) -> Result<usize, Failure> {
