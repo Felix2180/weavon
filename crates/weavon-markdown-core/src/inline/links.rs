@@ -31,7 +31,7 @@ impl DestinationUrl<'_> {
     }
 }
 
-impl<'s> Inl<'_, 's> {
+impl Inl<'_, '_> {
     /// Returns the `)` that matches the `(` at `open`. One pass with a stack
     /// matches all parentheses of the text; escaped ones do not count.
     pub fn paren_close(&mut self, open: usize) -> Option<usize> {
@@ -280,172 +280,6 @@ impl<'s> Inl<'_, 's> {
     }
 
     #[inline]
-    fn angle_destination(&self, k: usize) -> Option<LinkDestination<'s>> {
-        let mut url_needs_slow = false;
-        let mut j = k + 1;
-        let bytes = self.s.bytes();
-        let hi = self.s.hi;
-        while j < hi && !matches!(bytes[j], b'>' | b'\n') {
-            let b = bytes[j];
-            if b >= 0x7F
-                || b <= b' '
-                || matches!(
-                    b,
-                    b'\\' | b'&' | b'<' | b'|' | b'"' | b'{' | b'}' | b'[' | b']' | b'^' | b'`'
-                )
-            {
-                url_needs_slow = true;
-            }
-            j += 1;
-        }
-        if self.s.byte(j) != Some(b'>') {
-            return None;
-        }
-        Some(LinkDestination {
-            url: DestinationUrl::Borrowed(self.slice(k + 1, j)),
-            needs_slow: url_needs_slow,
-            end: j + 1,
-        })
-    }
-
-    #[inline]
-    fn bare_destination(&mut self, mut k: usize) -> Option<LinkDestination<'s>> {
-        let mut url_scratch: Option<Text> = None;
-        let mut url_needs_slow = false;
-        let bytes = self.s.bytes();
-        let hi = self.s.hi;
-        let mut depth = 0usize;
-        let mut part_start = k;
-        loop {
-            if k >= hi {
-                self.give_back_scratch(url_scratch);
-                return None;
-            }
-            let b = bytes[k];
-            match b {
-                b'\\' => {
-                    if k + 1 >= hi {
-                        self.give_back_scratch(url_scratch);
-                        return None;
-                    }
-                    url_needs_slow = true;
-                    k = self.s.next_pos(k + 1);
-                }
-                b'(' => {
-                    depth += 1;
-                    k += 1;
-                }
-                b')' if depth == 0 => break,
-                b')' => {
-                    depth -= 1;
-                    k += 1;
-                }
-                b if b < 0x80 => {
-                    if is_ascii_unicode_whitespace(b) {
-                        let mut m = k + 1;
-                        while let Some(ch) = self.s.char_at(m) {
-                            if !ch.is_whitespace() {
-                                break;
-                            }
-                            m += ch.len_utf8();
-                        }
-                        if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
-                            break;
-                        }
-                        let Some(slice) = self.s.slice(part_start..k) else {
-                            self.give_back_scratch(url_scratch);
-                            return None;
-                        };
-                        crate::step(slice.len());
-                        let buf = url_scratch.get_or_insert_with(|| {
-                            let mut s = std::mem::take(&mut self.p.scratch);
-                            s.clear();
-                            s
-                        });
-                        buf.push_str(slice);
-                        buf.push(' ');
-                        url_needs_slow = true;
-                        part_start = m;
-                        k = m;
-                    } else {
-                        if b < 0x20
-                            || b == 0x7F
-                            || matches!(
-                                b,
-                                b'&' | b'<'
-                                    | b'>'
-                                    | b'|'
-                                    | b'"'
-                                    | b'{'
-                                    | b'}'
-                                    | b'['
-                                    | b']'
-                                    | b'^'
-                                    | b'`'
-                            )
-                        {
-                            url_needs_slow = true;
-                        }
-                        k += 1;
-                    }
-                }
-                _ => {
-                    url_needs_slow = true;
-                    let Some(ch) = self.s.char_at(k) else {
-                        self.give_back_scratch(url_scratch);
-                        return None;
-                    };
-                    if ch.is_whitespace() {
-                        let mut m = k + ch.len_utf8();
-                        while let Some(c2) = self.s.char_at(m) {
-                            if !c2.is_whitespace() {
-                                break;
-                            }
-                            m += c2.len_utf8();
-                        }
-                        if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
-                            break;
-                        }
-                        let Some(slice) = self.s.slice(part_start..k) else {
-                            self.give_back_scratch(url_scratch);
-                            return None;
-                        };
-                        crate::step(slice.len());
-                        let buf = url_scratch.get_or_insert_with(|| {
-                            let mut s = std::mem::take(&mut self.p.scratch);
-                            s.clear();
-                            s
-                        });
-                        buf.push_str(slice);
-                        buf.push(' ');
-                        part_start = m;
-                        k = m;
-                    } else {
-                        k += ch.len_utf8();
-                    }
-                }
-            }
-        }
-        let Some(slice) = self.s.slice(part_start..k) else {
-            self.give_back_scratch(url_scratch);
-            return None;
-        };
-        crate::step(slice.len());
-        let url = match url_scratch {
-            Some(mut buf) => {
-                buf.push_str(slice);
-                DestinationUrl::Built(buf)
-            }
-            None => DestinationUrl::Borrowed(slice),
-        };
-        Some(LinkDestination {
-            url,
-            needs_slow: url_needs_slow,
-            end: k,
-        })
-    }
-
-    #[inline]
     fn link_title(&self, k: usize) -> Option<(Text, usize)> {
         if !matches!(self.s.byte(k), Some(b'"' | b'\'')) {
             return Some((Text::default(), k));
@@ -688,6 +522,174 @@ impl<'s> Inl<'_, 's> {
             self.matching_bracket(k)?
         };
         Some((k, end))
+    }
+}
+
+impl<'s> Inl<'_, 's> {
+    #[inline]
+    fn angle_destination(&self, k: usize) -> Option<LinkDestination<'s>> {
+        let mut url_needs_slow = false;
+        let mut j = k + 1;
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        while j < hi && !matches!(bytes[j], b'>' | b'\n') {
+            let b = bytes[j];
+            if b >= 0x7F
+                || b <= b' '
+                || matches!(
+                    b,
+                    b'\\' | b'&' | b'<' | b'|' | b'"' | b'{' | b'}' | b'[' | b']' | b'^' | b'`'
+                )
+            {
+                url_needs_slow = true;
+            }
+            j += 1;
+        }
+        if self.s.byte(j) != Some(b'>') {
+            return None;
+        }
+        Some(LinkDestination {
+            url: DestinationUrl::Borrowed(self.slice(k + 1, j)),
+            needs_slow: url_needs_slow,
+            end: j + 1,
+        })
+    }
+
+    #[inline]
+    fn bare_destination(&mut self, mut k: usize) -> Option<LinkDestination<'s>> {
+        let mut url_scratch: Option<Text> = None;
+        let mut url_needs_slow = false;
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        let mut depth = 0usize;
+        let mut part_start = k;
+        loop {
+            if k >= hi {
+                self.give_back_scratch(url_scratch);
+                return None;
+            }
+            let b = bytes[k];
+            match b {
+                b'\\' => {
+                    if k + 1 >= hi {
+                        self.give_back_scratch(url_scratch);
+                        return None;
+                    }
+                    url_needs_slow = true;
+                    k = self.s.next_pos(k + 1);
+                }
+                b'(' => {
+                    depth += 1;
+                    k += 1;
+                }
+                b')' if depth == 0 => break,
+                b')' => {
+                    depth -= 1;
+                    k += 1;
+                }
+                b if b < 0x80 => {
+                    if is_ascii_unicode_whitespace(b) {
+                        let mut m = k + 1;
+                        while let Some(ch) = self.s.char_at(m) {
+                            if !ch.is_whitespace() {
+                                break;
+                            }
+                            m += ch.len_utf8();
+                        }
+                        if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
+                            break;
+                        }
+                        let Some(slice) = self.s.slice(part_start..k) else {
+                            self.give_back_scratch(url_scratch);
+                            return None;
+                        };
+                        crate::step(slice.len());
+                        let buf = url_scratch.get_or_insert_with(|| {
+                            let mut s = std::mem::take(&mut self.p.scratch);
+                            s.clear();
+                            s
+                        });
+                        buf.push_str(slice);
+                        buf.push(' ');
+                        url_needs_slow = true;
+                        part_start = m;
+                        k = m;
+                    } else {
+                        if b < 0x20
+                            || b == 0x7F
+                            || matches!(
+                                b,
+                                b'&' | b'<'
+                                    | b'>'
+                                    | b'|'
+                                    | b'"'
+                                    | b'{'
+                                    | b'}'
+                                    | b'['
+                                    | b']'
+                                    | b'^'
+                                    | b'`'
+                            )
+                        {
+                            url_needs_slow = true;
+                        }
+                        k += 1;
+                    }
+                }
+                _ => {
+                    url_needs_slow = true;
+                    let Some(ch) = self.s.char_at(k) else {
+                        self.give_back_scratch(url_scratch);
+                        return None;
+                    };
+                    if ch.is_whitespace() {
+                        let mut m = k + ch.len_utf8();
+                        while let Some(c2) = self.s.char_at(m) {
+                            if !c2.is_whitespace() {
+                                break;
+                            }
+                            m += c2.len_utf8();
+                        }
+                        if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
+                            break;
+                        }
+                        let Some(slice) = self.s.slice(part_start..k) else {
+                            self.give_back_scratch(url_scratch);
+                            return None;
+                        };
+                        crate::step(slice.len());
+                        let buf = url_scratch.get_or_insert_with(|| {
+                            let mut s = std::mem::take(&mut self.p.scratch);
+                            s.clear();
+                            s
+                        });
+                        buf.push_str(slice);
+                        buf.push(' ');
+                        part_start = m;
+                        k = m;
+                    } else {
+                        k += ch.len_utf8();
+                    }
+                }
+            }
+        }
+        let Some(slice) = self.s.slice(part_start..k) else {
+            self.give_back_scratch(url_scratch);
+            return None;
+        };
+        crate::step(slice.len());
+        let url = match url_scratch {
+            Some(mut buf) => {
+                buf.push_str(slice);
+                DestinationUrl::Built(buf)
+            }
+            None => DestinationUrl::Borrowed(slice),
+        };
+        Some(LinkDestination {
+            url,
+            needs_slow: url_needs_slow,
+            end: k,
+        })
     }
 }
 

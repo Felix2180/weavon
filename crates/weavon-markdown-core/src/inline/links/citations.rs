@@ -149,7 +149,7 @@ pub fn find_cite_key(part: &str) -> Option<(usize, Text, usize)> {
     None
 }
 
-impl<'s> Inl<'_, 's> {
+impl Inl<'_, '_> {
     pub fn cite_note_num(&mut self) -> i64 {
         if !self.p.in_note {
             self.p.note_number += 1;
