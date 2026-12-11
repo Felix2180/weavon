@@ -2,6 +2,7 @@ mod div;
 mod highlight;
 mod table;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
@@ -798,31 +799,42 @@ fn markup(text: &str, smart: bool, line_start: bool) -> Doc {
     let starts_list_number = end_number > 0
         && (weavon_core::shared::str_from(text, end_number).starts_with(". ")
             || weavon_core::shared::str_from(text, end_number) == ".");
-    let mut out = String::new();
+    let mut out: Option<String> = None;
     let mut previous = None;
-    for c in text.chars() {
-        if smart && c == '’' {
-            out.push('\'');
-        } else if smart && c == '–' {
-            out.push_str("--");
-        } else if smart && c == '—' {
-            out.push_str("---");
-        } else if c == '\u{a0}' {
-            out.push('~');
-        } else {
-            if "#$*<>@[\\]_`~".contains(c)
+    for (index, c) in text.char_indices() {
+        let replacement = match c {
+            '’' if smart => Some("'"),
+            '–' if smart => Some("--"),
+            '—' if smart => Some("---"),
+            '\u{a0}' => Some("~"),
+            _ => None,
+        };
+        let backslash = replacement.is_none()
+            && ("#$*<>@[\\]_`~".contains(c)
                 || smart && (c == '"' || c == '\'' || c == '-' && previous == Some('-'))
                 || c == '.'
                     && (smart && previous == Some('.') || previous.is_none() && text.len() > 1)
                 || smart && c == '?' && previous == Some('-')
-                || c == '/' && previous == Some('/')
-            {
-                out.push('\\');
+                || c == '/' && previous == Some('/'));
+        if replacement.is_some() || backslash {
+            let out = out.get_or_insert_with(|| {
+                let mut out = String::with_capacity(text.len());
+                out.push_str(&text[..index]);
+                out
+            });
+            match replacement {
+                Some(replacement) => out.push_str(replacement),
+                None => {
+                    out.push('\\');
+                    out.push(c);
+                }
             }
+        } else if let Some(out) = &mut out {
             out.push(c);
         }
         previous = Some(c);
     }
+    let out = out.map_or(Cow::Borrowed(text), Cow::Owned);
     let start = text.chars().next();
     let escape_after_break = starts_list_number || start.is_some_and(|c| "+-/=".contains(c));
     if start == Some(';') || line_start && (escape_after_break || start == Some('(')) {
