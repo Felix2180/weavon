@@ -757,8 +757,8 @@ fn attribute_lists_are_checked() {
     assert!(is_html5_attribute("href"));
     assert!(is_html5_attribute("onclick"));
     assert!(!is_html5_attribute("not-an-attr"));
-    assert!(is_html4_heading_attribute("align"));
-    assert!(!is_html4_heading_attribute("href"));
+    assert!(html4_keeps_heading_attribute("align"));
+    assert!(!html4_keeps_heading_attribute("href"));
 }
 
 /// Review Neon 1.3.4: the fragment output, without a template, keeps to the

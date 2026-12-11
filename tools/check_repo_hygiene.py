@@ -100,8 +100,6 @@ PANDOC_313_IDENT_RE = re.compile(r"\w*pandoc_?3_?13(?![0-9])\w*", re.IGNORECASE)
 PANDOC_313_ALIAS_IDENTS = {
     # The C ABI keeps the old name of the compat mode as a public alias of the 3.14 mode.
     "WEAVON_MODE_COMPAT_PANDOC_3_13",
-    # A branch in review renames this test. Remove the entry when it lands.
-    "container_error_messages_match_pandoc_3_13",
 }
 RUST_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)

@@ -260,6 +260,26 @@ jobs:
           else
             shasum -a 256 "$carchive" > "$carchive.sha256"
           fi
+      - name: Package the Debian and RPM packages
+        if: endsWith(matrix.target, '-unknown-linux-gnu')
+        shell: bash
+        run: |
+          cargo install cargo-deb --version 3.8.0 --locked
+          cargo install cargo-generate-rpm --version 0.21.1 --locked
+          dist="target/$TARGET/dist"
+          mkdir -p "$dist/completions" artifacts
+          "$dist/weavon" completions bash > "$dist/completions/weavon.bash"
+          "$dist/weavon" completions zsh > "$dist/completions/_weavon"
+          "$dist/weavon" completions fish > "$dist/completions/weavon.fish"
+          cp target/THIRD_PARTY_LICENSES.html "$dist/THIRD_PARTY_LICENSES.html"
+          name="weavon-${GITHUB_REF_NAME}-$TARGET"
+          cargo deb -p weavon-cli --target "$TARGET" --profile dist --no-build --no-strip \
+            --output "artifacts/$name.deb"
+          cargo generate-rpm -p crates/weavon-cli --target "$TARGET" --profile dist \
+            --output "artifacts/$name.rpm"
+          cd artifacts
+          sha256sum "$name.deb" > "$name.deb.sha256"
+          sha256sum "$name.rpm" > "$name.rpm.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: weavon-${{ matrix.target }}

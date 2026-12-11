@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use weavon_archive::omml_tex::{CharTex, Spacing, char_tex};
+use crate::omml_tex::{CharTex, Spacing, char_tex};
 
 use super::Exp;
 

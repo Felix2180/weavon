@@ -3343,6 +3343,11 @@ fn run_conversion_batch_inner(
             "weavon: --loss-report-file needs one output file, not --output-dir. Use --loss-report to write the report of each file to standard error.",
         ));
     }
+    if settings.native.max_memory.is_some() {
+        return Err(crate::opt_err(
+            "weavon: --max-memory needs one output file, not --output-dir.",
+        ));
+    }
     let started = Instant::now();
     let output_dir = settings.native.output_dir.clone().unwrap_or_default();
     let approved_output_root = resolve_real_path(Path::new(&output_dir))

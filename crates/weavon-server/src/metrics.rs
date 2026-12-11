@@ -178,7 +178,11 @@ impl Drop for Registration<'_> {
 
 /// Answers `/healthz` and `/metrics` in native mode, without the conversion
 /// pool. Returns `None` for each other path.
-pub(crate) fn route(request: &Request, metrics: &ServerMetrics) -> Option<Response> {
+pub(crate) fn route(
+    request: &Request,
+    metrics: &ServerMetrics,
+    ready: impl FnOnce() -> bool,
+) -> Option<Response> {
     // The router answers a CORS preflight request.
     if request.method == "OPTIONS" {
         return None;
@@ -187,18 +191,25 @@ pub(crate) fn route(request: &Request, metrics: &ServerMetrics) -> Option<Respon
     let path = path.strip_suffix('/').unwrap_or(path);
     let get = matches!(request.method.as_str(), "GET" | "HEAD");
     let mut response = match path {
-        "/healthz" if get => Response::with_body(
-            200,
-            HEALTH_TYPE,
-            format!(
-                r#"{{"status":"ok","version":"{}","mode":"native"}}"#,
-                weavon::WEAVON_VERSION
-            ),
-        ),
+        "/healthz" if get => {
+            let (status, word) = if ready() {
+                (200, "ok")
+            } else {
+                (503, "unavailable")
+            };
+            Response::with_body(
+                status,
+                HEALTH_TYPE,
+                format!(
+                    r#"{{"status":"{word}","version":"{}","mode":"native"}}"#,
+                    weavon::WEAVON_VERSION
+                ),
+            )
+        }
         "/metrics" if get => Response::with_body(200, METRICS_TYPE, metrics.exposition()),
         "/healthz" | "/metrics" => {
             let mut response = Response::empty(405);
-            response.headers.push(("Allow", "GET, HEAD".into()));
+            response.headers.push(("Allow".into(), "GET, HEAD".into()));
             response
         }
         _ => return None,
@@ -239,6 +250,29 @@ mod tests {
         let later = CancelToken::new();
         let _later = jobs.register(&later);
         assert!(later.is_cancelled());
+    }
+
+    #[test]
+    fn the_health_answer_is_503_when_no_conversion_can_start() {
+        let request = Request {
+            method: "GET".into(),
+            target: "/healthz".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            keep_alive: false,
+            http_1_1: true,
+        };
+        let metrics = ServerMetrics::default();
+        let ready = route(&request, &metrics, || true).unwrap();
+        let unready = route(&request, &metrics, || false).unwrap();
+        assert_eq!((ready.status, unready.status), (200, 503));
+        assert_eq!(
+            String::from_utf8_lossy(&unready.body),
+            format!(
+                r#"{{"status":"unavailable","version":"{}","mode":"native"}}"#,
+                weavon::WEAVON_VERSION
+            )
+        );
     }
 
     #[test]

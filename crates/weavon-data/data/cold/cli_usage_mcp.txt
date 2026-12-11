@@ -16,4 +16,6 @@ Options:
       --timeout SECS    The time limit of one tool call (30).
       --max-input MIB   The largest input file in MiB (64). A package can
                         unpack to 4 times this size.
+      --max-memory MIB  The memory limit of one tool call in MiB (32 times
+                        --max-input). Each tool call runs in a new process.
   -h, --help            Show this text.

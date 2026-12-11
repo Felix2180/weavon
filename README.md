@@ -123,6 +123,16 @@ scoop bucket add weavon https://github.com/weavon/scoop-bucket
 scoop install weavon/weavon
 ```
 
+From v0.3.1, the release page also has a `.deb` package and an `.rpm`
+package for each Linux GNU target. A package installs `/usr/bin/weavon` and
+the shell completions for bash, zsh and fish. Download the package for your
+CPU, then install it with `apt` on Debian and Ubuntu, or with `dnf` on Fedora.
+
+```sh
+sudo apt install ./weavon-vVERSION-x86_64-unknown-linux-gnu.deb
+sudo dnf install ./weavon-vVERSION-x86_64-unknown-linux-gnu.rpm
+```
+
 ### Install from crates.io
 
 Weavon is on [crates.io](https://crates.io/crates/weavon-cli). Cargo builds
@@ -655,15 +665,17 @@ The table below lists every user-visible difference from Pandoc, and
 ## Safety
 
 Weavon treats each input as untrusted. Its readers stop at limits instead of
-stopping the program with a panic. The workspace has <!-- fact:crates -->63<!-- /fact --> crates, and <!-- fact:crates_published -->62<!-- /fact --> of
+stopping the program with a panic. The workspace has <!-- fact:crates -->64<!-- /fact --> crates, and <!-- fact:crates_published -->63<!-- /fact --> of
 them are published on crates.io. Each pure Rust crate sets
-`#![forbid(unsafe_code)]`. <!-- fact:crates_unsafe_boundary -->3<!-- /fact --> crates permit audited `unsafe` code at a
+`#![forbid(unsafe_code)]`. <!-- fact:crates_unsafe_boundary -->4<!-- /fact --> crates permit audited `unsafe` code at a
 boundary.
 
 - `weavon-lua` calls the Lua C interface. The unchanged C sources of Lua
   5.4.8 and LPeg 1.1.0 are compiled into the program.
 - `weavon-c` reads and writes C pointers at the C ABI.
 - `weavon-wasm` reads and writes linear memory at its WebAssembly ABI.
+- `weavon-alloc` gives each allocation request of the `weavon` program to
+  the system allocator, and counts the live heap for the memory limit.
 
 `--sandbox` restricts file and network access, as in Pandoc. In <!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->, the
 sandbox also applies to Typst and Org include directives. The HTML writer is

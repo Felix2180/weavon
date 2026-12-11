@@ -145,6 +145,31 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -B scripts/gate.py --profile dist --keep-going
+      - name: Build and inspect the Debian and RPM packages
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo install cargo-deb --version 3.8.0 --locked
+          cargo install cargo-generate-rpm --version 0.21.1 --locked
+          dist=target/dist
+          out=target/linux-packages
+          mkdir -p "$dist/completions" "$out"
+          "$dist/weavon" completions bash > "$dist/completions/weavon.bash"
+          "$dist/weavon" completions zsh > "$dist/completions/_weavon"
+          "$dist/weavon" completions fish > "$dist/completions/weavon.fish"
+          cp THIRD_PARTY_NOTICES.md "$dist/THIRD_PARTY_LICENSES.html"
+          cargo deb -p weavon-cli --profile dist --no-build --no-strip --output "$out/weavon.deb"
+          cargo generate-rpm -p crates/weavon-cli --profile dist --output "$out/weavon.rpm"
+          dpkg-deb --info "$out/weavon.deb"
+          dpkg-deb --contents "$out/weavon.deb" > "$out/deb-contents.txt"
+          cat "$out/deb-contents.txt"
+          grep -q ' \./usr/bin/weavon$' "$out/deb-contents.txt"
+          test "$(head -c 4 "$out/weavon.rpm" | od -An -tx1 | tr -d ' \n')" = edabeedb
+          if command -v rpm > /dev/null; then
+            rpm -qpl "$out/weavon.rpm" > "$out/rpm-contents.txt"
+            cat "$out/rpm-contents.txt"
+            grep -qx /usr/bin/weavon "$out/rpm-contents.txt"
+          fi
 
   msrv:
     runs-on: ubuntu-latest

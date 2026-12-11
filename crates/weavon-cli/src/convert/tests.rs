@@ -1340,3 +1340,44 @@ fn latex_skipped_content_logs_preserved_for_verbose_and_log_and_byte_identical_d
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const OUTPUT_PROBE: &str = "WEAVON_OUTPUT_WATCH_PROBE";
+
+#[test]
+fn json_output_probe() {
+    let Some(path) = std::env::var_os(OUTPUT_PROBE) else {
+        return;
+    };
+    let limit = crate::memory::live_bytes() as u64 + (4 << 20);
+    crate::memory::start_watch(
+        weavon::memory::MemoryLimit::from_bytes(limit),
+        crate::memory::OnStop::Report(b"stopped by the watcher\n".to_vec().into()),
+    )
+    .unwrap();
+    super::stream_json_output(&Pandoc::default(), path.to_str(), false, Eol::Lf).unwrap();
+    let grown = vec![1_u8; 6 << 20];
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::hint::black_box(&grown);
+    std::process::exit(0);
+}
+
+#[test]
+fn the_memory_watch_ends_before_the_json_output_starts() {
+    let dir = std::env::temp_dir().join(format!("weavon-json-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.json");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "convert::tests::json_output_probe",
+            "--nocapture",
+        ])
+        .env(OUTPUT_PROBE, &path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let json = std::fs::read_to_string(&path).unwrap();
+    assert!(json.starts_with("{\"pandoc-api-version\":"), "{json}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

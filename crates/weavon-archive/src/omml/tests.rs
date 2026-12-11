@@ -4,8 +4,14 @@ fn tex(inner: &str) -> String {
     let xml = format!(
         "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">{inner}</m:oMath>"
     );
-    omml_xml_to_tex(&xml, &XmlLimits::default(), 64)
-        .expect("parse omml")
+    let doc = crate::xml::parse(
+        &xml,
+        &crate::xml::XmlLimits::default(),
+        crate::xml::XmlOptions::default(),
+    )
+    .expect("parse omml");
+    omml_element_to_tex(&doc.root, 64)
+        .expect("an m:oMath root")
         .into_string()
 }
 

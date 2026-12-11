@@ -258,7 +258,11 @@ fn a_message_over_the_frame_limit_gets_an_error_and_the_session_goes_on() {
         json!({"input": "a", "to": "plain", "pad": "a".repeat(FRAME_LIMIT_OF_MAX_INPUT_1)}),
     );
     let ping = json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string();
-    let session = mcp(&work, &["--max-input", "1"], &[fits, over, ping]);
+    let session = mcp(
+        &work,
+        &["--max-input", "1", "--max-memory", "256"],
+        &[fits, over, ping],
+    );
     assert_eq!(session.code, 0, "{}", session.stderr);
     assert_eq!(session.replies.len(), 3, "{:?}", session.replies);
     assert_eq!(session.replies[0]["result"]["isError"], false);
@@ -302,4 +306,95 @@ fn max_input_must_be_a_positive_number_of_mebibytes_that_fits() {
     );
     assert_eq!(largest.code, 0, "{}", largest.stderr);
     assert_eq!(largest.replies[0]["result"], json!({}));
+}
+
+#[test]
+fn a_call_over_the_memory_limit_gets_the_named_error_and_the_next_call_converts() {
+    let work = Work::new("memory");
+    let paragraph = "Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n";
+    work.write("big.md", paragraph.repeat(40_000).as_bytes());
+    work.write("small.md", b"A *small* document.\n");
+    let session = mcp(
+        &work,
+        &["--max-memory", "32"],
+        &[
+            tool_call("convert", json!({"path": "big.md", "to": "native"})),
+            tool_call("convert", json!({"path": "small.md", "to": "html"})),
+        ],
+    );
+    assert_eq!(session.code, 0, "{}", session.stderr);
+    assert_eq!(session.replies.len(), 2, "{:?}", session.replies);
+    let stopped = &session.replies[0]["result"];
+    assert_eq!(stopped["isError"], json!(true), "{stopped}");
+    assert_eq!(
+        result_text(stopped),
+        "The conversion needs more than 32 MiB of memory. Raise the limit with --max-memory, or raise --max-input."
+    );
+    let converted = &session.replies[1]["result"];
+    assert_eq!(converted["isError"], json!(false), "{converted}");
+    assert!(
+        result_text(converted).contains("<em>small</em>"),
+        "{converted}"
+    );
+}
+
+#[test]
+fn max_memory_must_be_a_positive_number_of_mebibytes() {
+    let work = Work::new("memory-option");
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let zero = mcp(&work, &["--max-memory", "0"], std::slice::from_ref(&ping));
+    assert_eq!(zero.code, 6);
+    assert!(
+        zero.stderr
+            .contains("weavon mcp: --max-memory must be a whole number of MiB from 1, not '0'"),
+        "{}",
+        zero.stderr
+    );
+    let lots = mcp(
+        &work,
+        &["--max-memory", "lots"],
+        std::slice::from_ref(&ping),
+    );
+    assert_eq!(lots.code, 6);
+    assert!(
+        lots.stderr
+            .contains("weavon mcp: --max-memory must be a whole number of MiB from 1, not 'lots'"),
+        "{}",
+        lots.stderr
+    );
+    let one = mcp(&work, &["--max-memory", "1"], &[ping]);
+    assert_eq!(one.code, 0, "{}", one.stderr);
+    assert_eq!(one.replies[0]["result"], json!({}));
+}
+
+#[test]
+fn a_call_larger_than_the_memory_limit_gets_the_named_error() {
+    let work = Work::new("large-call");
+    let session = mcp(
+        &work,
+        &["--max-memory", "4"],
+        &[
+            tool_call(
+                "convert",
+                json!({"input": "a".repeat(10 << 20), "to": "html"}),
+            ),
+            tool_call(
+                "convert",
+                json!({"input": "A *small* document.", "to": "html"}),
+            ),
+        ],
+    );
+    assert_eq!(session.code, 0, "{}", session.stderr);
+    assert_eq!(session.replies.len(), 2, "{:?}", session.replies);
+    let stopped = &session.replies[0]["result"];
+    assert_eq!(stopped["isError"], json!(true), "{}", session.replies[0]);
+    assert_eq!(
+        result_text(stopped),
+        "The conversion needs more than 4 MiB of memory. Raise the limit with --max-memory, or raise --max-input."
+    );
+    let converted = &session.replies[1]["result"];
+    assert!(
+        result_text(converted).contains("<em>small</em>"),
+        "{converted}"
+    );
 }

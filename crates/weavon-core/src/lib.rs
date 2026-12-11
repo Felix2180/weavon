@@ -23,6 +23,7 @@ mod extensions_data;
 mod format;
 mod format_id;
 mod logging;
+pub mod memory;
 pub mod office_shadow;
 pub mod options;
 pub mod search_path;
