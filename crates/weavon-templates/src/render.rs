@@ -128,10 +128,9 @@ impl Node {
         total
     }
 
-    /// Whether the node puts the value of `name` in its output once and as
-    /// it is, so that the rest of the output does not depend on the value:
-    /// one interpolation without pipes, outside a loop and a partial with
-    /// pipes, and no nest after it, because a nest reads the column.
+    /// Whether the node puts a value of `name` that is not empty in its
+    /// output once and as it is, so that the rest of the output does not
+    /// depend on the value.
     pub(crate) fn holds_value_once(&self, name: &str) -> bool {
         let mut seen = false;
         let mut pending = vec![(self, false)];
