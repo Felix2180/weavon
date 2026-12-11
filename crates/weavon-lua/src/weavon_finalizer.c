@@ -1,7 +1,8 @@
 /*
-** The finalizer rule of restricted and sandboxed mode, and the check of a
-** call from the garbage collector. `build.rs` includes this file at the end
-** of the one C file of Lua, so it reads the state of Lua directly.
+** The finalizer rule of restricted and sandboxed mode, the check of a call
+** from the garbage collector, and the protected call of a walk of LPeg.
+** `build.rs` includes this file at the end of the one C file of Lua, so it
+** reads the state of Lua directly.
 **
 ** The registry key below holds the rule of a state that refuses the
 ** finalizers of scripts: a table with the error message at index 1, and
@@ -95,4 +96,16 @@ int weavon_called_by_gc (lua_State *L) {
 */
 int weavon_in_finalizer (lua_State *L) {
   return (G(L)->gcstp & GCSTPGC) != 0;
+}
+
+
+/*
+** Calls 'f' with 'ud' in protected mode with no message handler, in the
+** frame of the running C function, so 'f' uses the stack indices of that
+** frame. Returns the status. After an error, the error object is on the
+** top of the stack.
+*/
+int weavon_protected_call (lua_State *L, void (*f) (lua_State *L, void *ud),
+                           void *ud) {
+  return luaD_pcall(L, f, ud, savestack(L, L->top.p), 0);
 }

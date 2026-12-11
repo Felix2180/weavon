@@ -93,6 +93,8 @@ typedef struct WeavonLpegWalk {
 
 extern int weavon_in_finalizer (lua_State *L);
 extern int weavon_stack_limits (uintptr_t *low, uintptr_t *high);
+extern int weavon_protected_call (lua_State *L,
+                                  void (*f) (lua_State *L, void *ud), void *ud);
 extern int weavon_charge_work_quiet (lua_State *L, unsigned int steps);
 
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L);
@@ -731,6 +733,23 @@ static int walkint (lua_State *L, int (*f) (TTree *tree), TTree *tree) {
   weavon_lpeg_end(L, saved);
   return result;
 }
+
+
+/*
+** 'f' as one walk that can raise an error. The walk runs in a protected
+** call, and its error comes again from this frame. So a message handler
+** runs with the stack of the caller of LPeg, and not on the C stack of
+** the walk.
+*/
+static void walkprotected (lua_State *L, void (*f) (lua_State *L, void *ud),
+                           void *ud) {
+  WeavonLpegWalk saved = weavon_lpeg_begin(L);
+  if (weavon_protected_call(L, f, ud) != LUA_OK) {
+    weavon_walk = saved;
+    lua_error(L);
+  }
+  weavon_lpeg_end(L, saved);
+}
 "#,
     ),
     (
@@ -741,6 +760,18 @@ static void finalfix (lua_State *L, int postable, TTree *g, TTree *t) {
   weavon_lpeg_enter_or_raise(L, 1);
   finalfix_walk(L, postable, g, t);
   weavon_lpeg_leave(1);
+}
+
+/* the arguments of 'finalfix' as one walk */
+typedef struct FixWalk {
+  int postable;
+  TTree *g;
+  TTree *t;
+} FixWalk;
+
+static void fixwalk (lua_State *L, void *ud) {
+  FixWalk *walk = (FixWalk *)ud;
+  finalfix(L, walk->postable, walk->g, walk->t);
 }
 
 static void finalfix_walk (lua_State *L, int postable, TTree *g, TTree *t) {
@@ -831,19 +862,24 @@ static int verifyrule_walk (lua_State *L, TTree *tree,
     (
         "  finalfix(L, frule - 1, g, sib1(g));\n",
         r#"  {
-    WeavonLpegWalk saved = weavon_lpeg_begin(L);
-    finalfix(L, frule - 1, g, sib1(g));
-    weavon_lpeg_end(L, saved);
+    FixWalk walk = {frule - 1, g, sib1(g)};
+    walkprotected(L, fixwalk, &walk);
   }
 "#,
     ),
     (
         "static void verifygrammar (lua_State *L, TTree *grammar) {\n  unsigned short passed[MAXRULES];\n  TTree *rule;\n",
-        "static void verifygrammar (lua_State *L, TTree *grammar) {\n  unsigned short passed[MAXRULES];\n  TTree *rule;\n  WeavonLpegWalk saved = weavon_lpeg_begin(L);\n",
-    ),
-    (
-        "      luaL_error(L, \"empty loop in rule '%s'\", val2str(L, -1));\n    }\n  }\n  assert(rule->tag == TTrue);\n}\n",
-        "      luaL_error(L, \"empty loop in rule '%s'\", val2str(L, -1));\n    }\n  }\n  assert(rule->tag == TTrue);\n  weavon_lpeg_end(L, saved);\n}\n",
+        r#"static void verifygrammar_walk (lua_State *L, void *ud);
+
+static void verifygrammar (lua_State *L, TTree *grammar) {
+  walkprotected(L, verifygrammar_walk, grammar);
+}
+
+static void verifygrammar_walk (lua_State *L, void *ud) {
+  TTree *grammar = (TTree *)ud;
+  unsigned short passed[MAXRULES];
+  TTree *rule;
+"#,
     ),
     (
         r#"static Instruction *prepcompile (lua_State *L, Pattern *p, int idx) {
@@ -852,22 +888,31 @@ static int verifyrule_walk (lua_State *L, TTree *tree,
   lua_pop(L, 1);  /* remove 'ktable' */
   return compile(L, p, idx, getsize(L, idx));
 "#,
-        r#"static Instruction *prepcompile (lua_State *L, Pattern *p, int idx) {
-  WeavonLpegWalk saved = weavon_lpeg_begin(L);
+        r#"/* the arguments of 'prepcompile' as one walk */
+typedef struct CompileWalk {
+  Pattern *p;
+  int idx;
   Instruction *code;
-  lua_getuservalue(L, idx);  /* push 'ktable' (may be used by 'finalfix') */
-  finalfix(L, 0, NULL, p->tree);
+} CompileWalk;
+
+static void compilewalk (lua_State *L, void *ud) {
+  CompileWalk *walk = (CompileWalk *)ud;
+  lua_getuservalue(L, walk->idx);  /* push 'ktable' (may be used by 'finalfix') */
+  finalfix(L, 0, NULL, walk->p->tree);
   lua_pop(L, 1);  /* remove 'ktable' */
-  code = compile(L, p, idx, getsize(L, idx));
-  weavon_lpeg_end(L, saved);
-  return code;
+  walk->code = compile(L, walk->p, walk->idx, getsize(L, walk->idx));
+}
+
+static Instruction *prepcompile (lua_State *L, Pattern *p, int idx) {
+  CompileWalk walk = {p, idx, NULL};
+  walkprotected(L, compilewalk, &walk);
+  return walk.code;
 "#,
     ),
     (
         "    finalfix(L, 0, NULL, tree);\n",
-        r#"    WeavonLpegWalk saved = weavon_lpeg_begin(L);
-    finalfix(L, 0, NULL, tree);
-    weavon_lpeg_end(L, saved);
+        r#"    FixWalk walk = {0, NULL, tree};
+    walkprotected(L, fixwalk, &walk);
 "#,
     ),
 ];
