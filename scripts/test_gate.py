@@ -970,15 +970,23 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             (root / "benchmarks/roundtrip/baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
             check = gate.CHECKS_BY_NAME["roundtrip"]
             ctx = gate.GateContext(root=root, profile="dashboard", log_path=root / "log")
-            self.assertIs(check.run(ctx).status, gate.Status.SKIP)
+            env = {key: value for key, value in os.environ.items() if key != "WEAVON_BIN"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIs(check.run(ctx).status, gate.Status.SKIP)
             weavon = root / "target/release/weavon"
             weavon.parent.mkdir(parents=True)
             weavon.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "weavon 0" && exit 0\nexit 3\n', encoding="utf-8")
             weavon.chmod(0o755)
-            reason = self.assertFails(check.run(ctx))
+            with mock.patch.dict(os.environ, env, clear=True):
+                reason = self.assertFails(check.run(ctx))
             log = (root / "log").read_text(encoding="utf-8")
+            weavon.rename(root / "weavon")
+            with mock.patch.dict(os.environ, env | {"WEAVON_BIN": str(root / "weavon")}, clear=True):
+                self.assertFails(check.run(ctx))
+            env_log = (root / "log").read_text(encoding="utf-8")
         self.assertIn("exit code 1", reason)
         self.assertIn("markdown: the text score 0.0 is lower than the baseline 100.0", log)
+        self.assertGreater(env_log.count("markdown: the text score 0.0"), 1)
 
     @planted_fault("site-recorded")
     def test_site_recorded_fails_on_an_unrecorded_result_file(self) -> None:

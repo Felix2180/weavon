@@ -45,7 +45,16 @@ def table(*cells: str) -> dict:
     return {"t": "Table", "c": [["", [], []], [None, []], [], [["", [], []], []], [[["", [], []], 0, [], [row]]], [["", [], []], []]]}
 
 
-DOCUMENT = {"pandoc-api-version": [1, 23, 1, 2], "meta": {}, "blocks": [para("one", "two", "three"), table("four", "five"), para("six")]}
+def doc(*blocks: dict, meta: dict | None = None) -> dict:
+    return {"pandoc-api-version": [1, 23, 1, 2], "meta": meta or {}, "blocks": list(blocks)}
+
+
+def link(url: str, *inlines: dict) -> dict:
+    return {"t": "Link", "c": [["", [], []], list(inlines), [url, ""]]}
+
+
+DOCUMENT = doc(para("one", "two", "three"), table("four", "five"), para("six"))
+REPOSITORY_ONLY = {"files": 0, "errors": 0, "text": None, "structure": None}
 
 
 class RoundTripRunTest(unittest.TestCase):
@@ -73,8 +82,13 @@ class RoundTripRunTest(unittest.TestCase):
     def test_a_lossless_writer_scores_100(self) -> None:
         proc, result = self.run_suite("clean.json")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(result["summary"]["docx"], {"files": 1, "errors": 0, "text": 100.0, "structure": 100.0})
-        self.assertIn("docx           1      0  100.0     100.0", proc.stdout)
+        self.assertEqual(
+            result["summary"]["docx"],
+            {"files": 1, "errors": 0, "text": 100.0, "structure": 100.0, "repository": {"files": 1, "errors": 0, "text": 100.0, "structure": 100.0}, "synthetic": REPOSITORY_ONLY},
+        )
+        self.assertIn("docx       all            1      0  100.0     100.0", proc.stdout)
+        self.assertIn("docx       repository     1      0  100.0     100.0", proc.stdout)
+        self.assertNotIn("synthetic", proc.stdout)
 
     def test_a_planted_writer_loss_lowers_the_scores_of_that_format_only(self) -> None:
         proc, result = self.run_suite("lossy.json", PLANT_DROP_TABLES="1")
@@ -104,8 +118,14 @@ class RoundTripRunTest(unittest.TestCase):
     def test_a_failed_conversion_scores_0_and_is_not_a_match(self) -> None:
         proc, result = self.run_suite("failed.json", PLANT_FAIL="1")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(result["summary"]["docx"], {"files": 1, "errors": 1, "text": 0.0, "structure": 0.0})
+        self.assertEqual(result["summary"]["docx"]["repository"], {"files": 1, "errors": 1, "text": 0.0, "structure": 0.0})
         self.assertIn("exit code 3", result["files"][0]["error"])
+
+    def test_more_errors_than_the_baseline_exits_1(self) -> None:
+        self.run_suite("baseline.json")
+        proc, _ = self.run_suite("failed.json", "--baseline", str(self.tmp / "baseline.json"), PLANT_FAIL="1")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("docx: 1 conversions fail, the baseline has 0", proc.stderr)
 
     def test_a_missing_program_exits_with_the_tool_missing_code(self) -> None:
         self.weavon.unlink()
@@ -116,17 +136,62 @@ class RoundTripRunTest(unittest.TestCase):
 
 class ScoreTest(unittest.TestCase):
     def test_the_text_score_is_the_share_of_equal_words(self) -> None:
-        first = {"blocks": [para("a", "b", "c", "d")]}
-        last = {"blocks": [para("a", "b", "c")]}
-        self.assertEqual(run.score(first, last)["text"], 85.7)
+        self.assertEqual(run.score(doc(para("a", "b", "c", "d")), doc(para("a", "b", "c")))["text"], 85.7)
 
     def test_the_structure_score_weights_each_element(self) -> None:
-        first = {"blocks": [table("x"), table("y"), para("z")]}
-        last = {"blocks": [table("x"), para("y"), para("z")]}
+        first = doc(table("x"), table("y"), para("z"))
+        last = doc(table("x"), para("y"), para("z"))
         self.assertEqual(run.score(first, last)["structure"], 50.0)
+
+    def test_each_planted_loss_scores_below_100(self) -> None:
+        words = [{"t": "Str", "c": "keep"}]
+        first = doc(
+            {"t": "Para", "c": [{"t": "Emph", "c": words}, {"t": "Strong", "c": words}, link("https://a.example/", *words)]},
+            {"t": "RawBlock", "c": ["html", "<div>raw words</div>"]},
+            meta={"title": {"t": "MetaInlines", "c": [{"t": "Str", "c": "Title"}]}, "lang": {"t": "MetaString", "c": "en"}},
+        )
+        losses = {
+            "link target": json.loads(json.dumps(first).replace("https://a.example/", "https://b.example/")),
+            "emphasis": json.loads(json.dumps(first).replace('{"t": "Emph", "c": [{"t": "Str", "c": "keep"}]}', '{"t": "Str", "c": "keep"}')),
+            "strong emphasis": json.loads(json.dumps(first).replace('{"t": "Strong", "c": [{"t": "Str", "c": "keep"}]}', '{"t": "Str", "c": "keep"}')),
+            "raw block": json.loads(json.dumps(first).replace("raw words", "")),
+            "metadata": {**first, "meta": {}},
+            "metadata string": {**first, "meta": {**first["meta"], "lang": {"t": "MetaString", "c": "fr"}}},
+        }
+        self.assertEqual(run.score(first, first), {"text": 100.0, "structure": 100.0, "changed": {}})
+        added = {**first, "meta": {**first["meta"], "generator": {"t": "MetaString", "c": "weavon"}}}
+        self.assertEqual(run.score(first, added)["text"], 100.0)
+        for name, last in losses.items():
+            with self.subTest(loss=name):
+                result = run.score(first, last)
+                self.assertLess(min(result["text"], result["structure"]), 100.0, result)
+
+
+class SummaryTest(unittest.TestCase):
+    def test_the_summary_gives_repository_and_synthetic_inputs_apart(self) -> None:
+        records = [
+            {"format": "docx", "source": "conformance/fixtures/a.docx", "text": 100.0, "structure": 100.0},
+            {"format": "docx", "source": "generated:1", "text": 90.0, "structure": 80.0},
+            {"format": "docx", "source": "generated:2", "text": 0.0, "structure": 0.0, "error": "x"},
+        ]
+        self.assertEqual(
+            run.summarize(records)["docx"],
+            {
+                "files": 3, "errors": 1, "text": 63.3, "structure": 60.0,
+                "repository": {"files": 1, "errors": 0, "text": 100.0, "structure": 100.0},
+                "synthetic": {"files": 2, "errors": 1, "text": 45.0, "structure": 40.0},
+            },
+        )
 
 
 class CorpusTest(unittest.TestCase):
+    def test_help_prints_the_usage_and_writes_nothing(self) -> None:
+        before = corpus.FILES.stat().st_mtime_ns
+        proc = subprocess.run([sys.executable, "-B", str(HERE.parent / "corpus.py"), "--help"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("usage: corpus.py"))
+        self.assertEqual(corpus.FILES.stat().st_mtime_ns, before)
+
     def test_files_txt_is_the_output_of_the_corpus_tool(self) -> None:
         stored = corpus.FILES.read_text(encoding="utf-8")
         self.assertEqual(stored, corpus.render(corpus.selection()), "run python3 tools/roundtrip/corpus.py")

@@ -4,18 +4,23 @@ For each input of `files.txt` in format X, the runner converts X to Markdown,
 converts that Markdown back to X, and compares the first and the last file as
 Pandoc JSON trees (`weavon -f X -t json`). Each file gets two scores:
 
-- text: the share of equal words of the two plain texts (difflib ratio, 0 to 100);
+- text: the share of equal words of the two plain texts (difflib ratio, 0 to 100).
+  The text holds the metadata, the words, the code, the math, the raw blocks and
+  inlines, and the targets of the links and images. Only the metadata keys of the
+  first file count, because a standalone template adds keys such as `generator`;
 - structure: for the counted element kinds (headings by level, lists, tables,
-  images, links, notes, code, math, quotes), the sum of the smaller count of each
-  kind divided by the sum of the larger count.
+  images, links, notes, code, math, quotes, emphasis, strong emphasis), the sum of
+  the smaller count of each kind divided by the sum of the larger count.
 
-A conversion that fails gives the file 0 for both scores.
+A conversion that fails gives the file 0 for both scores. The summary gives the
+scores of all inputs of a format, and apart the scores of the repository inputs
+and of the synthetic inputs (`generated:N` in `files.txt`).
 
     python3 tools/roundtrip/run.py --weavon target/release/weavon --out result.json \\
         [--baseline benchmarks/roundtrip/baseline.json]
 
-With `--baseline`, the run fails when a format has a lower score than the
-baseline or a different file count. To write a new baseline, give its path to `--out`.
+With `--baseline`, the run fails when a format has a lower score, more errors, or
+a different file count than the baseline. To write a new baseline, give its path to `--out`.
 """
 
 from __future__ import annotations
@@ -45,8 +50,9 @@ BLOCKS = {
 }
 COUNTED = {
     "BulletList", "OrderedList", "DefinitionList", "Table", "Image", "Link", "Note",
-    "Code", "CodeBlock", "Math", "BlockQuote",
+    "Code", "CodeBlock", "Math", "BlockQuote", "Emph", "Strong",
 }
+KINDS = ("repository", "synthetic")
 
 
 class ConversionError(Exception):
@@ -64,15 +70,26 @@ def profile(tree: dict) -> tuple[list[str], Counter]:
             return
         if not isinstance(node, dict):
             return
-        kind, content = node.get("t"), node.get("c")
+        if "t" not in node:
+            for key, value in node.items():
+                pieces.append(f" {key} ")
+                visit(value)
+                pieces.append(" ")
+            return
+        kind, content = node["t"], node.get("c")
         if kind == "Header":
             counts[f"Header{content[0]}"] += 1
         elif kind in COUNTED:
             counts[kind] += 1
         if kind == "Str":
             pieces.append(content)
-        elif kind in ("Code", "CodeBlock", "Math"):
+        elif kind in ("Code", "CodeBlock", "Math", "RawBlock", "RawInline"):
             pieces.append(f" {content[1]} ")
+        elif kind in ("Link", "Image"):
+            visit(content[1])
+            pieces.append(f" {content[2][0]} ")
+        elif kind in ("MetaString", "MetaBool"):
+            pieces.append(f" {json.dumps(content)} ")
         elif kind in SPACES:
             pieces.append(" ")
         else:
@@ -80,11 +97,13 @@ def profile(tree: dict) -> tuple[list[str], Counter]:
         if kind in BLOCKS:
             pieces.append(" ")
 
+    visit(tree["meta"])
     visit(tree["blocks"])
     return "".join(pieces).split(), counts
 
 
 def score(first: dict, last: dict) -> dict:
+    last = {**last, "meta": {key: value for key, value in last["meta"].items() if key in first["meta"]}}
     first_words, first_counts = profile(first)
     last_words, last_counts = profile(last)
     if first_words or last_words:
@@ -127,17 +146,25 @@ def round_trip(weavon: str, fmt: str, source: str, root: Path) -> dict:
     return {**record, **score(*trees)}
 
 
+def input_kind(source: str) -> str:
+    return "synthetic" if source.startswith("generated:") else "repository"
+
+
+def scores(rows: list[dict]) -> dict:
+    return {
+        "files": len(rows),
+        "errors": sum(1 for row in rows if "error" in row),
+        "text": round(statistics.fmean(row["text"] for row in rows), 1) if rows else None,
+        "structure": round(statistics.fmean(row["structure"] for row in rows), 1) if rows else None,
+    }
+
+
 def summarize(records: list[dict]) -> dict:
     summary = {}
     for fmt in corpus.FORMATS:
         rows = [row for row in records if row["format"] == fmt]
         if rows:
-            summary[fmt] = {
-                "files": len(rows),
-                "errors": sum(1 for row in rows if "error" in row),
-                "text": round(statistics.fmean(row["text"] for row in rows), 1),
-                "structure": round(statistics.fmean(row["structure"] for row in rows), 1),
-            }
+            summary[fmt] = scores(rows) | {kind: scores([row for row in rows if input_kind(row["source"]) == kind]) for kind in KINDS}
     return summary
 
 
@@ -155,6 +182,8 @@ def regressions(summary: dict, baseline: dict) -> list[str]:
                 for key in ("text", "structure")
                 if new[key] < old[key]
             ]
+            if new["errors"] > old["errors"]:
+                problems.append(f"{fmt}: {new['errors']} conversions fail, the baseline has {old['errors']}")
     return problems
 
 
@@ -180,9 +209,11 @@ def main(argv: list[str] | None = None) -> int:
     args.out.write_text(json.dumps({"weavon": version, "summary": summary, "files": records}, indent=1) + "\n", encoding="utf-8")
 
     print(f"roundtrip: {version}")
-    print(f"{'format':10} {'files':>5} {'errors':>6} {'text':>6} {'structure':>9}")
-    for fmt, row in summary.items():
-        print(f"{fmt:10} {row['files']:5} {row['errors']:6} {row['text']:6.1f} {row['structure']:9.1f}")
+    print(f"{'format':10} {'inputs':10} {'files':>5} {'errors':>6} {'text':>6} {'structure':>9}")
+    for fmt, total in summary.items():
+        for kind, row in (("all", total), *((kind, total[kind]) for kind in KINDS)):
+            if row["files"]:
+                print(f"{fmt:10} {kind:10} {row['files']:5} {row['errors']:6} {row['text']:6.1f} {row['structure']:9.1f}")
     if args.baseline is None:
         return 0
     problems = regressions(summary, json.loads(args.baseline.read_text(encoding="utf-8"))["summary"])

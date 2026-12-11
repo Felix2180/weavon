@@ -12,6 +12,7 @@ Run `python3 tools/roundtrip/corpus.py` to write `files.txt` again.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import random
@@ -426,7 +427,9 @@ def epub(blocks: list[Block]) -> bytes:
 SYNTHETIC_WRITERS = {"docx": docx, "odt": odt, "epub": epub}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.parse_args(argv)
     chosen = selection()
     FILES.write_text(render(chosen), encoding="utf-8")
     counts = {fmt: sum(1 for f, source in chosen if f == fmt and not source.startswith("generated:")) for fmt in FORMATS}

@@ -5,37 +5,109 @@
    "files": 100,
    "errors": 0,
    "text": 100.0,
-   "structure": 100.0
+   "structure": 100.0,
+   "repository": {
+    "files": 13,
+    "errors": 0,
+    "text": 100.0,
+    "structure": 100.0
+   },
+   "synthetic": {
+    "files": 87,
+    "errors": 0,
+    "text": 100.0,
+    "structure": 100.0
+   }
   },
   "odt": {
    "files": 100,
    "errors": 0,
-   "text": 100.0,
-   "structure": 99.6
+   "text": 99.8,
+   "structure": 84.9,
+   "repository": {
+    "files": 10,
+    "errors": 0,
+    "text": 98.2,
+    "structure": 89.3
+   },
+   "synthetic": {
+    "files": 90,
+    "errors": 0,
+    "text": 100.0,
+    "structure": 84.4
+   }
   },
   "epub": {
    "files": 100,
    "errors": 0,
    "text": 97.6,
-   "structure": 88.5
+   "structure": 91.0,
+   "repository": {
+    "files": 9,
+    "errors": 0,
+    "text": 88.8,
+    "structure": 62.6
+   },
+   "synthetic": {
+    "files": 91,
+    "errors": 0,
+    "text": 98.5,
+    "structure": 93.8
+   }
   },
   "html": {
    "files": 100,
    "errors": 0,
-   "text": 96.4,
-   "structure": 95.2
+   "text": 96.5,
+   "structure": 94.9,
+   "repository": {
+    "files": 100,
+    "errors": 0,
+    "text": 96.5,
+    "structure": 94.9
+   },
+   "synthetic": {
+    "files": 0,
+    "errors": 0,
+    "text": null,
+    "structure": null
+   }
   },
   "latex": {
    "files": 100,
    "errors": 0,
-   "text": 95.6,
-   "structure": 94.2
+   "text": 94.2,
+   "structure": 94.2,
+   "repository": {
+    "files": 100,
+    "errors": 0,
+    "text": 94.2,
+    "structure": 94.2
+   },
+   "synthetic": {
+    "files": 0,
+    "errors": 0,
+    "text": null,
+    "structure": null
+   }
   },
   "markdown": {
    "files": 100,
    "errors": 0,
-   "text": 98.1,
-   "structure": 100.0
+   "text": 98.2,
+   "structure": 99.0,
+   "repository": {
+    "files": 100,
+    "errors": 0,
+    "text": 98.2,
+    "structure": 99.0
+   },
+   "synthetic": {
+    "files": 0,
+    "errors": 0,
+    "text": null,
+    "structure": null
+   }
   }
  },
  "files": [
@@ -785,8 +857,13 @@
    "format": "odt",
    "source": "conformance/fixtures/reader-baseline/odt-table.odt",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 33.3,
+   "changed": {
+    "Strong": [
+     0,
+     2
+    ]
+   }
   },
   {
    "format": "odt",
@@ -798,7 +875,7 @@
   {
    "format": "odt",
    "source": "crates/weavon-odt/fuzz/seeds/odt_read/document-deflated.odt",
-   "text": 100.0,
+   "text": 90.9,
    "structure": 80.0,
    "changed": {
     "Image": [
@@ -810,7 +887,7 @@
   {
    "format": "odt",
    "source": "crates/weavon-odt/fuzz/seeds/odt_read/document-stored.odt",
-   "text": 100.0,
+   "text": 90.9,
    "structure": 80.0,
    "changed": {
     "Image": [
@@ -823,43 +900,73 @@
    "format": "odt",
    "source": "generated:1",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 66.7,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:2",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 68.8,
+   "changed": {
+    "Strong": [
+     1,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:3",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 82.4,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:4",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 74.4,
+   "changed": {
+    "Strong": [
+     5,
+     15
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:5",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 76.3,
+   "changed": {
+    "Strong": [
+     6,
+     15
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:6",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 90.0,
+   "changed": {
+    "Strong": [
+     4,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
@@ -893,43 +1000,73 @@
    "format": "odt",
    "source": "generated:11",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 94.1,
+   "changed": {
+    "Strong": [
+     7,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:12",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 78.1,
+   "changed": {
+    "Strong": [
+     3,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:13",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 70.0,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:14",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 92.5,
+   "changed": {
+    "Strong": [
+     6,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:15",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 92.6,
+   "changed": {
+    "Strong": [
+     8,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:16",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 71.4,
+   "changed": {
+    "Strong": [
+     2,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
@@ -949,29 +1086,49 @@
    "format": "odt",
    "source": "generated:19",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 88.0,
+   "changed": {
+    "Strong": [
+     4,
+     7
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:20",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 37.5,
+   "changed": {
+    "Strong": [
+     1,
+     11
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:21",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 76.9,
+   "changed": {
+    "Strong": [
+     2,
+     8
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:22",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 88.5,
+   "changed": {
+    "Strong": [
+     4,
+     7
+    ]
+   }
   },
   {
    "format": "odt",
@@ -991,64 +1148,109 @@
    "format": "odt",
    "source": "generated:25",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 72.0,
+   "changed": {
+    "Strong": [
+     2,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:26",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     5,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:27",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 80.0,
+   "changed": {
+    "Strong": [
+     2,
+     5
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:28",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 78.9,
+   "changed": {
+    "Strong": [
+     1,
+     5
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:29",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 68.8,
+   "changed": {
+    "Strong": [
+     0,
+     5
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:30",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 73.9,
+   "changed": {
+    "Strong": [
+     3,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:31",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 77.3,
+   "changed": {
+    "Strong": [
+     3,
+     8
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:32",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 84.6,
+   "changed": {
+    "Strong": [
+     5,
+     7
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:33",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 75.0,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1061,22 +1263,37 @@
    "format": "odt",
    "source": "generated:35",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     3,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:36",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 63.6,
+   "changed": {
+    "Strong": [
+     1,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:37",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 59.1,
+   "changed": {
+    "Strong": [
+     0,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1103,8 +1320,13 @@
    "format": "odt",
    "source": "generated:41",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 84.6,
+   "changed": {
+    "Strong": [
+     3,
+     7
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1117,32 +1339,51 @@
    "format": "odt",
    "source": "generated:43",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 62.5,
+   "changed": {
+    "Strong": [
+     2,
+     8
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:44",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 78.6,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:45",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 66.7,
+   "changed": {
+    "Strong": [
+     0,
+     3
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:46",
    "text": 100.0,
-   "structure": 96.4,
+   "structure": 94.0,
    "changed": {
     "BulletList": [
      3,
      2
+    ],
+    "Strong": [
+     4,
+     6
     ]
    }
   },
@@ -1157,43 +1398,73 @@
    "format": "odt",
    "source": "generated:48",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 77.4,
+   "changed": {
+    "Strong": [
+     6,
+     13
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:49",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 66.7,
+   "changed": {
+    "Strong": [
+     0,
+     3
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:50",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 71.4,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:51",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 79.3,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:52",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 68.8,
+   "changed": {
+    "Strong": [
+     2,
+     7
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:53",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 50.0,
+   "changed": {
+    "Strong": [
+     0,
+     12
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1206,22 +1477,37 @@
    "format": "odt",
    "source": "generated:55",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 64.5,
+   "changed": {
+    "Strong": [
+     2,
+     13
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:56",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 84.2,
+   "changed": {
+    "Strong": [
+     2,
+     5
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:57",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 77.8,
+   "changed": {
+    "Strong": [
+     2,
+     8
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1234,8 +1520,13 @@
    "format": "odt",
    "source": "generated:59",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 92.0,
+   "changed": {
+    "Strong": [
+     3,
+     5
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1255,29 +1546,49 @@
    "format": "odt",
    "source": "generated:62",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 72.7,
+   "changed": {
+    "Strong": [
+     1,
+     7
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:63",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 92.3,
+   "changed": {
+    "Strong": [
+     7,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:64",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 82.6,
+   "changed": {
+    "Strong": [
+     6,
+     10
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:65",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     2,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1297,22 +1608,37 @@
    "format": "odt",
    "source": "generated:68",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 80.0,
+   "changed": {
+    "Strong": [
+     4,
+     8
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:69",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     2,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:70",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 90.9,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1332,22 +1658,37 @@
    "format": "odt",
    "source": "generated:73",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 81.5,
+   "changed": {
+    "Strong": [
+     8,
+     13
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:74",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 50.0,
+   "changed": {
+    "Strong": [
+     1,
+     11
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:75",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 75.0,
+   "changed": {
+    "Strong": [
+     5,
+     9
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1367,15 +1708,25 @@
    "format": "odt",
    "source": "generated:78",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 79.5,
+   "changed": {
+    "Strong": [
+     7,
+     15
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:79",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 91.4,
+   "changed": {
+    "Strong": [
+     3,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1395,8 +1746,13 @@
    "format": "odt",
    "source": "generated:82",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 90.0,
+   "changed": {
+    "Strong": [
+     4,
+     6
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1416,8 +1772,13 @@
    "format": "odt",
    "source": "generated:85",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 55.6,
+   "changed": {
+    "Strong": [
+     0,
+     4
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1430,8 +1791,13 @@
    "format": "odt",
    "source": "generated:87",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 50.0,
+   "changed": {
+    "Strong": [
+     1,
+     11
+    ]
+   }
   },
   {
    "format": "odt",
@@ -1444,20 +1810,30 @@
    "format": "odt",
    "source": "generated:89",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 90.5,
+   "changed": {
+    "Strong": [
+     3,
+     5
+    ]
+   }
   },
   {
    "format": "odt",
    "source": "generated:90",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 78.4,
+   "changed": {
+    "Strong": [
+     6,
+     14
+    ]
+   }
   },
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-footnote.epub",
-   "text": 88.9,
+   "text": 93.8,
    "structure": 50.0,
    "changed": {
     "Header1": [
@@ -1469,7 +1845,7 @@
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-headings.epub",
-   "text": 92.9,
+   "text": 95.2,
    "structure": 66.7,
    "changed": {
     "Header1": [
@@ -1481,8 +1857,8 @@
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-inline-formatting.epub",
-   "text": 92.3,
-   "structure": 66.7,
+   "text": 95.0,
+   "structure": 80.0,
    "changed": {
     "Header1": [
      0,
@@ -1493,7 +1869,7 @@
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-metadata.epub",
-   "text": 75.0,
+   "text": 94.4,
    "structure": 0.0,
    "changed": {
     "Header1": [
@@ -1505,7 +1881,7 @@
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-nested-list.epub",
-   "text": 90.0,
+   "text": 94.1,
    "structure": 66.7,
    "changed": {
     "Header1": [
@@ -1517,7 +1893,7 @@
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-spine-links.epub",
-   "text": 93.8,
+   "text": 89.7,
    "structure": 83.3,
    "changed": {
     "Header1": [
@@ -1529,7 +1905,7 @@
   {
    "format": "epub",
    "source": "conformance/fixtures/reader-baseline/epub-table.epub",
-   "text": 85.7,
+   "text": 92.9,
    "structure": 50.0,
    "changed": {
     "Header1": [
@@ -1541,7 +1917,7 @@
   {
    "format": "epub",
    "source": "crates/weavon-epub/fuzz/seeds/epub_read/book-deflated.epub",
-   "text": 88.9,
+   "text": 72.0,
    "structure": 83.3,
    "changed": {
     "Header1": [
@@ -1553,7 +1929,7 @@
   {
    "format": "epub",
    "source": "crates/weavon-epub/fuzz/seeds/epub_read/book-stored.epub",
-   "text": 88.9,
+   "text": 72.0,
    "structure": 83.3,
    "changed": {
     "Header1": [
@@ -1565,8 +1941,8 @@
   {
    "format": "epub",
    "source": "generated:1",
-   "text": 96.7,
-   "structure": 80.0,
+   "text": 97.3,
+   "structure": 85.7,
    "changed": {
     "Header1": [
      1,
@@ -1577,8 +1953,8 @@
   {
    "format": "epub",
    "source": "generated:2",
-   "text": 98.7,
-   "structure": 88.9,
+   "text": 98.9,
+   "structure": 91.7,
    "changed": {
     "Header1": [
      1,
@@ -1589,8 +1965,8 @@
   {
    "format": "epub",
    "source": "generated:3",
-   "text": 98.9,
-   "structure": 92.9,
+   "text": 99.0,
+   "structure": 93.3,
    "changed": {
     "Header1": [
      1,
@@ -1602,7 +1978,7 @@
    "format": "epub",
    "source": "generated:4",
    "text": 99.5,
-   "structure": 93.8,
+   "structure": 96.7,
    "changed": {
     "Header1": [
      1,
@@ -1613,8 +1989,8 @@
   {
    "format": "epub",
    "source": "generated:5",
-   "text": 98.9,
-   "structure": 95.0,
+   "text": 98.4,
+   "structure": 96.7,
    "changed": {
     "Header1": [
      1,
@@ -1625,8 +2001,8 @@
   {
    "format": "epub",
    "source": "generated:6",
-   "text": 98.4,
-   "structure": 91.7,
+   "text": 97.9,
+   "structure": 94.7,
    "changed": {
     "Header1": [
      1,
@@ -1637,66 +2013,6 @@
   {
    "format": "epub",
    "source": "generated:7",
-   "text": 98.7,
-   "structure": 90.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:8",
-   "text": 98.7,
-   "structure": 85.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:9",
-   "text": 98.7,
-   "structure": 92.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:10",
-   "text": 97.0,
-   "structure": 85.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:11",
-   "text": 99.3,
-   "structure": 93.8,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:12",
    "text": 98.8,
    "structure": 94.1,
    "changed": {
@@ -1708,8 +2024,8 @@
   },
   {
    "format": "epub",
-   "source": "generated:13",
-   "text": 98.4,
+   "source": "generated:8",
+   "text": 98.8,
    "structure": 90.9,
    "changed": {
     "Header1": [
@@ -1720,9 +2036,69 @@
   },
   {
    "format": "epub",
+   "source": "generated:9",
+   "text": 98.1,
+   "structure": 95.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:10",
+   "text": 97.4,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:11",
+   "text": 99.3,
+   "structure": 97.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:12",
+   "text": 98.9,
+   "structure": 96.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:13",
+   "text": 98.6,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
    "source": "generated:14",
-   "text": 99.5,
-   "structure": 95.5,
+   "text": 99.1,
+   "structure": 97.4,
    "changed": {
     "Header1": [
      1,
@@ -1734,7 +2110,7 @@
    "format": "epub",
    "source": "generated:15",
    "text": 99.4,
-   "structure": 92.3,
+   "structure": 96.2,
    "changed": {
     "Header1": [
      1,
@@ -1745,8 +2121,8 @@
   {
    "format": "epub",
    "source": "generated:16",
-   "text": 98.4,
-   "structure": 88.9,
+   "text": 98.5,
+   "structure": 90.9,
    "changed": {
     "Header1": [
      1,
@@ -1757,8 +2133,8 @@
   {
    "format": "epub",
    "source": "generated:17",
-   "text": 97.4,
-   "structure": 90.0,
+   "text": 97.7,
+   "structure": 92.9,
    "changed": {
     "Header1": [
      1,
@@ -1769,8 +2145,8 @@
   {
    "format": "epub",
    "source": "generated:18",
-   "text": 99.5,
-   "structure": 96.4,
+   "text": 98.7,
+   "structure": 97.4,
    "changed": {
     "Header1": [
      1,
@@ -1781,8 +2157,8 @@
   {
    "format": "epub",
    "source": "generated:19",
-   "text": 98.7,
-   "structure": 93.3,
+   "text": 98.3,
+   "structure": 95.7,
    "changed": {
     "Header1": [
      1,
@@ -1793,8 +2169,8 @@
   {
    "format": "epub",
    "source": "generated:20",
-   "text": 97.9,
-   "structure": 83.3,
+   "text": 98.1,
+   "structure": 85.7,
    "changed": {
     "Header1": [
      1,
@@ -1806,7 +2182,7 @@
    "format": "epub",
    "source": "generated:21",
    "text": 99.4,
-   "structure": 92.9,
+   "structure": 95.2,
    "changed": {
     "Header1": [
      1,
@@ -1817,8 +2193,8 @@
   {
    "format": "epub",
    "source": "generated:22",
-   "text": 99.4,
-   "structure": 94.1,
+   "text": 98.9,
+   "structure": 95.8,
    "changed": {
     "Header1": [
      1,
@@ -1829,8 +2205,8 @@
   {
    "format": "epub",
    "source": "generated:23",
-   "text": 98.6,
-   "structure": 94.1,
+   "text": 98.7,
+   "structure": 95.7,
    "changed": {
     "Header1": [
      1,
@@ -1841,8 +2217,8 @@
   {
    "format": "epub",
    "source": "generated:24",
-   "text": 98.1,
-   "structure": 94.1,
+   "text": 98.3,
+   "structure": 94.7,
    "changed": {
     "Header1": [
      1,
@@ -1853,8 +2229,8 @@
   {
    "format": "epub",
    "source": "generated:25",
-   "text": 98.7,
-   "structure": 91.7,
+   "text": 98.1,
+   "structure": 94.7,
    "changed": {
     "Header1": [
      1,
@@ -1865,8 +2241,8 @@
   {
    "format": "epub",
    "source": "generated:26",
-   "text": 98.9,
-   "structure": 93.3,
+   "text": 99.0,
+   "structure": 95.2,
    "changed": {
     "Header1": [
      1,
@@ -1877,19 +2253,7 @@
   {
    "format": "epub",
    "source": "generated:27",
-   "text": 98.0,
-   "structure": 88.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:28",
-   "text": 99.2,
+   "text": 98.2,
    "structure": 92.3,
    "changed": {
     "Header1": [
@@ -1900,9 +2264,21 @@
   },
   {
    "format": "epub",
+   "source": "generated:28",
+   "text": 99.3,
+   "structure": 93.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
    "source": "generated:29",
-   "text": 97.3,
-   "structure": 88.9,
+   "text": 97.6,
+   "structure": 91.7,
    "changed": {
     "Header1": [
      1,
@@ -1913,8 +2289,8 @@
   {
    "format": "epub",
    "source": "generated:30",
-   "text": 98.5,
-   "structure": 91.7,
+   "text": 98.6,
+   "structure": 94.4,
    "changed": {
     "Header1": [
      1,
@@ -1926,7 +2302,7 @@
    "format": "epub",
    "source": "generated:31",
    "text": 99.2,
-   "structure": 92.9,
+   "structure": 94.4,
    "changed": {
     "Header1": [
      1,
@@ -1937,66 +2313,6 @@
   {
    "format": "epub",
    "source": "generated:32",
-   "text": 98.0,
-   "structure": 85.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:33",
-   "text": 98.3,
-   "structure": 92.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:34",
-   "text": 97.8,
-   "structure": 90.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:35",
-   "text": 98.0,
-   "structure": 90.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:36",
-   "text": 98.4,
-   "structure": 90.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:37",
    "text": 98.3,
    "structure": 91.7,
    "changed": {
@@ -2008,44 +2324,8 @@
   },
   {
    "format": "epub",
-   "source": "generated:38",
-   "text": 97.4,
-   "structure": 90.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:39",
-   "text": 98.5,
-   "structure": 90.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:40",
-   "text": 94.5,
-   "structure": 85.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:41",
-   "text": 98.9,
+   "source": "generated:33",
+   "text": 98.4,
    "structure": 94.7,
    "changed": {
     "Header1": [
@@ -2056,8 +2336,104 @@
   },
   {
    "format": "epub",
+   "source": "generated:34",
+   "text": 98.1,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:35",
+   "text": 98.2,
+   "structure": 93.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:36",
+   "text": 98.6,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:37",
+   "text": 98.5,
+   "structure": 92.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:38",
+   "text": 96.6,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:39",
+   "text": 98.7,
+   "structure": 92.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:40",
+   "text": 95.8,
+   "structure": 88.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:41",
+   "text": 99.0,
+   "structure": 95.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
    "source": "generated:42",
-   "text": 93.3,
+   "text": 95.0,
    "structure": 85.7,
    "changed": {
     "Header1": [
@@ -2069,8 +2445,8 @@
   {
    "format": "epub",
    "source": "generated:43",
-   "text": 98.5,
-   "structure": 88.9,
+   "text": 98.7,
+   "structure": 90.9,
    "changed": {
     "Header1": [
      1,
@@ -2081,8 +2457,8 @@
   {
    "format": "epub",
    "source": "generated:44",
-   "text": 98.2,
-   "structure": 88.9,
+   "text": 98.4,
+   "structure": 91.7,
    "changed": {
     "Header1": [
      1,
@@ -2093,7 +2469,7 @@
   {
    "format": "epub",
    "source": "generated:45",
-   "text": 93.9,
+   "text": 95.4,
    "structure": 85.7,
    "changed": {
     "Header1": [
@@ -2105,8 +2481,8 @@
   {
    "format": "epub",
    "source": "generated:46",
-   "text": 99.7,
-   "structure": 93.1,
+   "text": 98.8,
+   "structure": 95.9,
    "changed": {
     "BulletList": [
      3,
@@ -2121,8 +2497,8 @@
   {
    "format": "epub",
    "source": "generated:47",
-   "text": 98.7,
-   "structure": 92.3,
+   "text": 98.8,
+   "structure": 94.1,
    "changed": {
     "Header1": [
      1,
@@ -2133,8 +2509,8 @@
   {
    "format": "epub",
    "source": "generated:48",
-   "text": 98.7,
-   "structure": 93.3,
+   "text": 98.8,
+   "structure": 96.0,
    "changed": {
     "Header1": [
      1,
@@ -2145,7 +2521,7 @@
   {
    "format": "epub",
    "source": "generated:49",
-   "text": 97.8,
+   "text": 98.1,
    "structure": 85.7,
    "changed": {
     "Header1": [
@@ -2157,402 +2533,6 @@
   {
    "format": "epub",
    "source": "generated:50",
-   "text": 98.6,
-   "structure": 90.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:51",
-   "text": 99.3,
-   "structure": 92.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:52",
-   "text": 98.2,
-   "structure": 88.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:53",
-   "text": 98.3,
-   "structure": 90.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:54",
-   "text": 99.4,
-   "structure": 95.5,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:55",
-   "text": 99.4,
-   "structure": 91.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:56",
-   "text": 98.1,
-   "structure": 93.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:57",
-   "text": 99.1,
-   "structure": 95.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:58",
-   "text": 95.2,
-   "structure": 80.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:59",
-   "text": 99.4,
-   "structure": 93.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:60",
-   "text": 99.0,
-   "structure": 92.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:61",
-   "text": 98.6,
-   "structure": 94.4,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:62",
-   "text": 98.6,
-   "structure": 90.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:63",
-   "text": 99.0,
-   "structure": 92.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:64",
-   "text": 98.8,
-   "structure": 90.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:65",
-   "text": 98.5,
-   "structure": 91.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:66",
-   "text": 99.3,
-   "structure": 93.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:67",
-   "text": 99.4,
-   "structure": 95.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:68",
-   "text": 98.1,
-   "structure": 90.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:69",
-   "text": 98.6,
-   "structure": 92.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:70",
-   "text": 99.4,
-   "structure": 96.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:71",
-   "text": 96.6,
-   "structure": 85.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:72",
-   "text": 99.7,
-   "structure": 96.9,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:73",
-   "text": 98.7,
-   "structure": 90.0,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:74",
-   "text": 97.7,
-   "structure": 87.5,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:75",
-   "text": 98.6,
-   "structure": 83.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:76",
-   "text": 98.7,
-   "structure": 91.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:77",
-   "text": 98.8,
-   "structure": 91.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:78",
-   "text": 99.5,
-   "structure": 94.4,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:79",
-   "text": 99.5,
-   "structure": 95.7,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:80",
-   "text": 99.1,
-   "structure": 95.2,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:81",
-   "text": 98.7,
-   "structure": 93.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:82",
-   "text": 99.1,
-   "structure": 92.3,
-   "changed": {
-    "Header1": [
-     1,
-     2
-    ]
-   }
-  },
-  {
-   "format": "epub",
-   "source": "generated:83",
    "text": 98.8,
    "structure": 93.8,
    "changed": {
@@ -2564,9 +2544,405 @@
   },
   {
    "format": "epub",
-   "source": "generated:84",
+   "source": "generated:51",
+   "text": 98.6,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:52",
+   "text": 98.4,
+   "structure": 91.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:53",
+   "text": 98.4,
+   "structure": 92.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:54",
+   "text": 99.5,
+   "structure": 97.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:55",
+   "text": 99.5,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:56",
+   "text": 98.4,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:57",
+   "text": 99.2,
+   "structure": 95.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:58",
+   "text": 96.1,
+   "structure": 87.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:59",
+   "text": 99.4,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:60",
+   "text": 99.0,
+   "structure": 95.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:61",
+   "text": 98.8,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:62",
+   "text": 98.7,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:63",
+   "text": 99.1,
+   "structure": 96.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:64",
+   "text": 98.8,
+   "structure": 95.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:65",
+   "text": 98.7,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:66",
+   "text": 98.8,
+   "structure": 96.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:67",
+   "text": 99.0,
+   "structure": 96.6,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:68",
+   "text": 98.3,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:69",
+   "text": 98.7,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:70",
+   "text": 98.9,
+   "structure": 96.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:71",
+   "text": 97.2,
+   "structure": 87.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:72",
+   "text": 99.4,
+   "structure": 98.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:73",
+   "text": 98.8,
+   "structure": 95.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:74",
    "text": 98.0,
-   "structure": 88.9,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:75",
+   "text": 98.7,
+   "structure": 92.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:76",
+   "text": 98.8,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:77",
+   "text": 98.9,
+   "structure": 95.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:78",
+   "text": 99.1,
+   "structure": 96.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:79",
+   "text": 99.1,
+   "structure": 97.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:80",
+   "text": 98.1,
+   "structure": 96.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:81",
+   "text": 97.7,
+   "structure": 96.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:82",
+   "text": 99.2,
+   "structure": 94.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:83",
+   "text": 98.9,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:84",
+   "text": 98.2,
+   "structure": 93.3,
    "changed": {
     "Header1": [
      1,
@@ -2577,8 +2953,8 @@
   {
    "format": "epub",
    "source": "generated:85",
-   "text": 97.6,
-   "structure": 80.0,
+   "text": 98.0,
+   "structure": 83.3,
    "changed": {
     "Header1": [
      1,
@@ -2589,8 +2965,8 @@
   {
    "format": "epub",
    "source": "generated:86",
-   "text": 99.6,
-   "structure": 96.2,
+   "text": 99.2,
+   "structure": 97.9,
    "changed": {
     "Header1": [
      1,
@@ -2602,7 +2978,7 @@
    "format": "epub",
    "source": "generated:87",
    "text": 99.0,
-   "structure": 88.9,
+   "structure": 90.9,
    "changed": {
     "Header1": [
      1,
@@ -2614,7 +2990,7 @@
    "format": "epub",
    "source": "generated:88",
    "text": 99.2,
-   "structure": 92.3,
+   "structure": 96.3,
    "changed": {
     "Header1": [
      1,
@@ -2625,8 +3001,8 @@
   {
    "format": "epub",
    "source": "generated:89",
-   "text": 99.2,
-   "structure": 92.9,
+   "text": 99.3,
+   "structure": 95.0,
    "changed": {
     "Header1": [
      1,
@@ -2637,8 +3013,8 @@
   {
    "format": "epub",
    "source": "generated:90",
-   "text": 99.4,
-   "structure": 94.4,
+   "text": 99.5,
+   "structure": 96.7,
    "changed": {
     "Header1": [
      1,
@@ -2649,8 +3025,8 @@
   {
    "format": "epub",
    "source": "generated:91",
-   "text": 99.3,
-   "structure": 95.2,
+   "text": 99.4,
+   "structure": 96.4,
    "changed": {
     "Header1": [
      1,
@@ -2661,15 +3037,15 @@
   {
    "format": "html",
    "source": "crates/weavon-html-reader/fuzz/seeds/html_read/broken.html",
-   "text": 85.7,
+   "text": 82.4,
    "structure": 100.0,
    "changed": {}
   },
   {
    "format": "html",
    "source": "crates/weavon-html-reader/fuzz/seeds/html_read/page.html",
-   "text": 93.8,
-   "structure": 81.8,
+   "text": 91.7,
+   "structure": 83.3,
    "changed": {
     "Header1": [
      1,
@@ -2881,9 +3257,14 @@
   {
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-054",
-   "text": 80.0,
-   "structure": 100.0,
-   "changed": {}
+   "text": 81.2,
+   "structure": 88.9,
+   "changed": {
+    "Strong": [
+     1,
+     0
+    ]
+   }
   },
   {
    "format": "html",
@@ -2900,15 +3281,15 @@
   {
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-117",
-   "text": 84.0,
+   "text": 85.7,
    "structure": 100.0,
    "changed": {}
   },
   {
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-153",
-   "text": 85.7,
-   "structure": 68.8,
+   "text": 86.2,
+   "structure": 72.2,
    "changed": {
     "Code": [
      15,
@@ -2919,7 +3300,7 @@
   {
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-185",
-   "text": 80.0,
+   "text": 81.2,
    "structure": 71.4,
    "changed": {
     "Code": [
@@ -2931,12 +3312,16 @@
   {
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-224",
-   "text": 94.7,
-   "structure": 88.9,
+   "text": 95.2,
+   "structure": 81.8,
    "changed": {
     "Code": [
      7,
      6
+    ],
+    "Strong": [
+     2,
+     1
     ]
    }
   },
@@ -2944,7 +3329,7 @@
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-254",
    "text": 94.1,
-   "structure": 87.5,
+   "structure": 90.9,
    "changed": {
     "Code": [
      8,
@@ -2956,7 +3341,7 @@
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-282",
    "text": 87.5,
-   "structure": 83.3,
+   "structure": 85.7,
    "changed": {
     "Code": [
      6,
@@ -2967,7 +3352,7 @@
   {
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-309",
-   "text": 80.0,
+   "text": 82.4,
    "structure": 57.1,
    "changed": {
     "Code": [
@@ -2980,7 +3365,7 @@
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-338",
    "text": 84.6,
-   "structure": 77.8,
+   "structure": 80.0,
    "changed": {
     "Code": [
      7,
@@ -2992,11 +3377,15 @@
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-362",
    "text": 90.9,
-   "structure": 87.5,
+   "structure": 72.7,
    "changed": {
     "Code": [
      8,
      7
+    ],
+    "Strong": [
+     3,
+     1
     ]
    }
   },
@@ -3004,8 +3393,13 @@
    "format": "html",
    "source": "conformance/cases/html-reader/notes.toml#code-389",
    "text": 100.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 80.0,
+   "changed": {
+    "Emph": [
+     1,
+     0
+    ]
+   }
   },
   {
    "format": "html",
@@ -3108,8 +3502,8 @@
   {
    "format": "html",
    "source": "conformance/cases/html-reader/roundtrip.toml#roundtrip-030",
-   "text": 76.9,
-   "structure": 66.7,
+   "text": 81.8,
+   "structure": 75.0,
    "changed": {
     "Header1": [
      2,
@@ -3440,7 +3834,7 @@
   {
    "format": "latex",
    "source": "crates/weavon-latex-reader/fuzz/seeds/latex_read/document.tex",
-   "text": 80.0,
+   "text": 62.9,
    "structure": 85.7,
    "changed": {
     "Table": [
@@ -3624,9 +4018,13 @@
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/errors.toml#figure-08-02",
-   "text": 66.7,
+   "text": 50.0,
    "structure": 0.0,
    "changed": {
+    "Emph": [
+     1,
+     0
+    ],
     "Image": [
      1,
      0
@@ -3769,7 +4167,7 @@
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/float-labels.toml#figure-star-label-before-caption",
-   "text": 66.7,
+   "text": 50.0,
    "structure": 0.0,
    "changed": {
     "Image": [
@@ -3802,21 +4200,21 @@
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/float-numbers.toml#table-lstlisting-only",
-   "text": 94.1,
+   "text": 96.8,
    "structure": 100.0,
    "changed": {}
   },
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/float-numbers.toml#table-center-tabular",
-   "text": 95.2,
+   "text": 97.1,
    "structure": 100.0,
    "changed": {}
   },
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/float-numbers.toml#figure-text-only",
-   "text": 85.7,
+   "text": 91.4,
    "structure": 100.0,
    "changed": {}
   },
@@ -4105,7 +4503,7 @@
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/section-numbers.toml#float-section-chapter-section",
-   "text": 89.5,
+   "text": 92.3,
    "structure": 100.0,
    "changed": {}
   },
@@ -4119,7 +4517,7 @@
   {
    "format": "latex",
    "source": "conformance/cases/latex-reader/structure.toml#structure-098",
-   "text": 100.0,
+   "text": 0.0,
    "structure": 100.0,
    "changed": {}
   },
@@ -4294,7 +4692,7 @@
   {
    "format": "markdown",
    "source": "crates/weavon-markdown/fuzz/seeds/markdown_read/more.md",
-   "text": 83.3,
+   "text": 90.0,
    "structure": 100.0,
    "changed": {}
   },
@@ -4512,8 +4910,13 @@
    "format": "markdown",
    "source": "conformance/cases/latex-writer/blocks.toml#block-40",
    "text": 0.0,
-   "structure": 100.0,
-   "changed": {}
+   "structure": 0.0,
+   "changed": {
+    "Emph": [
+     1,
+     0
+    ]
+   }
   },
   {
    "format": "markdown",

@@ -314,6 +314,12 @@ def cmd_check(
     return _run
 
 
+def check_roundtrip(ctx: GateContext) -> Result:
+    weavon = os.environ.get("WEAVON_BIN") or "target/release/weavon"
+    argv = [PYTHON, "-B", "tools/roundtrip/run.py", "--weavon", weavon, "--out", "target/roundtrip/result.json", "--baseline", "benchmarks/roundtrip/baseline.json"]
+    return cmd_check(argv)(ctx)
+
+
 def visible(paths: Iterable[Path]) -> list[Path]:
     """Sorted paths without the `._` companion files that macOS writes on exFAT and FAT drives."""
     return sorted(p for p in paths if not p.name.startswith("._"))
@@ -2139,9 +2145,9 @@ CHECKS: list[Check] = [
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
     Check(
         "roundtrip",
-        cmd_check([PYTHON, "-B", "tools/roundtrip/run.py", "--weavon", "target/release/weavon", "--out", "target/roundtrip/result.json", "--baseline", "benchmarks/roundtrip/baseline.json"]),
+        check_roundtrip,
         ("dashboard",),
-        "Round-trip scores through Markdown are not lower than benchmarks/roundtrip/baseline.json",
+        "Round-trip scores through Markdown are not lower, and no more conversions fail, than in benchmarks/roundtrip/baseline.json",
     ),
     Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
