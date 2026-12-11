@@ -36,7 +36,7 @@ use weavon_core::{
     Context, Error, Extension, Extensions, LogMessage, ReferenceLocation, Result, WrapOption,
     Writer, WriterOptions,
 };
-use weavon_layout::{Doc, blankline, cr, empty, hang, literal, nest, space};
+use weavon_layout::{Doc, Parts, Stream, blankline, cr, empty, hang, literal, nest, space};
 
 /// The syntax family of an output format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,10 +100,9 @@ pub fn write_round_trip_markdown(
     let mut w = W::new(options, Variant::Markdown, context.limits.max_nesting_depth);
     w.round_trip = true;
     w.max_table_cells = context.limits.max_table_cells;
-    let body = w
-        .document(&doc.blocks)?
-        .render(line_width_for(options, Variant::Markdown))
-        .into();
+    let mut out = Stream::new(line_width_for(options, Variant::Markdown));
+    w.document(&doc.blocks, &mut out)?;
+    let body = out.finish().into();
     for message in std::mem::take(&mut w.messages) {
         context.report(message);
     }
@@ -150,13 +149,12 @@ pub(crate) fn write_dialect(
             if options.table_of_contents {
                 let _ = w.toc(blocks)?;
             }
-            let body = w.document(blocks)?;
-            match front_matter {
-                Some(front_matter) => front_matter + blankline() + body,
-                None => body,
+            let mut out = Stream::new(line_width_for(options, variant));
+            if let Some(front_matter) = front_matter {
+                out.push(front_matter + blankline());
             }
-            .render(line_width_for(options, variant))
-            .into()
+            w.document(blocks, &mut out)?;
+            out.finish().into()
         }
     };
     for message in std::mem::take(&mut w.messages) {
@@ -574,11 +572,10 @@ impl<'a> W<'a> {
         result.map(|()| out)
     }
 
-    fn document(&mut self, blocks: &[Block]) -> Result<Doc> {
+    fn document(&mut self, blocks: &[Block], out: &mut impl Parts) -> Result<()> {
         let location = self.opts.reference_location;
-        let mut out = empty();
         if location == ReferenceLocation::EndOfDocument {
-            out = self.block_list(blocks)?;
+            self.block_list_into(blocks, out)?;
         } else {
             self.enter()?;
             for (index, block) in blocks.iter().enumerate() {
@@ -596,25 +593,31 @@ impl<'a> W<'a> {
                         let lead = out.is_empty()
                             && self.opts.table_of_contents
                             && self.opts.template.is_some();
-                        let flushed = if lead { blankline() + pending } else { pending };
-                        out = out.above_blank(flushed) + blankline();
+                        out.push_below_blank(if lead { blankline() + pending } else { pending });
+                        out.push(blankline());
                     }
                 }
                 let previous = index.checked_sub(1).and_then(|i| blocks.get(i));
                 let next = blocks.get(index + 1);
-                let rendered = self.block_with_spacing(previous, block, next)?;
-                out += rendered;
+                out.push(self.block_with_spacing(previous, block, next)?);
                 if location == ReferenceLocation::EndOfBlock {
                     let pending = self.pending_notes_and_refs()?;
                     if !pending.is_empty() {
-                        out = out.above_blank(pending) + blankline();
+                        out.push_below_blank(pending);
+                        out.push(blankline());
                     }
                 }
             }
             self.leave();
         }
-        let rest = self.pending_notes_and_refs()?;
-        Ok(out.above_blank(rest))
+        out.push_below_blank(self.pending_notes_and_refs()?);
+        Ok(())
+    }
+
+    fn document_doc(&mut self, blocks: &[Block]) -> Result<Doc> {
+        let mut out = empty();
+        self.document(blocks, &mut out)?;
+        Ok(out)
     }
 
     /// Renders the notes and references that wait for output.

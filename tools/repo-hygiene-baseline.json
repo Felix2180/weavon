@@ -291,11 +291,6 @@
         "reason": "Other output: `'` gives `&apos;`. weavon-data is layer 0 and cannot use weavon-core."
       },
       {
-        "path": "crates/weavon-light/src/write/inlines.rs",
-        "name": "escape",
-        "reason": "Format rules of Textile, Vimdoc, Haddock and Muse, for example `*` gives `&#42;` in Textile."
-      },
-      {
         "path": "crates/weavon-math/src/svg/boxes.rs",
         "name": "escape",
         "reason": "Other output: a control character gives U+FFFD, and in an attribute a tab gives `&#9;`."

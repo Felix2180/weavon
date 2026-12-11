@@ -47,7 +47,7 @@ mod text;
 
 use std::borrow::Cow;
 use std::ops::{Add, AddAssign};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use operations::is_non_blank;
 use weavon_layout_core::width;
@@ -61,7 +61,7 @@ pub use operations::{
     rblock_limited, remove_final_newline, replace_top_blanklines, space, split_edges, strikeout,
     strip_prefix, strip_suffix, text, underlined, vcat, vfill, vsep,
 };
-pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, tape_to_doc};
+pub use sink::{FastLine, FastLineCheckpoint, Mark, Sink, Tape, doc_to_tape, tape_to_doc};
 pub use style::Color;
 pub use width::{
     char_width, is_emoji_variation, is_skin_tone_modifier, is_zwj, real_length,
@@ -85,6 +85,111 @@ pub struct Doc(Node);
 // The writers recurse on the document tree with documents in each frame, and
 // the depth limit tests run them on a small stack.
 const _: () = assert!(std::mem::size_of::<Doc>() <= 40);
+
+/// Lays out a document that a writer makes one part at a time. The result
+/// has the bytes that [`Doc::render`] gives for the parts joined with `+`.
+/// The parts wait until they have a few thousand items and a line break
+/// follows them, so only those parts stay in memory.
+///
+/// ```
+/// use weavon_layout::{Parts, Stream, blankline, literal};
+///
+/// let mut stream = Stream::new(None);
+/// for word in ["one", "two"] {
+///     stream.push(literal(word) + blankline());
+/// }
+/// assert_eq!(stream.finish(), "one\n\ntwo\n");
+/// ```
+pub struct Stream {
+    layout: render::Stream,
+    empty: bool,
+}
+
+/// The target of the parts of a document. A [`Doc`] joins them, and a
+/// [`Stream`] lays them out at once.
+pub trait Parts {
+    /// Adds `doc` after the parts before it, as `+` adds it.
+    fn push(&mut self, doc: Doc);
+    /// Returns `true` when each part so far is the empty document.
+    fn is_empty(&self) -> bool;
+
+    /// Adds `doc` below the parts before it, as [`Doc::above`] adds it.
+    fn push_below(&mut self, doc: Doc) {
+        if doc.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            self.push(doc);
+        } else {
+            self.push(cr() + doc);
+        }
+    }
+
+    /// Adds `doc` below the parts before it with a blank line between
+    /// them, as [`Doc::above_blank`] adds it.
+    fn push_below_blank(&mut self, doc: Doc) {
+        if doc.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            self.push(doc);
+        } else {
+            self.push(blankline() + doc);
+        }
+    }
+
+    /// Adds `doc` in parts of a few thousand items, as [`Parts::push`] adds
+    /// it. A [`Stream`] lays out each part when it arrives, so a large
+    /// document needs no layout of all of it at once.
+    fn push_items(&mut self, doc: Doc)
+    where
+        Self: Sized,
+    {
+        let mut part = Vec::new();
+        let mut part_items = 0;
+        let mut docs = vec![doc];
+        while let Some(doc) = docs.pop() {
+            match doc.into_node() {
+                Node::Concat(items, summary) if summary.items > PART_ITEMS => {
+                    docs.extend(items.into_iter().rev());
+                }
+                node => {
+                    let doc = Doc(node);
+                    part_items += item_count(&doc);
+                    part.push(doc);
+                    if part_items >= PART_ITEMS {
+                        self.push(operations::hcat(std::mem::take(&mut part)));
+                        part_items = 0;
+                    }
+                }
+            }
+        }
+        self.push(operations::hcat(part));
+    }
+}
+
+const PART_ITEMS: usize = 4096;
+
+impl Parts for Doc {
+    fn push(&mut self, doc: Doc) {
+        *self += doc;
+    }
+
+    fn is_empty(&self) -> bool {
+        Doc::is_empty(self)
+    }
+}
+
+impl Parts for Stream {
+    fn push(&mut self, doc: Doc) {
+        self.empty &= doc.is_empty();
+        self.layout.push(doc);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.empty
+    }
+}
 
 /// The node of a document. Only `Doc` clones, compares and formats nodes
 /// with children, so the derived impls here run on one level.
@@ -276,6 +381,9 @@ fn items(doc: &Doc) -> Vec<&Doc> {
 
 impl Clone for Doc {
     fn clone(&self) -> Doc {
+        if children(&self.0).is_empty() {
+            return Doc(self.0.clone());
+        }
         rebuild(self, &Node::clone)
     }
 }
@@ -404,26 +512,69 @@ impl std::fmt::Debug for Doc {
     }
 }
 
-/// See [`set_skip_drop_on_exit`].
-static SKIP_DROP: AtomicBool = AtomicBool::new(false);
+static KEEP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets whether a dropped [`Doc`] keeps its memory.
+static PENDING_LAYOUT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Lets dropped documents keep their memory until the layouts have made
+/// `bytes` bytes of output.
 ///
-/// A program that ends right after its output is written can set `true`
-/// before its last render: the system then frees the memory of the documents
-/// at exit, which is faster than a walk of each tree. The default is
-/// `false`. A library, a server or a batch run must keep `false`, because
-/// with `true` each dropped document stays in memory until the process ends.
+/// A program that ends right after its output is written can set a budget.
+/// The system then frees that memory at exit, which is faster than a walk
+/// that frees each node. The memory of a document grows with its output, so
+/// the documents of a long output are freed and its memory stays bounded.
+/// The output of a layout counts only when the next layout ends, so the
+/// document of the last layout is never freed. The default is 0. A library,
+/// a server or a batch run must keep 0.
+pub fn keep_dropped_documents(bytes: usize) {
+    KEEP_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+/// Sets whether dropped documents keep their memory until the process ends.
+///
+/// ```
+/// #![allow(deprecated)]
+/// weavon_layout::set_skip_drop_on_exit(false);
+/// ```
+#[deprecated(
+    since = "0.3.1",
+    note = "use `keep_dropped_documents`, which frees the documents of a long output"
+)]
 pub fn set_skip_drop_on_exit(skip: bool) {
-    SKIP_DROP.store(skip, Ordering::Relaxed);
+    keep_dropped_documents(if skip { usize::MAX } else { 0 });
+}
+
+fn spend_kept(this_layout: usize) {
+    let bytes = PENDING_LAYOUT_BYTES.swap(this_layout, Ordering::Relaxed);
+    let mut left = KEEP_BYTES.load(Ordering::Relaxed);
+    while left > 0 {
+        let rest = left.saturating_sub(bytes);
+        match KEEP_BYTES.compare_exchange_weak(left, rest, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(now) => left = now,
+        }
+    }
+}
+
+#[inline(always)]
+fn has_children(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Concat(..)
+            | Node::Prefixed(..)
+            | Node::BeforeNonBlank(..)
+            | Node::Flush(..)
+            | Node::Styled(..)
+            | Node::Linked(..)
+    )
 }
 
 impl Drop for Doc {
     fn drop(&mut self) {
-        if children(&self.0).is_empty() {
+        if !has_children(&self.0) {
             return;
         }
-        if SKIP_DROP.load(Ordering::Relaxed) {
+        if KEEP_BYTES.load(Ordering::Relaxed) > 0 {
             std::mem::forget(self.take_node());
             return;
         }
@@ -436,7 +587,7 @@ impl Drop for Doc {
                 Node::Concat(items, _) => nodes.extend(
                     items
                         .iter_mut()
-                        .filter(|item| !children(&item.0).is_empty())
+                        .filter(|item| has_children(&item.0))
                         .map(Doc::take_node),
                 ),
                 Node::Prefixed(_, inner)
@@ -482,6 +633,53 @@ impl Doc {
 
     fn into_node(mut self) -> Node {
         self.take_node()
+    }
+
+    /// Makes a document that lays out as `text`, a text without newlines.
+    /// Only [`Doc::split_at_placeholder`] and [`Doc::holds_placeholder`]
+    /// find it. A document made from the same text in another way is not a
+    /// placeholder, so text from the input cannot take its place.
+    pub fn placeholder(text: &'static str) -> Self {
+        Doc(Node::Text(str_length(text), NodeText::Placeholder(text)))
+    }
+
+    /// Whether the document holds a [`Doc::placeholder`] at any depth.
+    pub fn holds_placeholder(&self) -> bool {
+        let mut docs = vec![self];
+        while let Some(doc) = docs.pop() {
+            match &doc.0 {
+                Node::Text(_, NodeText::Placeholder(_)) => return true,
+                node => docs.extend(children(node)),
+            }
+        }
+        false
+    }
+
+    /// Splits the document at its first [`Doc::placeholder`]. Returns the
+    /// parts before and after it, or `None` when there is no placeholder or
+    /// a node other than a concatenation holds it. The parts joined around a
+    /// document `d` lay out as the document with `d` in place of the
+    /// placeholder.
+    pub fn split_at_placeholder(self) -> Option<(Doc, Doc)> {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let mut doc = self;
+        loop {
+            match doc.into_node() {
+                Node::Text(_, NodeText::Placeholder(_)) => break,
+                Node::Concat(mut items, _) => {
+                    let index = items.iter().position(Doc::holds_placeholder)?;
+                    after.push(items.split_off(index + 1));
+                    doc = items.pop()?;
+                    before.extend(items);
+                }
+                _ => return None,
+            }
+        }
+        Some((
+            operations::hcat(before),
+            operations::hcat(after.into_iter().rev().flatten()),
+        ))
     }
 
     /// Makes a document from static text, as [`Doc::literal`] does, without

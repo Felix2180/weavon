@@ -172,7 +172,7 @@ fn a_memory_stop_leaves_no_output_file_and_no_media_folder() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     let text = format!("![dot](data:image/png;base64,{png})\n\n")
         + &"Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
-            .repeat(2000);
+            .repeat(20_000);
     std::fs::write(dir.join("in.md"), text).unwrap();
     let output = weavon(
         &dir,
@@ -224,7 +224,7 @@ fn a_memory_stop_keeps_the_files_that_were_there_before() {
 
     let text = format!("![dot](data:image/png;base64,{png})\n\n")
         + &"Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
-            .repeat(2000);
+            .repeat(20_000);
     std::fs::write(dir.join("in.md"), text).unwrap();
     let output = weavon(
         &dir,

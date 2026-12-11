@@ -2929,7 +2929,7 @@ fn render_html_book(
         weavon_templates::Val::text(effective_custom_css),
     );
 
-    let rendered = ctx.render_template(&tpl, &vars, None)?;
+    let rendered = ctx.render_template_owned(&tpl, vars, None)?;
     if let (Some(search_path), Some(json)) = (&plan.search_path, &search_json) {
         write_bytes_atomic(search_path, json.as_bytes())?;
     }
@@ -5061,7 +5061,7 @@ mod tests {
         vars.insert("search", weavon_templates::Val::Bool(false));
         vars.insert("custom-css", weavon_templates::Val::text(""));
         let ctx = Context::pure();
-        let rendered = ctx.render_template(&tpl, &vars, None).unwrap();
+        let rendered = ctx.render_template_owned(&tpl, vars, None).unwrap();
         assert!(
             rendered.contains(r#"<html lang="ar" dir="rtl">"#),
             "book HTML must include dir=\"rtl\": {rendered}"

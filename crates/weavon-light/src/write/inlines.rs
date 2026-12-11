@@ -1,4 +1,5 @@
 use crate::CrateResult as Result;
+use std::borrow::Cow;
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
@@ -77,7 +78,7 @@ impl<'a, 'd> State<'a, 'd> {
                 if matches!(f, T2t | Textile) {
                     literal(" ")
                 } else {
-                    self.breaking_space()
+                    layout::space()
                 }
             }
             Inline::SoftBreak => {
@@ -88,7 +89,7 @@ impl<'a, 'd> State<'a, 'd> {
                 } else if f == T2t {
                     literal(" ")
                 } else {
-                    self.breaking_space()
+                    layout::space()
                 }
             }
             Inline::LineBreak => match f {
@@ -445,7 +446,7 @@ impl<'a, 'd> State<'a, 'd> {
                     if auto || xs.is_empty() {
                         help
                     } else {
-                        label + self.breaking_space() + help
+                        label + layout::space() + help
                     }
                 } else if url.starts_with('#') && weavon_core::shared::str_from(url, 1) == plain {
                     literal(weavon_data::concat3(
@@ -456,9 +457,7 @@ impl<'a, 'd> State<'a, 'd> {
                 } else if auto || xs.is_empty() {
                     literal(url.strip_prefix("mailto:").unwrap_or(url))
                 } else {
-                    label
-                        + self.breaking_space()
-                        + literal(url.strip_prefix("mailto:").unwrap_or(url))
+                    label + layout::space() + literal(url.strip_prefix("mailto:").unwrap_or(url))
                 }
             }
             Format::Opml => label,
@@ -595,40 +594,57 @@ fn muse_verbatim(text: &str) -> bool {
     text.contains(['*', '=', '#', '<', '|'])
 }
 
-fn escape(format: Format, s: &str) -> String {
+fn escape(format: Format, s: &str) -> Cow<'_, str> {
     if format == Format::Muse && muse_verbatim(s) {
         let text = s.replace("</verbatim>", "<</verbatim><verbatim>/verbatim>");
-        return weavon_data::concat3("<verbatim>", &text, "</verbatim>");
+        return Cow::Owned(weavon_data::concat3("<verbatim>", &text, "</verbatim>"));
     }
-    let mut out = String::new();
-    for c in s.chars() {
-        let replacement = match (format, c) {
-            (Format::Textile, '<') => "&lt;",
-            (Format::Textile, '>') => "&gt;",
-            (Format::Textile, '&') => "&amp;",
-            (Format::Textile, '"') => "&quot;",
-            (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => {
+    let Some(start) = s.find(|c| escape_of(format, c).is_some()) else {
+        return Cow::Borrowed(s);
+    };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(&s[..start]);
+    for c in s[start..].chars() {
+        match escape_of(format, c) {
+            Some(Escaped::Text(text)) => out.push_str(text),
+            Some(Escaped::NumericReference) => {
                 out.push_str(&weavon_data::wrap_u64("&#", u64::from(c as u32), ";"));
-                continue;
             }
-            (Format::Textile | Format::Vimdoc, '’') => "'",
-            (Format::Vimdoc, '—') => "---",
-            (Format::Vimdoc, '–') => "--",
-            (Format::Vimdoc, '…') => "...",
-            (Format::Textile, '—') => " -- ",
-            (Format::Textile, '–') => " - ",
-            (Format::Textile, '…') => "...",
-            (Format::Haddock, '/' | '\'' | '`' | '"' | '@' | '<' | '\\') => {
+            Some(Escaped::BackslashBefore) => {
                 out.push('\\');
                 out.push(c);
-                continue;
             }
-            _ => {
-                out.push(c);
-                continue;
-            }
-        };
-        out.push_str(replacement);
+            None => out.push(c),
+        }
     }
-    out
+    Cow::Owned(out)
+}
+
+enum Escaped {
+    Text(&'static str),
+    NumericReference,
+    BackslashBefore,
+}
+
+fn escape_of(format: Format, c: char) -> Option<Escaped> {
+    Some(Escaped::Text(match (format, c) {
+        (Format::Textile, '<') => "&lt;",
+        (Format::Textile, '>') => "&gt;",
+        (Format::Textile, '&') => "&amp;",
+        (Format::Textile, '"') => "&quot;",
+        (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => {
+            return Some(Escaped::NumericReference);
+        }
+        (Format::Textile | Format::Vimdoc, '’') => "'",
+        (Format::Vimdoc, '—') => "---",
+        (Format::Vimdoc, '–') => "--",
+        (Format::Vimdoc, '…') => "...",
+        (Format::Textile, '—') => " -- ",
+        (Format::Textile, '–') => " - ",
+        (Format::Textile, '…') => "...",
+        (Format::Haddock, '/' | '\'' | '`' | '"' | '@' | '<' | '\\') => {
+            return Some(Escaped::BackslashBefore);
+        }
+        _ => return None,
+    }))
 }

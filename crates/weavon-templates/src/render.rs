@@ -128,6 +128,95 @@ impl Node {
         total
     }
 
+    /// Whether the node puts a value of `name` that is not empty in its
+    /// output once and as it is, so that the rest of the output does not
+    /// depend on the value.
+    pub(crate) fn holds_value_once(&self, name: &str) -> bool {
+        let mut seen = false;
+        let mut pending = vec![(self, false)];
+        while let Some((node, enclosed)) = pending.pop() {
+            match node {
+                Node::Interpolate(var) if var.parts.first().is_some_and(|part| part == name) => {
+                    if seen || enclosed || var.parts.len() > 1 || !var.pipes.is_empty() {
+                        return false;
+                    }
+                    seen = true;
+                }
+                Node::Conditional(branch) => {
+                    pending.extend([(&branch.second, enclosed), (&branch.first, enclosed)]);
+                }
+                Node::Iterate(branch) => {
+                    if branch.var.parts.first().is_some_and(|part| part == name) {
+                        return false;
+                    }
+                    pending.extend([(&branch.second, true), (&branch.first, true)]);
+                }
+                Node::Nested(inner) => {
+                    if seen {
+                        return false;
+                    }
+                    pending.push((inner, enclosed));
+                }
+                Node::Partial(pipes, inner) => {
+                    pending.push((inner, enclosed || !pipes.is_empty()));
+                }
+                Node::Concat(nodes) => {
+                    pending.extend(nodes.iter().rev().map(|node| (node, enclosed)));
+                }
+                Node::Interpolate(_) | Node::Literal(_) | Node::Empty => {}
+            }
+        }
+        seen
+    }
+
+    /// In a loop over `name`, `it` is the value too.
+    pub(crate) fn pipes_value(&self, name: &str) -> bool {
+        let mut visited = Vec::new();
+        let mut pending = vec![(self, false, false)];
+        while let Some((node, piped, it_is_value)) = pending.pop() {
+            let is_value = |var: &Variable| {
+                var.parts
+                    .first()
+                    .is_some_and(|part| part == name || (it_is_value && part == "it"))
+            };
+            let uses_pipe = |var: &Variable| is_value(var) && (piped || !var.pipes.is_empty());
+            match node {
+                Node::Interpolate(var) => {
+                    if uses_pipe(var) {
+                        return true;
+                    }
+                }
+                Node::Conditional(branch) => {
+                    if uses_pipe(&branch.var) {
+                        return true;
+                    }
+                    pending.push((&branch.first, piped, it_is_value));
+                    pending.push((&branch.second, piped, it_is_value));
+                }
+                Node::Iterate(branch) => {
+                    if uses_pipe(&branch.var) {
+                        return true;
+                    }
+                    pending.push((&branch.first, piped, is_value(&branch.var)));
+                    pending.push((&branch.second, piped, it_is_value));
+                }
+                Node::Nested(inner) => pending.push((inner, piped, it_is_value)),
+                Node::Partial(pipes, inner) => {
+                    let key = (Arc::as_ptr(inner), piped || !pipes.is_empty(), it_is_value);
+                    if !visited.contains(&key) {
+                        visited.push(key);
+                        pending.push((inner, key.1, it_is_value));
+                    }
+                }
+                Node::Concat(nodes) => {
+                    pending.extend(nodes.iter().map(|node| (node, piped, it_is_value)));
+                }
+                Node::Literal(_) | Node::Empty => {}
+            }
+        }
+        false
+    }
+
     pub(crate) fn interpolate(var: Variable) -> Node {
         Node::Interpolate(Box::new(var))
     }

@@ -6,7 +6,7 @@ mod tables;
 use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text};
 use weavon_core::{Context, LogMessage, WrapOption, WriterOptions};
-use weavon_layout::{Doc, literal};
+use weavon_layout::{Stream, literal};
 use weavon_templates::{Context as TemplateContext, Val};
 
 use crate::limit;
@@ -31,8 +31,9 @@ pub(super) fn write(
         messages: Vec::new(),
         ids: Default::default(),
     };
-    let body = renderer.blocks(&doc.blocks, blocks::ListDepth::default(), 0);
-    let body = renderer.render(body);
+    let mut stream = Stream::new(renderer.width());
+    renderer.blocks_into(&doc.blocks, blocks::ListDepth::default(), 0, &mut stream);
+    let body = stream.finish();
     let output = if let Some(template) = &options.template {
         let meta_renderer = std::cell::RefCell::new(Renderer {
             options,
@@ -95,10 +96,6 @@ impl Renderer<'_> {
     fn width(&self) -> Option<usize> {
         (self.options.wrap_text == WrapOption::WrapAuto && self.options.columns > 0)
             .then_some(self.options.columns as usize)
-    }
-
-    fn render(&self, doc: Doc) -> String {
-        doc.render(self.width())
     }
 }
 

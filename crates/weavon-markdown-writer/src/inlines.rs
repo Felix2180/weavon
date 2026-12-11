@@ -1794,7 +1794,7 @@ mod tests {
                     let options = options("markdown");
                     let mut w = W::new(&options, Variant::Markdown, 4 * n + 10);
                     crate::NOTE_WALK.with(|count| count.set(0));
-                    let text = w.document(&blocks).map(|doc| doc.render(None));
+                    let text = w.document_doc(&blocks).map(|doc| doc.render(None));
                     let walked = crate::NOTE_WALK.with(std::cell::Cell::get);
                     let text = text.unwrap_or_default();
                     assert!(text.starts_with("n[^1]\n\n[^1]: n[^2]\n"), "{n}");
@@ -1827,7 +1827,7 @@ mod tests {
         ])];
         let options = options("markdown");
         let mut w = W::new(&options, Variant::Markdown, 128);
-        let text = w.document(&blocks).map(|doc| doc.render(None));
+        let text = w.document_doc(&blocks).map(|doc| doc.render(None));
         assert_eq!(
             text.unwrap_or_default(),
             "a[^1]e[^2]\n\n[^1]: b[^3]\n\n[^2]: f[^4]\n\n[^3]: c[^5]\n\n[^4]: g\n\n[^5]: d\n"
@@ -1845,12 +1845,12 @@ mod tests {
         let alone = vec![Block::Para(vec![Inline::Note(body.clone())])];
         assert!(
             W::new(&options, Variant::Markdown, 128)
-                .document(&alone)
+                .document_doc(&alone)
                 .is_ok()
         );
         // Behind 60 quotes, the note content goes past the limit.
         let deep = quotes(60, alone);
-        let result = W::new(&options, Variant::Markdown, 128).document(&deep);
+        let result = W::new(&options, Variant::Markdown, 128).document_doc(&deep);
         assert!(result.is_err_and(|e| e.to_string().contains("nested too deeply")));
     }
 
@@ -1881,7 +1881,7 @@ mod tests {
         }
         let blocks = vec![Block::Para(inlines)];
         let mut w = W::new(&opts, Variant::Markdown, 128);
-        let rendered = w.document(&blocks).expect("render").render(None);
+        let rendered = w.document_doc(&blocks).expect("render").render(None);
         assert!(rendered.contains("[link-0]"));
         assert!(rendered.contains(&format!("[link-{}]: https://example.com/{}", n - 1, n - 1)));
         let pending_probes = w.pending_target_index.probes.get();
@@ -1916,7 +1916,7 @@ mod tests {
         }
         let blocks2 = vec![Block::Para(colliding)];
         let mut w2 = W::new(&opts, Variant::Markdown, 128);
-        let rendered2 = w2.document(&blocks2).expect("render").render(None);
+        let rendered2 = w2.document_doc(&blocks2).expect("render").render(None);
         assert!(rendered2.contains("[500]: https://num.example/500"));
         assert!(rendered2.contains("[501]: https://same.example/1"));
         let total = 500 + m;

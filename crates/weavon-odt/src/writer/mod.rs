@@ -242,7 +242,7 @@ fn render(
         };
         renderer
             .context
-            .render_template(&template, &fields, width)?
+            .render_template_owned(&template, fields, width)?
     } else {
         body.render(width)
     };

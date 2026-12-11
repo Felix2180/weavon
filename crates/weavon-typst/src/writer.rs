@@ -2,6 +2,7 @@ mod div;
 mod highlight;
 mod table;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
@@ -13,7 +14,7 @@ use weavon_core::{
     WriterOptions,
 };
 use weavon_layout::{
-    Doc, after_break, blankline, cr, empty, hang, hcat, literal, nest, nowrap, space,
+    Doc, Parts, Stream, after_break, blankline, cr, empty, hang, hcat, literal, nest, nowrap, space,
 };
 use weavon_templates::Val;
 
@@ -32,12 +33,15 @@ pub(super) fn write(
         highlight: None,
         csl: Attr::default(),
     });
-    let (body, last) = writer.borrow_mut().block_layout(&doc.blocks, depth)?;
     let width = (options.wrap_text == WrapOption::WrapAuto)
         .then(|| usize::try_from(options.columns).ok())
         .flatten();
     let Some(template) = &options.template else {
-        let mut text = body.render(width);
+        let mut stream = Stream::new(width);
+        let last = writer
+            .borrow_mut()
+            .block_layout_into(&doc.blocks, depth, &mut stream)?;
+        let mut text = stream.finish();
         if last.is_some_and(fragment_has_line) && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -68,6 +72,7 @@ pub(super) fn write(
         }
         return Ok(text);
     };
+    let (body, _) = writer.borrow_mut().block_layout(&doc.blocks, depth)?;
     let mut vars = meta_to_context(
         &doc.meta,
         &options.variables,
@@ -177,7 +182,7 @@ pub(super) fn write(
         default("nocite-ids", Val::List(ids));
     }
     vars.insert("body", Val::Simple(body));
-    (context.render_template(template, &vars, width)).map_err(Into::into)
+    (context.render_template_owned(template, vars, width)).map_err(Into::into)
 }
 
 /// Where an inline is in its list.
@@ -224,8 +229,18 @@ impl Renderer<'_> {
         blocks: &'a [Block],
         depth: usize,
     ) -> Result<(Doc, Option<&'a Block>)> {
+        let mut body = empty();
+        let last = self.block_layout_into(blocks, depth, &mut body)?;
+        Ok((body, last))
+    }
+
+    fn block_layout_into<'a>(
+        &mut self,
+        blocks: &'a [Block],
+        depth: usize,
+        out: &mut impl Parts,
+    ) -> Result<Option<&'a Block>> {
         check_depth(depth)?;
-        let mut docs = Vec::new();
         let mut previous: Option<&Block> = None;
         // Like Pandoc, an empty paragraph keeps its blank line before the next block.
         let mut gap = false;
@@ -239,10 +254,10 @@ impl Renderer<'_> {
                 continue;
             }
             if std::mem::take(&mut gap) {
-                docs.push(blankline());
+                out.push(blankline());
             }
             if let Some(prior) = previous {
-                docs.push(
+                out.push(
                     if matches!(prior, Block::Plain(_) | Block::Header(..) | Block::Div(..))
                         || matches!(prior, Block::RawBlock(..))
                         || matches!(prior, Block::CodeBlock(..))
@@ -255,10 +270,10 @@ impl Renderer<'_> {
                     },
                 );
             }
-            docs.push(rendered);
+            out.push(rendered);
             previous = Some(block);
         }
-        Ok((hcat(docs), previous))
+        Ok(previous)
     }
 
     fn block(&mut self, block: &Block, depth: usize) -> Result<Doc> {
@@ -785,31 +800,42 @@ fn markup(text: &str, smart: bool, line_start: bool) -> Doc {
     let starts_list_number = end_number > 0
         && (weavon_core::shared::str_from(text, end_number).starts_with(". ")
             || weavon_core::shared::str_from(text, end_number) == ".");
-    let mut out = String::new();
+    let mut out: Option<String> = None;
     let mut previous = None;
-    for c in text.chars() {
-        if smart && c == '’' {
-            out.push('\'');
-        } else if smart && c == '–' {
-            out.push_str("--");
-        } else if smart && c == '—' {
-            out.push_str("---");
-        } else if c == '\u{a0}' {
-            out.push('~');
-        } else {
-            if "#$*<>@[\\]_`~".contains(c)
+    for (index, c) in text.char_indices() {
+        let replacement = match c {
+            '’' if smart => Some("'"),
+            '–' if smart => Some("--"),
+            '—' if smart => Some("---"),
+            '\u{a0}' => Some("~"),
+            _ => None,
+        };
+        let backslash = replacement.is_none()
+            && ("#$*<>@[\\]_`~".contains(c)
                 || smart && (c == '"' || c == '\'' || c == '-' && previous == Some('-'))
                 || c == '.'
                     && (smart && previous == Some('.') || previous.is_none() && text.len() > 1)
                 || smart && c == '?' && previous == Some('-')
-                || c == '/' && previous == Some('/')
-            {
-                out.push('\\');
+                || c == '/' && previous == Some('/'));
+        if replacement.is_some() || backslash {
+            let out = out.get_or_insert_with(|| {
+                let mut out = String::with_capacity(text.len());
+                out.push_str(&text[..index]);
+                out
+            });
+            match replacement {
+                Some(replacement) => out.push_str(replacement),
+                None => {
+                    out.push('\\');
+                    out.push(c);
+                }
             }
+        } else if let Some(out) = &mut out {
             out.push(c);
         }
         previous = Some(c);
     }
+    let out = out.map_or(Cow::Borrowed(text), Cow::Owned);
     let start = text.chars().next();
     let escape_after_break = starts_list_number || start.is_some_and(|c| "+-/=".contains(c));
     if start == Some(';') || line_start && (escape_after_break || start == Some('(')) {

@@ -1,121 +1,50 @@
 //! The pretty layout of a [`Value`], as the Haskell library `pretty-show` makes it.
 //!
 //! `pretty-show` builds a document with the combinators of the Haskell library
-//! `pretty` and renders it with a line length and a ribbon length. This module
-//! keeps only the three combinators that `pretty-show` uses: text, horizontal
-//! composition and `sep`. A `sep` group goes on one line when the line has
-//! space for the group and for the text that follows the group on that line.
-//! Otherwise each item of the group starts a new line.
+//! `pretty` and renders it with a line length and a ribbon length. It uses
+//! three combinators: text, horizontal composition and `sep`. A `sep` group
+//! goes on one line when the line has space for the group and for the text
+//! that follows the group on that line. Otherwise each item of the group
+//! starts a new line.
 
-use crate::value::Value;
+use weavon_ast::Pandoc;
 use weavon_core::shared::show_string;
 
-/// A layout document. `width` is the length of the document on one line.
-struct Doc {
-    width: usize,
-    kind: Kind,
-}
+use crate::value::{Builder, TooDeep, Value};
 
-enum Kind {
-    /// Text without line breaks.
-    Text(String),
-    /// Documents side by side. The lines of a later document after its first
-    /// line start at the column where that document starts.
-    Cat(Vec<Doc>),
-    /// Documents separated by a space, or one below the other. Each item has
-    /// an indentation for the vertical layout.
-    Sep(Vec<(usize, Doc)>),
-}
-
-fn text(content: impl Into<String>) -> Doc {
-    text_inner(content.into())
-}
-
-#[inline(never)]
-fn text_inner(content: String) -> Doc {
-    Doc {
-        width: content.len(),
-        kind: Kind::Text(content),
-    }
-}
-
-fn cat(parts: Vec<Doc>) -> Doc {
-    Doc {
-        width: parts.iter().map(|part| part.width).sum(),
-        kind: Kind::Cat(parts),
-    }
-}
-
-fn sep(items: Vec<(usize, Doc)>) -> Doc {
-    let width =
-        items.iter().map(|(_, item)| item.width).sum::<usize>() + items.len().saturating_sub(1);
-    Doc {
-        width,
-        kind: Kind::Sep(items),
-    }
-}
-
-/// `hang head 2 body` of the library `pretty`.
-fn hang(head: Doc, body: Doc) -> Doc {
-    sep(vec![(0, head), (2, body)])
-}
-
-/// The bracketed sequence of `pretty-show`: `[ a , b ]`.
-fn block(open: char, close: char, items: Vec<Doc>) -> Doc {
-    if items.is_empty() {
-        return text(format!("{open}{close}"));
-    }
-    let mut lines = Vec::with_capacity(items.len() + 1);
-    for (index, item) in items.into_iter().enumerate() {
-        let lead = if index == 0 { open } else { ',' };
-        lines.push((0, cat(vec![text(format!("{lead} ")), item])));
-    }
-    lines.push((0, text(close)));
-    sep(lines)
-}
-
-fn to_doc(value: &Value) -> Doc {
-    match value {
-        Value::Con(name, args) if args.is_empty() => text(name.as_str()),
-        Value::Con(name, args) => hang(
-            text(name.as_str()),
-            sep(args.iter().map(|arg| (0, atom(arg))).collect()),
-        ),
-        Value::Rec(name, fields) => hang(
-            text(name.as_str()),
-            block(
-                '{',
-                '}',
-                fields
-                    .iter()
-                    .map(|(field, value)| hang(text(format!("{field} =")), to_doc(value)))
-                    .collect(),
-            ),
-        ),
-        Value::List(items) => block('[', ']', items.iter().map(to_doc).collect()),
-        Value::Tuple(items) => block('(', ')', items.iter().map(to_doc).collect()),
-        Value::Str(content) => {
-            let mut shown = String::new();
-            shown.push_str(&show_string(content));
-            text(shown)
+fn measure(value: &Value, table: &mut Vec<usize>) -> usize {
+    let slot = table.len();
+    table.push(0);
+    let width = match value {
+        Value::Con(name, args) if args.is_empty() => name.len(),
+        Value::Con(name, args) => {
+            let widths: usize = args.iter().map(|arg| atom_width(arg, table)).sum();
+            name.len() + 1 + widths + args.len() - 1
         }
-        Value::Char(c) => {
-            let mut shown = String::new();
-            shown.push_str(&show_string(&c.to_string()));
-            text(shown)
+        Value::Rec(name, fields) => {
+            let fields = fields
+                .iter()
+                .map(|(field, value)| field.len() + 3 + measure(value, table));
+            name.len() + 1 + block_width(fields)
         }
-        Value::Num { negative, digits } => {
-            text(format!("{}{digits}", if *negative { "-" } else { "" }))
+        Value::List(items) | Value::Tuple(items) => {
+            block_width(items.iter().map(|item| measure(item, table)))
         }
-    }
+        Value::Str(content) => show_string(content).len(),
+        Value::Char(c) => show_string(&c.to_string()).len(),
+        Value::Num { negative, digits } => usize::from(*negative) + digits.len(),
+    };
+    table[slot] = width;
+    width
 }
 
-fn atom(value: &Value) -> Doc {
-    if value.is_atom() {
-        to_doc(value)
-    } else {
-        cat(vec![text("("), to_doc(value), text(")")])
-    }
+fn atom_width(value: &Value, table: &mut Vec<usize>) -> usize {
+    measure(value, table) + if value.is_atom() { 0 } else { 2 }
+}
+
+fn block_width(items: impl Iterator<Item = usize>) -> usize {
+    let (count, sum) = items.fold((0, 0), |(count, sum), width| (count + 1, sum + width));
+    if count == 0 { 2 } else { sum + 3 * count + 1 }
 }
 
 /// The ribbon length that Pandoc uses: the line length divided by 1.2, rounded
@@ -132,9 +61,23 @@ struct Renderer {
     indent: usize,
     line_length: usize,
     ribbon: usize,
+    widths: Vec<usize>,
+    next: usize,
 }
 
 impl Renderer {
+    fn new(line_length: usize) -> Self {
+        Renderer {
+            out: String::new(),
+            column: 0,
+            indent: 0,
+            line_length,
+            ribbon: ribbon_length(line_length),
+            widths: Vec::new(),
+            next: 0,
+        }
+    }
+
     fn fits(&self, width: usize) -> bool {
         let used = self.column - self.indent;
         let limit = self
@@ -151,68 +94,252 @@ impl Renderer {
         self.indent = indent;
     }
 
-    fn flat(&mut self, doc: &Doc) {
-        match &doc.kind {
-            Kind::Text(content) => self.out.push_str(content),
-            Kind::Cat(parts) => parts.iter().for_each(|part| self.flat(part)),
-            Kind::Sep(items) => {
-                for (index, (_, item)) in items.iter().enumerate() {
-                    if index > 0 {
-                        self.out.push(' ');
-                    }
-                    self.flat(item);
-                }
-            }
-        }
+    fn text(&mut self, content: &str) {
+        self.out.push_str(content);
+        self.column += content.len();
     }
 
-    /// Lays out `doc` at the current column. `trailing` is the length of the
-    /// text that follows `doc` on its last line.
-    fn emit(&mut self, doc: &Doc, trailing: usize) {
-        match &doc.kind {
-            Kind::Text(content) => {
-                self.out.push_str(content);
-                self.column += content.len();
-            }
-            Kind::Cat(parts) => {
-                let mut rest = doc.width;
-                for part in parts {
-                    rest -= part.width;
-                    self.emit(part, rest + trailing);
-                }
-            }
-            Kind::Sep(items) => {
-                if self.fits(doc.width + trailing) {
-                    self.flat(doc);
-                    self.column += doc.width;
+    fn value(&mut self, value: &Value, following_width: usize) {
+        self.widths.clear();
+        self.next = 0;
+        measure(value, &mut self.widths);
+        self.emit(value, following_width);
+    }
+
+    fn take(&mut self) -> usize {
+        let width = self.widths[self.next];
+        self.next += 1;
+        width
+    }
+
+    fn emit(&mut self, value: &Value, following_width: usize) {
+        let width = self.widths[self.next];
+        let group = match value {
+            Value::Con(_, args) => !args.is_empty(),
+            Value::Rec(..) => true,
+            Value::List(items) | Value::Tuple(items) => !items.is_empty(),
+            Value::Str(_) | Value::Char(_) | Value::Num { .. } => false,
+        };
+        if !group || self.fits(width + following_width) {
+            self.flat(value);
+            self.column += width;
+            return;
+        }
+        self.next += 1;
+        match value {
+            Value::Con(name, args) => {
+                let base = self.column;
+                self.text(name);
+                self.newline(base + 2);
+                let width = width - name.len() - 1;
+                if self.fits(width + following_width) {
+                    for (index, arg) in args.iter().enumerate() {
+                        if index > 0 {
+                            self.out.push(' ');
+                        }
+                        self.flat_atom(arg);
+                    }
+                    self.column += width;
                     return;
                 }
                 let base = self.column;
-                let last = items.len().saturating_sub(1);
-                for (index, (nest, item)) in items.iter().enumerate() {
+                let last = args.len() - 1;
+                for (index, arg) in args.iter().enumerate() {
                     if index > 0 {
-                        self.newline(base + nest);
+                        self.newline(base);
                     }
-                    self.emit(item, if index == last { trailing } else { 0 });
+                    self.atom(arg, if index == last { following_width } else { 0 });
                 }
+            }
+            Value::Rec(name, fields) => {
+                let base = self.column;
+                self.text(name);
+                self.newline(base + 2);
+                let width = width - name.len() - 1;
+                if fields.is_empty() || self.fits(width + following_width) {
+                    self.flat_sequence('{', '}', fields, |renderer, (field, value)| {
+                        renderer.flat_field(field, value)
+                    });
+                    self.column += width;
+                } else {
+                    self.block('{', '}', fields, |renderer, (field, value)| {
+                        renderer.field(field, value)
+                    });
+                }
+            }
+            Value::List(items) => {
+                self.block('[', ']', items, |renderer, item| renderer.emit(item, 0))
+            }
+            Value::Tuple(items) => {
+                self.block('(', ')', items, |renderer, item| renderer.emit(item, 0))
+            }
+            Value::Str(_) | Value::Char(_) | Value::Num { .. } => {}
+        }
+    }
+
+    fn atom(&mut self, value: &Value, following_width: usize) {
+        if value.is_atom() {
+            self.emit(value, following_width);
+        } else {
+            self.text("(");
+            self.emit(value, following_width + 1);
+            self.text(")");
+        }
+    }
+
+    fn field(&mut self, field: &str, value: &Value) {
+        let width = field.len() + 3 + self.widths[self.next];
+        if self.fits(width) {
+            self.flat_field(field, value);
+            self.column += width;
+            return;
+        }
+        let base = self.column;
+        self.text(field);
+        self.text(" =");
+        self.newline(base + 2);
+        self.emit(value, 0);
+    }
+
+    fn block<T>(
+        &mut self,
+        open: char,
+        close: char,
+        items: &[T],
+        mut item: impl FnMut(&mut Self, &T),
+    ) {
+        let base = self.column;
+        for (index, value) in items.iter().enumerate() {
+            if index > 0 {
+                self.newline(base);
+            }
+            self.out.push(if index == 0 { open } else { ',' });
+            self.out.push(' ');
+            self.column += 2;
+            item(self, value);
+        }
+        self.newline(base);
+        self.out.push(close);
+        self.column += 1;
+    }
+
+    fn flat(&mut self, value: &Value) {
+        self.take();
+        match value {
+            Value::Con(name, args) => {
+                self.out.push_str(name);
+                for arg in args {
+                    self.out.push(' ');
+                    self.flat_atom(arg);
+                }
+            }
+            Value::Rec(name, fields) => {
+                self.out.push_str(name);
+                self.out.push(' ');
+                self.flat_sequence('{', '}', fields, |renderer, (field, value)| {
+                    renderer.flat_field(field, value)
+                });
+            }
+            Value::List(items) => self.flat_sequence('[', ']', items, Self::flat),
+            Value::Tuple(items) => self.flat_sequence('(', ')', items, Self::flat),
+            Value::Str(content) => self.out.push_str(&show_string(content)),
+            Value::Char(c) => self.out.push_str(&show_string(&c.to_string())),
+            Value::Num { negative, digits } => {
+                if *negative {
+                    self.out.push('-');
+                }
+                self.out.push_str(digits);
             }
         }
     }
+
+    fn flat_field(&mut self, field: &str, value: &Value) {
+        self.out.push_str(field);
+        self.out.push_str(" = ");
+        self.flat(value);
+    }
+
+    fn flat_atom(&mut self, value: &Value) {
+        if value.is_atom() {
+            self.flat(value);
+        } else {
+            self.out.push('(');
+            self.flat(value);
+            self.out.push(')');
+        }
+    }
+
+    fn flat_sequence<T>(
+        &mut self,
+        open: char,
+        close: char,
+        items: &[T],
+        mut item: impl FnMut(&mut Self, &T),
+    ) {
+        self.out.push(open);
+        for (index, value) in items.iter().enumerate() {
+            if index > 0 {
+                self.out.push_str(" ,");
+            }
+            self.out.push(' ');
+            item(self, value);
+        }
+        if !items.is_empty() {
+            self.out.push(' ');
+        }
+        self.out.push(close);
+    }
 }
 
-/// Renders a value as `pretty-show` does, for a line length of `columns`.
-/// `trailing` is the length of the text that follows the last line.
-pub(crate) fn render(value: &Value, columns: usize, trailing: usize) -> String {
-    let doc = to_doc(value);
-    let mut renderer = Renderer {
-        out: String::new(),
-        column: 0,
-        indent: 0,
-        line_length: columns,
-        ribbon: ribbon_length(columns),
-    };
-    renderer.emit(&doc, trailing);
-    renderer.out
+/// Pandoc counts the final newline of standalone output as a character of
+/// the last line.
+pub(crate) fn render(
+    builder: &Builder,
+    doc: &Pandoc,
+    standalone: bool,
+    columns: usize,
+) -> Result<String, TooDeep> {
+    let following_width = usize::from(standalone);
+    let mut renderer = Renderer::new(columns);
+    if !blocks_wider_than(builder, doc, columns)? {
+        let value = if standalone {
+            builder.pandoc(doc)?
+        } else {
+            builder.blocks(&doc.blocks, 0)?
+        };
+        renderer.value(&value, following_width);
+        return Ok(renderer.out);
+    }
+    if standalone {
+        renderer.text("Pandoc");
+        renderer.newline(2);
+        renderer.value(&builder.meta(&doc.meta)?, 0);
+        renderer.newline(2);
+    }
+    let base = renderer.column;
+    for (index, block) in doc.blocks.iter().enumerate() {
+        if index > 0 {
+            renderer.newline(base);
+        }
+        renderer.text(if index == 0 { "[ " } else { ", " });
+        renderer.value(&builder.block(block, 0)?, 0);
+    }
+    renderer.newline(base);
+    renderer.text("]");
+    Ok(renderer.out)
+}
+
+fn blocks_wider_than(builder: &Builder, doc: &Pandoc, columns: usize) -> Result<bool, TooDeep> {
+    let mut table = Vec::new();
+    let mut width = 1;
+    for block in &doc.blocks {
+        table.clear();
+        width += measure(&builder.block(block, 0)?, &mut table) + 3;
+        if width > columns {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

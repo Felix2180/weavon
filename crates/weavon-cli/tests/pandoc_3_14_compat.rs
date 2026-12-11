@@ -684,3 +684,294 @@ fn info_commands_match_pandoc_3_14_line_endings() {
         "--print-highlight-style must emit LF bytes even on Windows"
     );
 }
+
+#[test]
+fn metadata_text_never_takes_the_place_of_the_body_in_a_template() {
+    let work = Work::new("template-body-place");
+    work.write("untaken.tpl", "T[$title$]$if(foo)$B[$body$]$endif$\n");
+    work.write("taken.tpl", "T[$title$]B[$body$]\n");
+    let input = "---\ntitle: \"\u{F8FF}weavon-template-value\u{F8FF}\"\n---\n\nBODY TEXT HERE\n";
+    let title = "T[\u{F8FF}weavon-template-value\u{F8FF}]";
+    let untaken = format!("{title}\n");
+    for (template, format, expected) in [
+        ("untaken", "html", untaken.clone()),
+        ("untaken", "markdown", untaken.clone()),
+        ("untaken", "rst", untaken.clone()),
+        ("untaken", "latex", untaken.clone()),
+        (
+            "taken",
+            "html",
+            format!("{title}B[<p>BODY TEXT HERE</p>]\n"),
+        ),
+        (
+            "taken",
+            "markdown",
+            format!("{title}B[BODY TEXT HERE\n\n]\n"),
+        ),
+        ("taken", "latex", format!("{title}B[BODY TEXT HERE]\n")),
+        ("taken", "rst", format!("{title}B[BODY TEXT HERE\n\n]\n")),
+    ] {
+        let run = run_stdin(
+            &work,
+            &[
+                "-f",
+                "markdown",
+                "-t",
+                format,
+                &format!("--template={template}.tpl"),
+            ],
+            input,
+            |_| {},
+        );
+        assert_eq!(run.code, 0, "{template} {format}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{template} {format}");
+    }
+}
+
+#[test]
+fn an_rst_body_in_a_template_ends_as_its_last_part_ends() {
+    let work = Work::new("rst-body-end");
+    work.write("body.tpl", "A[$body$]\n");
+    for (input, expected) in [
+        ("", "A[]\n"),
+        ("para\n", "A[para\n\n]\n"),
+        ("- a\n", "A[\n\n- a\n\n]\n"),
+        ("> - a\n", "A[\n\n   - a\n\n]\n"),
+        ("BODY `x`{=tex} HERE\n", "A[BODY :raw-latex:`x` HERE\n\n]\n"),
+        (
+            "note[^1]\n\n[^1]: the note\n",
+            "A[note [1]_\n\n.. [1]\n   the note\n]\n",
+        ),
+        (
+            "img ![i](a.png)\n",
+            "A[img |i|\n\n.. |i| image:: a.png\n]\n",
+        ),
+        (
+            "n[^1] and [x](http://a.b)\n\n[^1]: one\n",
+            "A[n [1]_ and `x`_\n\n.. [1]\n   one\n\n.. _x: http://a.b]\n",
+        ),
+    ] {
+        let run = run_stdin(
+            &work,
+            &[
+                "-f",
+                "markdown",
+                "-t",
+                "rst",
+                "--reference-links",
+                "--template=body.tpl",
+            ],
+            input,
+            |_| {},
+        );
+        assert_eq!(run.code, 0, "{input:?}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input:?}");
+    }
+}
+
+#[test]
+fn a_titled_rst_document_has_two_blank_lines_before_a_block_quote() {
+    let work = Work::new("rst-title-block-quote");
+    for (input, quote) in [
+        ("> text\n", "   text\n"),
+        ("> - a\n> - b\n", "   - a\n   - b\n"),
+        ("> 1. a\n> 2. b\n", "   1. a\n   2. b\n"),
+        ("> term\n> :   def\n", "   term\n      def\n"),
+        (
+            "> | a | b |\n> |---|---|\n> | 1 | 2 |\n",
+            "   = =\n   a b\n   = =\n   1 2\n   = =\n",
+        ),
+        (
+            "> ::: note\n> text\n> :::\n",
+            "   .. note::\n\n      text\n",
+        ),
+        (
+            "> ```python\n> x = 1\n> ```\n",
+            "   .. code:: python\n\n      x = 1\n",
+        ),
+        ("> ***\n", "   --------------\n"),
+        ("> > - a\n", "      - a\n"),
+        ("> > text\n", "      text\n"),
+    ] {
+        let run = run_stdin(
+            &work,
+            &["-f", "markdown", "-t", "rst", "-s", "-M", "title=T"],
+            input,
+            |_| {},
+        );
+        assert_eq!(run.code, 0, "{input:?}: {}", run.stderr);
+        assert_eq!(run.stdout, format!("=\nT\n=\n\n\n{quote}"), "{input:?}");
+    }
+}
+
+#[test]
+fn an_rst_item_or_note_keeps_the_blank_line_of_its_first_block() {
+    let work = Work::new("rst-item-start");
+    for (input, expected) in [
+        (
+            r#"[BulletList [[HorizontalRule, Para [Str "q"]]]]"#,
+            "- \n\n  --------------\n\n  q\n",
+        ),
+        (
+            r#"[OrderedList (1,Decimal,Period) [[BulletList [[Plain [Str "a"]]]]]]"#,
+            "1. \n\n   - a\n",
+        ),
+        (
+            r#"[Para [Str "n", Note [BulletList [[Plain [Str "a"]]]]]]"#,
+            "n [1]_\n\n.. [1]\n\n   - a\n",
+        ),
+        (
+            r#"[DefinitionList [([Str "t"],[[BulletList [[Plain [Str "a"]]]]])]]"#,
+            "t\n   - a\n",
+        ),
+    ] {
+        let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
+        assert_eq!(run.code, 0, "{input}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input}");
+    }
+}
+
+fn json_doc(blocks: &str) -> String {
+    format!(r#"{{"pandoc-api-version":[1,23,1],"meta":{{}},"blocks":[{blocks}]}}"#)
+}
+
+const RST_FIGURE: &str =
+    r#"{"t":"Figure","c":[["",[],[]],[null,[]],[{"t":"Para","c":[{"t":"Str","c":"f"}]}]]}"#;
+
+#[test]
+fn an_rst_block_quote_after_an_indented_block_starts_with_an_empty_comment() {
+    let work = Work::new("rst-quote-comment");
+    for (format, input, expected) in [
+        (
+            "markdown",
+            "| c |\n|---|\n| d |\n\n> q\n".to_owned(),
+            "+---+\n| c |\n+===+\n| d |\n+---+\n\n..\n\n   q\n",
+        ),
+        (
+            "markdown",
+            "```{=html}\n<b>x</b>\n```\n\n> q\n".to_owned(),
+            ".. raw:: html\n\n   <b>x</b>\n\n..\n\n   q\n",
+        ),
+        (
+            "markdown",
+            "```{=rst}\n.. r\n```\n\n> q\n".to_owned(),
+            ".. r\n..\n\n   q\n",
+        ),
+        (
+            "markdown",
+            "![c](a.png)\n\n> q\n".to_owned(),
+            ".. figure:: a.png\n   :alt: c\n\n   c\n\n..\n\n   q\n",
+        ),
+        (
+            "json",
+            json_doc(&format!(
+                r#"{RST_FIGURE},{{"t":"BlockQuote","c":[{{"t":"Para","c":[{{"t":"Str","c":"q"}}]}}]}}"#
+            )),
+            ".. container:: float\n\n   f\n\n..\n\n   q\n",
+        ),
+    ] {
+        let run = run_stdin(&work, &["-f", format, "-t", "rst"], &input, |_| {});
+        assert_eq!(run.code, 0, "{input}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input}");
+    }
+}
+
+#[test]
+fn a_figure_without_an_image_starts_with_a_blank_line_in_rst() {
+    let work = Work::new("rst-figure-start");
+    let plain = r#"{"t":"Plain","c":[{"t":"Str","c":"p"}]}"#;
+    let image = r#"{"t":"Figure","c":[["",[],[]],[null,[{"t":"Plain","c":[{"t":"Str","c":"c"}]}]],[{"t":"Plain","c":[{"t":"Image","c":[["",[],[]],[{"t":"Str","c":"c"}],["a.png",""]]}]}]]}"#;
+    for (blocks, args, expected) in [
+        (
+            format!("{plain},{RST_FIGURE}"),
+            &[][..],
+            "p\n\n.. container:: float\n\n   f\n",
+        ),
+        (
+            format!(r#"{{"t":"BulletList","c":[[{RST_FIGURE}]]}}"#),
+            &[][..],
+            "- \n\n  .. container:: float\n\n     f\n",
+        ),
+        (
+            format!("{plain},{image}"),
+            &[][..],
+            "p\n.. figure:: a.png\n   :alt: c\n\n   c\n",
+        ),
+        (
+            RST_FIGURE.to_owned(),
+            &["-M", "title=T", "-s"][..],
+            "=\nT\n=\n\n.. container:: float\n\n   f\n",
+        ),
+    ] {
+        let mut argv = vec!["-f", "json", "-t", "rst"];
+        argv.extend(args);
+        let input = json_doc(&blocks);
+        let run = run_stdin(&work, &argv, &input, |_| {});
+        assert_eq!(run.code, 0, "{blocks}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{blocks}");
+    }
+}
+
+#[test]
+fn an_rst_container_header_breaks_at_the_space_before_its_classes() {
+    let work = Work::new("rst-div-cell");
+    let input = json_doc(
+        r#"{"t":"Table","c":[["",[],[]],[null,[]],[[{"t":"AlignDefault"},{"t":"ColWidthDefault"}]],[["",[],[]],[]],[[["",[],[]],0,[],[[["",[],[]],[[["",[],[]],{"t":"AlignDefault"},1,1,[{"t":"Div","c":[["",[],[]],[{"t":"Para","c":[{"t":"Str","c":"v"}]}]]}]]]]]]],[["",[],[]],[]]]}"#,
+    );
+    let run = run_stdin(&work, &["-f", "json", "-t", "rst"], &input, |_| {});
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "+-----------------+\n\
+         | .. container::  |\n\
+         |                 |\n\
+         |    v            |\n\
+         +-----------------+\n"
+    );
+    let run = run_stdin(
+        &work,
+        &["-f", "markdown", "-t", "rst", "--columns=10"],
+        "::: {.averyveryverylongclassname .b}\nv\n:::\n",
+        |_| {},
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        ".. container::\naveryveryverylongclassname b\n\n   v\n"
+    );
+}
+
+#[test]
+fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
+    let work = Work::new("rst-block-joins");
+    for (input, expected) in [
+        (
+            r#"[Plain [Str "a"], HorizontalRule]"#,
+            "a\n\n--------------\n",
+        ),
+        (
+            r#"[Plain [Str "a"], Div ("",[],[]) [Para [Str "d"]]]"#,
+            "a\n\n.. container::\n\n   d\n",
+        ),
+        (
+            r#"[Plain [Str "a"], BlockQuote [BulletList [[Plain [Str "b"]]]]]"#,
+            "a\n\n   - b\n",
+        ),
+        (
+            r#"[Plain [Str "a"], RawBlock (Format "rst") ".. r"]"#,
+            "a\n.. r\n",
+        ),
+        (
+            r#"[RawBlock (Format "rst") ".. r", Para [Str "a"]]"#,
+            ".. r\na\n",
+        ),
+        (
+            r#"[Div ("",["admonition"],[]) [Div ("",["title"],[]) [Para [Str "T"]], Para [Str "n"]]]"#,
+            ".. admonition::\n\n   n\n",
+        ),
+    ] {
+        let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
+        assert_eq!(run.code, 0, "{input}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{input}");
+    }
+}

@@ -129,7 +129,7 @@ pub(crate) fn write(
             fields.insert("table-of-contents", Val::text(toc));
         }
     }
-    (context.render_template(template, &fields, None)).map_err(Into::into)
+    (context.render_template_owned(template, fields, None)).map_err(Into::into)
 }
 
 fn has_metadata_text(value: Option<&MetaValue>) -> bool {

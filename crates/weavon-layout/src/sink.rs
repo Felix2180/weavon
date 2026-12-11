@@ -59,6 +59,54 @@ pub fn tape_to_doc(tape: &Tape) -> Doc {
     current
 }
 
+/// Makes the tape of `doc`, or returns `None` when `doc` has a node that a
+/// tape has no event for: a block, a border, a style, a link or content
+/// before non-blank content.
+pub fn doc_to_tape(doc: &Doc) -> Option<Tape> {
+    enum Step<'a> {
+        Visit(&'a Doc),
+        Close,
+    }
+    let mut tape = Tape::default();
+    let mut steps = vec![Step::Visit(doc)];
+    while let Some(step) = steps.pop() {
+        let doc = match step {
+            Step::Visit(doc) => doc,
+            Step::Close => {
+                tape.close();
+                continue;
+            }
+        };
+        match &doc.0 {
+            Node::Empty => {}
+            Node::Text(width, text) => tape.text_with_width(text.as_str(), *width),
+            Node::BreakingSpace => tape.space(),
+            Node::CarriageReturn => tape.cr(),
+            Node::NewLine => tape.newline(),
+            Node::BlankLines(n) => tape.blanklines(*n),
+            Node::AfterBreak(text) => tape.after_break(text),
+            Node::Concat(items, _) => steps.extend(items.iter().rev().map(Step::Visit)),
+            Node::Prefixed(_, inner) | Node::Flush(_, inner) if inner.is_empty() => {}
+            Node::Prefixed(prefix, inner) => {
+                tape.open_prefix(prefix);
+                steps.push(Step::Close);
+                steps.push(Step::Visit(inner));
+            }
+            Node::Flush(_, inner) => {
+                tape.open_flush();
+                steps.push(Step::Close);
+                steps.push(Step::Visit(inner));
+            }
+            Node::Block(..)
+            | Node::VFill(..)
+            | Node::BeforeNonBlank(..)
+            | Node::Styled(..)
+            | Node::Linked(..) => return None,
+        }
+    }
+    Some(tape)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +178,10 @@ mod tests {
                 7 => {
                     *doc += cr();
                     sink.cr();
+                }
+                14 => {
+                    *doc += Doc(Node::NewLine);
+                    sink.newline();
                 }
                 8 => {
                     let n = rng.below(3);
@@ -214,6 +266,18 @@ mod tests {
             );
             assert_eq!(tape.is_empty(), doc.is_empty());
             assert_eq!(tape.height(), doc.height(), "case {case}: {doc:?}");
+            let mut made = doc_to_tape(&doc).expect("each node has an event");
+            assert_eq!(
+                made.render_limited_until(width, limit, None),
+                expected,
+                "case {case}: {doc:?}"
+            );
+            made.remove_final_newline();
+            assert_eq!(
+                made.render(width),
+                crate::remove_final_newline(doc).render(width),
+                "case {case}"
+            );
         }
     }
 

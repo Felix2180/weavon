@@ -54,6 +54,8 @@ use resources::{
     read_sandbox_named_files, read_syntax_definitions,
 };
 
+const KEPT_LAYOUT_BYTES: usize = 1 << 20;
+
 /// Returns the error of Pandoc for a failed write of a file. The system
 /// refuses to open a folder for a write, so GHC gives the system text
 /// `Is a directory`; for a read, GHC gives its own text `is a directory`.
@@ -892,6 +894,10 @@ impl OutputWriter {
             OutputWriter::Builtin(writer) => writer.renders_template(),
             OutputWriter::Script(..) => true,
         }
+    }
+
+    fn lays_out_what_it_drops(&self) -> bool {
+        matches!(self, OutputWriter::Builtin(_))
     }
 
     fn write(
@@ -1832,11 +1838,8 @@ fn convert_with_cache(
         }
         return Ok(Converted::Streamed);
     }
-    // The process ends after this write, so the layout trees of a built-in
-    // writer need not be freed. A Lua writer can make many trees in a loop,
-    // so its trees are freed.
-    if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
-        weavon_layout::set_skip_drop_on_exit(true);
+    if process_exits && writer.lays_out_what_it_drops() {
+        weavon_layout::keep_dropped_documents(KEPT_LAYOUT_BYTES);
     }
     let mut before_latex_media: std::collections::HashSet<String> =
         std::collections::HashSet::new();

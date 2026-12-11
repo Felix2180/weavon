@@ -1,6 +1,6 @@
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, MathType};
 use weavon_core::{Extension, shared};
-use weavon_layout::{Doc, blankline, cr, empty, hcat, literal, nest, nowrap, vcat, vsep};
+use weavon_layout::{Doc, Parts, blankline, cr, empty, hcat, literal, nest, nowrap, vcat};
 
 use super::{Dialect, Renderer};
 
@@ -14,12 +14,21 @@ pub(super) struct ListDepth {
 
 impl Renderer<'_> {
     pub(super) fn blocks(&mut self, blocks: &[Block], list: ListDepth, table: usize) -> Doc {
-        vsep(
-            blocks
-                .iter()
-                .map(|block| self.block(block, list, table))
-                .filter(|doc| !doc.is_empty()),
-        )
+        let mut out = empty();
+        self.blocks_into(blocks, list, table, &mut out);
+        out
+    }
+
+    pub(super) fn blocks_into(
+        &mut self,
+        blocks: &[Block],
+        list: ListDepth,
+        table: usize,
+        out: &mut impl Parts,
+    ) {
+        for block in blocks {
+            out.push_below_blank(self.block(block, list, table));
+        }
     }
 
     fn block(&mut self, block: &Block, list: ListDepth, table: usize) -> Doc {

@@ -1,12 +1,15 @@
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Block, MetaValue, Pandoc};
+use weavon_ast::{Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_layout::{Doc, literal};
+use weavon_layout::{Doc, Parts, blankline, cr, empty, literal};
 use weavon_templates::Val;
 
-use super::{Writer, blocks::code_language};
+use super::{
+    Writer,
+    blocks::{ends_with_blank, leads_with_blank},
+};
 
 impl Writer<'_> {
     pub(super) fn standalone(&mut self, doc: &Pandoc) -> Result<String> {
@@ -22,7 +25,7 @@ impl Writer<'_> {
         )?;
         if matches!(doc.meta.get("abstract"), Some(MetaValue::MetaBlocks(blocks))
             if matches!(blocks.last(), Some(Block::Para(_))))
-            && abstract_needs_blank_line(doc.blocks.first())
+            && !doc.blocks.first().is_some_and(leads_with_blank)
             && options.variables.get("abstract").is_none()
             && let Some(Val::Simple(abstract_doc)) = fields.get("abstract")
         {
@@ -37,11 +40,6 @@ impl Writer<'_> {
         if !titleblock.is_empty() {
             fields.insert("titleblock", Val::Simple(titleblock));
         }
-        let body = self.render_blocks(&doc.blocks, 0, true)?;
-        fields.insert("body", Val::Simple(self.append_definitions(body)?));
-        if self.raw_tex {
-            fields.insert("rawtex", Val::Bool(true));
-        }
         if options.table_of_contents {
             fields.insert("toc", Val::Bool(true));
         }
@@ -49,33 +47,73 @@ impl Writer<'_> {
             fields.insert("number-sections", Val::Bool(true));
         }
         fields.insert("toc-depth", Val::text(options.toc_depth.to_string()));
-        Ok(options
-            .template
-            .as_ref()
-            .map_or_else(String::new, |t| t.render(&fields).render(self.width())))
+        let Some(template) = &options.template else {
+            return Ok(String::new());
+        };
+        fields.0.remove("body");
+        if !has_raw_tex(&doc.blocks) {
+            if self.raw_tex {
+                fields.insert("rawtex", Val::Bool(true));
+            }
+            if let Some(mut out) = self
+                .context
+                .template_body(template, &mut fields, self.width())
+            {
+                self.body_into(&doc.blocks, &mut out)?;
+                if let Some(text) = self.context.finish_template_body(out)? {
+                    return Ok(text);
+                }
+                fields.insert("body", Val::Simple(Doc::default()));
+                return (self
+                    .context
+                    .render_template_owned(template, fields, self.width()))
+                .map_err(Into::into);
+            }
+        }
+        let mut body = Doc::default();
+        self.body_into(&doc.blocks, &mut body)?;
+        fields.insert("body", Val::Simple(body));
+        if self.raw_tex {
+            fields.insert("rawtex", Val::Bool(true));
+        }
+        (self
+            .context
+            .render_template_owned(template, fields, self.width()))
+        .map_err(Into::into)
+    }
+
+    /// Adds the body of a template with its definitions, and the blank lines
+    /// of its first and last part.
+    fn body_into(&mut self, blocks: &[Block], out: &mut impl Parts) -> Result<()> {
+        self.render_blocks_into(blocks, 0, true, out)?;
+        let end = self.body_end(blocks.last());
+        self.append_definitions(out)?;
+        out.push(end);
+        Ok(())
+    }
+
+    fn body_end(&self, last_block: Option<&Block>) -> Doc {
+        let line_end = || cr() + cr();
+        if !self.images.is_empty() {
+            line_end()
+        } else if !self.links.is_empty() {
+            empty()
+        } else if !self.notes.is_empty() {
+            line_end()
+        } else if last_block.is_some_and(ends_with_blank) {
+            blankline()
+        } else {
+            empty()
+        }
     }
 }
 
-fn abstract_needs_blank_line(first_block: Option<&Block>) -> bool {
-    match first_block {
-        Some(Block::CodeBlock(b)) => {
-            let (attr, _) = &**b;
-            code_language(attr).is_none()
-        }
-        Some(Block::RawBlock(b)) => {
-            let (format, _) = &**b;
-            format == "rst"
-        }
-        Some(
-            Block::BulletList(_)
-            | Block::OrderedList(..)
-            | Block::DefinitionList(_)
-            | Block::Table(_)
-            | Block::Div(..)
-            | Block::HorizontalRule,
-        ) => false,
-        _ => true,
-    }
+fn has_raw_tex(blocks: &Vec<Block>) -> bool {
+    let mut found = false;
+    weavon_ast::walk::query_inlines(blocks, |inline| {
+        found |= matches!(inline, Inline::RawInline(raw) if super::inlines::is_tex(&raw.0));
+    });
+    found
 }
 
 fn adorn(value: Option<&Val>, mark: char) -> Doc {

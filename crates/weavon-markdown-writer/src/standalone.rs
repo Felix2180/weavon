@@ -57,7 +57,6 @@ impl W<'_> {
         } else {
             None
         };
-        let body = self.document(blocks)?;
         // A variable replaces a metadata field, and `meta-json` replaces both.
         for (key, value) in &self.opts.variables.0 {
             context.insert(key.clone(), value.clone());
@@ -65,7 +64,7 @@ impl W<'_> {
         if let Some(json) = json {
             context.insert("meta-json", json);
         }
-        let mut fields = vec![("body", body)];
+        let mut fields = Vec::new();
         if let Some(block) = title_block {
             fields.push(("titleblock", block));
         }
@@ -79,12 +78,23 @@ impl W<'_> {
                 .entry(name.to_owned())
                 .or_insert(Val::Simple(value));
         }
+        let width = crate::line_width_for(self.opts, self.variant);
+        let body = match conversion.template_body(template, &mut context, width) {
+            Some(mut out) => {
+                self.document(blocks, &mut out)?;
+                if let Some(text) = conversion.finish_template_body(out)? {
+                    return Ok(text.into());
+                }
+                Doc::default()
+            }
+            None => self.document_doc(blocks)?,
+        };
+        context
+            .0
+            .entry("body".to_owned())
+            .or_insert(Val::Simple(body));
         conversion
-            .render_template(
-                template,
-                &context,
-                crate::line_width_for(self.opts, self.variant),
-            )
+            .render_template_owned(template, context, width)
             .map(Text::from)
     }
 

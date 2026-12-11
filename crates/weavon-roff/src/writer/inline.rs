@@ -1,4 +1,5 @@
 use crate::CrateResult as Result;
+use std::borrow::Cow;
 use weavon_ast::{Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
 use weavon_core::{LogMessage, WrapOption};
@@ -67,42 +68,49 @@ impl<'doc> Renderer<'_, 'doc> {
         }
     }
 
-    pub(super) fn escape(&self, text: &str) -> String {
+    pub(super) fn escape<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        let Some(start) = text.find(|ch| self.escaped(ch).is_some()) else {
+            return Cow::Borrowed(text);
+        };
         let mut out = String::with_capacity(text.len());
-        for ch in text.chars() {
-            let escaped = match ch {
-                '\\' => "\\(rs",
-                '\'' => "\\(aq",
-                '"' => "\\(dq",
-                '‘' => "\\(oq",
-                '’' => "\\(cq",
-                '“' => "\\(lq",
-                '”' => "\\(rq",
-                '–' => "\\(en",
-                '—' => "\\(em",
-                '…' => "\\&...",
-                '`' => "\\(ga",
-                '~' => "\\(ti",
-                '^' => "\\(ha",
-                '\u{a0}' => "\\ ",
-                '-' if self.format == Format::Man => "\\-",
-                'ä' if self.options.prefer_ascii => "\\(:a",
-                'é' if self.options.prefer_ascii => "\\('e",
-                'ı' if self.options.prefer_ascii => "\\(.i",
-                'å' if self.options.prefer_ascii => "\\(oa",
-                'ö' if self.options.prefer_ascii => "\\(:o",
-                'ü' if self.options.prefer_ascii => "\\(:u",
-                'ß' if self.options.prefer_ascii => "\\(ss",
-                'α' if self.options.prefer_ascii => "\\(*a",
-                '@' => "\\(at",
-                _ => {
-                    out.push(ch);
-                    continue;
-                }
-            };
-            out.push_str(escaped);
+        out.push_str(&text[..start]);
+        for ch in text[start..].chars() {
+            match self.escaped(ch) {
+                Some(escaped) => out.push_str(escaped),
+                None => out.push(ch),
+            }
         }
-        out
+        Cow::Owned(out)
+    }
+
+    fn escaped(&self, ch: char) -> Option<&'static str> {
+        Some(match ch {
+            '\\' => "\\(rs",
+            '\'' => "\\(aq",
+            '"' => "\\(dq",
+            '‘' => "\\(oq",
+            '’' => "\\(cq",
+            '“' => "\\(lq",
+            '”' => "\\(rq",
+            '–' => "\\(en",
+            '—' => "\\(em",
+            '…' => "\\&...",
+            '`' => "\\(ga",
+            '~' => "\\(ti",
+            '^' => "\\(ha",
+            '\u{a0}' => "\\ ",
+            '-' if self.format == Format::Man => "\\-",
+            'ä' if self.options.prefer_ascii => "\\(:a",
+            'é' if self.options.prefer_ascii => "\\('e",
+            'ı' if self.options.prefer_ascii => "\\(.i",
+            'å' if self.options.prefer_ascii => "\\(oa",
+            'ö' if self.options.prefer_ascii => "\\(:o",
+            'ü' if self.options.prefer_ascii => "\\(:u",
+            'ß' if self.options.prefer_ascii => "\\(ss",
+            'α' if self.options.prefer_ascii => "\\(*a",
+            '@' => "\\(at",
+            _ => return None,
+        })
     }
 
     pub(super) fn paragraph(&mut self, text: &'doc [Inline], level: usize) -> Result<String> {
@@ -190,7 +198,7 @@ impl<'doc> Renderer<'_, 'doc> {
                         out.push(after_break("\\&"));
                     }
                     let escaped = if self.small_caps {
-                        self.small_caps_text(text)
+                        Cow::Owned(self.small_caps_text(text))
                     } else {
                         self.escape(text)
                     };
@@ -257,7 +265,7 @@ impl<'doc> Renderer<'_, 'doc> {
                     let code = (self.format == Format::Ms)
                         .then(|| self.highlighted(attr, value))
                         .flatten()
-                        .unwrap_or_else(|| self.escape(value));
+                        .map_or_else(|| self.escape(value), Cow::Owned);
                     out.extend([font.with(Font::CODE).switch(), literal(code), font.switch()]);
                 }
                 Inline::SmallCaps(value) if self.format == Format::Ms => {
@@ -325,7 +333,9 @@ impl<'doc> Renderer<'_, 'doc> {
                                     err.detail(tex).into(),
                                 ));
                                 if *kind == MathType::DisplayMath {
-                                    let tex = self.escape(&weavon_data::concat3("$$", tex, "$$"));
+                                    let tex = self
+                                        .escape(&weavon_data::concat3("$$", tex, "$$"))
+                                        .into_owned();
                                     out.extend([
                                         cr(),
                                         literal(weavon_data::concat3(".RS 3\n", &tex, "\n.RE")),
@@ -351,6 +361,7 @@ impl<'doc> Renderer<'_, 'doc> {
                                     "$"
                                 };
                                 self.escape(&weavon_data::concat3(delimiter, tex, delimiter))
+                                    .into_owned()
                             }
                         };
                         if *kind == MathType::DisplayMath {

@@ -107,8 +107,7 @@ pub(crate) fn write_with_slides(
     let out = std::mem::replace(&mut writer.out, Sink::recorder());
     let mut out = match (&options.template, template_context.as_mut()) {
         (Some(template), Some(fields)) => {
-            let body = weavon_layout::tape_to_doc(&out.into_tape());
-            writer.add_writer_fields(fields, &doc.meta, body, context)?;
+            writer.add_writer_fields(fields, &doc.meta, context)?;
             writer.add_slide_fields(fields, context)?;
             if writer.wrote_highlighting
                 && let Some(style) = &options.highlight_style
@@ -123,7 +122,12 @@ pub(crate) fn write_with_slides(
                     .entry("highlighting-css".to_owned())
                     .or_insert(weavon_templates::Val::text(css));
             }
-            context.render_template(template, fields, width)?
+            context.render_template_body(
+                template,
+                std::mem::take(fields),
+                out.into_tape(),
+                width,
+            )?
         }
         _ => {
             let mut out = finish_output(out, width, context)?;

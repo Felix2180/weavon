@@ -1,8 +1,12 @@
 use crate::CrateResult as Result;
-use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim, ListNumberStyle};
+use weavon_ast::{
+    Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Target,
+};
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
-use weavon_layout::{Doc, hang, literal, nest, nowrap, prefixed, real_length, vcat};
+use weavon_layout::{
+    Doc, Parts, blankline, hang, literal, nest, nestle, nowrap, prefixed, real_length, space, vcat,
+};
 
 use super::Writer;
 use super::inlines::image_options;
@@ -31,8 +35,19 @@ impl Writer<'_> {
         depth: usize,
         compact_headings: bool,
     ) -> Result<Doc> {
-        self.check_depth(depth)?;
         let mut out = Doc::default();
+        self.render_blocks_into(blocks, depth, compact_headings, &mut out)?;
+        Ok(out)
+    }
+
+    pub(super) fn render_blocks_into(
+        &mut self,
+        blocks: &[Block],
+        depth: usize,
+        compact_headings: bool,
+        out: &mut impl Parts,
+    ) -> Result<()> {
+        self.check_depth(depth)?;
         let mut prev = None;
         let mut section_levels = Vec::new();
         for block in blocks {
@@ -50,24 +65,17 @@ impl Writer<'_> {
             if matches!(block, Block::BlockQuote(_)) && prev.is_some_and(takes_indent) {
                 doc = literal("..").above_blank(doc);
             }
-            out = if matches!(prev, Some(Block::Plain(_)))
-                && !matches!(
-                    block,
-                    Block::BulletList(_)
-                        | Block::OrderedList(..)
-                        | Block::RawBlock(..)
-                        | Block::DefinitionList(_)
-                        | Block::Table(_)
-                )
-                && !matches!(block, Block::CodeBlock(b) if code_language(&b.0).is_some())
-            {
-                out.above(doc)
+            if prev.is_none() && leads_with_blank(block) {
+                out.push(blankline());
+            }
+            if joins_with_blank(prev, block) {
+                out.push_below_blank(doc);
             } else {
-                out.above_blank(doc)
-            };
+                out.push_below(doc);
+            }
             prev = Some(block);
         }
-        Ok(out)
+        Ok(())
     }
 
     fn block(&mut self, block: &Block, depth: usize, heading_level: Option<i64>) -> Result<Doc> {
@@ -129,7 +137,7 @@ impl Writer<'_> {
             }
             Block::RawBlock(b) => {
                 let (format, body) = &**b;
-                if format == "rst" {
+                if is_rst(format) {
                     literal(body)
                 } else {
                     let format = if format == "tex" {
@@ -154,7 +162,7 @@ impl Writer<'_> {
                     let mut definitions = Doc::default();
                     let mut loose = false;
                     for blocks in defs {
-                        let doc = self.indented_blocks(blocks, depth)?;
+                        let doc = nestle(self.indented_blocks(blocks, depth)?);
                         definitions = if loose {
                             definitions.above_blank(doc)
                         } else {
@@ -257,8 +265,7 @@ impl Writer<'_> {
             .iter()
             .find(|c| ADMONITIONS.contains(&c.as_str()))
         {
-            if kind != "admonition"
-                && let Some((Block::Div(b), body)) = blocks.split_first()
+            if let Some((Block::Div(b), body)) = blocks.split_first()
                 && b.0.has_class("title")
             {
                 content = body;
@@ -272,11 +279,7 @@ impl Writer<'_> {
                 .map(weavon_ast::Text::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            if classes.is_empty() {
-                literal(".. container::")
-            } else {
-                literal(crate::concat_slices(&[".. container:: ", &classes]))
-            }
+            literal(".. container::") + space() + literal(classes)
         };
         if !attr.id.is_empty() {
             header = header.above(literal(crate::concat_slices(&["   :name: ", &attr.id])));
@@ -291,10 +294,7 @@ impl Writer<'_> {
         blocks: &[Block],
         depth: usize,
     ) -> Result<Doc> {
-        if let [Block::Plain(ils) | Block::Para(ils)] = blocks
-            && let [Inline::Image(b)] = ils.as_slice()
-        {
-            let (a, alt, target) = &**b;
+        if let Some((a, alt, target)) = figure_image(blocks) {
             let alt = self.inlines(alt, depth)?;
             let title = if !alt.is_empty() {
                 Some(alt)
@@ -327,6 +327,49 @@ pub(super) fn code_language(attr: &Attr) -> Option<&str> {
         })
 }
 
+/// Whether a raw block in `format` goes into the output as it is.
+fn is_rst(format: &Format) -> bool {
+    format == "rst"
+}
+
+fn joins_with_blank(prev: Option<&Block>, block: &Block) -> bool {
+    prev.is_none_or(ends_with_blank) || leads_with_blank(block)
+}
+
+pub(super) fn leads_with_blank(block: &Block) -> bool {
+    match block {
+        Block::BulletList(_)
+        | Block::OrderedList(..)
+        | Block::DefinitionList(_)
+        | Block::Table(_)
+        | Block::HorizontalRule
+        | Block::Div(..) => true,
+        Block::CodeBlock(b) => code_language(&b.0).is_some(),
+        Block::RawBlock(b) => !is_rst(&b.0),
+        Block::Figure(b) => figure_image(&b.2).is_none(),
+        Block::BlockQuote(_) => false,
+        _ => false,
+    }
+}
+
+pub(super) fn ends_with_blank(block: &Block) -> bool {
+    match block {
+        Block::Plain(_) => false,
+        Block::RawBlock(b) => !is_rst(&b.0),
+        _ => true,
+    }
+}
+
+fn figure_image(blocks: &[Block]) -> Option<&(Attr, Vec<Inline>, Target)> {
+    if let [Block::Plain(ils) | Block::Para(ils)] = blocks
+        && let [Inline::Image(b)] = ils.as_slice()
+    {
+        Some(b)
+    } else {
+        None
+    }
+}
+
 fn takes_indent(block: &Block) -> bool {
     matches!(
         block,
@@ -336,6 +379,9 @@ fn takes_indent(block: &Block) -> bool {
             | Block::CodeBlock(..)
             | Block::BlockQuote(_)
             | Block::Div(..)
+            | Block::Table(_)
+            | Block::RawBlock(..)
+            | Block::Figure(..)
     )
 }
 

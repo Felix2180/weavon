@@ -1058,3 +1058,75 @@ fn branching_recursive_partial_stops_at_load_limit() {
         "expected TooDeep, got {err:?}"
     );
 }
+
+#[test]
+fn a_split_around_the_body_renders_as_the_whole_for_any_metadata()
+-> Result<(), CompileError<String>> {
+    let titles = [
+        "plain",
+        "\u{F8FF}weavon-template-value\u{F8FF}",
+        "\u{F8FF}weavon-template-value\u{F8FF}-wide",
+    ];
+    let templates = [
+        "T[$title$]$if(foo)$B[$body$]$endif$",
+        "T[$title$]B[$body$]",
+        "B[$body$]T[$title$]$body$",
+        "$for(list)$[$it$]$endfor$B[$body$]",
+    ];
+    let body = literal("BODY");
+    for source in templates {
+        let template = compile(source)?;
+        for title in titles {
+            let mut fields = Context::new();
+            fields.insert("title", literal(title));
+            fields.insert("list", Val::List(vec![Val::Simple(literal(title))]));
+            let mut whole = fields.clone();
+            whole.insert("body", body.clone());
+            let expected = template.render(&whole).render(None);
+            if let Some((before, after)) =
+                template.render_around(&mut fields, "body", 1 << 20, None)
+            {
+                let joined = (before + body.clone() + after).render(None);
+                assert_eq!(joined, expected, "{source} with title {title:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_split_around_a_piped_body_renders_as_the_whole() -> Result<(), CompileError<String>> {
+    let partials = BTreeMap::from([
+        ("p.txt".to_owned(), "P[$body$]".to_owned()),
+        ("q.txt".to_owned(), "Q[$it$]".to_owned()),
+    ]);
+    let templates = [
+        "X\n$body/nowrap$\nY",
+        "X\n$body/chomp$\nY",
+        "X\n$body/nowrap/chomp$\nY",
+        "$if(title)$T\n$body/nowrap$$endif$",
+        "$if(title)$T$else$$body/chomp$$endif$\nY",
+        "X\n$p()/nowrap$\nY",
+        "X\n$body:q()/nowrap$\nY",
+        "$for(body)$$it/nowrap$$endfor$\nY",
+    ];
+    let words = "one two three four five six seven eight nine ten".split(' ');
+    let body = hsep(words.map(literal)) + weavon_layout::blankline();
+    let mut wrong = Vec::new();
+    for source in templates {
+        let template = compile_with("main.txt", source, &partials)?;
+        let mut fields = Context::new();
+        fields.insert("title", literal("T"));
+        let mut whole = fields.clone();
+        whole.insert("body", body.clone());
+        let expected = template.render(&whole).render(Some(20));
+        if let Some((before, after)) = template.render_around(&mut fields, "body", 1 << 20, None) {
+            let joined = (before + body.clone() + after).render(Some(20));
+            if joined != expected {
+                wrong.push(format!("{source:?}: {joined:?} != {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

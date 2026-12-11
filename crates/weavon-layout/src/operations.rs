@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use super::{
-    Color, Doc, Line, Node, NodeText, Shell, StyleReq, item_count, rebuild, render, steps,
+    Color, Doc, Line, Node, NodeText, Shell, Stream, StyleReq, item_count, rebuild, render, steps,
     str_length, style,
 };
 
@@ -11,6 +11,59 @@ pub(super) fn to_isize(n: usize) -> isize {
 
 fn to_usize(n: isize) -> usize {
     usize::try_from(n).unwrap_or(0)
+}
+
+impl Stream {
+    /// Starts a layout at a line width. A width of `None` disables line
+    /// wrapping.
+    pub fn new(width: Option<usize>) -> Stream {
+        Stream {
+            layout: render::Stream::new(width.map(to_isize), None, None),
+            empty: true,
+        }
+    }
+
+    /// Starts a layout that stops after `max_bytes` bytes of output.
+    pub fn limited(width: Option<usize>, max_bytes: usize) -> Stream {
+        Stream {
+            layout: render::Stream::new(width.map(to_isize), Some(max_bytes), None),
+            empty: true,
+        }
+    }
+
+    /// Makes [`Stream::finish`] remove the trailing spaces, line breaks and
+    /// blank lines of the text, as [`chomp`] does for a document.
+    #[must_use]
+    pub fn chomped(mut self) -> Stream {
+        self.layout.chomp_end();
+        self
+    }
+
+    /// Makes the layout stop at `deadline`, as the byte limit stops it.
+    #[must_use]
+    pub fn until(mut self, deadline: Option<std::time::Instant>) -> Stream {
+        self.layout.set_deadline(deadline);
+        self
+    }
+
+    /// Lays out the parts that wait and returns the text. The text is empty
+    /// when the layout passed the byte limit or the deadline.
+    pub fn finish(self) -> String {
+        self.finish_limited().unwrap_or_default()
+    }
+
+    /// Lays out the parts that wait and returns the text, or `None` when
+    /// the text is longer than the limit of [`Stream::limited`] or the
+    /// layout passed the deadline of [`Stream::until`].
+    pub fn finish_limited(self) -> Option<String> {
+        Some(
+            self.layout
+                .finish()?
+                .into_iter()
+                .map(|attr| attr.text)
+                .collect(),
+        )
+    }
 }
 
 impl Doc {

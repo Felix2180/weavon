@@ -811,3 +811,124 @@ fn break_and_space_helpers_work_and_scale_linearly() {
     });
     assert!(cost < 200_000, "freeze_space_before took {cost} steps");
 }
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap_or(0)
+    }
+}
+
+fn random_doc(rng: &mut Rng, depth: usize) -> Doc {
+    const WORDS: &[&str] = &["a", "word", "x y", " ", "a\nb", "x\n\n\n", "\n", "語", ""];
+    let mut doc = Doc::default();
+    for _ in 0..rng.below(6) {
+        let deeper = depth < 3;
+        doc += match rng.below(16) {
+            0..=3 => literal(WORDS[rng.below(WORDS.len())]),
+            4 | 5 => space(),
+            6 => cr(),
+            7 => blanklines(rng.below(3)),
+            8 if deeper => nest(rng.below(3), random_doc(rng, depth + 1)),
+            9 if deeper => prefixed("> ", random_doc(rng, depth + 1)),
+            10 if deeper => flush(random_doc(rng, depth + 1)),
+            11 if deeper => before_non_blank(random_doc(rng, depth + 1)),
+            12 if deeper => lblock(rng.below(6), random_doc(rng, depth + 1)) + vfill("|"),
+            13 if deeper => bold(random_doc(rng, depth + 1)),
+            14 if deeper => link("t", random_doc(rng, depth + 1)),
+            15 => after_break("."),
+            _ => literal("w"),
+        };
+    }
+    doc
+}
+
+#[test]
+fn a_stream_of_parts_renders_as_the_joined_document() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for _ in 0..20_000 {
+        let width = [None, Some(1), Some(4), Some(10)][rng.below(4)];
+        let parts: Vec<Doc> = (0..rng.below(6))
+            .map(|_| match rng.below(4) {
+                0 => [blankline(), cr(), space()][rng.below(3)].clone(),
+                _ => random_doc(&mut rng, 0),
+            })
+            .collect();
+        let mut stream = Stream::new(width);
+        let mut chomped = Stream::new(width).chomped();
+        let mut joined = Doc::default();
+        for part in &parts {
+            stream.push(part.clone());
+            chomped.push(part.clone());
+            joined += part.clone();
+        }
+        assert_eq!(Parts::is_empty(&stream), Parts::is_empty(&joined));
+        assert_eq!(
+            chomped.finish(),
+            chomp(joined.clone()).render(width),
+            "{parts:?}"
+        );
+        assert_eq!(stream.finish(), joined.render(width), "{parts:?}");
+    }
+}
+
+#[test]
+fn a_stream_longer_than_a_part_renders_as_the_joined_document() {
+    let mut rng = Rng(0x0DDB_A11C_AFE5_EED5);
+    for _ in 0..60 {
+        let width = [None, Some(1), Some(4), Some(10)][rng.below(4)];
+        let mut stream = Stream::new(width);
+        let mut joined = Doc::default();
+        while crate::item_count(&joined) < 3 * PART_ITEMS {
+            let part = match rng.below(4) {
+                0 => [blankline(), cr(), space()][rng.below(3)].clone(),
+                _ => random_doc(&mut rng, 0),
+            };
+            stream.push(part.clone());
+            joined += part;
+        }
+        assert_eq!(stream.finish(), joined.render(width));
+    }
+}
+
+#[test]
+fn a_body_streamed_into_a_split_document_renders_as_the_whole() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for round in 0..5_000 {
+        let width = [None, Some(1), Some(4), Some(10)][rng.below(4)];
+        let before = random_doc(&mut rng, 0);
+        let after = random_doc(&mut rng, 0);
+        let body = if round % 500 == 0 {
+            hcat((0..3 * PART_ITEMS).map(|_| random_doc(&mut rng, 2)))
+        } else {
+            random_doc(&mut rng, 0)
+        };
+        let template = before.clone() + Doc::placeholder("<body>") + after.clone();
+        let (head, tail) = template
+            .split_at_placeholder()
+            .expect("the placeholder is in place");
+        let mut stream = Stream::new(width);
+        stream.push(head);
+        stream.push_items(body.clone());
+        stream.push(tail);
+        let whole = before.clone() + body + after.clone();
+        assert_eq!(stream.finish(), whole.render(width), "{before:?} {after:?}");
+    }
+}
+
+#[test]
+fn a_split_needs_the_placeholder_in_place() {
+    let hole = || Doc::placeholder("<b>");
+    assert!(literal("<b>").split_at_placeholder().is_none());
+    assert!(nest(2, hole()).split_at_placeholder().is_none());
+    assert!(bold(hole()).split_at_placeholder().is_none());
+    assert!((bold(hole()) + hole()).split_at_placeholder().is_none());
+    let (head, tail) = (literal("<b>") + (cr() + hole()) + literal("c"))
+        .split_at_placeholder()
+        .expect("the placeholder is in place");
+    assert_eq!((head + literal("B") + tail).render(None), "<b>\nBc");
+}

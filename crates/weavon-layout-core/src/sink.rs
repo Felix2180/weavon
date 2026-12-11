@@ -177,6 +177,11 @@ impl Tape {
         parts_events(parts, |ev| self.push(ev));
     }
 
+    /// Adds text without newlines that has the display width `width`.
+    pub fn text_with_width(&mut self, text: &str, width: isize) {
+        self.push_text(&[text], width);
+    }
+
     /// Adds a breakable space, as [`Sink::space`] does.
     pub fn space(&mut self) {
         self.push(Ev::Break(Break::Space));
@@ -187,6 +192,21 @@ impl Tape {
         self.push(Ev::Break(Break::Cr));
     }
 
+    /// Adds a newline, as [`Sink::newline`] does.
+    pub fn newline(&mut self) {
+        self.push(Ev::Break(Break::NewLine));
+    }
+
+    /// Removes a newline or a carriage return at the end, outside each
+    /// container, as `remove_final_newline` does for a document.
+    pub fn remove_final_newline(&mut self) {
+        if self.opens.is_empty()
+            && let Some(Event::Break(Break::Cr | Break::NewLine)) = self.events.last()
+        {
+            self.events.pop();
+        }
+    }
+
     /// Adds `n` blank lines, as [`Sink::blanklines`] does.
     pub fn blanklines(&mut self, n: usize) {
         self.push(Ev::Break(Break::Blank(n)));
@@ -195,6 +215,12 @@ impl Tape {
     /// Opens an indent of `indent` spaces, as [`Sink::open_nest`] does.
     pub fn open_nest(&mut self, indent: usize) {
         spaces(indent, |prefix| self.push(Ev::Prefix(prefix)));
+    }
+
+    /// Opens a region with each line prefixed by `prefix`, as
+    /// [`Sink::open_prefix`] does.
+    pub fn open_prefix(&mut self, prefix: &str) {
+        self.push(Ev::Prefix(prefix));
     }
 
     /// Opens a flush region, as [`Sink::open_flush`] does.

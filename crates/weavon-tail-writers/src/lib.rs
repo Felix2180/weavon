@@ -18,7 +18,7 @@ use std::sync::Arc;
 use weavon_ast::{Block, Inline, Pandoc};
 use weavon_core::shared::{chunks::inspect_tree, meta_context::meta_to_context};
 use weavon_core::{Context, Error, Reader, Result, TemplateWriter, Writer, WriterOptions};
-use weavon_layout::Doc;
+use weavon_layout::{Doc, Stream};
 use weavon_templates::{Template, Val};
 
 /// Returns a reader for the requested format, if available.
@@ -206,6 +206,17 @@ fn render_template_with(
     )
 }
 
+fn fragment_stream(context: &Context, width: Option<usize>) -> Stream {
+    Stream::limited(
+        width,
+        usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX),
+    )
+}
+
+fn finish_fragment(stream: Stream) -> Result<String> {
+    stream.finish_limited().ok_or_else(output_limit_error)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "each tail writer gives its own block and inline callbacks, line width and template fields"
@@ -237,7 +248,7 @@ fn render_template_width(
     )?;
     set_fields(&mut scope);
     scope.insert("body", Val::Simple(body));
-    context.render_template(template, &scope, width)
+    context.render_template_owned(template, scope, width)
 }
 
 fn default_template(format: &str, depth: usize) -> Result<Template> {
