@@ -379,6 +379,8 @@ struct State<'a> {
     newlines: usize,
     fonts: Vec<Font>,
     link: Option<&'a str>,
+    /// The bytes of text appended so far.
+    written: usize,
 }
 
 impl<'a> State<'a> {
@@ -429,6 +431,7 @@ impl<'a> State<'a> {
             };
             *remaining = left;
         }
+        self.written += bytes;
         bytes > 0
     }
 
@@ -880,9 +883,6 @@ pub(crate) struct Stream {
     /// The parts that are not laid out.
     pending: Doc,
     chomp: bool,
-    /// The count of output items and their bytes that
-    /// [`Stream::output_bytes`] has added up.
-    counted: (usize, usize),
 }
 
 impl Stream {
@@ -902,7 +902,6 @@ impl Stream {
             carry: Vec::new(),
             pending: Doc::default(),
             chomp: false,
-            counted: (0, 0),
         }
     }
 
@@ -930,24 +929,7 @@ impl Stream {
         self.pending += doc;
     }
 
-    /// The bytes of output so far. The layout appends text to the last
-    /// item, so the items before it keep their count.
-    fn output_bytes(&mut self) -> usize {
-        let done = self.output.len().saturating_sub(1);
-        if let Some(items) = self.output.get(self.counted.0..done) {
-            self.counted.1 += items.iter().map(|attr| attr.text.len()).sum::<usize>();
-            self.counted.0 = done;
-        }
-        self.counted.1 + self.output.last().map_or(0, |attr| attr.text.len())
-    }
-
     fn lay_out(&mut self, doc: &Doc, last: bool) {
-        let before = self.output_bytes();
-        self.lay_out_list(doc, last);
-        crate::spend_kept(self.output_bytes().saturating_sub(before));
-    }
-
-    fn lay_out_list(&mut self, doc: &Doc, last: bool) {
         let carry = std::mem::take(&mut self.carry);
         let joined = carry.len();
         let Some(list) = flatten(carry, doc, self.deadline) else {
@@ -977,8 +959,10 @@ impl Stream {
             newlines: self.newlines,
             fonts: Vec::new(),
             link: None,
+            written: 0,
         };
         state.render_list(list, self.deadline);
+        crate::spend_kept(state.written);
         self.output = state.output;
         self.remaining_bytes = state.remaining_bytes;
         self.limit_exceeded = state.limit_exceeded;
