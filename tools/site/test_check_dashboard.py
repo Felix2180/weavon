@@ -58,6 +58,47 @@ class CheckDashboardTest(unittest.TestCase):
         self.assertIn(f"$.summary.inputFormats.passing: {passing}, but the inputFormats rows give {passing - 1}", errors)
         self.assertIn("$.summary.inputFormats.failing: 0, but the inputFormats rows give 1", errors)
 
+    def test_a_bool_for_the_schema_number_is_an_error(self) -> None:
+        errors = check_dashboard.report_errors(planted(lambda r: r.update(schema=True)), SCHEMA)
+        self.assertEqual(errors, ["$.schema: expected 1"])
+
+    def test_a_duplicate_row_name_is_an_error(self) -> None:
+        def duplicate(report: dict) -> None:
+            report["extensions"][1]["name"] = report["extensions"][0]["name"]
+
+        errors = check_dashboard.report_errors(planted(duplicate), SCHEMA)
+        self.assertEqual(errors, [f"$.extensions: the name {LATEST['extensions'][0]['name']!r} is on 2 rows"])
+
+    def test_more_passing_than_total_is_an_error(self) -> None:
+        def inflate(report: dict) -> None:
+            check = report["inputFormats"][0]["checks"][0]
+            check["passing"] = check["total"] + 1
+
+        errors = check_dashboard.report_errors(planted(inflate), SCHEMA)
+        total = LATEST["inputFormats"][0]["checks"][0]["total"]
+        self.assertEqual(errors, [f"$.inputFormats[0].checks[0]: passing {total + 1} is larger than total {total}"])
+        errors = check_dashboard.report_errors(planted(lambda r: r["summary"]["conformance"].update(passing=r["summary"]["conformance"]["total"] + 1)), SCHEMA)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("$.summary.conformance: passing"), errors)
+
+    def test_a_passing_row_with_a_failing_check_is_an_error(self) -> None:
+        def fail_a_check(report: dict) -> None:
+            check = report["inputFormats"][0]["checks"][0]
+            check["passing"] = check["total"] - 1
+
+        errors = check_dashboard.report_errors(planted(fail_a_check), SCHEMA)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("$.inputFormats[0]: the status is passing, but the read check passes"), errors)
+
+    def test_status_counts_that_do_not_add_up_to_the_total_are_an_error(self) -> None:
+        def not_started(report: dict) -> None:
+            report["options"][0]["status"] = "not_started"
+            report["summary"]["options"]["passing"] -= 1
+
+        errors = check_dashboard.report_errors(planted(not_started), SCHEMA)
+        summary = LATEST["summary"]["options"]
+        self.assertEqual(errors, [f"$.summary.options: the status counts add up to {summary['total'] - 1}, but the total is {summary['total']}"])
+
     def test_the_command_exits_1_on_a_fault_and_0_on_the_stored_report(self) -> None:
         script = [sys.executable, "-B", str(HERE / "check_dashboard.py")]
         self.assertEqual(subprocess.run(script, capture_output=True).returncode, 0)

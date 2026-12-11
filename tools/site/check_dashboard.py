@@ -3,8 +3,10 @@
     python3 -B tools/site/check_dashboard.py [--data FILE] [--schema FILE]
 
 The report (site/data/latest.json) must match its JSON schema
-(site/data/dashboard.schema.json), and each count of a summary group must
-equal the number of rows of that group with the same status.
+(site/data/dashboard.schema.json). In each group, the row names are unique, a
+passing row has no failing check, and each count of the summary equals the
+number of rows with that status. The status counts add up to the total, and no
+object has a `passing` count larger than its `total`.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ def validate(instance: object, schema: dict, path: str = "$") -> list[str]:
     kind = schema.get("type")
     if kind and (not isinstance(instance, types[kind]) or (kind in ("integer", "number") and isinstance(instance, bool))):
         return [f"{path}: expected {kind}"]
-    if "const" in schema and instance != schema["const"]:
+    if "const" in schema and (instance != schema["const"] or type(instance) is not type(schema["const"])):
         errors.append(f"{path}: expected {schema['const']!r}")
     if "enum" in schema and instance not in schema["enum"]:
         errors.append(f"{path}: {instance!r} is not in the enum")
@@ -61,18 +63,44 @@ def validate(instance: object, schema: dict, path: str = "$") -> list[str]:
     return errors
 
 
+def passing_over_total(node: object, path: str = "$") -> list[str]:
+    errors = []
+    if isinstance(node, dict):
+        if isinstance(node.get("passing"), int) and isinstance(node.get("total"), int) and node["passing"] > node["total"]:
+            errors.append(f"{path}: passing {node['passing']} is larger than total {node['total']}")
+        for key, value in node.items():
+            errors += passing_over_total(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            errors += passing_over_total(item, f"{path}[{index}]")
+    return errors
+
+
 def summary_errors(report: dict) -> list[str]:
     errors = []
     for group in GROUPS:
-        statuses = Counter(row["status"] for row in report[group])
-        expected = {key: statuses[status] for status, key in SUMMARY_KEY_OF_STATUS.items()} | {"total": len(report[group])}
+        rows = report[group]
+        statuses = Counter(row["status"] for row in rows)
+        expected = {key: statuses[status] for status, key in SUMMARY_KEY_OF_STATUS.items()} | {"total": len(rows)}
         summary = report["summary"][group]
         errors += [
             f"$.summary.{group}.{key}: {summary[key]}, but the {group} rows give {value}"
             for key, value in expected.items()
             if summary[key] != value
         ]
-    return errors
+        counted = sum(summary[key] for key in SUMMARY_KEY_OF_STATUS.values())
+        if counted != summary["total"]:
+            errors.append(f"$.summary.{group}: the status counts add up to {counted}, but the total is {summary['total']}")
+        names = Counter(row["name"] for row in rows)
+        errors += [f"$.{group}: the name {name!r} is on {count} rows" for name, count in names.items() if count > 1]
+        errors += [
+            f"$.{group}[{index}]: the status is passing, but the {check['kind']} check passes {check['passing']} of {check['total']}"
+            for index, row in enumerate(rows)
+            if row["status"] == "passing"
+            for check in row["checks"]
+            if check["passing"] < check["total"]
+        ]
+    return errors + passing_over_total(report)
 
 
 def report_errors(report: object, schema: dict) -> list[str]:
