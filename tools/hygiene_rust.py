@@ -498,7 +498,7 @@ def is_flat_match(file: RustFile, span: FnSpan) -> bool:
 def rule_file_lines(tree: RustTree) -> list[Hit]:
     hits: list[Hit] = []
     for file in tree.files:
-        if file.test_file or "/data/" in file.rel or "@generated" in file.text.split("\n", 1)[0]:
+        if file.test_file or file.rel.split("/")[2] == "data" or "@generated" in file.text.split("\n", 1)[0]:
             continue
         lines = file.total_lines - file.test_lines
         if lines > FILE_LINES_LIMIT:
