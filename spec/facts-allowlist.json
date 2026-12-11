@@ -2713,7 +2713,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/page_import.rs",
+      "path": "crates/weavon-pdf/src/embedded/page_import/source.rs",
       "text": "// Each entry has at least 18 bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
