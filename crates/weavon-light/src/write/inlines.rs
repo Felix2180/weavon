@@ -13,28 +13,38 @@ impl<'a, 'd> State<'a, 'd> {
     pub(super) fn inlines(&mut self, xs: &'d [Inline]) -> Result<Doc> {
         let mut out = Doc::default();
         let mut index = 0;
+        let mut after_star = false;
         while let Some(x) = xs.get(index) {
             let start = index;
             index += 1;
             if self.format == Format::Muse {
+                let star_before = if is_empty_str(x) {
+                    after_star
+                } else {
+                    std::mem::take(&mut after_star)
+                };
                 if start == 0 && !self.in_inline && matches!(x, Inline::Space | Inline::SoftBreak) {
                     out += literal("<verbatim></verbatim>");
                 }
-                if let Inline::Emph(items) = x {
+                if let Inline::Emph(_) | Inline::Strong(_) = x {
+                    let (parts, end) = muse_emphasis_run(xs, start);
+                    index = end;
                     let prev_inline = std::mem::replace(&mut self.in_inline, true);
-                    let mut body = self.inlines(items)?;
-                    while let Some(Inline::Emph(items)) = xs.get(index) {
-                        body += self.inlines(items)?;
-                        index += 1;
+                    let mut body = Doc::default();
+                    for part in &parts {
+                        body += self.inlines(part)?;
                     }
                     self.in_inline = prev_inline;
-                    let previous = start.checked_sub(1).and_then(|pos| xs.get(pos));
-                    let next = xs.get(index);
-                    let (open, close) = if muse_emph_tag(previous, next) {
-                        ("<em>", "</em>")
-                    } else {
-                        ("*", "*")
+                    let previous = xs[..start].iter().rev().find(|x| !is_empty_str(x));
+                    let next = xs[end..].iter().find(|x| !is_empty_str(x));
+                    let tag = star_before || muse_emph_tag(previous, next) || muse_loose(&parts);
+                    let (open, close) = match (matches!(x, Inline::Emph(_)), tag) {
+                        (true, true) => ("<em>", "</em>"),
+                        (true, false) => ("*", "*"),
+                        (false, true) => ("<strong>", "</strong>"),
+                        (false, false) => ("**", "**"),
                     };
+                    after_star = !tag;
                     out += literal(open) + body + literal(close);
                     continue;
                 }
@@ -538,6 +548,46 @@ fn muse_emph_tag(previous: Option<&Inline>, next: Option<&Inline>) -> bool {
         && !muse_verbatim(text))
         || matches!(next, Some(Inline::Str(text)) if text.starts_with(char::is_alphanumeric)
             || muse_verbatim(text))
+}
+
+fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
+    let emph = matches!(xs.get(start), Some(Inline::Emph(_)));
+    let mut parts = Vec::new();
+    let mut end = start;
+    for (i, x) in xs.iter().enumerate().skip(start) {
+        match x {
+            Inline::Emph(items) if emph => parts.push(items.as_slice()),
+            Inline::Strong(items) if !emph => parts.push(items.as_slice()),
+            x if is_empty_str(x) => continue,
+            _ => break,
+        }
+        end = i + 1;
+    }
+    (parts, end)
+}
+
+fn is_empty_str(x: &Inline) -> bool {
+    matches!(x, Inline::Str(text) if text.is_empty())
+}
+
+/// Tells whether emphasis contents are empty or start or end with white
+/// space, which Muse cannot mark with `*`, so Pandoc writes a tag.
+fn muse_loose(parts: &[&[Inline]]) -> bool {
+    fn loose(x: Option<&Inline>, edge: fn(&str) -> Option<char>) -> bool {
+        match x {
+            None | Some(Inline::Space | Inline::SoftBreak) => true,
+            Some(Inline::Str(text)) => edge(text).is_some_and(char::is_whitespace),
+            _ => false,
+        }
+    }
+    let nodes = || {
+        parts
+            .iter()
+            .flat_map(|part| part.iter())
+            .filter(|x| !is_empty_str(x))
+    };
+    loose(nodes().next(), |text| text.chars().next())
+        || loose(nodes().next_back(), |text| text.chars().next_back())
 }
 
 fn muse_verbatim(text: &str) -> bool {

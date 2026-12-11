@@ -665,11 +665,20 @@ pub(super) struct ImagePiece {
     /// The font size of the text around the image.
     pub(super) size: f64,
     pub(super) align: Option<VerticalAlign>,
+    /// The baseline that the image states for itself, in points above its
+    /// bottom edge at `height`. An SVG image carries one when its root
+    /// element sets `vertical-align`.
+    pub(super) baseline: Option<f64>,
 }
 
 impl ImagePiece {
+    pub(super) fn baseline_at(&self, height: f64) -> Option<f64> {
+        self.baseline
+            .map(|baseline| baseline * height / self.height.max(0.01))
+    }
+
     pub(super) fn inline_cap(&self) -> f64 {
-        if self.align.is_some() {
+        if self.align.is_some() || self.baseline.is_some() {
             f64::INFINITY
         } else {
             self.size * INLINE_IMAGE_CAP
@@ -689,7 +698,10 @@ impl SegImage {
         let height = self.height;
         let align = self.align.unwrap_or(VerticalAlign::Baseline);
         let bottom = match align {
-            VerticalAlign::Baseline => -IMAGE_BASELINE_DROP * base,
+            VerticalAlign::Baseline => match self.baseline {
+                Some(baseline) => -baseline,
+                None => -IMAGE_BASELINE_DROP * base,
+            },
             VerticalAlign::Middle => HALF_X_HEIGHT * base - height / 2.0,
             VerticalAlign::Top => half_leading + FONT_ASCENT * base - height,
             VerticalAlign::TextTop => FONT_ASCENT * base - height,
@@ -728,6 +740,9 @@ pub(super) struct SegImage {
     pub(super) height: f64,
     pub(super) alt: String,
     pub(super) align: Option<VerticalAlign>,
+    /// The baseline that the image states for itself, in points above its
+    /// bottom edge.
+    pub(super) baseline: Option<f64>,
 }
 
 /// A box in a line instead of text.
@@ -3014,6 +3029,17 @@ impl<'d> Layout<'d, '_> {
             link: None,
             emphasis: self.s.text_emphasis,
         };
+        let family = self
+            .s
+            .sheet
+            .para
+            .family
+            .as_ref()
+            .or(self.s.sheet.body.family.as_ref());
+        if let Some(family) = family {
+            style.mono = family.mono;
+            style.family = self.ts.fonts_mut().resolve_family(&family.names);
+        }
         for change in &self.mods {
             match change {
                 Mod::Inserted => {
@@ -3709,7 +3735,8 @@ impl<'d> Layout<'d, '_> {
         };
         let (_, content_w) = self.content_box();
         let content_h = self.top() - self.bottom();
-        let natural = self.images.get(index).natural;
+        let image = self.images.get(index);
+        let natural = image.natural;
         let (width, height) = requested_size(attr, natural, (content_w, content_h));
         let align = self.image_align(attr);
         Ok(Some(ImagePiece {
@@ -3720,6 +3747,7 @@ impl<'d> Layout<'d, '_> {
             style: self.ts.intern(style)?,
             size: style.font_size(),
             align,
+            baseline: image.baseline.map(|b| b * height / natural.1.max(0.01)),
         }))
     }
 
@@ -5050,6 +5078,7 @@ impl<'d> Layout<'d, '_> {
                             style: seg.style,
                             size: self.ts.style(seg.style).font_size(),
                             align: im.align,
+                            baseline: im.baseline,
                         }));
                     }
                     Some(SegBox::Math(m)) => {
@@ -6660,6 +6689,7 @@ impl<'d> Layout<'d, '_> {
             style: self.ts.intern(&style)?,
             size: style.font_size(),
             align: None,
+            baseline: None,
         };
         self.tagged("Div", |layout| layout.block_image(&piece, x, w))?;
         let gap = self.para_gap();
@@ -10685,6 +10715,7 @@ pub(super) fn wrap_with_soft_hyphens(
             }
             Piece::Image(image) => {
                 let (w, h) = fit((image.width, image.height), width, image.inline_cap());
+                let baseline = image.baseline_at(h);
                 push_to_cur(
                     &mut word,
                     Seg {
@@ -10700,6 +10731,7 @@ pub(super) fn wrap_with_soft_hyphens(
                             height: h,
                             alt: image.alt.clone(),
                             align: image.align,
+                            baseline,
                         })),
                         discretionary_hyphen: false,
                         prefer_cjk_font: false,

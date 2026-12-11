@@ -369,6 +369,9 @@ pub(super) enum Role {
     StyledFallback,
     /// The bold companion of a [`Role::StyledFallback`] family.
     StyledFallbackBold,
+    /// A family that a CSS `font-family` name selects from the installed
+    /// system fonts.
+    Family,
 }
 
 /// One embedded font program and its used glyphs.
@@ -531,24 +534,27 @@ impl Fonts {
         explicit: &[(Role, FontFile)],
         lang: Option<CjkLang>,
     ) -> Result<Self> {
-        Self::load_for_text(context, explicit, lang, "")
+        Self::load_for_text(context, explicit, lang, "", &[])
     }
 
     /// Loads the font set like [`Fonts::load`] and resolves system fallback
     /// faces on demand for any grapheme cluster in `doc_text` not covered by
-    /// the selected, core, or pack fonts.
+    /// the selected, core, or pack fonts. A name in `css_families` that no
+    /// loaded face covers gets the installed system font of that family.
     pub(super) fn load_for_text(
         context: &mut Context,
         explicit: &[(Role, FontFile)],
         lang: Option<CjkLang>,
         doc_text: &str,
+        css_families: &[String],
     ) -> Result<Self> {
         let mut extras: Vec<(Role, Arc<FaceData>)> = Vec::new();
         if !context.compat_mode().is_native() {
             return Self::core();
         }
+        let read_limit = FontLimits::default().max_collection_bytes;
         for (role, file) in explicit {
-            match read_faces(context, *role, file, true, false) {
+            match read_faces(context, *role, file, true, false, read_limit) {
                 Ok(faces) => extras.extend(faces),
                 Err(error) if error.bitmap_only => {
                     context.emit_diagnostic(
@@ -653,7 +659,7 @@ impl Fonts {
                 }
                 continue;
             }
-            match read_faces(context, Role::Fallback, &file, false, false) {
+            match read_faces(context, Role::Fallback, &file, false, false, read_limit) {
                 Ok(faces) => extras.extend(faces),
                 Err(error) if error.missing => {}
                 Err(error) => {
@@ -672,6 +678,8 @@ impl Fonts {
                 }
             }
         }
+
+        add_css_family_faces(context, css_families, &mut extras, read_limit);
 
         let mut scaled_extras: Vec<(Role, Arc<FaceData>, f64)> = extras
             .into_iter()
@@ -699,7 +707,7 @@ impl Fonts {
                 existing_regular.push(Arc::clone(&core[0]));
             }
             for (role, face, _) in &scaled_extras {
-                if matches!(role, Role::Fallback | Role::StyledFallback) {
+                if matches!(role, Role::Fallback | Role::StyledFallback | Role::Family) {
                     existing_regular.push(Arc::clone(face));
                 }
             }
@@ -843,12 +851,13 @@ impl Fonts {
         // bundled family keeps the bundled stacks.
         let mut families: Vec<(String, Vec<usize>)> = Vec::new();
         for (index, face) in faces.iter().enumerate().skip(CORE_FACE_COUNT) {
-            let Some(key) = family_key(face) else {
-                continue;
-            };
-            match families.iter_mut().find(|(known, _)| *known == key) {
-                Some((_, indexes)) => indexes.push(index),
-                None => families.push((key, vec![index])),
+            let mut keys = Vec::new();
+            push_face_keys(&face.data, &mut keys);
+            for key in keys {
+                match families.iter_mut().find(|(known, _)| *known == key) {
+                    Some((_, indexes)) => indexes.push(index),
+                    None => families.push((key, vec![index])),
+                }
             }
         }
         let cjk_stacks = if fallbacks.is_empty()
@@ -2336,8 +2345,9 @@ fn choose_system_font(
     body_class: FontClass,
 ) -> Option<(FontFile, LoadedFaces)> {
     let mut best: Option<((bool, bool), FontFile, LoadedFaces)> = None;
+    let read_limit = FontLimits::default().max_collection_bytes;
     for file in files {
-        let Ok(faces) = read_faces(context, Role::Fallback, file, false, true) else {
+        let Ok(faces) = read_faces(context, Role::Fallback, file, false, true, read_limit) else {
             continue;
         };
         let Some((_, primary)) = faces.first() else {
@@ -2366,8 +2376,10 @@ fn choose_system_bold_face(
     files: &[FontFile],
     body_class: FontClass,
 ) -> Option<Arc<FaceData>> {
+    let read_limit = FontLimits::default().max_collection_bytes;
     for file in files {
-        let Ok(faces) = read_faces(context, Role::FallbackBold, file, false, true) else {
+        let Ok(faces) = read_faces(context, Role::FallbackBold, file, false, true, read_limit)
+        else {
             continue;
         };
         for (_, face) in faces {
@@ -2507,21 +2519,84 @@ pub(super) fn document_cjk_lang(doc: &Pandoc, tag: &str) -> Option<CjkLang> {
     }
 }
 
-/// The normalised family key of a face, from its typographic family name or
-/// its PostScript name.
-fn family_key(face: &Face) -> Option<String> {
-    let data = &*face.data;
-    [data.family_name(), data.postscript_name()]
+/// Adds the normalised family and PostScript names of `face` to `keys`,
+/// without a duplicate.
+fn push_face_keys(face: &FaceData, keys: &mut Vec<String>) {
+    for name in [face.family_name(), face.postscript_name()]
         .into_iter()
         .flatten()
-        .map(normalize_font_key)
-        .find(|key| !key.is_empty())
+    {
+        let key = normalize_font_key(name);
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
 }
 
 /// The number of core faces: Arimo regular, Arimo bold, and Cousine.
 const CORE_FACE_COUNT: usize = 3;
 
-fn normalize_font_key(text: &str) -> String {
+/// The most families that CSS `font-family` names may add to one document.
+const MAX_CSS_FAMILIES: usize = 16;
+
+/// Adds the installed system font of each CSS `font-family` name that no
+/// loaded face covers. A generic family, a name that no installed family
+/// matches, a file that does not load and a file larger than what is left of
+/// `budget` bytes add nothing.
+fn add_css_family_faces(
+    context: &mut Context,
+    names: &[String],
+    extras: &mut Vec<(Role, Arc<FaceData>)>,
+    mut budget: usize,
+) {
+    if names.is_empty() || font_index::system_fonts_disabled(context) {
+        return;
+    }
+    let mut covered: Vec<String> = Vec::new();
+    for (_, face) in extras.iter() {
+        push_face_keys(face, &mut covered);
+    }
+    let mut index: Option<Arc<font_index::FontIndex>> = None;
+    let mut loaded: Vec<(String, Option<usize>)> = Vec::new();
+    let mut added = 0usize;
+    for name in names {
+        if added >= MAX_CSS_FAMILIES {
+            break;
+        }
+        if is_bundled_core_family(Role::Family, name) || super::css::is_generic_family(name) {
+            continue;
+        }
+        let key = normalize_font_key(name);
+        if key.is_empty() || covered.contains(&key) {
+            continue;
+        }
+        let index = index.get_or_insert_with(|| font_index::load_or_build(context).0);
+        let Some(file) = index.family_file(name) else {
+            continue;
+        };
+        if loaded
+            .iter()
+            .any(|(path, face)| *path == file.path && *face == file.index)
+        {
+            continue;
+        }
+        let Ok(faces) = read_faces(context, Role::Family, &file, false, true, budget) else {
+            continue;
+        };
+        let Some(size) = faces.first().map(|(_, face)| face.bytes().len()) else {
+            continue;
+        };
+        budget = budget.saturating_sub(size);
+        for (_, face) in &faces {
+            push_face_keys(face, &mut covered);
+        }
+        loaded.push((file.path.clone(), file.index));
+        added += 1;
+        extras.extend(faces);
+    }
+}
+
+pub(super) fn normalize_font_key(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
@@ -2538,16 +2613,18 @@ pub(super) fn is_bundled_core_family(role: Role, family: &str) -> bool {
             matches!(key.as_str(), "arimo" | "arimoregular" | "arimobold")
         }
         Role::Mono => matches!(key.as_str(), "cousine" | "cousineregular"),
-        Role::Fallback | Role::FallbackBold | Role::StyledFallback | Role::StyledFallbackBold => {
-            matches!(
-                key.as_str(),
-                "arimo" | "arimoregular" | "arimobold" | "cousine" | "cousineregular"
-            )
-        }
+        Role::Fallback
+        | Role::FallbackBold
+        | Role::StyledFallback
+        | Role::StyledFallbackBold
+        | Role::Family => matches!(
+            key.as_str(),
+            "arimo" | "arimoregular" | "arimobold" | "cousine" | "cousineregular"
+        ),
     }
 }
 
-fn style_distance_regular(style: FaceStyle) -> u32 {
+pub(super) fn style_distance_regular(style: FaceStyle) -> u32 {
     let slope = if style.italic { 100_000 } else { 0 };
     let width = u32::from(style.width.abs_diff(FaceStyle::REGULAR.width)) * 1000;
     slope + width + u32::from(style.weight.abs_diff(FaceStyle::REGULAR.weight))
@@ -2990,11 +3067,10 @@ fn read_faces(
     file: &FontFile,
     explicit: bool,
     quiet: bool,
+    max: usize,
 ) -> std::result::Result<LoadedFaces, FontLoadError> {
-    // A collection can hold many faces, so the read limit is the collection
-    // limit. The parser applies the smaller limit of a single font.
+    // The parser applies the smaller limit of a single font to each face.
     let limits = FontLimits::default();
-    let max = limits.max_collection_bytes;
     let bytes = context
         .host()
         .read_font(&file.path, max)
@@ -3693,6 +3769,41 @@ mod tests {
             ja_fonts.faces[3].data.postscript_name(),
             Some("Cousine-Regular"),
             "ja must load japanese pack before chinese pack"
+        );
+    }
+
+    #[test]
+    fn css_family_faces_stay_within_the_byte_budget() {
+        static SERIF: &[u8] =
+            include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-serif.otf");
+        let dir = if cfg!(target_os = "macos") {
+            "/Library/Fonts"
+        } else if cfg!(target_os = "windows") {
+            "C:/Windows/Fonts"
+        } else {
+            "/usr/share/fonts"
+        };
+        let loaded = |max_bytes: usize| {
+            let mut host = weavon_core::PureHost::default();
+            if cfg!(target_os = "windows") {
+                host.environment
+                    .insert("WINDIR".into(), "C:/Windows".into());
+            }
+            host.files.insert(
+                format!("{dir}/WeavonTestSerif-Regular.otf").into(),
+                SERIF.to_vec(),
+            );
+            let mut ctx = Context::new(Box::new(host)).with_compat(weavon_core::CompatMode::Native);
+            let mut extras = Vec::new();
+            let names = ["WeavonTestSerif Regular".to_owned()];
+            add_css_family_faces(&mut ctx, &names, &mut extras, max_bytes);
+            extras.len()
+        };
+        assert_eq!(loaded(SERIF.len()), 1, "the file fits the budget");
+        assert_eq!(
+            loaded(SERIF.len() - 1),
+            0,
+            "the file is larger than the budget"
         );
     }
 

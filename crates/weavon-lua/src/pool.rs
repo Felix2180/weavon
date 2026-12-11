@@ -549,6 +549,7 @@ pub(crate) fn apply_pooled(
 
     let run_result = filter::in_scope(&state.runtime, environment, context, |cx| {
         check_document(cx, doc)?;
+        filter::run_init(cx, environment)?;
         let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
         let chunk: Function = cx.lua.named_registry_value(POOL_CHUNK)?;
         let filters = filter::run_chunk(cx, chunk, cx.lua.globals())?;
