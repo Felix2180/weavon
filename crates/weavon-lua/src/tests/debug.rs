@@ -130,6 +130,27 @@ fn a_change_to_an_upvalue_of_a_c_function_gives_an_error() {
     assert_eq!(result, "false Lua function expected integer");
 }
 
+/// `debug.setupvalue` checks its arguments in the order of Lua: the value,
+/// the index, then the function. The texts are those of the oracle.
+#[test]
+fn setupvalue_checks_its_arguments_in_the_order_of_lua() {
+    let result = filter_value(
+        "local lines = {} \
+         for _, args in ipairs { { math.random, 1 }, { math.random }, { math.random, 'x', 1 }, \
+           { 1, 1, 1 } } do \
+           lines[#lines + 1] = select(2, pcall(debug.setupvalue, table.unpack(args))) \
+         end \
+         return table.concat(lines, '|')",
+    );
+    assert_eq!(
+        result,
+        "bad argument #3 to 'debug.setupvalue' (value expected)|\
+         bad argument #3 to 'debug.setupvalue' (value expected)|\
+         bad argument #2 to 'debug.setupvalue' (number expected, got string)|\
+         bad argument #1 to 'debug.setupvalue' (function expected, got number)"
+    );
+}
+
 #[test]
 fn a_script_keeps_each_use_of_the_debug_library_on_its_own_values() {
     let uses = filter_value(
