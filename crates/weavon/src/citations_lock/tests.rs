@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use weavon_ast::{MetaValue, Pandoc, Text};
 use weavon_core::{Context, Host, ReaderOptions, SourceMap, Sources, default_extensions};
 
+use super::fetch::{fetch_url, parse_arxiv, parse_open_library, xml_text};
 use super::*;
 
 /// The state of a [`MockHost`] that the test can read after a run.
