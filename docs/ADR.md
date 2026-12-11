@@ -379,7 +379,7 @@ This entry records the previous parser.
   forbids `unsafe`, for one `unsafe` call. Full mode is not a
   security boundary, as in the oracle: a filter can read each file and
   start each program that the user can. A hook of `debug.sethook` runs
-  after the hook of the program, so the instruction limit stays (ADR 40).
+  after the hook of the program, so the instruction limit stays (ADR 41).
   The instruction limit also counts the steps of the long loops of the C
   functions of `string`, `table`, `lpeg` and `re`, and the work inside one
   instruction, for example a compare, a hash or a copy of a long string.
@@ -666,7 +666,7 @@ replaced `quick-xml` (matching ADR 10).
   `lpeg.setmaxstack`. A WebAssembly build has no Lua and so no LPeg.
   `build/lpeg.rs` changes copies of the LPeg files in the build folder, and
   `NOTICE.md` of the crate lists each change. The Lua garbage collector
-  owns the compiled code of a pattern (ADR 40).
+  owns the compiled code of a pattern (ADR 41).
 
 ## ADR 20: Highlight engine keeps the `skylighting-core` port with ordered search (2026-11-10)
 
