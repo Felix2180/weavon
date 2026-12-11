@@ -992,6 +992,28 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
                 reason = self.assertFails(gate.CHECKS_BY_NAME[name].run(gate.GateContext(root=root, profile="ci")))
                 self.assertIn(f"exit code 1 of {gate.PYTHON} -B {rel}", reason)
 
+    @planted_fault("pdf-epub-compliance", "visual-gate")
+    def test_validation_checks_fail_on_a_failed_conversion_and_skip_with_no_checker(self) -> None:
+        tools = ("validate/corpus.py", "validate/verapdf_check.py", "validate/visual_gate.py", "tool_missing.py", "paths.py")
+        python = f'"{sys.executable}" -c pass'
+        present = {name: python for name in ("VERAPDF", "EPUBCHECK", "PDFTOPPM", "PDFTOTEXT")}
+        for name, script in (("pdf-epub-compliance", "verapdf_check.py"), ("visual-gate", "visual_gate.py")):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="weavon-validate-") as tmp:
+                root = Path(tmp)
+                for rel in tools:
+                    (root / "tools" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(gate.ROOT / "tools" / rel, root / "tools" / rel)
+                output = {"id": "a-md.pdf", "kind": "pdf", "input": "a.md", "args": [], "standards": [], "reference": None, "exit": 3, "converted": False, "diagnostics": [], "stderr": ""}
+                (root / "bench/validate").mkdir(parents=True)
+                (root / "bench/validate/manifest.json").write_text(json.dumps({"outputs": [output]}), encoding="utf-8")
+                check = gate.CHECKS_BY_NAME[name]
+                with mock.patch.dict(os.environ, present):
+                    reason = self.assertFails(check.run(gate.GateContext(root=root, profile="validate", log_path=root / "log")))
+                self.assertIn(f"exit code 1 of {gate.PYTHON} -B tools/validate/{script}", reason)
+                self.assertIn("a-md.pdf: conversion failed (exit 3)", (root / "log").read_text(encoding="utf-8"))
+                with mock.patch.dict(os.environ, {**present, "VERAPDF": "no-such-checker", "PDFTOPPM": "no-such-checker"}):
+                    self.assertIn("missing tool", self.assertSkips(check.run(gate.GateContext(root=root, profile="validate", log_path=root / "log"))))
+
     @planted_fault("weakened-checks")
     def test_weakened_checks_fails_on_a_new_ignore_with_no_id(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-weakened-") as tmp:
