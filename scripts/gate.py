@@ -1541,6 +1541,23 @@ def check_binary_size(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"binary size gate failed for {binary} ({target})")
 
 
+DUP_BLOB_BYTES = 4096
+
+
+def check_dup_blobs(ctx: GateContext) -> Result:
+    binary = release_binary(ctx)
+    if not binary.is_file():
+        return failed(f"binary not found for the duplicated blob gate: {binary}")
+    argv = [PYTHON, "-B", "tools/measure/dup_blobs.py", "binary", str(binary), "--min-bytes", str(DUP_BLOB_BYTES)]
+    code, out = run_cmd([*argv, "--fail-above-wasted", "0"], ctx, capture=True)
+    if code == 0:
+        return PASSED
+    if code == 1 and any(line.startswith("FAIL: ") for line in out.splitlines()):
+        return failed(f"{binary} holds a duplicated blob of {DUP_BLOB_BYTES} B or more; run tools/measure/dup_blobs.py binary {binary} --source-root .")
+    last = out.strip().splitlines()[-1:]
+    return failed(f"tools/measure/dup_blobs.py failed with exit code {code}" + (f": {last[0]}" if last else ""))
+
+
 def check_bindings_native(ctx: GateContext) -> Result:
     root = ctx.root
     # 1. PyO3 native extension
@@ -2228,6 +2245,7 @@ CHECKS: list[Check] = [
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
     Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),
+    Check("dup-blobs", check_dup_blobs, ("dist",), f"No duplicated blob of {DUP_BLOB_BYTES} B or more in the dist binary"),
     Check("msrv-check", check_msrv_build, ("msrv",), "Compile workspace and native bindings on declared MSRV"),
     Check("musl-binary", check_musl_binary, ("musl",), "Static musl binary: no ELF interpreter, a Lua filter, the sandbox limit, weavon-lua tests", hosts=("linux",)),
     Check("bindings-native", check_bindings_native, ("bindings",), "Build and test PyO3 and Node N-API native bindings"),
@@ -2275,7 +2293,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", help="release tag to validate (for example v0.3.1)")
     parser.add_argument("--notes-file", type=Path, help="release notes file to validate")
     parser.add_argument("--write-notes", type=Path, help="write verified release notes text to PATH")
-    parser.add_argument("--binary", type=Path, help="binary path for binary-size or docs-fmt")
+    parser.add_argument("--binary", type=Path, help="binary path for binary-size, dup-blobs or docs-fmt")
     parser.add_argument("--target", help="target triple for binary-size")
     parser.add_argument("--keep-going", action="store_true", help="run each check after a failure, then fail with the list of failed checks")
     parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")

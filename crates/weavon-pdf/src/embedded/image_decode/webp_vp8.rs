@@ -7,7 +7,7 @@ use super::jpeg::ycbcr_to_rgb;
 use super::scale::target_dimensions;
 use super::webp_vp8_tables::{
     VP8_BMODE_TREE, VP8_COEFF_BANDS, VP8_COEFF_TREE, VP8_KF_UV_PROBS, VP8_KF_YMODE_PROBS,
-    VP8_KF_YMODE_TREE, VP8_UV_MODE_TREE, VP8_ZIGZAG, vp8_tables,
+    VP8_KF_YMODE_TREE, VP8_UV_MODE_TREE, VP8_ZIGZAG, Vp8Tables, vp8_tables,
 };
 use super::{check_input_dimensions, check_source_budget};
 
@@ -138,6 +138,95 @@ pub(super) fn decode_vp8_lossy(
         .ok_or_else(|| skip_str("truncated VP8 partition 0".to_owned()))?;
 
     let mut hdr = BoolDec::new(&bytes[10..part0_end])?;
+    let header = read_vp8_frame_header(&mut hdr);
+    let num_parts = header.num_parts;
+
+    // Token partitions.
+    let mut part_start = part0_end + (num_parts - 1) * 3;
+    if part_start > bytes.len() {
+        return skip("truncated VP8 token partition table");
+    }
+    let mut parts = Vec::with_capacity(num_parts);
+    for i in 0..num_parts {
+        let len = if i + 1 < num_parts {
+            let off = part0_end + i * 3;
+            usize::from(bytes[off])
+                | (usize::from(bytes[off + 1]) << 8)
+                | (usize::from(bytes[off + 2]) << 16)
+        } else {
+            bytes.len().saturating_sub(part_start)
+        };
+        let end = part_start.saturating_add(len).min(bytes.len());
+        parts.push(BoolDec::new(&bytes[part_start..end])?);
+        part_start = end;
+    }
+
+    let mut frame = Vp8Frame {
+        y_plane: vec![128u8; y_stride * mb_h * 16],
+        u_plane: vec![128u8; uv_stride * mb_h * 8],
+        v_plane: vec![128u8; uv_stride * mb_h * 8],
+        y_stride,
+        uv_stride,
+        above_bmode: vec![0u8; mb_w * 4],
+        above_y_nz: vec![0u8; mb_w * 4],
+        above_u_nz: vec![0u8; mb_w * 2],
+        above_v_nz: vec![0u8; mb_w * 2],
+        above_y2_nz: vec![0u8; mb_w],
+    };
+
+    for mby in 0..mb_h {
+        if mby.is_multiple_of(8) {
+            context.check_deadline()?;
+        }
+        let mut left = Vp8Left::default();
+        let part = &mut parts[mby % num_parts];
+
+        for mbx in 0..mb_w {
+            let mb = frame.read_macroblock(&mut hdr, &header, &mut left, mbx);
+            frame.reconstruct(part, &header.coeff_probs, &mut left, &mb, mbx, mby);
+        }
+    }
+
+    let w = width as usize;
+    let h = height as usize;
+    let mut rgb = vec![0u8; w * h * 3];
+    for y in 0..h {
+        if y.is_multiple_of(64) {
+            context.check_deadline()?;
+        }
+        for x in 0..w {
+            let yv = frame.y_plane[y * y_stride + x];
+            let uv_idx = (y / 2) * uv_stride + (x / 2);
+            let (r, g, b) = ycbcr_to_rgb(yv, frame.u_plane[uv_idx], frame.v_plane[uv_idx]);
+            let o = (y * w + x) * 3;
+            rgb[o] = r;
+            rgb[o + 1] = g;
+            rgb[o + 2] = b;
+        }
+    }
+    Ok((width, height, rgb))
+}
+
+struct Vp8FrameHeader {
+    seg_enabled: bool,
+    seg_update_map: bool,
+    seg_abs: bool,
+    seg_q: [i32; 4],
+    seg_probs: [u8; 3],
+    num_parts: usize,
+    y_ac_qi: i32,
+    y_dc_delta: i32,
+    y2_dc_delta: i32,
+    y2_ac_delta: i32,
+    uv_dc_delta: i32,
+    uv_ac_delta: i32,
+    tables: &'static Vp8Tables,
+    coeff_probs: [[[[u8; 11]; 3]; 8]; 4],
+    mb_no_skip: bool,
+    skip_prob: u8,
+}
+
+fn read_vp8_frame_header(hdr: &mut BoolDec<'_>) -> Vp8FrameHeader {
     let _color_space = hdr.read_flag();
     let _clamping = hdr.read_flag();
 
@@ -192,31 +281,11 @@ pub(super) fn decode_vp8_lossy(
     let log2_parts = hdr.read_lit(2) as usize;
     let num_parts = 1usize << log2_parts;
     let y_ac_qi = hdr.read_lit(7) as i32;
-    let y_dc_delta = if hdr.read_flag() {
-        hdr.read_signed(4)
-    } else {
-        0
-    };
-    let y2_dc_delta = if hdr.read_flag() {
-        hdr.read_signed(4)
-    } else {
-        0
-    };
-    let y2_ac_delta = if hdr.read_flag() {
-        hdr.read_signed(4)
-    } else {
-        0
-    };
-    let uv_dc_delta = if hdr.read_flag() {
-        hdr.read_signed(4)
-    } else {
-        0
-    };
-    let uv_ac_delta = if hdr.read_flag() {
-        hdr.read_signed(4)
-    } else {
-        0
-    };
+    let y_dc_delta = read_quant_delta(hdr);
+    let y2_dc_delta = read_quant_delta(hdr);
+    let y2_ac_delta = read_quant_delta(hdr);
+    let uv_dc_delta = read_quant_delta(hdr);
+    let uv_ac_delta = read_quant_delta(hdr);
     let _refresh_entropy = hdr.read_flag();
 
     let tables = vp8_tables();
@@ -234,247 +303,297 @@ pub(super) fn decode_vp8_lossy(
     }
     let mb_no_skip = hdr.read_flag();
     let skip_prob = if mb_no_skip { hdr.read_lit(8) as u8 } else { 0 };
-
-    // Token partitions.
-    let mut part_start = part0_end + (num_parts - 1) * 3;
-    if part_start > bytes.len() {
-        return skip("truncated VP8 token partition table");
+    Vp8FrameHeader {
+        seg_enabled,
+        seg_update_map,
+        seg_abs,
+        seg_q,
+        seg_probs,
+        num_parts,
+        y_ac_qi,
+        y_dc_delta,
+        y2_dc_delta,
+        y2_ac_delta,
+        uv_dc_delta,
+        uv_ac_delta,
+        tables,
+        coeff_probs,
+        mb_no_skip,
+        skip_prob,
     }
-    let mut parts = Vec::with_capacity(num_parts);
-    for i in 0..num_parts {
-        let len = if i + 1 < num_parts {
-            let off = part0_end + i * 3;
-            usize::from(bytes[off])
-                | (usize::from(bytes[off + 1]) << 8)
-                | (usize::from(bytes[off + 2]) << 16)
+}
+
+fn read_quant_delta(hdr: &mut BoolDec<'_>) -> i32 {
+    if hdr.read_flag() {
+        hdr.read_signed(4)
+    } else {
+        0
+    }
+}
+
+struct Vp8Macroblock {
+    y_mode: u8,
+    bmodes: [u8; 16],
+    uv_mode: u8,
+    skip_coeffs: bool,
+    q_ydc: i16,
+    q_yac: i16,
+    q_y2dc: i16,
+    q_y2ac: i16,
+    q_uvdc: i16,
+    q_uvac: i16,
+}
+
+struct Vp8Frame {
+    y_plane: Vec<u8>,
+    u_plane: Vec<u8>,
+    v_plane: Vec<u8>,
+    y_stride: usize,
+    uv_stride: usize,
+    above_bmode: Vec<u8>,
+    above_y_nz: Vec<u8>,
+    above_u_nz: Vec<u8>,
+    above_v_nz: Vec<u8>,
+    above_y2_nz: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Vp8Left {
+    bmode: [u8; 4],
+    y_nz: [u8; 4],
+    u_nz: [u8; 2],
+    v_nz: [u8; 2],
+    y2_nz: u8,
+}
+
+impl Vp8Frame {
+    fn read_macroblock(
+        &mut self,
+        hdr: &mut BoolDec<'_>,
+        header: &Vp8FrameHeader,
+        left: &mut Vp8Left,
+        mbx: usize,
+    ) -> Vp8Macroblock {
+        let tables = header.tables;
+        let seg_id = if header.seg_enabled && header.seg_update_map {
+            let b0 = hdr.read_bool(header.seg_probs[0]);
+            if b0 == 0 {
+                usize::from(hdr.read_bool(header.seg_probs[1]))
+            } else {
+                2 + usize::from(hdr.read_bool(header.seg_probs[2]))
+            }
         } else {
-            bytes.len().saturating_sub(part_start)
+            0
         };
-        let end = part_start.saturating_add(len).min(bytes.len());
-        parts.push(BoolDec::new(&bytes[part_start..end])?);
-        part_start = end;
-    }
-
-    let mut y_plane = vec![128u8; y_stride * mb_h * 16];
-    let mut u_plane = vec![128u8; uv_stride * mb_h * 8];
-    let mut v_plane = vec![128u8; uv_stride * mb_h * 8];
-
-    let mut above_bmode = vec![0u8; mb_w * 4];
-    let mut above_y_nz = vec![0u8; mb_w * 4];
-    let mut above_u_nz = vec![0u8; mb_w * 2];
-    let mut above_v_nz = vec![0u8; mb_w * 2];
-    let mut above_y2_nz = vec![0u8; mb_w];
-
-    for mby in 0..mb_h {
-        if mby.is_multiple_of(8) {
-            context.check_deadline()?;
-        }
-        let mut left_bmode = [0u8; 4];
-        let mut left_y_nz = [0u8; 4];
-        let mut left_u_nz = [0u8; 2];
-        let mut left_v_nz = [0u8; 2];
-        let mut left_y2_nz = 0u8;
-        let part = &mut parts[mby % num_parts];
-
-        for mbx in 0..mb_w {
-            let seg_id = if seg_enabled && seg_update_map {
-                let b0 = hdr.read_bool(seg_probs[0]);
-                if b0 == 0 {
-                    usize::from(hdr.read_bool(seg_probs[1]))
-                } else {
-                    2 + usize::from(hdr.read_bool(seg_probs[2]))
-                }
+        let base_q = if header.seg_enabled {
+            if header.seg_abs {
+                header.seg_q[seg_id]
             } else {
-                0
-            };
-            let base_q = if seg_enabled {
-                if seg_abs {
-                    seg_q[seg_id]
-                } else {
-                    y_ac_qi + seg_q[seg_id]
-                }
-            } else {
-                y_ac_qi
-            };
-            let clamp_q = |q: i32| q.clamp(0, 127) as usize;
-            let q_ydc = tables.dc_qlookup[clamp_q(base_q + y_dc_delta)];
-            let q_yac = tables.ac_qlookup[clamp_q(base_q)];
-            let q_y2dc = (i32::from(tables.dc_qlookup[clamp_q(base_q + y2_dc_delta)]) * 2)
-                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            let q_y2ac = (i32::from(tables.ac_qlookup[clamp_q(base_q + y2_ac_delta)]) * 155 / 100)
-                .clamp(8, i32::from(i16::MAX)) as i16;
-            let q_uvdc = tables.dc_qlookup[clamp_q(base_q + uv_dc_delta)].min(132);
-            let q_uvac = tables.ac_qlookup[clamp_q(base_q + uv_ac_delta)];
-
-            let skip_coeffs = if mb_no_skip {
-                hdr.read_bool(skip_prob) != 0
-            } else {
-                false
-            };
-            let y_mode = hdr.read_tree(&VP8_KF_YMODE_TREE, &VP8_KF_YMODE_PROBS) as u8;
-            let mut bmodes = [0u8; 16];
-            if y_mode == 4 {
-                for r in 0..4 {
-                    for c in 0..4 {
-                        let a = usize::from(above_bmode[mbx * 4 + c]);
-                        let l = usize::from(left_bmode[r]);
-                        let m = hdr.read_tree(&VP8_BMODE_TREE, &tables.kf_bmode_probs[a][l]) as u8;
-                        bmodes[r * 4 + c] = m;
-                        above_bmode[mbx * 4 + c] = m;
-                        left_bmode[r] = m;
-                    }
-                }
-            } else {
-                let bm = match y_mode {
-                    1 => 2, // V_PRED -> B_VE_PRED
-                    2 => 3, // H_PRED -> B_HE_PRED
-                    3 => 1, // TM_PRED -> B_TM_PRED
-                    _ => 0, // DC_PRED -> B_DC_PRED
-                };
-                for c in 0..4 {
-                    above_bmode[mbx * 4 + c] = bm;
-                    left_bmode[c] = bm;
-                }
+                header.y_ac_qi + header.seg_q[seg_id]
             }
-            let uv_mode = hdr.read_tree(&VP8_UV_MODE_TREE, &VP8_KF_UV_PROBS) as u8;
+        } else {
+            header.y_ac_qi
+        };
+        let clamp_q = |q: i32| q.clamp(0, 127) as usize;
+        let q_ydc = tables.dc_qlookup[clamp_q(base_q + header.y_dc_delta)];
+        let q_yac = tables.ac_qlookup[clamp_q(base_q)];
+        let q_y2dc = (i32::from(tables.dc_qlookup[clamp_q(base_q + header.y2_dc_delta)]) * 2)
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let q_y2ac = (i32::from(tables.ac_qlookup[clamp_q(base_q + header.y2_ac_delta)]) * 155
+            / 100)
+            .clamp(8, i32::from(i16::MAX)) as i16;
+        let q_uvdc = tables.dc_qlookup[clamp_q(base_q + header.uv_dc_delta)].min(132);
+        let q_uvac = tables.ac_qlookup[clamp_q(base_q + header.uv_ac_delta)];
 
-            // Decode coefficients.
-            let mut y2 = [0i16; 16];
-            if y_mode != 4 {
-                if !skip_coeffs {
-                    let ctx = usize::from(above_y2_nz[mbx] + left_y2_nz);
-                    let nz =
-                        vp8_decode_block(part, &mut y2, 1, 0, ctx, &coeff_probs, q_y2dc, q_y2ac);
-                    above_y2_nz[mbx] = nz;
-                    left_y2_nz = nz;
-                    vp8_iwht4x4(&mut y2);
-                } else {
-                    above_y2_nz[mbx] = 0;
-                    left_y2_nz = 0;
-                }
-            }
-
-            if y_mode != 4 {
-                vp8_predict_16x16(&mut y_plane, y_stride, mbx * 16, mby * 16, y_mode);
-            }
+        let skip_coeffs = if header.mb_no_skip {
+            hdr.read_bool(header.skip_prob) != 0
+        } else {
+            false
+        };
+        let y_mode = hdr.read_tree(&VP8_KF_YMODE_TREE, &VP8_KF_YMODE_PROBS) as u8;
+        let mut bmodes = [0u8; 16];
+        if y_mode == 4 {
             for r in 0..4 {
                 for c in 0..4 {
-                    if y_mode == 4 {
-                        vp8_predict_4x4(
-                            &mut y_plane,
-                            y_stride,
+                    let a = usize::from(self.above_bmode[mbx * 4 + c]);
+                    let l = usize::from(left.bmode[r]);
+                    let m = hdr.read_tree(&VP8_BMODE_TREE, &tables.kf_bmode_probs[a][l]) as u8;
+                    bmodes[r * 4 + c] = m;
+                    self.above_bmode[mbx * 4 + c] = m;
+                    left.bmode[r] = m;
+                }
+            }
+        } else {
+            let bm = match y_mode {
+                1 => 2, // V_PRED -> B_VE_PRED
+                2 => 3, // H_PRED -> B_HE_PRED
+                3 => 1, // TM_PRED -> B_TM_PRED
+                _ => 0, // DC_PRED -> B_DC_PRED
+            };
+            for c in 0..4 {
+                self.above_bmode[mbx * 4 + c] = bm;
+                left.bmode[c] = bm;
+            }
+        }
+        let uv_mode = hdr.read_tree(&VP8_UV_MODE_TREE, &VP8_KF_UV_PROBS) as u8;
+        Vp8Macroblock {
+            y_mode,
+            bmodes,
+            uv_mode,
+            skip_coeffs,
+            q_ydc,
+            q_yac,
+            q_y2dc,
+            q_y2ac,
+            q_uvdc,
+            q_uvac,
+        }
+    }
+
+    fn reconstruct(
+        &mut self,
+        part: &mut BoolDec<'_>,
+        coeff_probs: &[[[[u8; 11]; 3]; 8]; 4],
+        left: &mut Vp8Left,
+        mb: &Vp8Macroblock,
+        mbx: usize,
+        mby: usize,
+    ) {
+        // Decode coefficients.
+        let mut y2 = [0i16; 16];
+        if mb.y_mode != 4 {
+            if !mb.skip_coeffs {
+                let ctx = usize::from(self.above_y2_nz[mbx] + left.y2_nz);
+                let nz =
+                    vp8_decode_block(part, &mut y2, 1, 0, ctx, coeff_probs, mb.q_y2dc, mb.q_y2ac);
+                self.above_y2_nz[mbx] = nz;
+                left.y2_nz = nz;
+                vp8_iwht4x4(&mut y2);
+            } else {
+                self.above_y2_nz[mbx] = 0;
+                left.y2_nz = 0;
+            }
+        }
+
+        if mb.y_mode != 4 {
+            vp8_predict_16x16(
+                &mut self.y_plane,
+                self.y_stride,
+                mbx * 16,
+                mby * 16,
+                mb.y_mode,
+            );
+        }
+        for r in 0..4 {
+            for c in 0..4 {
+                if mb.y_mode == 4 {
+                    vp8_predict_4x4(
+                        &mut self.y_plane,
+                        self.y_stride,
+                        mbx * 16 + c * 4,
+                        mby * 16 + r * 4,
+                        mb.bmodes[r * 4 + c],
+                        mbx == 0 && c == 0,
+                        mby == 0 && r == 0,
+                    );
+                }
+                let mut blk = [0i16; 16];
+                if mb.y_mode != 4 {
+                    blk[0] = y2[r * 4 + c];
+                }
+                if !mb.skip_coeffs {
+                    let btype = if mb.y_mode == 4 { 3 } else { 0 };
+                    let first = if mb.y_mode == 4 { 0 } else { 1 };
+                    let ctx = usize::from(self.above_y_nz[mbx * 4 + c] + left.y_nz[r]);
+                    let nz = vp8_decode_block(
+                        part,
+                        &mut blk,
+                        btype,
+                        first,
+                        ctx,
+                        coeff_probs,
+                        mb.q_ydc,
+                        mb.q_yac,
+                    );
+                    self.above_y_nz[mbx * 4 + c] = nz;
+                    left.y_nz[r] = nz;
+                    if nz != 0 || blk[0] != 0 {
+                        vp8_idct4x4_add(
+                            &blk,
+                            &mut self.y_plane,
+                            self.y_stride,
                             mbx * 16 + c * 4,
                             mby * 16 + r * 4,
-                            bmodes[r * 4 + c],
-                            mbx == 0 && c == 0,
-                            mby == 0 && r == 0,
                         );
                     }
-                    let mut blk = [0i16; 16];
-                    if y_mode != 4 {
-                        blk[0] = y2[r * 4 + c];
+                } else {
+                    self.above_y_nz[mbx * 4 + c] = 0;
+                    left.y_nz[r] = 0;
+                    if blk[0] != 0 {
+                        vp8_idct4x4_add(
+                            &blk,
+                            &mut self.y_plane,
+                            self.y_stride,
+                            mbx * 16 + c * 4,
+                            mby * 16 + r * 4,
+                        );
                     }
-                    if !skip_coeffs {
-                        let btype = if y_mode == 4 { 3 } else { 0 };
-                        let first = if y_mode == 4 { 0 } else { 1 };
-                        let ctx = usize::from(above_y_nz[mbx * 4 + c] + left_y_nz[r]);
+                }
+            }
+        }
+
+        vp8_predict_8x8(
+            &mut self.u_plane,
+            self.uv_stride,
+            mbx * 8,
+            mby * 8,
+            mb.uv_mode,
+        );
+        vp8_predict_8x8(
+            &mut self.v_plane,
+            self.uv_stride,
+            mbx * 8,
+            mby * 8,
+            mb.uv_mode,
+        );
+        for (plane, above_nz, left_nz) in [
+            (&mut self.u_plane, &mut self.above_u_nz, &mut left.u_nz),
+            (&mut self.v_plane, &mut self.above_v_nz, &mut left.v_nz),
+        ] {
+            for (r, lnz) in left_nz.iter_mut().enumerate() {
+                for c in 0..2 {
+                    let mut blk = [0i16; 16];
+                    if !mb.skip_coeffs {
+                        let ctx = usize::from(above_nz[mbx * 2 + c] + *lnz);
                         let nz = vp8_decode_block(
                             part,
                             &mut blk,
-                            btype,
-                            first,
+                            2,
+                            0,
                             ctx,
-                            &coeff_probs,
-                            q_ydc,
-                            q_yac,
+                            coeff_probs,
+                            mb.q_uvdc,
+                            mb.q_uvac,
                         );
-                        above_y_nz[mbx * 4 + c] = nz;
-                        left_y_nz[r] = nz;
-                        if nz != 0 || blk[0] != 0 {
+                        above_nz[mbx * 2 + c] = nz;
+                        *lnz = nz;
+                        if nz != 0 {
                             vp8_idct4x4_add(
                                 &blk,
-                                &mut y_plane,
-                                y_stride,
-                                mbx * 16 + c * 4,
-                                mby * 16 + r * 4,
+                                plane,
+                                self.uv_stride,
+                                mbx * 8 + c * 4,
+                                mby * 8 + r * 4,
                             );
                         }
                     } else {
-                        above_y_nz[mbx * 4 + c] = 0;
-                        left_y_nz[r] = 0;
-                        if blk[0] != 0 {
-                            vp8_idct4x4_add(
-                                &blk,
-                                &mut y_plane,
-                                y_stride,
-                                mbx * 16 + c * 4,
-                                mby * 16 + r * 4,
-                            );
-                        }
-                    }
-                }
-            }
-
-            vp8_predict_8x8(&mut u_plane, uv_stride, mbx * 8, mby * 8, uv_mode);
-            vp8_predict_8x8(&mut v_plane, uv_stride, mbx * 8, mby * 8, uv_mode);
-            for (plane, above_nz, left_nz) in [
-                (&mut u_plane, &mut above_u_nz, &mut left_u_nz),
-                (&mut v_plane, &mut above_v_nz, &mut left_v_nz),
-            ] {
-                for (r, lnz) in left_nz.iter_mut().enumerate() {
-                    for c in 0..2 {
-                        let mut blk = [0i16; 16];
-                        if !skip_coeffs {
-                            let ctx = usize::from(above_nz[mbx * 2 + c] + *lnz);
-                            let nz = vp8_decode_block(
-                                part,
-                                &mut blk,
-                                2,
-                                0,
-                                ctx,
-                                &coeff_probs,
-                                q_uvdc,
-                                q_uvac,
-                            );
-                            above_nz[mbx * 2 + c] = nz;
-                            *lnz = nz;
-                            if nz != 0 {
-                                vp8_idct4x4_add(
-                                    &blk,
-                                    plane,
-                                    uv_stride,
-                                    mbx * 8 + c * 4,
-                                    mby * 8 + r * 4,
-                                );
-                            }
-                        } else {
-                            above_nz[mbx * 2 + c] = 0;
-                            *lnz = 0;
-                        }
+                        above_nz[mbx * 2 + c] = 0;
+                        *lnz = 0;
                     }
                 }
             }
         }
     }
-
-    let w = width as usize;
-    let h = height as usize;
-    let mut rgb = vec![0u8; w * h * 3];
-    for y in 0..h {
-        if y.is_multiple_of(64) {
-            context.check_deadline()?;
-        }
-        for x in 0..w {
-            let yv = y_plane[y * y_stride + x];
-            let uv_idx = (y / 2) * uv_stride + (x / 2);
-            let (r, g, b) = ycbcr_to_rgb(yv, u_plane[uv_idx], v_plane[uv_idx]);
-            let o = (y * w + x) * 3;
-            rgb[o] = r;
-            rgb[o + 1] = g;
-            rgb[o + 2] = b;
-        }
-    }
-    Ok((width, height, rgb))
 }
 
 #[expect(

@@ -2593,7 +2593,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/css.rs",
+      "path": "crates/weavon-pdf/src/embedded/css/inline_style.rs",
       "text": "/// Reads a length or a relative size: `12pt`, `1.5em`, `120%`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2611,13 +2611,13 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (bytes 32)"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/image.rs",
+      "path": "crates/weavon-pdf/src/embedded/image/png.rs",
       "text": "/// The largest compressed size: stored deflate blocks add 5 bytes for",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/image.rs",
+      "path": "crates/weavon-pdf/src/embedded/image/png.rs",
       "text": "/// each 65535 bytes, and zlib adds 6 bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2707,13 +2707,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/layout.rs",
+      "path": "crates/weavon-pdf/src/embedded/layout/columns.rs",
       "text": "/// or invalid (`0%`, negative, NaN, infinite, non-numeric).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/page_import.rs",
+      "path": "crates/weavon-pdf/src/embedded/page_import/source.rs",
       "text": "// Each entry has at least 18 bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2725,7 +2725,7 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (12 percent)"
     },
     {
-      "path": "crates/weavon-pdf/src/reader/document.rs",
+      "path": "crates/weavon-pdf/src/reader/document/xref.rs",
       "text": "// Each entry has at least six bytes.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (six bytes)"
@@ -2761,13 +2761,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/reader/layout.rs",
+      "path": "crates/weavon-pdf/src/reader/layout/running.rs",
       "text": "// Group lines near top 12% or bottom 12% of each page by (band, y_bucket, normalized_text).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/reader/layout.rs",
+      "path": "crates/weavon-pdf/src/reader/layout/cuts.rs",
       "text": "/// Detects a primary vertical gutter that covers `>= 35%` of the region height",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -5977,7 +5977,7 @@
       "reason": "code comment, test fixture, or tool constant (256 KiB)"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/layout.rs",
+      "path": "crates/weavon-pdf/src/embedded/layout/table_widths.rs",
       "text": "// Pull back to the nearest span-safe cut if it keeps at least 45% width.",
       "class": "not-a-fact",
       "reason": "code comment, test fixture, or tool constant (45%)"
