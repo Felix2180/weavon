@@ -293,6 +293,53 @@ fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
+fn child_handles_the_error_of_a_deep_pattern_with_nested_calls() {
+    const SCRIPT: &str = r#"
+        local function nested(n)
+          if n == 0 then return 'handled' end
+          return (string.gsub('a', 'a', function() return nested(n - 1) end))
+        end
+        local p, size = lpeg.P'a', 0
+        for _, stop in ipairs({1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000}) do
+          while size < stop do p, size = lpeg.C(p), size + 1 end
+          local ok, message = xpcall(lpeg.match,
+            function(m) return nested(190) .. ' ' .. m end, p, 'b')
+          if not ok then return message end
+        end
+        return 'no error'
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    let result = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| eval(&state(Mode::Sandboxed), SCRIPT))
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{result}");
+}
+
+/// The message handler of an error of a pattern walk runs with the stack
+/// that its caller has, as for each other error. A handler that nests 190
+/// C calls of Lua then has the stack that it needs.
+#[cfg(unix)]
+#[test]
+fn the_error_of_a_deep_pattern_leaves_the_stack_to_the_message_handler() {
+    let output = super::host::run_child_test(
+        "tests::lpeg::child_handles_the_error_of_a_deep_pattern_with_nested_calls",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("handled pattern nesting too deep\n"),
+        "{stdout}"
+    );
+}
+
 /// A walk of a pattern tree counts against the instruction limit. In a
 /// grammar where each rule calls the next rule two times, a walk visits the
 /// last rule once for each path, so the number of visits doubles with each
