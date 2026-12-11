@@ -1,6 +1,7 @@
 //! Tests of the Lua build, the two modes of the state and the depth limits.
 
 mod classic;
+mod cstack;
 mod debug;
 mod document_limits;
 mod host;
@@ -132,6 +133,16 @@ fn eval(runtime: &LuaRuntime, code: &str) -> String {
         .eval()
         .unwrap();
     value.to_string().unwrap()
+}
+
+/// The stack of a test thread that runs deep C calls. A run with the C
+/// address sanitizer has larger C frames, and it sets `RUST_MIN_STACK` to a
+/// larger stack. The thread then gets that stack, up to `largest`.
+fn thread_stack(default: usize, largest: usize) -> usize {
+    std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(default, |size: usize| size.clamp(default, largest))
 }
 
 fn error_text(result: Result<(), Error>) -> String {

@@ -1,0 +1,105 @@
+//! Tests of the C stack of the thread that runs a script. Each chain of C
+//! calls of Lua stops with the Lua error "C stack overflow" before the stack
+//! of the thread ends, also on the stack of a library caller.
+
+use super::{eval, state};
+use crate::Mode;
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
+fn child_nests_c_calls_of_lua_on_a_small_stack() {
+    const SCRIPT: &str = r#"
+        local function outcome(ok, message)
+          if ok then return 'no error' end
+          message = tostring(message)
+          local prefix = message:match('^handled') and 'handled ' or ''
+          return prefix .. (message:match('C stack overflow')
+            or message:match('subcapture nesting too deep') or message)
+        end
+        local shapes = {}
+        local function shape(name, start) shapes[#shapes + 1] = {name, start} end
+        shape('match', function()
+          local nest
+          local cmt = lpeg.Cmt(lpeg.P(true), function() nest() return true end)
+          function nest() lpeg.match(cmt, '') end
+          return pcall(nest)
+        end)
+        shape('captures', function()
+          local nest
+          local p = lpeg.P(true)
+          for _ = 1, 150 do p = lpeg.C(p) end
+          p = lpeg.Cmt(p, function() nest() return true end)
+          function nest() lpeg.match(p, '') end
+          return pcall(nest)
+        end)
+        shape('gsub', function()
+          local function nest() return (string.gsub('a', 'a', nest)) end
+          return pcall(nest)
+        end)
+        shape('sort', function()
+          local function nest() table.sort({2, 1}, function() nest() return false end) end
+          return pcall(nest)
+        end)
+        shape('coroutine', function()
+          local function nest() coroutine.wrap(nest)() end
+          return pcall(nest)
+        end)
+        shape('handler', function()
+          local nest
+          local cmt = lpeg.Cmt(lpeg.P(true), function() nest() return true end)
+          function nest() lpeg.match(cmt, '') end
+          return xpcall(nest, function(message) return 'handled ' .. message end)
+        end)
+        local results = {}
+        for _, entry in ipairs(shapes) do
+          results[#results + 1] = entry[1] .. ' ' .. outcome(entry[2]())
+        end
+        return table.concat(results, '\n')
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    let stack = super::thread_stack(2 << 20, 8 << 20);
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let result = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || eval(&state(mode), SCRIPT))
+            .unwrap()
+            .join()
+            .unwrap();
+        println!("{mode:?}\n{result}");
+    }
+}
+
+/// A script nests C calls of Lua, each through a C function with a large
+/// frame, on a thread with the stack of a library caller. Each chain stops
+/// with a Lua error, and a message handler of that error runs. The captures
+/// of a match can stop first, with the error of LPeg.
+#[cfg(unix)]
+#[test]
+fn nested_c_calls_of_lua_stop_before_the_stack_of_the_thread_ends() {
+    let output = super::host::run_child_test(
+        "tests::cstack::child_nests_c_calls_of_lua_on_a_small_stack",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected = |captures: &str| {
+        format!(
+            "match C stack overflow\n\
+            captures {captures}\n\
+            gsub C stack overflow\n\
+            sort C stack overflow\n\
+            coroutine C stack overflow\n\
+            handler handled C stack overflow\n"
+        )
+    };
+    for mode in ["Restricted", "Sandboxed"] {
+        assert!(
+            ["C stack overflow", "subcapture nesting too deep"]
+                .iter()
+                .any(|captures| stdout.contains(&format!("{mode}\n{}", expected(captures)))),
+            "{stdout}"
+        );
+    }
+}

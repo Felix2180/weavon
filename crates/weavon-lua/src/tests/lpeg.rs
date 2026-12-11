@@ -229,13 +229,9 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
           return table.concat(results, '\n')
         end)
         "#;
-    // A run with the C address sanitizer has larger C frames, and it sets
-    // RUST_MIN_STACK to a larger stack. The clamp keeps the stack small
-    // enough that each walk stops before the sizes of the script end.
-    let stack = std::env::var("RUST_MIN_STACK")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .map_or(3 << 19, |size: usize| size.clamp(2 << 20, 4 << 20));
+    // The upper bound keeps the stack small enough that each walk stops
+    // before the sizes of the script end.
+    let stack = super::thread_stack(3 << 19, 6 << 20);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -276,10 +272,7 @@ fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
         end
         return table.concat(results, '\n')
         "#;
-    let stack = std::env::var("RUST_MIN_STACK")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .map_or(8 << 20, |size: usize| size.max(8 << 20));
+    let stack = super::thread_stack(8 << 20, usize::MAX);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -304,10 +297,7 @@ fn a_pattern_of_many_nested_captures_compiles_on_the_stack_of_a_library_caller()
         for _ = 1, 7500 do p = lpeg.C(p) end
         return tostring(lpeg.match(p, 'b'))
         "#;
-    let stack = std::env::var("RUST_MIN_STACK")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .map_or(2 << 20, |size: usize| size.clamp(2 << 20, 8 << 20));
+    let stack = super::thread_stack(2 << 20, 8 << 20);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -413,7 +403,7 @@ fn child_collects_garbage_during_a_deep_pattern_walk() {
         return;
     }
     let result = std::thread::Builder::new()
-        .stack_size(4 << 20)
+        .stack_size(super::thread_stack(4 << 20, 8 << 20))
         .spawn(|| eval(&state(Mode::Full), SCRIPT))
         .unwrap()
         .join()
