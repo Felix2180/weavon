@@ -1058,3 +1058,38 @@ fn branching_recursive_partial_stops_at_load_limit() {
         "expected TooDeep, got {err:?}"
     );
 }
+
+#[test]
+fn a_split_around_the_body_renders_as_the_whole_for_any_metadata()
+-> Result<(), CompileError<String>> {
+    let titles = [
+        "plain",
+        "\u{F8FF}weavon-template-value\u{F8FF}",
+        "\u{F8FF}weavon-template-value\u{F8FF}-wide",
+    ];
+    let templates = [
+        "T[$title$]$if(foo)$B[$body$]$endif$",
+        "T[$title$]B[$body$]",
+        "B[$body$]T[$title$]$body$",
+        "$for(list)$[$it$]$endfor$B[$body$]",
+    ];
+    let body = literal("BODY");
+    for source in templates {
+        let template = compile(source)?;
+        for title in titles {
+            let mut fields = Context::new();
+            fields.insert("title", literal(title));
+            fields.insert("list", Val::List(vec![Val::Simple(literal(title))]));
+            let mut whole = fields.clone();
+            whole.insert("body", body.clone());
+            let expected = template.render(&whole).render(None);
+            if let Some((before, after)) =
+                template.render_around(&mut fields, "body", 1 << 20, None)
+            {
+                let joined = (before + body.clone() + after).render(None);
+                assert_eq!(joined, expected, "{source} with title {title:?}");
+            }
+        }
+    }
+    Ok(())
+}

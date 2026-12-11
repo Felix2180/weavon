@@ -684,3 +684,45 @@ fn info_commands_match_pandoc_3_14_line_endings() {
         "--print-highlight-style must emit LF bytes even on Windows"
     );
 }
+
+#[test]
+fn metadata_text_never_takes_the_place_of_the_body_in_a_template() {
+    let work = Work::new("template-body-place");
+    work.write("untaken.tpl", "T[$title$]$if(foo)$B[$body$]$endif$\n");
+    work.write("taken.tpl", "T[$title$]B[$body$]\n");
+    let input = "---\ntitle: \"\u{F8FF}weavon-template-value\u{F8FF}\"\n---\n\nBODY TEXT HERE\n";
+    let title = "T[\u{F8FF}weavon-template-value\u{F8FF}]";
+    let untaken = format!("{title}\n");
+    for (template, format, expected) in [
+        ("untaken", "html", untaken.clone()),
+        ("untaken", "markdown", untaken.clone()),
+        ("untaken", "rst", untaken.clone()),
+        ("untaken", "latex", untaken.clone()),
+        (
+            "taken",
+            "html",
+            format!("{title}B[<p>BODY TEXT HERE</p>]\n"),
+        ),
+        (
+            "taken",
+            "markdown",
+            format!("{title}B[BODY TEXT HERE\n\n]\n"),
+        ),
+        ("taken", "latex", format!("{title}B[BODY TEXT HERE]\n")),
+    ] {
+        let run = run_stdin(
+            &work,
+            &[
+                "-f",
+                "markdown",
+                "-t",
+                format,
+                &format!("--template={template}.tpl"),
+            ],
+            input,
+            |_| {},
+        );
+        assert_eq!(run.code, 0, "{template} {format}: {}", run.stderr);
+        assert_eq!(run.stdout, expected, "{template} {format}");
+    }
+}
