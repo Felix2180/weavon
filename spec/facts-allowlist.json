@@ -2923,25 +2923,25 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (3.5 seconds)"
     },
     {
-      "path": "crates/weavon-tagsoup-core/src/lib.rs",
+      "path": "crates/weavon-tagsoup-core/src/span.rs",
       "text": "/// Maximum byte length directly representable in a compact [`TextSpan`] (`4 GiB - 2`).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-tagsoup-core/src/lib.rs",
+      "path": "crates/weavon-tagsoup-core/src/span.rs",
       "text": "/// Maximum byte offset directly representable in a compact [`TextSpan`] (`2 GiB - 1`).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-tagsoup-core/src/lib.rs",
+      "path": "crates/weavon-tagsoup-core/src/compact.rs",
       "text": "/// Overflow table for spans whose offset exceeds 2 GiB (`MAX_COMPACT_OFFSET`)",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-tagsoup-core/src/lib.rs",
+      "path": "crates/weavon-tagsoup-core/src/compact.rs",
       "text": "/// or whose length exceeds `MAX_COMPACT_LEN`. Empty for all inputs `< 2 GiB`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -4820,7 +4820,7 @@
     },
     {
       "path": "docs/PRIOR_ART.md",
-      "text": "| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) <!-- history --> | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs` | ADR 13 |",
+      "text": "| HTML tag tokenizer and tag renderer | `tagsoup` 0.14.8 (the version of the Stackage snapshot `lts-24.51` that Pandoc 3.13 builds with) <!-- history --> | BSD-3-Clause | Port | `crates/weavon-tagsoup/src/tokens.rs`, `crates/weavon-tagsoup-core/src/lib.rs`, `crates/weavon-tagsoup-core/src/lexer.rs`, `crates/weavon-tagsoup-core/src/lexer/attributes.rs` | ADR 13 |",
       "class": "record",
       "reason": "third-party licence attribution or upstream provenance record"
     },
