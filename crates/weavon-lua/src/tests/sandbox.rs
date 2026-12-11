@@ -453,6 +453,63 @@ fn the_libraries_need_a_conversion() {
     );
 }
 
+/// Lua runs no hook in the finalizer of a file. A script gives many files
+/// one long table as the text that they did not write yet, with a number as
+/// its last value, and collects the files. The work of the finalizers stops
+/// the script at the instruction limit. The script then empties the table,
+/// so the writes at the end of the conversion do little work.
+#[test]
+fn the_finalizer_of_a_file_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(128 << 20),
+    };
+    let error = sandboxed_with(
+        "local tail = {} for i = 1, 99999 do tail[i] = '' end tail[100000] = 1 \
+         for _ = 1, 100 do \
+           local f = io.open('/srv/out/x.txt', 'w') f.dirty = true f.tail = tail \
+         end \
+         collectgarbage() \
+         for i = #tail, 1, -1 do tail[i] = nil end \
+         return 'collected'",
+        &mut sandbox_context(),
+        limits,
+    );
+    let text = format!("{error:?}");
+    assert!(text.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{text}");
+}
+
+/// A write to the host charges its bytes. A script that writes one large
+/// text many times to a file, to the standard output or with `print`
+/// stops at the instruction limit.
+#[test]
+fn each_write_to_the_host_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(128 << 20),
+    };
+    for write in [
+        "local f = io.open('/srv/out/x.txt', 'w') f:write(text) f:close()",
+        "io.write(text)",
+        "print(text)",
+    ] {
+        let error = sandboxed_with(
+            &format!(
+                "local text = ('x'):rep(1 << 22) \
+                 for _ = 1, 200 do {write} end \
+                 return 'written'"
+            ),
+            &mut sandbox_context(),
+            limits,
+        );
+        let text = format!("{error:?}");
+        assert!(
+            text.contains(crate::INSTRUCTION_LIMIT_MESSAGE),
+            "{write}: {text}"
+        );
+    }
+}
+
 #[test]
 fn a_script_cannot_register_a_finalizer() {
     // Lua runs no hook in a `__gc` function, so an endless finalizer would
