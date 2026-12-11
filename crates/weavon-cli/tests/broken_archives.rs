@@ -13,8 +13,11 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use weavon_archive::zip::ArchiveWriter;
 
@@ -625,23 +628,64 @@ struct Outcome {
     stderr: String,
 }
 
+/// The longest run of one conversion. A longer run stops with the code -1.
+const RUN_LIMIT: Duration = Duration::from_secs(60);
+
 fn run(program: &Path, compat: bool, input: &Path) -> Outcome {
-    let mut command = Command::new("/usr/bin/perl");
-    command.args(["-e", "alarm 60; exec @ARGV"]).arg(program);
+    let mut command = Command::new(program);
     if compat {
         command.arg("--compat=pandoc-3.14");
     }
-    let out = command
+    let mut child = command
         .args(["-f", "docx", "-t", "plain"])
         .arg(input)
         .env("GHCRTS", "-M3g")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    let stdout = read_in_thread(child.stdout.take().unwrap());
+    let stderr = read_in_thread(child.stderr.take().unwrap());
+    let started = Instant::now();
+    let code = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status.code().unwrap_or(-1);
+        }
+        if started.elapsed() >= RUN_LIMIT {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break -1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     Outcome {
-        code: out.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        code,
+        stdout: lf_lines(&stdout.join().unwrap()),
+        stderr: String::from_utf8_lossy(&stderr.join().unwrap()).into_owned(),
+    }
+}
+
+fn read_in_thread(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).unwrap();
+        bytes
+    })
+}
+
+/// Returns `stdout` with LF line ends, as the oracle results store it. On
+/// Windows each line of the standard output must end in CRLF.
+fn lf_lines(stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stdout);
+    if cfg!(windows) {
+        assert!(
+            !text.replace("\r\n", "").contains('\n'),
+            "a line without CRLF: {text:?}"
+        );
+        text.replace("\r\n", "\n")
+    } else {
+        text.into_owned()
     }
 }
 
