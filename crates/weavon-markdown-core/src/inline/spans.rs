@@ -307,64 +307,10 @@ impl<'s> Inl<'_, 's> {
             return false;
         }
         if !image && self.ext(Extension::Footnotes) && self.s.byte(open + 1) == Some(b'^') {
-            let key_str = self.slice(open + 2, close);
-            if self.p.in_note {
-                if let Some((k, _)) = self.p.notes.get_key_value(key_str) {
-                    self.p.used_notes.push(Rc::clone(k));
-                }
-                return false;
-            }
-            if let Some((k, (body, bytes))) = self.p.notes.get_key_value(key_str) {
-                let bytes = *bytes;
-                let key_rc = Rc::clone(k);
-                self.i = close + 1;
-                self.p.used_notes.push(key_rc);
-                if self.p.counting {
-                    self.p.note_number += 1;
-                    return true;
-                }
-                if let Some(left) = self.p.expansion_left.checked_sub(bytes) {
-                    self.p.expansion_left = left;
-                } else {
-                    let _ = self.p.charge_expansion(bytes);
-                    return true;
-                }
-                let entry = match body {
-                    crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
-                    crate::block::NoteBody::PlainLine(src, start, end) => {
-                        Err((Rc::clone(src), *start, *end))
-                    }
-                };
-                match entry {
-                    Ok(blocks) => {
-                        let note = self.note(blocks);
-                        out.push(note);
-                    }
-                    Err((src, start, end)) => {
-                        self.p.note_number += 1;
-                        let text = src.get(start..end).unwrap_or("");
-                        let saved_depth = self.p.depth;
-                        self.p.depth = self.depth;
-                        let inlines = self.p.parse_inlines(text);
-                        self.p.depth = saved_depth;
-                        out.push(Inline::Note(vec![Block::Para(inlines)]));
-                    }
-                }
-                return true;
-            }
-            // A reference to a note with no definition is text, and it
-            // takes a note number.
-            let valid_missing = !key_str.is_empty()
-                && !key_str.contains(|c: char| c.is_whitespace() || matches!(c, '^' | '[' | ']'));
-            if valid_missing {
-                let mut text = Text::with_capacity(key_str.len() + 3);
-                text.push_str("[^");
-                text.push_str(key_str);
-                text.push(']');
-                self.i = close + 1;
-                self.p.note_number += 1;
-                out.push(Inline::Str(text));
-                return true;
+            match self.note_bracket(open, close, out) {
+                NoteBracket::Read => return true,
+                NoteBracket::Rejected => return false,
+                NoteBracket::NotNote => {}
             }
         }
         if image && self.ext(Extension::Footnotes) && self.s.byte(open + 1) == Some(b'^') {
@@ -403,21 +349,7 @@ impl<'s> Inl<'_, 's> {
             && self.s.byte(open + 1) == Some(b'[')
             && self.s.byte(close - 1) == Some(b']')
         {
-            let inner = self.slice(open + 2, close - 1);
-            let (url, title) = match inner.split_once('|') {
-                Some((a, b)) if self.ext(Extension::WikilinksTitleAfterPipe) => (a, b),
-                Some((a, b)) => (b, a),
-                None => (inner, inner),
-            };
-            self.i = close + 1;
-            let text = self.sub(title.trim_matches(SPACE), true);
-            let attr = Attr::new("", vec!["wikilink".into()], vec![]);
-            let target = Target::new(url.trim_matches(SPACE), "");
-            out.push(if image {
-                Inline::image(attr, text, target)
-            } else {
-                Inline::link(attr, text, target)
-            });
+            self.wikilink_bracket(image, open, close, out);
             return true;
         }
         if self.reference_link(image, open, close, out) {
@@ -450,10 +382,99 @@ impl<'s> Inl<'_, 's> {
         if image || self.in_link {
             return false;
         }
-        // A bracket that is not a link keeps its brackets, and its content
-        // is parsed on its own, so that a delimiter inside cannot close an
-        // emphasis outside. The label of a reference link with no definition
-        // is text in the same way, so that `[a][b](u)` has no link.
+        self.plain_bracket(open, close, out);
+        true
+    }
+
+    #[inline]
+    fn note_bracket(&mut self, open: usize, close: usize, out: &mut Vec<Inline>) -> NoteBracket {
+        let key_str = self.slice(open + 2, close);
+        if self.p.in_note {
+            if let Some((k, _)) = self.p.notes.get_key_value(key_str) {
+                self.p.used_notes.push(Rc::clone(k));
+            }
+            return NoteBracket::Rejected;
+        }
+        if let Some((k, (body, bytes))) = self.p.notes.get_key_value(key_str) {
+            let bytes = *bytes;
+            let key_rc = Rc::clone(k);
+            self.i = close + 1;
+            self.p.used_notes.push(key_rc);
+            if self.p.counting {
+                self.p.note_number += 1;
+                return NoteBracket::Read;
+            }
+            if let Some(left) = self.p.expansion_left.checked_sub(bytes) {
+                self.p.expansion_left = left;
+            } else {
+                let _ = self.p.charge_expansion(bytes);
+                return NoteBracket::Read;
+            }
+            let entry = match body {
+                crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
+                crate::block::NoteBody::PlainLine(src, start, end) => {
+                    Err((Rc::clone(src), *start, *end))
+                }
+            };
+            match entry {
+                Ok(blocks) => {
+                    let note = self.note(blocks);
+                    out.push(note);
+                }
+                Err((src, start, end)) => {
+                    self.p.note_number += 1;
+                    let text = src.get(start..end).unwrap_or("");
+                    let saved_depth = self.p.depth;
+                    self.p.depth = self.depth;
+                    let inlines = self.p.parse_inlines(text);
+                    self.p.depth = saved_depth;
+                    out.push(Inline::Note(vec![Block::Para(inlines)]));
+                }
+            }
+            return NoteBracket::Read;
+        }
+        // A reference to a note with no definition is text, and it
+        // takes a note number.
+        let valid_missing = !key_str.is_empty()
+            && !key_str.contains(|c: char| c.is_whitespace() || matches!(c, '^' | '[' | ']'));
+        if valid_missing {
+            let mut text = Text::with_capacity(key_str.len() + 3);
+            text.push_str("[^");
+            text.push_str(key_str);
+            text.push(']');
+            self.i = close + 1;
+            self.p.note_number += 1;
+            out.push(Inline::Str(text));
+            return NoteBracket::Read;
+        }
+        NoteBracket::NotNote
+    }
+
+    #[inline]
+    fn wikilink_bracket(&mut self, image: bool, open: usize, close: usize, out: &mut Vec<Inline>) {
+        let inner = self.slice(open + 2, close - 1);
+        let (url, title) = match inner.split_once('|') {
+            Some((a, b)) if self.ext(Extension::WikilinksTitleAfterPipe) => (a, b),
+            Some((a, b)) => (b, a),
+            None => (inner, inner),
+        };
+        self.i = close + 1;
+        let text = self.sub(title.trim_matches(SPACE), true);
+        let attr = Attr::new("", vec!["wikilink".into()], vec![]);
+        let target = Target::new(url.trim_matches(SPACE), "");
+        out.push(if image {
+            Inline::image(attr, text, target)
+        } else {
+            Inline::link(attr, text, target)
+        });
+    }
+
+    /// A bracket that is not a link keeps its brackets, and its content
+    /// is parsed on its own, so that a delimiter inside cannot close an
+    /// emphasis outside. The label of a reference link with no definition
+    /// is text in the same way, so that `[a][b](u)` has no link.
+    #[inline]
+    fn plain_bracket(&mut self, open: usize, close: usize, out: &mut Vec<Inline>) {
         let mut local = self.bracket_text(open + 1..close);
         let mut last = close;
         // An empty second label stays for the next parse when the empty
@@ -486,7 +507,6 @@ impl<'s> Inl<'_, 's> {
         };
         self.i = end.unwrap_or(last + 1);
         out.extend(merge(local));
-        true
     }
 
     pub fn window(&self, range: Range<usize>) -> Slice<'s> {
@@ -680,4 +700,10 @@ fn make_span(attr: Attr, inner: Vec<Inline>) -> Inline {
         return Inline::SmallCaps(inner);
     }
     Inline::span(attr, inner)
+}
+
+enum NoteBracket {
+    Read,
+    Rejected,
+    NotNote,
 }

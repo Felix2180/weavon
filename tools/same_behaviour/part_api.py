@@ -4,6 +4,12 @@ The part reads the rustdoc JSON that the pinned toolchain writes with RUSTC_BOOT
 item under its public path, with its signature, fields, variants, trait items
 and impls. It does not use item numbers or the file of definition, so a move
 of an item into a private child module with a `pub use` gives no difference.
+The public items of the inherent impl blocks of one type are one entry, grouped
+by the generics and bounds of the block. A move of methods into a new `impl`
+block with the same generics and bounds, for example in a child module, gives
+no difference. A move into a block with other bounds is a difference.
+A type of a different compared crate has its public path, not the path of its
+definition.
 """
 
 import hashlib
@@ -18,7 +24,7 @@ NAME = "api"
 FORMAT_VERSIONS = {61}
 KEPT_ATTRIBUTES = re.compile(r"non_exhaustive|must_use|repr|deprecated|no_mangle|export_name|automatically_derived")
 LIBRARY_KINDS = {"lib", "rlib", "cdylib", "staticlib"}
-ID_LISTS = {"fields", "variants", "items", "impls", "implementations", "tuple"}
+ID_LISTS = {"fields", "variants", "items", "implementations", "tuple"}
 
 
 class Reader:
@@ -28,14 +34,28 @@ class Reader:
         self.index = doc["index"]
         self.paths = doc["paths"]
         self.crate = self.index[str(doc["root"])]["name"]
+        self.aliases = {}
         self.reached = {}
         self.extra = {}
         self._memo = {}
         self._walk(doc["root"], (self.crate,), frozenset())
         self.public = {i: min(paths, key=lambda p: (len(p), p)) for i, paths in self.reached.items()}
+
+    def describe_all(self, aliases=None):
+        self.aliases = aliases or {}
         self.entries = {"::".join(p): self.describe(i) for i, paths in self.reached.items() for p in paths}
         self.entries.update(self.extra)
         self._impls()
+        return self.entries
+
+    def public_paths(self):
+        """Maps the definition path of each public item to its public path."""
+        found = {}
+        for ident, path in self.public.items():
+            entry = self.paths.get(str(ident))
+            if entry is not None and entry["crate_id"] == 0:
+                found["::".join(entry["path"])] = "::".join(path)
+        return found
 
     def item(self, ident):
         return self.index.get(str(ident))
@@ -87,10 +107,15 @@ class Reader:
                 head = self.resolve_ids({"trait": body["trait"], "for": body["for"]})
                 label = hashlib.sha1(json.dumps(head, sort_keys=True).encode()).hexdigest()[:8]
                 trait = self.name_of(body["trait"]["id"]) if body["trait"] else "inherent"
-                key = f"impl {trait} for {self.name_of(heads[-1]) if heads[-1] else 'type'} [{label}]"
+                key = f"impl {trait} for {self.name_of(heads[-1]) if heads[-1] is not None else 'type'} [{label}]"
                 blocks.setdefault(key, []).append(self.describe(int(ident)))
         for key, described in blocks.items():
-            self.entries[key] = described[0] if len(described) == 1 else json.dumps(sorted(described))
+            if key.startswith("impl inherent "):
+                merged = merge_inherent(described)
+                if merged is not None:
+                    self.entries[key] = merged
+            else:
+                self.entries[key] = described[0] if len(described) == 1 else json.dumps(sorted(described))
 
     @staticmethod
     def head_id(ty):
@@ -119,7 +144,10 @@ class Reader:
         entry = self.paths.get(str(ident))
         if entry is None:
             return None
-        return "::".join(entry["path"]) if entry["crate_id"] != 0 else entry["path"][-1]
+        if entry["crate_id"] == 0:
+            return entry["path"][-1]
+        path = "::".join(entry["path"])
+        return self.aliases.get(path, path)
 
     def resolve_ids(self, value, key=None):
         if isinstance(value, dict):
@@ -128,6 +156,8 @@ class Reader:
             for name, inner in value.items():
                 if name == "id" and isinstance(inner, int):
                     cleaned["item"] = self.name_of(inner) or f"unresolved {value.get('path')}"
+                elif name == "impls":
+                    continue
                 elif not (named and name == "path"):
                     cleaned[name] = self.resolve_ids(inner, name)
             return cleaned
@@ -147,8 +177,25 @@ class Reader:
         return json.dumps({"name": item["name"], "item": json.loads(self.describe(ident))}, sort_keys=True)
 
 
-def read(path):
-    return Reader(json.loads(Path(path).read_text(encoding="utf-8"))).entries
+def merge_inherent(described):
+    by_shape = {}
+    for block in map(json.loads, described):
+        impl = block["inner"]["impl"]
+        if impl["items"]:
+            shape = dict(block, inner={"impl": {k: v for k, v in impl.items() if k != "items"}})
+            by_shape.setdefault(json.dumps(shape, sort_keys=True), set()).update(impl["items"])
+    if not by_shape:
+        return None
+    return json.dumps({s: sorted(i) for s, i in by_shape.items()}, sort_keys=True)
+
+
+def read_all(paths):
+    """Reads the rustdoc JSON of each crate. A type of one of these crates gets its public path in the others."""
+    readers = {name: Reader(json.loads(Path(path).read_text(encoding="utf-8"))) for name, path in paths.items()}
+    aliases = {}
+    for reader in readers.values():
+        aliases.update(reader.public_paths())
+    return {name: reader.describe_all(aliases) for name, reader in readers.items()}
 
 
 def compare(crate, base, head):
@@ -187,7 +234,7 @@ def document(side, names):
     missing = sorted(name for name, path in files.items() if not path.is_file())
     if missing:
         raise KitError(f"cargo doc wrote no JSON on {side.role} for {', '.join(missing)}")
-    return {name: read(path) for name, path in files.items()}
+    return read_all(files)
 
 
 def run(sides, crates):

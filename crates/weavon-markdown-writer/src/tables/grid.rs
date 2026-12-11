@@ -16,6 +16,83 @@ pub(super) fn grid_span_lines(
     if columns == 0 {
         return Ok(vec![Text::from("|  |"); l.owner.len()]);
     }
+    let widths = span_column_widths(g, l, docs, line_columns, no_wrap);
+    if widths
+        .iter()
+        .copied()
+        .fold(1usize, |total, width| total.saturating_add(width + 3))
+        > output_limit
+    {
+        return Err(crate::table_size_error());
+    }
+    let texts: Vec<Vec<Text>> = l
+        .cells
+        .iter()
+        .zip(docs)
+        .map(|(p, doc)| doc_lines(doc, Some(span_width(&widths, p))))
+        .collect();
+    let heights = span_row_heights(l, &texts);
+    let rows = l.owner.len();
+    // Both the alignment line of a headless table (top border) and the
+    // header separator (`===`) have a `+` wherever any row has a cell edge,
+    // and each cell marks `:` on its own start/end column according to the
+    // column alignment of its starting column.
+    let top_edge: Vec<bool> = (0..columns)
+        .map(|c| c > 0 && (0..rows).any(|r| !l.same(r, c - 1, c)))
+        .collect();
+    let mut align_left = vec![false; columns];
+    let mut align_right = vec![false; columns];
+    let mut mark_align = |start: usize, end: usize| match g
+        .aligns
+        .get(start)
+        .copied()
+        .unwrap_or(Alignment::AlignDefault)
+    {
+        Alignment::AlignLeft => align_left[start] = true,
+        Alignment::AlignRight => align_right[end] = true,
+        Alignment::AlignCenter => {
+            align_left[start] = true;
+            align_right[end] = true;
+        }
+        Alignment::AlignDefault => {}
+    };
+    for p in &l.cells {
+        mark_align(p.col, p.col + p.cols - 1);
+    }
+    for row in &l.owner {
+        for (c, slot) in row.iter().enumerate() {
+            if slot.is_none() {
+                mark_align(c, c);
+            }
+        }
+    }
+    let mut tops = Vec::with_capacity(rows);
+    let mut y = 0;
+    for height in &heights {
+        tops.push(y);
+        y += height + 1;
+    }
+    let table = SpanTable {
+        l,
+        docs,
+        widths: &widths,
+        texts: &texts,
+        tops: &tops,
+        top_edge: &top_edge,
+        align_left: &align_left,
+        align_right: &align_right,
+    };
+    span_rows(&table, &heights, header_rule, output_limit)
+}
+
+fn span_column_widths(
+    g: &Grid<'_>,
+    l: &Layout<'_>,
+    docs: &[Doc],
+    line_columns: usize,
+    no_wrap: bool,
+) -> Vec<usize> {
+    let columns = g.aligns.len();
     let room = |part: f64| {
         let chars = (line_columns as f64 * part).floor();
         let chars = if chars.is_finite() && chars > 0.0 {
@@ -121,136 +198,129 @@ pub(super) fn grid_span_lines(
             }
         }
     }
-    if widths
-        .iter()
-        .copied()
-        .fold(1usize, |total, width| total.saturating_add(width + 3))
-        > output_limit
-    {
-        return Err(crate::table_size_error());
-    }
-    let span_width =
-        |p: &Placed<'_>| widths[p.col..p.col + p.cols].iter().sum::<usize>() + 3 * (p.cols - 1);
-    let texts: Vec<Vec<Text>> = l
-        .cells
-        .iter()
-        .zip(docs)
-        .map(|(p, doc)| doc_lines(doc, Some(span_width(p))))
-        .collect();
-    let rows = l.owner.len();
+    widths
+}
+
+fn span_row_heights(l: &Layout<'_>, texts: &[Vec<Text>]) -> Vec<usize> {
     // The text of a cell that spans rows stays in its first row.
-    let mut heights = vec![1usize; rows];
-    for (p, text) in l.cells.iter().zip(&texts) {
+    let mut heights = vec![1usize; l.owner.len()];
+    for (p, text) in l.cells.iter().zip(texts) {
         heights[p.row] = heights[p.row].max(text.len());
     }
-    // Both the alignment line of a headless table (top border) and the
-    // header separator (`===`) have a `+` wherever any row has a cell edge,
-    // and each cell marks `:` on its own start/end column according to the
-    // column alignment of its starting column.
-    let top_edge: Vec<bool> = (0..columns)
-        .map(|c| c > 0 && (0..rows).any(|r| !l.same(r, c - 1, c)))
-        .collect();
-    let mut align_left = vec![false; columns];
-    let mut align_right = vec![false; columns];
-    let mut mark_align = |start: usize, end: usize| match g
-        .aligns
-        .get(start)
-        .copied()
-        .unwrap_or(Alignment::AlignDefault)
-    {
-        Alignment::AlignLeft => align_left[start] = true,
-        Alignment::AlignRight => align_right[end] = true,
-        Alignment::AlignCenter => {
-            align_left[start] = true;
-            align_right[end] = true;
-        }
-        Alignment::AlignDefault => {}
-    };
-    for p in &l.cells {
-        mark_align(p.col, p.col + p.cols - 1);
-    }
-    for row in &l.owner {
-        for (c, slot) in row.iter().enumerate() {
-            if slot.is_none() {
-                mark_align(c, c);
-            }
-        }
-    }
-    let mut tops = Vec::with_capacity(rows);
-    let mut y = 0;
-    for height in &heights {
-        tops.push(y);
-        y += height + 1;
-    }
-    // One line of the table at height `y`: the columns where `text` holds
-    // show the text of a cell, the others a border of `fill`.
-    let line =
-        |y: usize, above: Option<usize>, below: Option<usize>, fill: char, aligns: bool| -> Text {
-            let owner = |c: usize| {
-                let row = above.or(below)?;
-                let index = l.owner[row][c]?;
-                let shown = match (above, below) {
-                    (Some(a), Some(b)) => l.owner[a][c] == l.owner[b][c],
-                    _ => above == below,
-                };
-                shown.then_some(index)
+    heights
+}
+
+struct SpanTable<'a> {
+    l: &'a Layout<'a>,
+    docs: &'a [Doc],
+    widths: &'a [usize],
+    texts: &'a [Vec<Text>],
+    tops: &'a [usize],
+    top_edge: &'a [bool],
+    align_left: &'a [bool],
+    align_right: &'a [bool],
+}
+
+fn span_width(widths: &[usize], p: &Placed<'_>) -> usize {
+    widths[p.col..p.col + p.cols].iter().sum::<usize>() + 3 * (p.cols - 1)
+}
+
+impl SpanTable<'_> {
+    fn span_border(
+        &self,
+        y: usize,
+        above: Option<usize>,
+        below: Option<usize>,
+        fill: char,
+        aligns: bool,
+    ) -> Text {
+        let l = self.l;
+        let columns = self.widths.len();
+        let owner = |c: usize| {
+            let row = above.or(below)?;
+            let index = l.owner[row][c]?;
+            let shown = match (above, below) {
+                (Some(a), Some(b)) => l.owner[a][c] == l.owner[b][c],
+                _ => above == below,
             };
-            let vertical = |row: Option<usize>, c: usize| row.is_some_and(|r| !l.same(r, c - 1, c));
-            let mut out = Text::default();
-            let mut c = 0;
-            while c < columns {
-                let shown = owner(c);
-                let junction = |filled: bool| {
-                    if c == 0 {
-                        if filled { '+' } else { '|' }
+            shown.then_some(index)
+        };
+        let vertical = |row: Option<usize>, c: usize| row.is_some_and(|r| !l.same(r, c - 1, c));
+        let mut out = Text::default();
+        let mut c = 0;
+        while c < columns {
+            let shown = owner(c);
+            let junction = |filled: bool| {
+                if c == 0 {
+                    if filled { '+' } else { '|' }
+                } else {
+                    let before = owner(c - 1);
+                    let edge = if aligns {
+                        self.top_edge[c]
                     } else {
-                        let before = owner(c - 1);
-                        let edge = if aligns {
-                            top_edge[c]
-                        } else {
-                            vertical(above, c) || vertical(below, c)
-                        };
-                        match (before, shown) {
-                            (Some(_), Some(_)) => '|',
-                            (None, None) if !edge => fill,
-                            _ => '+',
-                        }
-                    }
-                };
-                match shown {
-                    Some(index) => {
-                        let p = &l.cells[index];
-                        out.push(junction(false));
-                        let text = texts[index].get(y - tops[p.row]).map_or("", Text::as_str);
-                        let raw_width = span_width(p);
-                        let width = if raw_width == 0 && !docs[index].is_empty() {
-                            1
-                        } else {
-                            raw_width
-                        };
-                        out.push(' ');
-                        out.push_str(&pad_text(Alignment::AlignLeft, width, text));
-                        out.push(' ');
-                        c = p.col + p.cols;
-                    }
-                    None => {
-                        out.push(if fill == ' ' { '|' } else { junction(true) });
-                        let left = if aligns && align_left[c] { ':' } else { fill };
-                        let right = if aligns && align_right[c] { ':' } else { fill };
-                        out.push(left);
-                        out.extend(std::iter::repeat_n(fill, widths[c]));
-                        out.push(right);
-                        c += 1;
+                        vertical(above, c) || vertical(below, c)
+                    };
+                    match (before, shown) {
+                        (Some(_), Some(_)) => '|',
+                        (None, None) if !edge => fill,
+                        _ => '+',
                     }
                 }
+            };
+            match shown {
+                Some(index) => {
+                    let p = &l.cells[index];
+                    out.push(junction(false));
+                    let text = self.texts[index]
+                        .get(y - self.tops[p.row])
+                        .map_or("", Text::as_str);
+                    let raw_width = span_width(self.widths, p);
+                    let width = if raw_width == 0 && !self.docs[index].is_empty() {
+                        1
+                    } else {
+                        raw_width
+                    };
+                    out.push(' ');
+                    out.push_str(&pad_text(Alignment::AlignLeft, width, text));
+                    out.push(' ');
+                    c = p.col + p.cols;
+                }
+                None => {
+                    out.push(if fill == ' ' { '|' } else { junction(true) });
+                    let left = if aligns && self.align_left[c] {
+                        ':'
+                    } else {
+                        fill
+                    };
+                    let right = if aligns && self.align_right[c] {
+                        ':'
+                    } else {
+                        fill
+                    };
+                    out.push(left);
+                    out.extend(std::iter::repeat_n(fill, self.widths[c]));
+                    out.push(right);
+                    c += 1;
+                }
             }
-            out.push(if fill == ' ' || owner(columns - 1).is_some() {
-                '|'
-            } else {
-                '+'
-            });
-            out
-        };
+        }
+        out.push(if fill == ' ' || owner(columns - 1).is_some() {
+            '|'
+        } else {
+            '+'
+        });
+        out
+    }
+}
+
+fn span_rows(
+    table: &SpanTable<'_>,
+    heights: &[usize],
+    header_rule: bool,
+    output_limit: usize,
+) -> Result<Vec<Text>> {
+    let l = table.l;
+    let rows = l.owner.len();
     let fill_after = |r: usize| {
         let foot_edge = l.foot_start.is_some_and(|f| r + 1 == f || r + 1 == rows);
         if header_rule && r + 1 == l.head_rows || foot_edge {
@@ -268,21 +338,21 @@ pub(super) fn grid_span_lines(
         lines.push(text);
         Ok(())
     };
-    push_line(line(
+    push_line(table.span_border(
         0,
         None,
         (rows > 0).then_some(0),
         '-',
         !header_rule || l.head_rows == 0,
     ))?;
-    for r in 0..rows {
-        for k in 0..heights[r] {
-            push_line(line(tops[r] + k, Some(r), Some(r), ' ', false))?;
+    for (r, &height) in heights.iter().enumerate() {
+        for k in 0..height {
+            push_line(table.span_border(table.tops[r] + k, Some(r), Some(r), ' ', false))?;
         }
         let below = (r + 1 < rows).then_some(r + 1);
         let aligns = header_rule && r + 1 == l.head_rows;
-        push_line(line(
-            tops[r] + heights[r],
+        push_line(table.span_border(
+            table.tops[r] + height,
             Some(r),
             below,
             fill_after(r),

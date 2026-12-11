@@ -268,79 +268,103 @@ impl Html<'_> {
             self.out.newline();
         }
         if has_widths {
-            self.out.cr();
-            self.out.text_sized("<colgroup>", 10);
-            self.out.newline();
-            let html5 = self.html5();
-            let mut buf = String::with_capacity(16);
-            for spec in &table.col_specs {
-                self.out.cr();
-                match spec.width {
-                    ColWidth::ColWidth(width) => {
-                        let floored = (width * 100.0).floor();
-                        buf.clear();
-                        if floored.is_finite() && (0.0..=1000.0).contains(&floored) {
-                            use std::fmt::Write as _;
-                            if html5 {
-                                let _ = write!(buf, "width: {}%", floored as u32);
-                                self.void_str("col", &[("style", buf.as_str())]);
-                            } else {
-                                let _ = write!(buf, "{}%", floored as u32);
-                                self.void_str("col", &[("width", buf.as_str())]);
-                            }
-                        } else {
-                            let percent = format!("{floored:.0}%");
-                            if html5 {
-                                let style = format!("width: {percent}");
-                                self.void_str("col", &[("style", style.as_str())]);
-                            } else {
-                                self.void_str("col", &[("width", percent.as_str())]);
-                            }
-                        }
-                    }
-                    ColWidth::ColWidthDefault => {
-                        self.out.text_sized("<col />", 7);
-                    }
-                }
-            }
-            self.out.cr();
-            self.out.text_sized("</colgroup>", 11);
-            self.out.newline();
+            self.table_colgroup(col_specs);
         }
         if !table.head.rows.is_empty() {
-            match classify_grid(&table.head.rows, columns) {
-                GridKind::AllBlank => {}
-                GridKind::Simple => {
-                    self.out.cr();
-                    if table.head.attr.is_empty() {
-                        self.out.text_sized("<thead>", 7);
-                        self.out.newline();
-                        self.rows_raw(&table.head.rows, col_specs, usize::MAX, depth)?;
-                        self.out.cr();
-                        self.out.text_sized("</thead>", 8);
+            self.table_head(table, columns, depth)?;
+        }
+        self.table_bodies(table, columns, depth)?;
+        if !table.foot.rows.is_empty() {
+            self.table_foot(table, columns, depth)?;
+        }
+        self.out.newline();
+        self.out.text_sized("</table>", 8);
+        if !later.is_empty() {
+            self.report_later(later);
+        }
+        Ok(())
+    }
+
+    fn table_colgroup(&mut self, col_specs: &[ColSpec]) {
+        self.out.cr();
+        self.out.text_sized("<colgroup>", 10);
+        self.out.newline();
+        let html5 = self.html5();
+        let mut buf = String::with_capacity(16);
+        for spec in col_specs {
+            self.out.cr();
+            match spec.width {
+                ColWidth::ColWidth(width) => {
+                    let floored = (width * 100.0).floor();
+                    buf.clear();
+                    if floored.is_finite() && (0.0..=1000.0).contains(&floored) {
+                        use std::fmt::Write as _;
+                        if html5 {
+                            let _ = write!(buf, "width: {}%", floored as u32);
+                            self.void_str("col", &[("style", buf.as_str())]);
+                        } else {
+                            let _ = write!(buf, "{}%", floored as u32);
+                            self.void_str("col", &[("width", buf.as_str())]);
+                        }
                     } else {
-                        let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
-                        self.section_element("thead", &attrs, |w| {
-                            w.rows_raw(&table.head.rows, col_specs, usize::MAX, depth)
-                        })?;
-                        self.report_later(head_later);
+                        let percent = format!("{floored:.0}%");
+                        if html5 {
+                            let style = format!("width: {percent}");
+                            self.void_str("col", &[("style", style.as_str())]);
+                        } else {
+                            self.void_str("col", &[("width", percent.as_str())]);
+                        }
                     }
-                    self.out.newline();
                 }
-                GridKind::Complex => {
-                    let head = normalize(&table.head.rows, columns, 0);
-                    if !all_blank(&head) {
-                        self.out.cr();
-                        let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
-                        self.section_element("thead", &attrs, |w| {
-                            w.rows(&head, col_specs, usize::MAX, depth)
-                        })?;
-                        self.report_later(head_later);
-                        self.out.newline();
-                    }
+                ColWidth::ColWidthDefault => {
+                    self.out.text_sized("<col />", 7);
                 }
             }
         }
+        self.out.cr();
+        self.out.text_sized("</colgroup>", 11);
+        self.out.newline();
+    }
+
+    fn table_head(&mut self, table: &Table, columns: usize, depth: usize) -> Result<()> {
+        let col_specs = &table.col_specs;
+        match classify_grid(&table.head.rows, columns) {
+            GridKind::AllBlank => {}
+            GridKind::Simple => {
+                self.out.cr();
+                if table.head.attr.is_empty() {
+                    self.out.text_sized("<thead>", 7);
+                    self.out.newline();
+                    self.rows_raw(&table.head.rows, col_specs, usize::MAX, depth)?;
+                    self.out.cr();
+                    self.out.text_sized("</thead>", 8);
+                } else {
+                    let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
+                    self.section_element("thead", &attrs, |w| {
+                        w.rows_raw(&table.head.rows, col_specs, usize::MAX, depth)
+                    })?;
+                    self.report_later(head_later);
+                }
+                self.out.newline();
+            }
+            GridKind::Complex => {
+                let head = normalize(&table.head.rows, columns, 0);
+                if !all_blank(&head) {
+                    self.out.cr();
+                    let (attrs, head_later) = self.warn_later(|w| w.attrs(&table.head.attr));
+                    self.section_element("thead", &attrs, |w| {
+                        w.rows(&head, col_specs, usize::MAX, depth)
+                    })?;
+                    self.report_later(head_later);
+                    self.out.newline();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn table_bodies(&mut self, table: &Table, columns: usize, depth: usize) -> Result<()> {
+        let col_specs = &table.col_specs;
         for body in &table.bodies {
             let row_heads = usize::try_from(body.row_head_columns).unwrap_or(0);
             self.out.cr();
@@ -391,42 +415,38 @@ impl Html<'_> {
                 self.report_later(body_later);
             }
         }
-        if !table.foot.rows.is_empty() {
-            match classify_grid(&table.foot.rows, columns) {
-                GridKind::AllBlank => {}
-                GridKind::Simple => {
-                    if table.foot.attr.is_empty() {
-                        self.out.text_sized("<tfoot>", 7);
-                        self.out.newline();
-                        self.rows_raw(&table.foot.rows, col_specs, 0, depth)?;
-                        self.out.cr();
-                        self.out.text_sized("</tfoot>", 8);
-                    } else {
-                        let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
-                        self.section_element("tfoot", &attrs, |w| {
-                            w.rows_raw(&table.foot.rows, col_specs, 0, depth)
-                        })?;
-                        self.report_later(foot_later);
-                    }
+        Ok(())
+    }
+
+    fn table_foot(&mut self, table: &Table, columns: usize, depth: usize) -> Result<()> {
+        let col_specs = &table.col_specs;
+        match classify_grid(&table.foot.rows, columns) {
+            GridKind::AllBlank => {}
+            GridKind::Simple => {
+                if table.foot.attr.is_empty() {
+                    self.out.text_sized("<tfoot>", 7);
+                    self.out.newline();
+                    self.rows_raw(&table.foot.rows, col_specs, 0, depth)?;
+                    self.out.cr();
+                    self.out.text_sized("</tfoot>", 8);
+                } else {
+                    let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
+                    self.section_element("tfoot", &attrs, |w| {
+                        w.rows_raw(&table.foot.rows, col_specs, 0, depth)
+                    })?;
+                    self.report_later(foot_later);
+                }
+                self.out.newline();
+            }
+            GridKind::Complex => {
+                let foot = normalize(&table.foot.rows, columns, 0);
+                if !all_blank(&foot) {
+                    let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
+                    self.section_element("tfoot", &attrs, |w| w.rows(&foot, col_specs, 0, depth))?;
+                    self.report_later(foot_later);
                     self.out.newline();
                 }
-                GridKind::Complex => {
-                    let foot = normalize(&table.foot.rows, columns, 0);
-                    if !all_blank(&foot) {
-                        let (attrs, foot_later) = self.warn_later(|w| w.attrs(&table.foot.attr));
-                        self.section_element("tfoot", &attrs, |w| {
-                            w.rows(&foot, col_specs, 0, depth)
-                        })?;
-                        self.report_later(foot_later);
-                        self.out.newline();
-                    }
-                }
             }
-        }
-        self.out.newline();
-        self.out.text_sized("</table>", 8);
-        if !later.is_empty() {
-            self.report_later(later);
         }
         Ok(())
     }

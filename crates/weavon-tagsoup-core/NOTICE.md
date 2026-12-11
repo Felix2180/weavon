@@ -3,7 +3,7 @@
 This crate contains material from the projects below. Each one keeps its own
 licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
-- The compact HTML tag lexer (`src/lib.rs`), split from `weavon-tagsoup/src/tokens.rs` and ported from `tagsoup` 0.14.8 (`Text.HTML.TagSoup.Specification` and `Implementation`, BSD-3-Clause).
+- The compact HTML tag lexer (`src/lib.rs`, `src/lexer.rs` and `src/lexer/attributes.rs`), split from `weavon-tagsoup/src/tokens.rs` and ported from `tagsoup` 0.14.8 (`Text.HTML.TagSoup.Specification` and `Implementation`, BSD-3-Clause).
 
 ## `tagsoup` 0.14.8
 

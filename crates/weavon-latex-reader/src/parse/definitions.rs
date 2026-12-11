@@ -15,37 +15,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         self.commit_body();
         self.skip_word_spaces();
         if command == "global" {
-            // Pandoc accepts only a `\def` or a `\let` form after `\global`.
-            let next_word = self
-                .peek_raw()
-                .and_then(|tok| self.tok_word(tok))
-                .map(str::to_owned);
-            return match next_word {
-                Some(word) if is_def_word(&word) || word == "let" => {
-                    let tok = self.bump();
-                    let origin = tok.map_or(origin, |tok| self.tok_origin(&tok));
-                    self.global = true;
-                    self.definition(&word, origin)
-                }
-                Some(word) if self.is_flag_setter(&word) => {
-                    self.global = true;
-                    Ok(())
-                }
-                _ => match self.peek_raw() {
-                    Some(tok) if tok.depth > 0 => {
-                        let (line, column) = self.resolve_origin(origin);
-                        Err(self.error_at_position(
-                            line,
-                            column,
-                            &format!(
-                                "unexpected {}",
-                                self.diagnostic_spelling(tok, self.scan().nth(1))
-                            ),
-                        ))
-                    }
-                    _ => Err(self.unexpected_word()),
-                },
-            };
+            return self.global_prefix(origin);
         }
         let global = std::mem::take(&mut self.global) || matches!(command, "gdef" | "xdef");
         if let Some(definition) = xparse::definition_kind(command) {
@@ -54,201 +24,255 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let level = self.group_level;
         self.star();
         match command {
-            "let" => {
-                let name = self.defined_name();
-                self.skip_spaces();
-                if matches!(self.peek_raw().map(|t| t.kind()), Some(Kind::Other('='))) {
-                    self.bump();
-                    self.skip_spaces();
-                }
-                let Some(mut target) = self.bump() else {
-                    return Ok(());
-                };
-                if self.field.is_some() {
-                    return Ok(());
-                }
-                let existing = match target.kind() {
-                    Kind::Word => self
-                        .tok_word(&target)
-                        .and_then(|word| self.macros.get(word))
-                        .cloned(),
-                    Kind::Symbol(c) => {
-                        let mut buf = [0u8; 4];
-                        self.macros.get(c.encode_utf8(&mut buf)).cloned()
-                    }
-                    _ => None,
-                };
-                let definition = existing.unwrap_or_else(|| {
-                    target.frozen = true;
-                    Macro {
-                        parameters: 0,
-                        default: None,
-                        signature: None,
-                        body: vec![target].into(),
-                        delimiters: None,
-                    }
-                });
-                if !is_ignored_macro_def(&name) {
-                    self.macros.define(name, definition, level, global);
-                }
-            }
-            _ if is_def_word(command) => {
-                let name = self.defined_name();
-                self.skip_spaces();
-                let mut parameters = 0;
-                let mut delimiters: Option<Vec<Vec<Tok>>> = None;
-                let mut unbraced_body = None;
-                while let Some(&tok) = self.peek_raw() {
-                    match tok.kind() {
-                        Kind::Open => break,
-                        Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
-                        Kind::Space => {
-                            if self.field.is_none() {
-                                return Err(self.error_at(&tok, "unexpected  "));
-                            }
-                        }
-                        Kind::Word | Kind::Symbol(_) => {
-                            if self.field.is_none() {
-                                self.bump();
-                                unbraced_body = Some(vec![tok]);
-                                break;
-                            }
-                        }
-                        Kind::Param(n) => {
-                            parameters = usize::from(n).max(parameters);
-                            if self.field.is_none() {
-                                delimiters
-                                    .get_or_insert_with(|| vec![Vec::new()])
-                                    .push(Vec::new());
-                            }
-                        }
-                        _ => {
-                            if self.field.is_none() {
-                                let parts = delimiters.get_or_insert_with(|| vec![Vec::new()]);
-                                if let Some(part) = parts.last_mut() {
-                                    part.push(tok);
-                                }
-                            }
-                        }
-                    }
-                    self.bump();
-                }
-                let mut body = match unbraced_body {
-                    Some(body) => body,
-                    None => self.argument_tokens().unwrap_or_default(),
-                };
-                if self.field.is_some() {
-                    return Ok(());
-                }
-                if matches!(command, "edef" | "xdef") {
-                    body = self.expand_tokens(body)?;
-                }
-                // Delimiters of other characters only; others keep the
-                // rule of undelimited parameters.
-                let delimiters = delimiters.and_then(|delimiters| {
-                    let delimited = delimiters.iter().flatten().next().is_some()
-                        && delimiters
-                            .iter()
-                            .flatten()
-                            .all(|tok| matches!(tok.kind(), Kind::Other(_)));
-                    delimited.then(|| {
-                        self.next_delimiter_id += 1;
-                        Arc::new(Delimiters {
-                            id: self.next_delimiter_id,
-                            chunks: delimiters.into_iter().map(Delimiter::new).collect(),
-                        })
-                    })
-                });
-                if !is_ignored_macro_def(&name) {
-                    self.macros.define(
-                        name,
-                        Macro {
-                            parameters,
-                            default: None,
-                            signature: None,
-                            body: body.into(),
-                            delimiters,
-                        },
-                        level,
-                        global,
-                    );
-                }
-            }
+            "let" => self.let_definition(level, global)?,
+            _ if is_def_word(command) => self.def_definition(command, level, global)?,
             "newenvironment" | "renewenvironment" | "provideenvironment" => {
-                let name = self.argument_source_text();
-                let (parameters, default) = self.parameter_specification();
-                self.require_text_argument()?;
-                let begin = self.argument_tokens().unwrap_or_default();
-                self.require_text_argument()?;
-                let end = self.argument_tokens().unwrap_or_default();
-                if self.field.is_some() {
-                    return Ok(());
-                }
-                if command != "renewenvironment" && self.environments.contains_key(&name) {
-                    return Ok(());
-                }
-                self.environments.define(
-                    name,
-                    EnvironmentMacro {
-                        parameters,
-                        default,
-                        signature: None,
-                        begin,
-                        end,
-                    },
-                    level,
-                    global,
-                );
+                self.environment_definition(command, level, global)?;
             }
-            _ => {
-                let name = self.defined_name();
-                let (parameters, default) = self.parameter_specification();
-                let mut body = self.argument_tokens().unwrap_or_default();
-                if self.field.is_some() {
-                    return Ok(());
-                }
-                if command == "DeclareMathOperator" {
-                    let op = self.tokens_text(&body);
-                    body = tokenize_into_arena(
-                        &format!("\\mathop{{\\mathrm{{{op}}}}}"),
-                        &mut self.pool,
-                        false,
-                    )?;
-                }
-                let exists = self.macros.contains_key(&name);
-                if exists && command == "newcommand" {
-                    let mut msg = Text::with_capacity(1 + name.len());
-                    msg.push('\\');
-                    msg.push_str(&name);
+            _ => self.command_definition(command, origin, level, global)?,
+        }
+        Ok(())
+    }
+
+    fn global_prefix(&mut self, origin: Origin) -> R<()> {
+        // Pandoc accepts only a `\def` or a `\let` form after `\global`.
+        let next_word = self
+            .peek_raw()
+            .and_then(|tok| self.tok_word(tok))
+            .map(str::to_owned);
+        match next_word {
+            Some(word) if is_def_word(&word) || word == "let" => {
+                let tok = self.bump();
+                let origin = tok.map_or(origin, |tok| self.tok_origin(&tok));
+                self.global = true;
+                self.definition(&word, origin)
+            }
+            Some(word) if self.is_flag_setter(&word) => {
+                self.global = true;
+                Ok(())
+            }
+            _ => match self.peek_raw() {
+                Some(tok) if tok.depth > 0 => {
                     let (line, column) = self.resolve_origin(origin);
-                    let pos = SourcePos::new(self.source_name.as_str(), line, column);
-                    self.context
-                        .report(LogMessage::MacroAlreadyDefined(msg, pos));
-                    return Ok(());
+                    Err(self.error_at_position(
+                        line,
+                        column,
+                        &format!(
+                            "unexpected {}",
+                            self.diagnostic_spelling(tok, self.scan().nth(1))
+                        ),
+                    ))
                 }
-                if exists && command == "providecommand" {
-                    return Ok(());
+                _ => Err(self.unexpected_word()),
+            },
+        }
+    }
+
+    fn let_definition(&mut self, level: u32, global: bool) -> R<()> {
+        let name = self.defined_name();
+        self.skip_spaces();
+        if matches!(self.peek_raw().map(|t| t.kind()), Some(Kind::Other('='))) {
+            self.bump();
+            self.skip_spaces();
+        }
+        let Some(mut target) = self.bump() else {
+            return Ok(());
+        };
+        if self.field.is_some() {
+            return Ok(());
+        }
+        let existing = match target.kind() {
+            Kind::Word => self
+                .tok_word(&target)
+                .and_then(|word| self.macros.get(word))
+                .cloned(),
+            Kind::Symbol(c) => {
+                let mut buf = [0u8; 4];
+                self.macros.get(c.encode_utf8(&mut buf)).cloned()
+            }
+            _ => None,
+        };
+        let definition = existing.unwrap_or_else(|| {
+            target.frozen = true;
+            Macro {
+                parameters: 0,
+                default: None,
+                signature: None,
+                body: vec![target].into(),
+                delimiters: None,
+            }
+        });
+        if !is_ignored_macro_def(&name) {
+            self.macros.define(name, definition, level, global);
+        }
+        Ok(())
+    }
+
+    fn def_definition(&mut self, command: &str, level: u32, global: bool) -> R<()> {
+        let name = self.defined_name();
+        self.skip_spaces();
+        let mut parameters = 0;
+        let mut delimiters: Option<Vec<Vec<Tok>>> = None;
+        let mut unbraced_body = None;
+        while let Some(&tok) = self.peek_raw() {
+            match tok.kind() {
+                Kind::Open => break,
+                Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
+                Kind::Space => {
+                    if self.field.is_none() {
+                        return Err(self.error_at(&tok, "unexpected  "));
+                    }
                 }
-                if !is_ignored_macro_def(&name) {
-                    self.macros.define(
-                        name,
-                        Macro {
-                            parameters,
-                            default,
-                            signature: None,
-                            body: body.into(),
-                            delimiters: None,
-                        },
-                        level,
-                        global,
-                    );
+                Kind::Word | Kind::Symbol(_) => {
+                    if self.field.is_none() {
+                        self.bump();
+                        unbraced_body = Some(vec![tok]);
+                        break;
+                    }
                 }
-                if self.pending.is_empty()
-                    && matches!(command, "newcommand" | "renewcommand" | "providecommand")
-                {
-                    self.after_newcommand_at = Some(self.position);
+                Kind::Param(n) => {
+                    parameters = usize::from(n).max(parameters);
+                    if self.field.is_none() {
+                        delimiters
+                            .get_or_insert_with(|| vec![Vec::new()])
+                            .push(Vec::new());
+                    }
+                }
+                _ => {
+                    if self.field.is_none() {
+                        let parts = delimiters.get_or_insert_with(|| vec![Vec::new()]);
+                        if let Some(part) = parts.last_mut() {
+                            part.push(tok);
+                        }
+                    }
                 }
             }
+            self.bump();
+        }
+        let mut body = match unbraced_body {
+            Some(body) => body,
+            None => self.argument_tokens().unwrap_or_default(),
+        };
+        if self.field.is_some() {
+            return Ok(());
+        }
+        if matches!(command, "edef" | "xdef") {
+            body = self.expand_tokens(body)?;
+        }
+        // Delimiters of other characters only; others keep the
+        // rule of undelimited parameters.
+        let delimiters = delimiters.and_then(|delimiters| {
+            let delimited = delimiters.iter().flatten().next().is_some()
+                && delimiters
+                    .iter()
+                    .flatten()
+                    .all(|tok| matches!(tok.kind(), Kind::Other(_)));
+            delimited.then(|| {
+                self.next_delimiter_id += 1;
+                Arc::new(Delimiters {
+                    id: self.next_delimiter_id,
+                    chunks: delimiters.into_iter().map(Delimiter::new).collect(),
+                })
+            })
+        });
+        if !is_ignored_macro_def(&name) {
+            self.macros.define(
+                name,
+                Macro {
+                    parameters,
+                    default: None,
+                    signature: None,
+                    body: body.into(),
+                    delimiters,
+                },
+                level,
+                global,
+            );
+        }
+        Ok(())
+    }
+
+    fn environment_definition(&mut self, command: &str, level: u32, global: bool) -> R<()> {
+        let name = self.argument_source_text();
+        let (parameters, default) = self.parameter_specification();
+        self.require_text_argument()?;
+        let begin = self.argument_tokens().unwrap_or_default();
+        self.require_text_argument()?;
+        let end = self.argument_tokens().unwrap_or_default();
+        if self.field.is_some() {
+            return Ok(());
+        }
+        if command != "renewenvironment" && self.environments.contains_key(&name) {
+            return Ok(());
+        }
+        self.environments.define(
+            name,
+            EnvironmentMacro {
+                parameters,
+                default,
+                signature: None,
+                begin,
+                end,
+            },
+            level,
+            global,
+        );
+        Ok(())
+    }
+
+    fn command_definition(
+        &mut self,
+        command: &str,
+        origin: Origin,
+        level: u32,
+        global: bool,
+    ) -> R<()> {
+        let name = self.defined_name();
+        let (parameters, default) = self.parameter_specification();
+        let mut body = self.argument_tokens().unwrap_or_default();
+        if self.field.is_some() {
+            return Ok(());
+        }
+        if command == "DeclareMathOperator" {
+            let op = self.tokens_text(&body);
+            body = tokenize_into_arena(
+                &format!("\\mathop{{\\mathrm{{{op}}}}}"),
+                &mut self.pool,
+                false,
+            )?;
+        }
+        let exists = self.macros.contains_key(&name);
+        if exists && command == "newcommand" {
+            let mut msg = Text::with_capacity(1 + name.len());
+            msg.push('\\');
+            msg.push_str(&name);
+            let (line, column) = self.resolve_origin(origin);
+            let pos = SourcePos::new(self.source_name.as_str(), line, column);
+            self.context
+                .report(LogMessage::MacroAlreadyDefined(msg, pos));
+            return Ok(());
+        }
+        if exists && command == "providecommand" {
+            return Ok(());
+        }
+        if !is_ignored_macro_def(&name) {
+            self.macros.define(
+                name,
+                Macro {
+                    parameters,
+                    default,
+                    signature: None,
+                    body: body.into(),
+                    delimiters: None,
+                },
+                level,
+                global,
+            );
+        }
+        if self.pending.is_empty()
+            && matches!(command, "newcommand" | "renewcommand" | "providecommand")
+        {
+            self.after_newcommand_at = Some(self.position);
         }
         Ok(())
     }

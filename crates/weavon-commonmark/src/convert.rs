@@ -417,65 +417,14 @@ impl Converter<'_> {
         };
         match dispatch {
             Dispatch::Skip => {}
-            Dispatch::DefList => {
-                let list_children = std::mem::take(&mut self.nodes[index].children);
-                let mut items = Vec::new();
-                for item in list_children {
-                    if item >= self.nodes.len() {
-                        continue;
-                    }
-                    let tight = matches!(self.nodes[item].kind, Kind::DefItem { tight: true });
-                    let term = self.take_node_inlines(item, depth + 1);
-                    let def_children = std::mem::take(&mut self.nodes[item].children);
-                    let mut definitions = Vec::new();
-                    for definition in def_children {
-                        let mut blocks = self.item_blocks(definition, depth + 2);
-                        if tight {
-                            make_tight(&mut blocks);
-                        }
-                        definitions.push(blocks);
-                    }
-                    items.push((term, definitions));
-                }
-                out.push(Block::DefinitionList(items));
-            }
+            Dispatch::DefList => out.push(self.def_list_block(index, depth)),
             Dispatch::Paragraph => {
                 let inlines = self.take_node_inlines(index, depth);
                 out.push(Block::Para(inlines));
             }
-            Dispatch::Heading(level) => {
-                let inlines = if let Some(cached) = self.heading_inlines.remove(&index) {
-                    self.nodes[index].content.clear();
-                    cached
-                } else {
-                    self.take_node_inlines(index, depth)
-                };
-                let mut attr = self.nodes[index]
-                    .attr
-                    .take()
-                    .map_or_else(Attr::default, |b| *b);
-                if let Some(id) = self.heading_ids.get(&index) {
-                    attr.id = weavon_ast::Text::new(id);
-                }
-                out.push(Block::header(level, attr, inlines));
-            }
+            Dispatch::Heading(level) => out.push(self.heading_block(index, depth, level)),
             Dispatch::ThematicBreak => out.push(Block::HorizontalRule),
-            Dispatch::CodeBlock => {
-                let content = std::mem::take(&mut self.nodes[index].content);
-                let raw = content.as_str(self.source);
-                let text = raw.strip_suffix('\n').unwrap_or(raw);
-                if let Kind::CodeBlock(ci) = self.nodes[index].kind {
-                    let code = &self.code_blocks[ci];
-                    if code.fenced {
-                        out.push(self.fenced_code(&code.info, text));
-                    } else {
-                        out.push(Block::code_block(
-                            Attr::default(),
-                            weavon_ast::Text::new(text),
-                        ));
-                    }
-                }
-            }
+            Dispatch::CodeBlock => out.extend(self.code_block(index)),
             Dispatch::HtmlBlock => {
                 let content = std::mem::take(&mut self.nodes[index].content);
                 out.push(Block::raw_block(
@@ -483,17 +432,7 @@ impl Converter<'_> {
                     self.config.raw_text("html", content.as_str(self.source)),
                 ));
             }
-            Dispatch::BlockQuote => {
-                let marker = std::mem::take(&mut self.nodes[index].content);
-                let children = std::mem::take(&mut self.nodes[index].children);
-                if self.config.alerts
-                    && let Some(block) = self.alert(marker.as_str(self.source), &children, depth)
-                {
-                    out.push(block);
-                    return;
-                }
-                out.push(Block::BlockQuote(self.blocks(&children, depth + 1)));
-            }
+            Dispatch::BlockQuote => out.push(self.block_quote_block(index, depth)),
             Dispatch::Div => {
                 let attr = self.nodes[index]
                     .attr
@@ -502,150 +441,221 @@ impl Converter<'_> {
                 let children = std::mem::take(&mut self.nodes[index].children);
                 out.push(Block::div(attr, self.blocks(&children, depth + 1)));
             }
-            Dispatch::List(data) => {
-                self.list_end = None;
-                let children = std::mem::take(&mut self.nodes[index].children);
-                let mut items = Vec::with_capacity(children.len());
-                for item in children {
-                    if item >= self.nodes.len() {
-                        continue;
-                    }
-                    let task = match &self.nodes[item].kind {
-                        Kind::Item(item_data) => item_data.task,
-                        _ => None,
-                    };
-                    let mut blocks = self.item_blocks(item, depth + 1);
-                    if let Some(spans) = self.spans
-                        && let Some(span) = self.nodes[item]
-                            .source
-                            .as_deref()
-                            .and_then(|s| spans.map.block_span(s))
-                    {
-                        spans.record(weavon_core::NodeKind::Item, span);
-                        self.list_end = Some(span.end);
-                    }
-                    if data.tight {
-                        make_tight(&mut blocks);
-                    }
-                    if let Some(checked) = task {
-                        let mark =
-                            Inline::Str(if checked { "\u{2612}" } else { "\u{2610}" }.into());
-                        let first = match blocks.first_mut() {
-                            Some(Block::Div(b))
-                                if self.config.sourcepos && b.0.get("wrapper") == Some("1") =>
-                            {
-                                b.1.first_mut()
-                            }
-                            block => block,
-                        };
-                        match first {
-                            Some(Block::Plain(inlines) | Block::Para(inlines)) => {
-                                inlines.insert(0, Inline::Space);
-                                inlines.insert(0, mark);
-                            }
-                            _ => blocks.insert(0, Block::Plain(vec![mark])),
-                        }
-                    }
-                    items.push(blocks);
-                }
-                match data.kind {
-                    ListKind::Bullet(_) => out.push(Block::BulletList(items)),
-                    ListKind::Ordered(style, delim) => out.push(Block::ordered_list(
-                        ListAttributes {
-                            start: data.start,
-                            style: match style {
-                                NumStyle::Decimal => ListNumberStyle::Decimal,
-                                NumStyle::LowerAlpha => ListNumberStyle::LowerAlpha,
-                                NumStyle::UpperAlpha => ListNumberStyle::UpperAlpha,
-                                NumStyle::LowerRoman => ListNumberStyle::LowerRoman,
-                                NumStyle::UpperRoman => ListNumberStyle::UpperRoman,
-                            },
-                            delim: match delim {
-                                b')' => ListNumberDelim::OneParen,
-                                b'(' => ListNumberDelim::TwoParens,
-                                _ => ListNumberDelim::Period,
-                            },
-                        },
-                        items,
-                    )),
-                }
-            }
-            Dispatch::Table(table) => {
-                let Some(data) = self.tables.get_mut(table).map(std::mem::take) else {
-                    return;
-                };
-                let start_line = self.nodes[index].start_line;
-                let TableData {
-                    aligns,
-                    header,
-                    rows,
-                    positions,
-                    ..
-                } = data;
-                let cell = |text: &weavon_ast::Text, position: Option<&CellPos>| {
-                    let inlines = self.parse_inlines(
-                        text,
-                        depth + 1,
-                        self.config.source_dir(start_line),
-                        position.map(|cell| InlineSource {
-                            anchors: std::slice::from_ref(&cell.anchor),
-                            origin: 0,
-                            escapes: &cell.escapes,
-                        }),
-                    );
-                    Cell {
-                        content: if inlines.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![Block::Plain(inlines)]
-                        },
-                        ..Cell::default()
-                    }
-                };
-                let row = |index: usize, cells: &[weavon_ast::Text]| Row {
-                    attr: Attr::default(),
-                    cells: cells
-                        .iter()
-                        .enumerate()
-                        .map(|(col, text)| {
-                            cell(text, positions.get(index).and_then(|row| row.get(col)))
-                        })
-                        .collect(),
-                };
-                let col_specs = aligns
-                    .iter()
-                    .map(|a| ColSpec {
-                        align: match a {
-                            Align::Left => Alignment::AlignLeft,
-                            Align::Right => Alignment::AlignRight,
-                            Align::Center => Alignment::AlignCenter,
-                            Align::Default => Alignment::AlignDefault,
-                        },
-                        width: ColWidth::ColWidthDefault,
-                    })
-                    .collect();
-                out.push(Block::Table(Box::new(Table {
-                    attr: Attr::default(),
-                    caption: Caption::default(),
-                    col_specs,
-                    head: TableHead {
-                        attr: Attr::default(),
-                        rows: vec![row(0, &header)],
-                    },
-                    bodies: vec![TableBody {
-                        attr: Attr::default(),
-                        row_head_columns: 0,
-                        head: Vec::new(),
-                        body: rows
-                            .iter()
-                            .enumerate()
-                            .map(|(index, cells)| row(index + 1, cells))
-                            .collect(),
-                    }],
-                    foot: TableFoot::default(),
-                })));
-            }
+            Dispatch::List(data) => out.push(self.list_block(index, depth, data)),
+            Dispatch::Table(table) => out.extend(self.table_block(index, depth, table)),
         }
+    }
+
+    #[inline]
+    fn def_list_block(&mut self, index: usize, depth: usize) -> Block {
+        let list_children = std::mem::take(&mut self.nodes[index].children);
+        let mut items = Vec::new();
+        for item in list_children {
+            if item >= self.nodes.len() {
+                continue;
+            }
+            let tight = matches!(self.nodes[item].kind, Kind::DefItem { tight: true });
+            let term = self.take_node_inlines(item, depth + 1);
+            let def_children = std::mem::take(&mut self.nodes[item].children);
+            let mut definitions = Vec::new();
+            for definition in def_children {
+                let mut blocks = self.item_blocks(definition, depth + 2);
+                if tight {
+                    make_tight(&mut blocks);
+                }
+                definitions.push(blocks);
+            }
+            items.push((term, definitions));
+        }
+        Block::DefinitionList(items)
+    }
+
+    #[inline]
+    fn heading_block(&mut self, index: usize, depth: usize, level: i64) -> Block {
+        let inlines = if let Some(cached) = self.heading_inlines.remove(&index) {
+            self.nodes[index].content.clear();
+            cached
+        } else {
+            self.take_node_inlines(index, depth)
+        };
+        let mut attr = self.nodes[index]
+            .attr
+            .take()
+            .map_or_else(Attr::default, |b| *b);
+        if let Some(id) = self.heading_ids.get(&index) {
+            attr.id = weavon_ast::Text::new(id);
+        }
+        Block::header(level, attr, inlines)
+    }
+
+    #[inline]
+    fn code_block(&mut self, index: usize) -> Option<Block> {
+        let content = std::mem::take(&mut self.nodes[index].content);
+        let raw = content.as_str(self.source);
+        let text = raw.strip_suffix('\n').unwrap_or(raw);
+        let Kind::CodeBlock(ci) = self.nodes[index].kind else {
+            return None;
+        };
+        let code = &self.code_blocks[ci];
+        Some(if code.fenced {
+            self.fenced_code(&code.info, text)
+        } else {
+            Block::code_block(Attr::default(), weavon_ast::Text::new(text))
+        })
+    }
+
+    #[inline]
+    fn block_quote_block(&mut self, index: usize, depth: usize) -> Block {
+        let marker = std::mem::take(&mut self.nodes[index].content);
+        let children = std::mem::take(&mut self.nodes[index].children);
+        if self.config.alerts
+            && let Some(block) = self.alert(marker.as_str(self.source), &children, depth)
+        {
+            return block;
+        }
+        Block::BlockQuote(self.blocks(&children, depth + 1))
+    }
+
+    #[inline]
+    fn list_block(&mut self, index: usize, depth: usize, data: crate::blocks::ListData) -> Block {
+        self.list_end = None;
+        let children = std::mem::take(&mut self.nodes[index].children);
+        let mut items = Vec::with_capacity(children.len());
+        for item in children {
+            if item >= self.nodes.len() {
+                continue;
+            }
+            let task = match &self.nodes[item].kind {
+                Kind::Item(item_data) => item_data.task,
+                _ => None,
+            };
+            let mut blocks = self.item_blocks(item, depth + 1);
+            if let Some(spans) = self.spans
+                && let Some(span) = self.nodes[item]
+                    .source
+                    .as_deref()
+                    .and_then(|s| spans.map.block_span(s))
+            {
+                spans.record(weavon_core::NodeKind::Item, span);
+                self.list_end = Some(span.end);
+            }
+            if data.tight {
+                make_tight(&mut blocks);
+            }
+            if let Some(checked) = task {
+                let mark = Inline::Str(if checked { "\u{2612}" } else { "\u{2610}" }.into());
+                let first = match blocks.first_mut() {
+                    Some(Block::Div(b))
+                        if self.config.sourcepos && b.0.get("wrapper") == Some("1") =>
+                    {
+                        b.1.first_mut()
+                    }
+                    block => block,
+                };
+                match first {
+                    Some(Block::Plain(inlines) | Block::Para(inlines)) => {
+                        inlines.insert(0, Inline::Space);
+                        inlines.insert(0, mark);
+                    }
+                    _ => blocks.insert(0, Block::Plain(vec![mark])),
+                }
+            }
+            items.push(blocks);
+        }
+        match data.kind {
+            ListKind::Bullet(_) => Block::BulletList(items),
+            ListKind::Ordered(style, delim) => Block::ordered_list(
+                ListAttributes {
+                    start: data.start,
+                    style: match style {
+                        NumStyle::Decimal => ListNumberStyle::Decimal,
+                        NumStyle::LowerAlpha => ListNumberStyle::LowerAlpha,
+                        NumStyle::UpperAlpha => ListNumberStyle::UpperAlpha,
+                        NumStyle::LowerRoman => ListNumberStyle::LowerRoman,
+                        NumStyle::UpperRoman => ListNumberStyle::UpperRoman,
+                    },
+                    delim: match delim {
+                        b')' => ListNumberDelim::OneParen,
+                        b'(' => ListNumberDelim::TwoParens,
+                        _ => ListNumberDelim::Period,
+                    },
+                },
+                items,
+            ),
+        }
+    }
+
+    #[inline]
+    fn table_block(&mut self, index: usize, depth: usize, table: usize) -> Option<Block> {
+        let data = self.tables.get_mut(table).map(std::mem::take)?;
+        let start_line = self.nodes[index].start_line;
+        let TableData {
+            aligns,
+            header,
+            rows,
+            positions,
+            ..
+        } = data;
+        let cell = |text: &weavon_ast::Text, position: Option<&CellPos>| {
+            let inlines = self.parse_inlines(
+                text,
+                depth + 1,
+                self.config.source_dir(start_line),
+                position.map(|cell| InlineSource {
+                    anchors: std::slice::from_ref(&cell.anchor),
+                    origin: 0,
+                    escapes: &cell.escapes,
+                }),
+            );
+            Cell {
+                content: if inlines.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Block::Plain(inlines)]
+                },
+                ..Cell::default()
+            }
+        };
+        let row = |index: usize, cells: &[weavon_ast::Text]| Row {
+            attr: Attr::default(),
+            cells: cells
+                .iter()
+                .enumerate()
+                .map(|(col, text)| cell(text, positions.get(index).and_then(|row| row.get(col))))
+                .collect(),
+        };
+        let col_specs = aligns
+            .iter()
+            .map(|a| ColSpec {
+                align: match a {
+                    Align::Left => Alignment::AlignLeft,
+                    Align::Right => Alignment::AlignRight,
+                    Align::Center => Alignment::AlignCenter,
+                    Align::Default => Alignment::AlignDefault,
+                },
+                width: ColWidth::ColWidthDefault,
+            })
+            .collect();
+        Some(Block::Table(Box::new(Table {
+            attr: Attr::default(),
+            caption: Caption::default(),
+            col_specs,
+            head: TableHead {
+                attr: Attr::default(),
+                rows: vec![row(0, &header)],
+            },
+            bodies: vec![TableBody {
+                attr: Attr::default(),
+                row_head_columns: 0,
+                head: Vec::new(),
+                body: rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, cells)| row(index + 1, cells))
+                    .collect(),
+            }],
+            foot: TableFoot::default(),
+        })))
     }
 
     fn fenced_code(&self, info: &str, text: &str) -> Block {
