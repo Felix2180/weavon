@@ -14,6 +14,7 @@ Each record in this folder answers where code goes or what a public output promi
 | [0008. Storage modes](0008-storage-modes.md) | How does a command hold a document in memory? |
 | [0009. Scope guard](0009-scope-guard.md) | Which products does Weavon not build? |
 | [0010. CSS crates under MPL-2.0](0010-css-licence.md) | Under which rules can Weavon use `cssparser` and `lightningcss`? |
+| [0011. Errors and diagnostics](0011-errors.md) | Which fields tell a program the code, the place and the fix of a problem? |
 
 [`review-sheet.md`](review-sheet.md) has example locators and placement questions. A reviewer answers it from the records only.
 
