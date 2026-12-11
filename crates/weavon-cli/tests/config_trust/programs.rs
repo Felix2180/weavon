@@ -413,6 +413,28 @@ fn trust_records_a_program_in_the_project_that_the_project_starts() {
 }
 
 #[cfg(unix)]
+#[test]
+fn trust_shows_a_relative_script_path_when_path_uses_a_folder_link() {
+    let work = Work::new("caused-alias-path");
+    caused_project(&work, "filters: [filt.py]\nto: plain\n");
+    marking_program(&work, "python");
+    let alias = work.path("alias");
+    std::os::unix::fs::symlink(work.path("p"), &alias).expect("the project link is made");
+    let path = format!(
+        "{}:{}",
+        alias.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let trust = work.run_with_path("p", &["trust"], &path);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    assert!(
+        trust.stdout.contains("Script: bin/python\n"),
+        "{}",
+        trust.stdout
+    );
+}
+
+#[cfg(unix)]
 fn set_mode(work: &Work, name: &str, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(work.path(name), std::fs::Permissions::from_mode(mode))

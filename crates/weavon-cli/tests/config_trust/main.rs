@@ -703,6 +703,46 @@ fn weavon_trust_refuses_a_folder_that_gives_each_new_record_a_write_entry() {
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn weavon_trust_reports_the_folder_acl_through_a_symlinked_state_path() {
+    let work = Work::project("store-inherit-alias");
+    let folder = work.path("state/weavon/trust");
+    std::fs::create_dir_all(&folder).expect("the trust folder is made");
+    let alias = work.path("state-alias");
+    std::os::unix::fs::symlink(work.path("state"), &alias).expect("the state link is made");
+    let chmod = |args: &[&str]| {
+        let output = Command::new("/bin/chmod")
+            .args(args)
+            .arg(&folder)
+            .output()
+            .expect("chmod runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    chmod(&["700"]);
+    chmod(&["+a", "everyone allow write,file_inherit,only_inherit"]);
+    let output = Command::new(WEAVON)
+        .args(["trust"])
+        .current_dir(work.path("p"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", work.path("home"))
+        .env("XDG_STATE_HOME", &alias)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("weavon runs");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let records = work.records();
+    chmod(&["-N"]);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(records.is_empty(), "{records:?}");
+    for text in ["access control list", "everyone", "chmod -N"] {
+        assert!(stderr.contains(text), "{text}: {stderr}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn weavon_trust_records_lua_files_only_for_a_lua_script_and_not_through_a_folder_link() {
