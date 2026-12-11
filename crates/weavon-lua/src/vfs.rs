@@ -68,11 +68,16 @@ fn integer(arguments: &[Value], index: usize) -> Option<i64> {
     }
 }
 
+/// Charges `steps` steps of host work to the instruction limit of the script.
+fn charge(lua: &Lua, steps: usize) -> mlua::Result<()> {
+    crate::runtime::charge_host_work(lua, steps as u64)
+        .map_err(|error| mlua::Error::runtime(error.text()))
+}
+
 /// Charges a host read or write of `bytes` bytes: one step for each 64
 /// bytes, as `string.sub` charges a copy.
 pub(crate) fn charge_bytes(lua: &Lua, bytes: usize) -> mlua::Result<()> {
-    crate::runtime::charge_host_work(lua, (bytes / 64) as u64)
-        .map_err(|error| mlua::Error::runtime(error.text()))
+    charge(lua, bytes / 64)
 }
 
 /// Runs one operation of the Lua code of sandboxed mode.
@@ -369,9 +374,29 @@ fn broken_down(seconds: i64) -> Tm {
     }
 }
 
-const WEEKDAYS: &str = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday";
-pub(crate) const MONTHS: &str =
-    "January February March April May June July August September October November December";
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+pub(crate) const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 fn is_leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
@@ -398,9 +423,26 @@ fn iso_week(tm: &Tm) -> (i64, i64) {
     (tm.year, week)
 }
 
+/// Takes the text of `strftime`: its bytes, or only their count.
+trait Sink {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+impl Sink for usize {
+    fn put(&mut self, bytes: &[u8]) {
+        *self += bytes.len();
+    }
+}
+
 /// Appends `value` as decimal digits, left-padded with `pad` to at least `width` characters.
 #[inline(never)]
-fn push_int(out: &mut String, value: i64, width: usize, pad: char) {
+fn push_int(out: &mut impl Sink, value: i64, width: usize, pad: u8) {
     let neg = value < 0;
     let mut n = value.unsigned_abs();
     let mut buf = [0u8; 20];
@@ -415,121 +457,120 @@ fn push_int(out: &mut String, value: i64, width: usize, pad: char) {
     }
     let digits = &buf[i..];
     let total = digits.len() + usize::from(neg);
-    if neg && pad == '0' {
-        out.push('-');
+    if neg && pad == b'0' {
+        out.put(b"-");
     }
     for _ in total..width {
-        out.push(pad);
+        out.put(&[pad]);
     }
-    if neg && pad != '0' {
-        out.push('-');
+    if neg && pad != b'0' {
+        out.put(b"-");
     }
-    for &b in digits {
-        out.push(char::from(b));
-    }
+    out.put(digits);
 }
 
 /// Appends the C-locale `strftime` text of `format` for `tm`. Returns the
-/// bad conversion specifier when `format` has one.
-fn strftime(format: &str, tm: &Tm, offset: i64, out: &mut String) -> Result<(), String> {
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
+/// index of the byte after the `%` of a bad conversion specifier.
+fn strftime(format: &[u8], tm: &Tm, offset: i64, out: &mut impl Sink) -> Result<(), usize> {
+    let mut index = 0;
+    while let Some(&byte) = format.get(index) {
+        index += 1;
+        if byte != b'%' {
+            out.put(&[byte]);
             continue;
         }
-        let Some(mut spec) = chars.next() else {
-            return Err("%".to_owned());
-        };
-        if spec == 'E' || spec == 'O' {
-            let modifier = spec;
-            spec = chars.next().ok_or_else(|| format!("%{modifier}"))?;
-            let permitted = if modifier == 'E' {
-                "cCxXyY"
+        let at = index;
+        let mut spec = *format.get(index).ok_or(at)?;
+        index += 1;
+        if spec == b'E' || spec == b'O' {
+            let permitted: &[u8] = if spec == b'E' {
+                b"cCxXyY"
             } else {
-                "deHImMSuUVwWy"
+                b"deHImMSuUVwWy"
             };
-            if !permitted.contains(spec) {
-                return Err(format!("%{modifier}{spec}"));
+            spec = *format.get(index).ok_or(at)?;
+            if !permitted.contains(&spec) {
+                return Err(at);
             }
+            index += 1;
         }
-        let compound = match spec {
-            'c' => Some("%a %b %e %H:%M:%S %Y"),
-            'D' | 'x' => Some("%m/%d/%y"),
-            'F' => Some("%Y-%m-%d"),
-            'r' => Some("%I:%M:%S %p"),
-            'R' => Some("%H:%M"),
-            'T' | 'X' => Some("%H:%M:%S"),
+        let compound: Option<&[u8]> = match spec {
+            b'c' => Some(b"%a %b %e %H:%M:%S %Y"),
+            b'D' | b'x' => Some(b"%m/%d/%y"),
+            b'F' => Some(b"%Y-%m-%d"),
+            b'r' => Some(b"%I:%M:%S %p"),
+            b'R' => Some(b"%H:%M"),
+            b'T' | b'X' => Some(b"%H:%M:%S"),
             _ => None,
         };
         if let Some(sub) = compound {
             strftime(sub, tm, offset, out)?;
             continue;
         }
-        let hour12 = if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
-        let weekday = WEEKDAYS
-            .split(' ')
-            .nth(usize::try_from(tm.weekday).unwrap_or(0))
-            .unwrap_or_default();
-        let month = MONTHS
-            .split(' ')
-            .nth(usize::from(tm.month).saturating_sub(1))
-            .unwrap_or_default();
+        let weekday = WEEKDAYS[tm.weekday as usize].as_bytes();
+        let month = MONTHS[usize::from(tm.month) - 1].as_bytes();
         match spec {
-            'a' => out.push_str(weekday.get(..3).unwrap_or_default()),
-            'A' => out.push_str(weekday),
-            'b' | 'h' => out.push_str(month.get(..3).unwrap_or_default()),
-            'B' => out.push_str(month),
-            'C' => push_int(out, tm.year.div_euclid(100), 2, '0'),
-            'd' => push_int(out, i64::from(tm.day), 2, '0'),
-            'e' => push_int(out, i64::from(tm.day), 2, ' '),
-            'g' => push_int(out, iso_week(tm).0.rem_euclid(100), 2, '0'),
-            'G' => push_int(out, iso_week(tm).0, 0, '0'),
-            'H' => push_int(out, tm.hour, 2, '0'),
-            'I' => push_int(out, hour12, 2, '0'),
-            'j' => push_int(out, tm.yearday + 1, 3, '0'),
-            'm' => push_int(out, i64::from(tm.month), 2, '0'),
-            'M' => push_int(out, tm.minute, 2, '0'),
-            'n' => out.push('\n'),
-            'p' => out.push_str(if tm.hour < 12 { "AM" } else { "PM" }),
-            'S' => push_int(out, tm.second, 2, '0'),
-            't' => out.push('\t'),
-            'u' => push_int(out, if tm.weekday == 0 { 7 } else { tm.weekday }, 0, '0'),
-            'U' => push_int(out, (tm.yearday + 7 - tm.weekday) / 7, 2, '0'),
-            'V' => push_int(out, iso_week(tm).1, 2, '0'),
-            'w' => push_int(out, tm.weekday, 0, '0'),
-            'W' => push_int(out, (tm.yearday + 7 - (tm.weekday + 6) % 7) / 7, 2, '0'),
-            'y' => push_int(out, tm.year.rem_euclid(100), 2, '0'),
-            'Y' => push_int(out, tm.year, 0, '0'),
-            'z' => {
-                out.push(if offset < 0 { '-' } else { '+' });
+            b'a' => out.put(&weekday[..3]),
+            b'A' => out.put(weekday),
+            b'b' | b'h' => out.put(&month[..3]),
+            b'B' => out.put(month),
+            b'C' => push_int(out, tm.year.div_euclid(100), 2, b'0'),
+            b'd' => push_int(out, i64::from(tm.day), 2, b'0'),
+            b'e' => push_int(out, i64::from(tm.day), 2, b' '),
+            b'g' => push_int(out, iso_week(tm).0.rem_euclid(100), 2, b'0'),
+            b'G' => push_int(out, iso_week(tm).0, 0, b'0'),
+            b'H' => push_int(out, tm.hour, 2, b'0'),
+            b'I' => push_int(out, (tm.hour + 11) % 12 + 1, 2, b'0'),
+            b'j' => push_int(out, tm.yearday + 1, 3, b'0'),
+            b'm' => push_int(out, i64::from(tm.month), 2, b'0'),
+            b'M' => push_int(out, tm.minute, 2, b'0'),
+            b'n' => out.put(b"\n"),
+            b'p' => out.put(if tm.hour < 12 { b"AM" } else { b"PM" }),
+            b'S' => push_int(out, tm.second, 2, b'0'),
+            b't' => out.put(b"\t"),
+            b'u' => push_int(out, if tm.weekday == 0 { 7 } else { tm.weekday }, 0, b'0'),
+            b'U' => push_int(out, (tm.yearday + 7 - tm.weekday) / 7, 2, b'0'),
+            b'V' => push_int(out, iso_week(tm).1, 2, b'0'),
+            b'w' => push_int(out, tm.weekday, 0, b'0'),
+            b'W' => push_int(out, (tm.yearday + 7 - (tm.weekday + 6) % 7) / 7, 2, b'0'),
+            b'y' => push_int(out, tm.year.rem_euclid(100), 2, b'0'),
+            b'Y' => push_int(out, tm.year, 0, b'0'),
+            b'z' => {
+                out.put(if offset < 0 { b"-" } else { b"+" });
                 let minutes = offset.abs() / 60;
-                push_int(out, minutes / 60, 2, '0');
-                push_int(out, minutes % 60, 2, '0');
+                push_int(out, minutes / 60, 2, b'0');
+                push_int(out, minutes % 60, 2, b'0');
             }
-            'Z' => {
+            b'Z' => {
                 if offset == 0 {
-                    out.push_str("GMT");
+                    out.put(b"GMT");
                 }
             }
-            '%' => out.push('%'),
-            other => return Err(format!("%{other}")),
+            b'%' => out.put(b"%"),
+            _ => return Err(at),
         }
     }
     Ok(())
 }
 
-/// `os.date(format, time)`: the arguments are the format and the time.
+/// `os.date(format, time)`: the arguments are the format and the time. A
+/// bad conversion specifier gives `nil` and the position of the byte after
+/// its `%`, and a text that does not fit in memory gives `nil` alone.
 fn date(lua: &Lua, host: &mut dyn Host, arguments: &[Value]) -> mlua::Result<MultiValue> {
     let now = host.current_time();
-    let format = text(arguments, 0).unwrap_or_else(|_| "%c".to_owned());
+    let given = match arguments.first() {
+        Some(Value::String(format)) => Some(format.as_bytes()),
+        _ => None,
+    };
+    let format = given.as_deref().unwrap_or(b"%c");
+    charge(lua, format.len())?;
     let seconds = integer(arguments, 1).unwrap_or(now.unix_seconds);
-    let (format, offset) = match format.strip_prefix('!') {
-        Some(rest) => (rest, 0),
-        None => (format.as_str(), i64::from(now.utc_offset_minutes) * 60),
+    let (format, offset, skipped) = match format.strip_prefix(b"!") {
+        Some(rest) => (rest, 0, 1),
+        None => (format, i64::from(now.utc_offset_minutes) * 60, 0),
     };
     let tm = broken_down(seconds.saturating_add(offset));
-    if format.starts_with("*t") {
+    if format.split(|&byte| byte == 0).next() == Some(b"*t") {
         let table = lua.create_table()?;
         for (key, value) in [
             ("year", Value::Integer(tm.year)),
@@ -546,13 +587,19 @@ fn date(lua: &Lua, host: &mut dyn Host, arguments: &[Value]) -> mlua::Result<Mul
         }
         return success([Value::Table(table)]);
     }
-    let mut out = String::new();
-    match strftime(format, &tm, offset, &mut out) {
-        Ok(()) => success([Value::String(lua.create_string(out)?)]),
-        Err(specifier) => Err(mlua::Error::runtime(format!(
-            "bad argument #1 to 'date' (invalid conversion specifier '{specifier}')"
-        ))),
+    let mut length = 0;
+    if let Err(at) = strftime(format, &tm, offset, &mut length) {
+        let position = i64::try_from(at + skipped + 1).unwrap_or(i64::MAX);
+        return success([Value::Nil, Value::Integer(position)]);
     }
+    // The host keeps the text until Lua has its copy.
+    if crate::tree::check_can_alloc_lua(lua, length.saturating_mul(2)).is_err() {
+        return success([Value::Nil]);
+    }
+    let mut out = Vec::with_capacity(length);
+    // The count found no bad specifier.
+    let _ = strftime(format, &tm, offset, &mut out);
+    success([Value::String(lua.create_string(out)?)])
 }
 
 #[cfg(test)]
@@ -560,9 +607,9 @@ mod tests {
     use super::*;
 
     fn format(spec: &str, seconds: i64) -> String {
-        let mut out = String::new();
-        strftime(spec, &broken_down(seconds), 0, &mut out).unwrap_or_default();
-        out
+        let mut out = Vec::new();
+        strftime(spec.as_bytes(), &broken_down(seconds), 0, &mut out).unwrap_or_default();
+        String::from_utf8(out).unwrap_or_default()
     }
 
     #[test]
@@ -582,15 +629,11 @@ mod tests {
         assert_eq!(format("%G %V", 1_609_459_200), "2020 53");
         assert_eq!(format("%F %T", 0), "1970-01-01 00:00:00");
         assert_eq!(format("%F", -86_400), "1969-12-31");
-        let mut out = String::new();
-        assert_eq!(
-            strftime("%Q", &broken_down(0), 0, &mut out),
-            Err("%Q".to_owned())
-        );
-        assert_eq!(
-            strftime("%Ez", &broken_down(0), 0, &mut out),
-            Err("%Ez".to_owned())
-        );
+        let mut out = 0;
+        assert_eq!(strftime(b"a%Q", &broken_down(0), 0, &mut out), Err(2));
+        assert_eq!(strftime(b"%Ez", &broken_down(0), 0, &mut out), Err(1));
+        assert_eq!(strftime(b"%E", &broken_down(0), 0, &mut out), Err(1));
+        assert_eq!(strftime(b"%", &broken_down(0), 0, &mut out), Err(1));
     }
 
     #[test]

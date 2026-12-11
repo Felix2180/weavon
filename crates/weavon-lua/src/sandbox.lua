@@ -433,7 +433,10 @@ function os.date(fmt, time)
     argcheck(math.tointeger(time) ~= nil, 2, 'date', 'number has no integer representation')
     time = math.tointeger(time)
   end
-  return op('date', fmt, time)
+  local result, at = op('date', fmt, time)
+  if result ~= nil then return result end
+  if at == nil then error('not enough memory', 0) end
+  argcheck(false, 1, 'date', "invalid conversion specifier '%" .. match(fmt, '^[^%z]*', at) .. "'")
 end
 
 function os.setlocale(locale)

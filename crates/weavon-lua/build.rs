@@ -773,13 +773,24 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     std::fs::write(out.join("liolib_inst.c"), liolib)?;
 
     // 12. loslib.c: a change of the locale of the process marks the state,
-    //     so the pool does not use it again.
-    let loslib = patch_once(
-        &read_utf8_lf(&lua_dir.join("loslib.c"))?,
-        "loslib.c",
-        "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
-        "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
-    )?;
+    //     so the pool does not use it again. The loop of `os.date` polls.
+    let mut loslib = read_utf8_lf(&lua_dir.join("loslib.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"lualib.h\"\n",
+            "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
+            "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
+        ),
+        (
+            "    while (s < se) {\n",
+            "    while (s < se) {\n      WEAVON_POLL(L);\n",
+        ),
+    ] {
+        loslib = patch_once(&loslib, "loslib.c", needle, replacement)?;
+    }
     std::fs::write(out.join("loslib_inst.c"), loslib)?;
 
     // 13. lstate.c: the C calls of Lua also stop when the C stack of the

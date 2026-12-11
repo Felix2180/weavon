@@ -9,13 +9,16 @@
   drops the output and keeps each warning in the messages of the reply.
 - Without `--sandbox`, and with `--compat=pandoc`, a Lua script has the same
   access as Weavon itself, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
-- Each long loop in a function of the Lua string, table, utf8 and base
+- Each long loop in a function of the Lua string, table, utf8, os and base
   libraries counts against the instruction limit of the script and stops
-  at its deadline. Examples are `string.pack`, `table.unpack` and
-  `utf8.codes`.
+  at its deadline. Examples are `string.pack`, `table.unpack`,
+  `utf8.codes` and `os.date`.
 - With `--sandbox`, and in `weavon server`, the text that a Lua script
   reads or writes through the host counts against the instruction limit
   of the script. This includes `print`, `warn` and the finalizer of a file.
+- With `--sandbox`, and in `weavon server`, the work of `os.date` counts
+  against the instruction limit, and its text counts against the memory
+  limit before the host makes it.
 
 ### Fixed
 
@@ -34,6 +37,9 @@
   `Lua warning` text off.
 - With `--sandbox`, `os.clock` gives 0.0 when the host has no processor
   clock, and `os.tmpname` takes its folder only from the host.
+- With `--sandbox`, `os.date` keeps each byte of the format, gives a table
+  only for the format `*t`, and raises the error of the C library as a
+  string, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 - A finalizer that runs at the end of a Lua filter, reader or writer can
   call the functions of `pandoc`, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 - An `init.lua` file in the data folder that holds a NUL byte, for example
