@@ -1,8 +1,5 @@
 use super::*;
 
-/// Returns `true` when a text can be the label of a reference: it is not
-/// empty and has no brackets, or it is one pair of brackets around a text
-/// without brackets, as `[@key]`.
 /// The form in which two reference labels are equal: lower case, with each
 /// run of white space as one space, as Pandoc compares them (oracle: `A B`,
 /// `A  B`, `A\tB` and `a\u{a0}b` are one label; `Straße` and `STRASSE`
@@ -17,6 +14,9 @@ pub(crate) fn reference_key(label: &str) -> Text {
         .into()
 }
 
+/// Returns `true` when a text can be the label of a reference: it is not
+/// empty and has no brackets, or it is one pair of brackets around a text
+/// without brackets, as `[@key]`.
 fn valid_label(text: &str) -> bool {
     let inner = text
         .strip_prefix('[')
