@@ -1834,7 +1834,9 @@ fn convert_with_cache(
         }
         return Ok(Converted::Streamed);
     }
-    if process_exits {
+    // Only a layout of a built-in writer spends the budget. A Lua writer can
+    // drop many documents that no layout reads, so its documents are freed.
+    if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
         weavon_layout::keep_dropped_documents(KEPT_LAYOUT_BYTES);
     }
     let mut before_latex_media: std::collections::HashSet<String> =
