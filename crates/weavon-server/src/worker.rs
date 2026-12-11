@@ -386,8 +386,9 @@ impl Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if self.channel.is_some() || self.tail.is_some() {
-            let _ = self.end(Duration::ZERO);
+        if matches!(self.process.try_wait(), Ok(None)) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
         }
     }
 }
