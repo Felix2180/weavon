@@ -153,6 +153,7 @@ fn acl(entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {
             .any(|group| {
                 group.name.as_str() == name.as_str() || name.as_str() == group.gid.to_string()
             }),
+        _ => false,
     };
     entry
         .acl_writers
@@ -162,6 +163,7 @@ fn acl(entry: &UnixEntry, accounts: &UnixAccounts) -> Option<Cause> {
             Cause::Acl(match principal {
                 Principal::User(name) => format!("user {name}"),
                 Principal::Group(name) => format!("group {name}"),
+                _ => "an account".to_owned(),
             })
         })
 }
@@ -260,6 +262,7 @@ pub fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
             host,
         ),
         Accounts::Windows(accounts) => check_windows(file, cwd.as_str(), &accounts, host),
+        _ => Err(unknown(file, &io::ErrorKind::Unsupported.into())),
     }
 }
 

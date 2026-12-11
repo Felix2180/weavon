@@ -227,6 +227,7 @@ impl FetchResponse {
 
 /// A standard stream of the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StandardStream {
     /// The standard output.
     Output,

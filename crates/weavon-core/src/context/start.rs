@@ -16,6 +16,7 @@ use super::{
 /// A host gives [`StartRefusal::Refused`] as an error of the kind
 /// [`io::ErrorKind::Other`] that holds this value.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StartRefusal {
     /// No folder of the `PATH` with an absolute path holds the program.
     NotFound(String),

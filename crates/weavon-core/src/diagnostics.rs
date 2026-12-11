@@ -242,6 +242,7 @@ pub fn terminal_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 
 /// A color of [`TerminalText`]. Each color is bold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Paint {
     /// Bold with no color.
     Bold,

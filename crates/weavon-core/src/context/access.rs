@@ -9,6 +9,7 @@ use super::PathKind;
 /// The facts of one entry of a path. A query does not follow a final
 /// symbolic link.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EntryAccess {
     /// An entry on a Unix system.
     Unix(UnixEntry),
@@ -42,6 +43,7 @@ pub struct UnixEntry {
 /// The principal of an entry of an access control list: a name, a decimal
 /// ID or a UUID, as the system gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Principal {
     /// A user.
     User(Text),
@@ -82,6 +84,7 @@ pub struct WindowsGrant {
 
 /// The accounts of the system that the rule for a trusted program needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Accounts {
     /// The accounts of a Unix system.
     Unix(UnixAccounts),
