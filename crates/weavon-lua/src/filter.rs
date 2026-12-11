@@ -345,11 +345,13 @@ const SET_AFTER_INIT: [&str; 4] = [
 ];
 
 /// Runs `init.lua` of the data folder as Pandoc does. The chunk has its
-/// code as its name, and an error has no traceback.
+/// code up to the first NUL byte as its name, and an error has no
+/// traceback.
 pub(crate) fn run_init(cx: &Cx, environment: &FilterEnvironment) -> Peek<()> {
     let Some(source) = &environment.init else {
         return Ok(());
     };
+    let name = source.split(|&byte| byte == 0).next().unwrap_or_default();
     let globals = cx.lua.globals();
     let mut saved = Vec::with_capacity(SET_AFTER_INIT.len());
     for name in SET_AFTER_INIT {
@@ -357,7 +359,7 @@ pub(crate) fn run_init(cx: &Cx, environment: &FilterEnvironment) -> Peek<()> {
         globals.raw_set(name, Value::Nil)?;
     }
     let error = match runtime::load_code(cx.lua, environment.mode, source)
-        .set_name(String::from_utf8_lossy(source))
+        .set_name(String::from_utf8_lossy(name))
         .into_function()
     {
         Ok(chunk) => {
