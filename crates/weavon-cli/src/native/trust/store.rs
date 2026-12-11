@@ -192,8 +192,6 @@ impl Store {
         }
     }
 
-    /// Reads a record. A record or an entry of its path that another person
-    /// can change fails the rule of a trusted program.
     fn read(&self, name: &str) -> Result<Record, Unread> {
         use std::io::Read;
         let separator = if cfg!(windows) { '\\' } else { '/' };
@@ -295,9 +293,6 @@ fn record_name(config: &str) -> String {
     format!("{}{EXTENSION}", sha256_hex(config.as_bytes()))
 }
 
-/// A new record file has only the entries that the trust folder gives to
-/// each new file, so an entry that lets another account write the file
-/// comes from the folder.
 fn unsafe_record(file: &str, written: &str, dir: &str, refusal: &rule::Refusal) -> String {
     match &refusal.cause {
         rule::Cause::Acl(account) if refusal.entry == written => {

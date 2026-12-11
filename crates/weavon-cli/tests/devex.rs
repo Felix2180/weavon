@@ -1089,8 +1089,6 @@ fn ux_recheck_fixes_prevent_output_nesting_and_book_cli_edge_cases() {
     );
 }
 
-/// A project folder name with control characters shows them as pictures in
-/// the text of `weavon inspect` and `weavon doctor`.
 #[cfg(unix)]
 #[test]
 fn inspect_and_doctor_show_a_config_path_with_no_control_character() {

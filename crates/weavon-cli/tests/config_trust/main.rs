@@ -1010,8 +1010,6 @@ const INIT: &str = "CHANGE = function(text) return text:upper() end\n";
 
 const CHANGED_INIT: &str = "CHANGE = function(text) return text .. '!' end\n";
 
-/// A trusted project with `init.lua` in its folder, which `--data-dir .`
-/// makes the data folder. The script calls the function of `init.lua`.
 fn init_project(name: &str, config: &str) -> Work {
     let work = Work::new(name);
     work.write("p/weavon.yaml", config);

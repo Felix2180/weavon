@@ -419,8 +419,6 @@ fn loss_report_writes_the_output_and_the_report_to_standard_error() {
     assert!(text(&bad.stderr).contains("Unknown --loss-report value 'xml'"));
 }
 
-/// A Lua reader or writer name with control characters shows them as
-/// pictures in the human loss report.
 #[cfg(all(unix, feature = "lua"))]
 #[test]
 fn the_human_loss_report_shows_a_format_name_with_no_control_character() {

@@ -424,19 +424,15 @@ fn trusted_script(
     Some((script, guard))
 }
 
-/// Why `init.lua` of the data folder does not run.
 #[cfg(feature = "lua")]
 enum InitFailure {
-    /// The file cannot be read.
     Read(String, std::io::Error),
-    /// The loader guard of a trusted script refuses the file.
     Refused(String),
 }
 
 /// Reads `init.lua` of the first data folder that has it: the user data
 /// folder, then each folder of `PANDOC_DATA_DIRS`. Native `--sandbox` reads
-/// no data folder. The loader guard of the state decides on the file as on
-/// each other Lua file that a loader opens.
+/// no data folder.
 #[cfg(feature = "lua")]
 fn read_init(
     environment: &weavon_lua::FilterEnvironment,

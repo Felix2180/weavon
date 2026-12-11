@@ -622,8 +622,7 @@ fn start(
     let label = found.label.as_str();
     match context.host().run_process(&found.program, args, input) {
         // The system does not run a file that is not executable; Pandoc
-        // then starts the interpreter of its extension. A refusal of the
-        // start guard has another kind.
+        // then starts the interpreter of its extension.
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             match interpreter(&found.program) {
                 Some(interpreter) if on_path(interpreter, context) => {
@@ -647,8 +646,6 @@ fn start(
     .map_err(|error| failure(label, error.to_string()))
 }
 
-/// Starts `program` with the filter file as its first argument. The start
-/// guard sees only `program`, so it checks the filter file first.
 fn start_script(
     found: &Found,
     program: &str,
@@ -737,11 +734,9 @@ fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -
 mod tests {
     use super::*;
 
-    /// A host where `./filt.pl` is not executable and `./filt` has no `#!`
-    /// line. It keeps each program that starts.
-    struct Scripts(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    struct NonExecutableScripts(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
-    impl weavon::Host for Scripts {
+    impl weavon::Host for NonExecutableScripts {
         fn environment_variable(&mut self, name: &str) -> Option<Text> {
             (name == "PATH").then(|| "/bin".into())
         }
@@ -769,8 +764,6 @@ mod tests {
         }
     }
 
-    /// A guard that accepts the script at its first check and refuses it
-    /// after that, as for a script that changes between two checks.
     struct ChangedAfterFirstCheck(std::sync::atomic::AtomicUsize);
 
     impl weavon::StartGuard for ChangedAfterFirstCheck {
@@ -793,7 +786,9 @@ mod tests {
     fn the_guard_checks_the_script_of_an_interpreter_and_of_the_shell() {
         for program in ["./filt.pl", "./filt"] {
             let started = std::sync::Arc::default();
-            let mut context = Context::new(Box::new(Scripts(std::sync::Arc::clone(&started))));
+            let mut context = Context::new(Box::new(NonExecutableScripts(std::sync::Arc::clone(
+                &started,
+            ))));
             context.set_start_guard(std::sync::Arc::new(ChangedAfterFirstCheck(
                 std::sync::atomic::AtomicUsize::new(0),
             )));

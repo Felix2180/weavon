@@ -14,9 +14,7 @@ use super::{
 /// Why a [`StartGuard`] stops a start.
 ///
 /// A host gives [`StartRefusal::Refused`] as an error of the kind
-/// [`io::ErrorKind::Other`] that holds this value. So no caller reads a
-/// refusal as an error of the system, for example as a file that is not
-/// executable.
+/// [`io::ErrorKind::Other`] that holds this value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartRefusal {
     /// No folder of the `PATH` with an absolute path holds the program.
@@ -78,9 +76,6 @@ impl GuardedHost {
             .map_err(io::Error::from)
     }
 
-    /// Checks the file `path` with the guard, for a file that runs inside a
-    /// program that the guard sees as the program of the start: the script
-    /// of an interpreter or a WebAssembly module.
     pub(super) fn check_file(&self, path: &str) -> io::Result<()> {
         self.checked(&plain_request(path)).map(drop)
     }

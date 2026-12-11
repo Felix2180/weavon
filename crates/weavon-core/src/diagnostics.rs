@@ -292,7 +292,7 @@ impl TerminalText {
         }
     }
 
-    /// Adds `text`.
+    /// Adds `text` with no color.
     pub fn push(&mut self, text: &str) {
         self.text.push_str(&terminal_text(text));
     }

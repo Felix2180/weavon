@@ -1,13 +1,9 @@
-//! A filter that the start guard refuses never starts: not directly, not
-//! through the interpreter of its file extension and not through the shell.
-
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 
 use super::Work;
 
-/// The interpreters that a filter file that is not executable starts in.
 const INTERPRETERS: [(&str, &str); 7] = [
     ("py", "python"),
     ("hs", "runhaskell"),
@@ -20,20 +16,17 @@ const INTERPRETERS: [(&str, &str); 7] = [
 
 #[derive(Clone, Copy, Debug)]
 enum Change {
-    /// Each account can write the filter.
-    Mode,
-    /// An entry of the access control list lets each account write the filter.
+    WorldWritable,
     #[cfg(target_os = "macos")]
-    AccessList,
-    /// A filter that runs first writes other bytes into the filter.
-    Content,
+    EveryoneWriteEntry,
+    RewrittenByEarlierFilter,
 }
 
 const CHANGES: &[Change] = &[
-    Change::Mode,
+    Change::WorldWritable,
     #[cfg(target_os = "macos")]
-    Change::AccessList,
-    Change::Content,
+    Change::EveryoneWriteEntry,
+    Change::RewrittenByEarlierFilter,
 ];
 
 fn write_mode(work: &Work, name: &str, text: &str, mode: u32) {
@@ -42,9 +35,6 @@ fn write_mode(work: &Work, name: &str, text: &str, mode: u32) {
         .expect("the mode is set");
 }
 
-/// Makes a project with the filter `filter` and an interpreter for each
-/// file extension in a folder outside the project. Each program marks its
-/// start with a file in the work folder.
 fn project(work: &Work, filter: &str, mode: u32, change: Change) {
     for (_, interpreter) in INTERPRETERS {
         write_mode(
@@ -57,11 +47,11 @@ fn project(work: &Work, filter: &str, mode: u32, change: Change) {
             0o755,
         );
     }
-    // A file with no `#!` line starts in the shell.
-    let first_line = if filter.contains('.') {
-        "#!/bin/sh\n"
-    } else {
+    let starts_in_the_shell = !filter.contains('.');
+    let first_line = if starts_in_the_shell {
         ""
+    } else {
+        "#!/bin/sh\n"
     };
     let script = format!(
         "{first_line}: > '{}'\ncat\n",
@@ -70,7 +60,7 @@ fn project(work: &Work, filter: &str, mode: u32, change: Change) {
     write_mode(work, &format!("p/{filter}"), &script, mode);
     work.write("p/doc.md", "word\n");
     let config = match change {
-        Change::Content => {
+        Change::RewrittenByEarlierFilter => {
             work.write("p/changed", &script.replace("SCRIPT-RAN", "CHANGED-RAN"));
             write_mode(
                 work,
@@ -88,7 +78,7 @@ fn project(work: &Work, filter: &str, mode: u32, change: Change) {
 fn apply(work: &Work, filter: &str, change: Change) {
     let path = work.path(&format!("p/{filter}"));
     match change {
-        Change::Mode => {
+        Change::WorldWritable => {
             let mode = std::fs::metadata(&path)
                 .expect("the filter exists")
                 .permissions()
@@ -97,7 +87,7 @@ fn apply(work: &Work, filter: &str, change: Change) {
                 .expect("the mode is set");
         }
         #[cfg(target_os = "macos")]
-        Change::AccessList => {
+        Change::EveryoneWriteEntry => {
             let status = std::process::Command::new("/bin/chmod")
                 .args(["+a", "everyone allow write"])
                 .arg(&path)
@@ -105,7 +95,7 @@ fn apply(work: &Work, filter: &str, change: Change) {
                 .expect("chmod runs");
             assert!(status.success());
         }
-        Change::Content => {}
+        Change::RewrittenByEarlierFilter => {}
     }
 }
 
@@ -117,8 +107,6 @@ fn path(work: &Work) -> String {
     )
 }
 
-/// Trusts the project, changes the filter, converts, and checks that no
-/// program of the filter started.
 fn refused(name: &str, filter: &str, mode: u32) {
     for &change in CHANGES {
         let work = Work::new(&format!("refused-{name}-{change:?}"));
@@ -170,7 +158,7 @@ fn a_refused_webassembly_filter_is_not_loaded() {
     work.write("p/weavon.yaml", "filters: [./filt.wasm]\nto: plain\n");
     let trust = work.run("p", &["trust"]);
     assert_eq!(trust.code, 0, "{}", trust.stderr);
-    apply(&work, "filt.wasm", Change::Mode);
+    apply(&work, "filt.wasm", Change::WorldWritable);
     let run = work.run("p", &["doc.md"]);
     assert_ne!(run.code, 0, "{}", run.stderr);
     assert!(run.stderr.contains("writable"), "{}", run.stderr);

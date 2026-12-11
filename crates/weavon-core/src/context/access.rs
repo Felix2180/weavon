@@ -578,10 +578,7 @@ mod windows {
     ///
     /// `Get-Acl` reads the target of a link, so the script reads the owner
     /// and the access control list of a symbolic link or a junction itself
-    /// through `link!`. After the `E` line of each path, the script writes
-    /// the access part of its security descriptor in SDDL form as an `S`
-    /// line, so that [`parse_windows`] can see an entry with no access
-    /// control list or with a NULL list.
+    /// through `link!`.
     const SCRIPT: &str = concat!(
         "$ErrorActionPreference='Stop';\
         [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
@@ -825,8 +822,8 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
 /// `/etc/nsswitch.conf`, reads the accounts and the groups only from local
 /// sources. A clause in brackets, such as `[NOTFOUND=return]`, is an action
 /// and not a source. A clause with no closing bracket counts as a remote
-/// source. A line that ends with a backslash can continue on the next line,
-/// so a text with such a line counts as remote.
+/// source. The FreeBSD parser continues a line that ends with a backslash
+/// on the next line, so a text with such a line counts as remote.
 #[cfg_attr(
     not(all(unix, not(target_os = "macos"))),
     allow(dead_code, reason = "tested on each system")
@@ -920,20 +917,13 @@ fn nfs4_acl_writers(bytes: &[u8], group_name: &str) -> Option<Vec<Principal>> {
     rest.is_empty().then_some(writers)
 }
 
-/// Reads the output of the PowerShell script of the Windows host: one
-/// `E kind sid name` line for each path, one `S sddl` line with the access
-/// part of its security descriptor, and one `A type rights propagation sid
-/// name` line for each rule of its access control list. A deny entry and an
-/// entry that applies only to children do not count.
-///
 /// Windows gives each account full access to an entry with no access
-/// control list or with a NULL list. So each entry starts with a grant of
-/// the generic all right to `Everyone`, and only an `S` line with a list
-/// (`D:` and no `NO_ACCESS_CONTROL`) removes the grant. An entry with no
-/// `S` line keeps it.
+/// control list or with a NULL list.
 #[cfg_attr(not(windows), allow(dead_code, reason = "tested on each system"))]
 fn parse_windows(output: &str) -> Vec<EntryAccess> {
     const GENERIC_ALL: u32 = 0x1000_0000;
+    const ALLOW: &str = "0";
+    const INHERIT_ONLY: u32 = 2;
     let account = |sid: &str, name: Option<&str>| WindowsAccount {
         sid: sid.into(),
         name: name.unwrap_or_default().trim().into(),
@@ -944,8 +934,7 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
         match fields.next() {
             Some("S") => {
                 let sddl = fields.next().unwrap_or_default();
-                if sddl.starts_with("D:")
-                    && !sddl.contains("NO_ACCESS_CONTROL")
+                if has_access_list(sddl)
                     && let Some(entry) = entries.last_mut()
                 {
                     entry.grants.clear();
@@ -975,11 +964,12 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
                 else {
                     continue;
                 };
-                let inherit_only = !matches!(propagation.parse::<u32>(), Ok(bits) if bits & 2 == 0);
+                let inherit_only =
+                    !matches!(propagation.parse::<u32>(), Ok(bits) if bits & INHERIT_ONLY == 0);
                 let Ok(rights) = rights.parse::<i64>() else {
                     continue;
                 };
-                if kind == "0"
+                if kind == ALLOW
                     && !inherit_only
                     && let Some(entry) = entries.last_mut()
                 {
@@ -993,6 +983,11 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
         }
     }
     entries.into_iter().map(EntryAccess::Windows).collect()
+}
+
+#[cfg_attr(not(windows), allow(dead_code, reason = "tested on each system"))]
+fn has_access_list(sddl: &str) -> bool {
+    sddl.starts_with("D:") && !sddl.contains("NO_ACCESS_CONTROL")
 }
 
 #[cfg(test)]
