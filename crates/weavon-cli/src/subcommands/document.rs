@@ -192,3 +192,13 @@ pub(super) fn write_output(path: Option<&str>, bytes: &[u8]) -> Result<()> {
 pub(super) fn note(text: &str) {
     let _ = crate::stderr::text(&format!("{text}\n"));
 }
+
+pub(super) fn note_diagnostics(context: &Context) {
+    if !context.diagnostics().is_empty() {
+        note(
+            weavon::render_human(context.diagnostics(), context.source_map(), false)
+                .as_str()
+                .trim_end(),
+        );
+    }
+}
