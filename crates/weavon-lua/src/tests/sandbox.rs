@@ -444,6 +444,34 @@ fn require_loads_modules_through_the_host() {
 }
 
 #[test]
+fn each_sandbox_function_takes_text_longer_than_the_pattern_limit() {
+    let result = run(r#"
+        local long = ('x'):rep(70000)
+        local results = {}
+        local f = assert(io.open('/srv/out/big.lua', 'w'))
+        f:write('#!' .. long .. '\nreturn 7')
+        f:close()
+        results[#results + 1] = tostring(loadfile('/srv/out/big.lua')())
+        package.path = '/srv/out/?.lua'
+        results[#results + 1] = tostring(require('big'))
+        local ok, message = pcall(os.date, '%Q' .. long)
+        results[#results + 1] = ok and 'dated'
+          or (message:find("invalid conversion specifier '%Q" .. long .. "'", 1, true)
+            and 'refused' or message:sub(1, 200))
+        local g = io.open('/srv/in/a.txt', 'r' .. ('b'):rep(70000))
+        results[#results + 1] = g and g:read('*' .. ('l'):rep(70000)) or 'not opened'
+        local found, tried = package.searchpath(('m.'):rep(40000) .. 'x', '/srv/out/?.lua')
+        results[#results + 1] = found == nil
+          and tried:find("no file '/srv/out/" .. ('m/'):rep(40000) .. "x.lua'", 1, true)
+          and 'searched' or tostring(found)
+        results[#results + 1] =
+          package.searchpath('big', ('/nowhere/?.lua;'):rep(5000) .. '/srv/out/?.lua')
+        return table.concat(results, ' ')
+        "#);
+    assert_eq!(result, "7 7 refused line one searched /srv/out/big.lua");
+}
+
+#[test]
 fn the_limits_stop_an_endless_loop_and_a_memory_bomb() {
     let limits = RuntimeLimits {
         max_instructions: Some(5_000_000),
