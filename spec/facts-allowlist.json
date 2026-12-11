@@ -1555,19 +1555,19 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/xml.rs",
+      "path": "crates/weavon-docx/src/xml/fast_scan.rs",
       "text": "// Expect `<m:oMath>` (9 bytes)",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/xml.rs",
+      "path": "crates/weavon-docx/src/xml/stream.rs",
       "text": "// Walk back from `sectPr` to find `<` (at most 64 bytes for prefix).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/xml.rs",
+      "path": "crates/weavon-docx/src/xml/fast_scan.rs",
       "text": "/// One inline element inside a direct zero-arena `<w:p>` paragraph (20 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
