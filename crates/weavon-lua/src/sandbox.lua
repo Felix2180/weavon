@@ -1,7 +1,7 @@
 
-local type, error, select, tostring, tonumber, setmetatable, getmetatable =
-  type, error, select, tostring, tonumber, setmetatable, getmetatable
-local pcall, load, ipairs, next, rawget, rawset = pcall, load, ipairs, next, rawget, rawset
+local type, error, tostring, tonumber, setmetatable =
+  type, error, tostring, tonumber, setmetatable
+local pcall, load, ipairs, next, rawget = pcall, load, ipairs, next, rawget
 local sub, find, format, rep = string.sub, string.find, string.format, string.rep
 local byte = string.byte
 local concat, unpack, pack = table.concat, table.unpack, table.pack
@@ -37,41 +37,30 @@ local FILE = {}
 -- `__metatable` hides the metatable from `getmetatable`, so a script
 -- cannot change `__gc` or `__index` of the files.
 local FILE_MT = { __index = FILE, __name = 'FILE*', __metatable = 'weavon.vfs.file' }
--- Each file of the sandbox. `getmetatable` cannot identify a file, because
--- the metatable is hidden.
-local files = setmetatable({}, { __mode = 'k' })
--- Immutable open-time paths for sandboxed files so scripts cannot tamper
--- with `file.path` to redirect flush or `__gc` writes.
-local file_paths = setmetatable({}, { __mode = 'k' })
--- The open files that hold bytes to write, so that the end of a conversion
--- can flush them.
-local open_files = setmetatable({}, { __mode = 'k' })
+local states = setmetatable({}, { __mode = 'k' })
+local files_to_flush = setmetatable({}, { __mode = 'k' })
 -- The files that the garbage collector found while the host was busy: the
 -- end of the conversion writes them.
 local pending = {}
 
 local function new_file(path, data, readable, writable, append, std)
-  local file = setmetatable({
-    path = path, data = data, length = #data, tail = {}, pos = 0,
+  local handle = setmetatable({}, FILE_MT)
+  states[handle] = {
+    handle = handle, path = path, data = data, length = #data, tail = {}, pos = 0,
     readable = readable, writable = writable, append = append, std = std,
     dirty = false, closed = false,
-  }, FILE_MT)
-  files[file] = true
-  if path then file_paths[file] = path end
-  if writable and path then open_files[file] = true end
-  return file
-end
-
-local function is_file(value)
-  return files[value] == true
+  }
+  if writable and path then files_to_flush[handle] = true end
+  return handle
 end
 
 local function tofile(value, fname)
-  if not is_file(value) then
+  local file = states[value]
+  if file == nil then
     error(format("bad argument #1 to '%s' (FILE* expected, got %s)", fname, type(value)), 3)
   end
-  if value.closed then error('attempt to use a closed file', 3) end
-  return value
+  if file.closed then error('attempt to use a closed file', 3) end
+  return file
 end
 
 -- Joins the bytes of pending writes at the end into `data`.
@@ -83,26 +72,25 @@ local function settle(file)
 end
 
 local function store(file)
-  local path = file_paths[file]
-  if file.dirty and path then
+  if file.dirty and file.path then
     settle(file)
-    local ok, message, code = op('write', path, file.data)
+    local ok, message, code = op('write', file.path, file.data)
     if not ok then return nil, message, code end
     file.dirty = false
   end
-  return file
+  return file.handle
 end
 
-FILE_MT.__tostring = function(file)
-  if file.closed then return 'file (closed)' end
-  return format('file (%p)', file)
+FILE_MT.__tostring = function(handle)
+  if states[handle].closed then return 'file (closed)' end
+  return format('file (%p)', handle)
 end
 
 local function close(file)
   if file.std then return nil, 'cannot close standard file' end
   local ok, message, code = store(file)
   file.closed = true
-  open_files[file] = nil
+  files_to_flush[file.handle] = nil
   file.data, file.tail = '', {}
   if not ok then return nil, message, code end
   return true
@@ -111,30 +99,26 @@ end
 -- Lua runs no hook during a finalizer ('GCTM' in lgc.c), so only the poll
 -- in the loop of `concat` stops this work.
 local function collect(file)
-  local path, data, tail = file_paths[file], rawget(file, 'data'), rawget(file, 'tail')
-  if type(path) ~= 'string' or type(data) ~= 'string' or type(tail) ~= 'table'
-      or getmetatable(tail) ~= nil then
-    return false
-  end
-  local ok = op('write', path, data .. concat(tail))
-  return ok == true
+  return op('write', file.path, file.data .. concat(file.tail)) == true
 end
 
-FILE_MT.__gc = function(file)
-  if rawget(file, 'closed') ~= false or rawget(file, 'std') ~= nil then return end
-  local written = rawget(file, 'dirty') ~= true
+FILE_MT.__gc = function(handle)
+  local file = states[handle]
+  if file.closed or file.std then return end
+  local written = not file.dirty
   if not written then
     local ok, result = pcall(collect, file)
     written = ok and result
   end
   if written then
-    rawset(file, 'closed', true)
-    open_files[file] = nil
+    file.closed = true
+    files_to_flush[handle] = nil
   else
-    pending[file] = true
+    pending[handle] = true
   end
 end
-FILE_MT.__close = function(file)
+FILE_MT.__close = function(handle)
+  local file = states[handle]
   if not file.closed and not file.std then close(file) end
 end
 
@@ -177,7 +161,7 @@ function FILE.write(file, ...)
     local ok, message, code = write_bytes(file, bytes)
     if not ok then return nil, message, code end
   end
-  return file
+  return file.handle
 end
 
 local function read_line(file, keep)
@@ -296,8 +280,7 @@ function FILE.setvbuf(file) tofile(file, 'setvbuf') return true end
 
 -- The library io -----------------------------------------------------------
 
-local stdin = new_file(nil, '', true, false, false, nil)
-stdin.std = 'stdin'
+local stdin = new_file(nil, '', true, false, false, 'stdin')
 local stdout = new_file(nil, '', false, true, false, 'stdout')
 local stderr = new_file(nil, '', false, true, false, 'stderr')
 local default_input, default_output = stdin, stdout
@@ -327,16 +310,16 @@ function io.open(path, mode)
     local ok, message, code = op('write', path, data)
     if not ok then return nil, message, code end
   end
-  local file = new_file(path, data, kind == 'r' or plus == '+', kind ~= 'r' or plus == '+',
+  return new_file(path, data, kind == 'r' or plus == '+', kind ~= 'r' or plus == '+',
     kind == 'a', nil)
-  return file
 end
 
 function io.tmpfile() return new_file(nil, '', true, true, false, nil) end
 
 function io.type(value)
-  if not is_file(value) then return nil end
-  return value.closed and 'closed file' or 'file'
+  local file = states[value]
+  if file == nil then return nil end
+  return file.closed and 'closed file' or 'file'
 end
 
 function io.close(file)
@@ -349,7 +332,10 @@ function io.write(...) return FILE.write(default_output, ...) end
 
 local function select_default(value, mode, current, fname)
   if value == nil then return current end
-  if is_file(value) then return tofile(value, fname) end
+  if states[value] then
+    tofile(value, fname)
+    return value
+  end
   local path = checkstring(value, 1, fname)
   local file, message = io.open(path, mode)
   if not file then error(message, 3) end
@@ -369,8 +355,9 @@ end
 function io.lines(path, ...)
   if path == nil then return FILE.lines(default_input, ...) end
   path = checkstring(path, 1, 'lines')
-  local file, message = io.open(path, 'r')
-  if not file then error(message, 2) end
+  local handle, message = io.open(path, 'r')
+  if not handle then error(message, 2) end
+  local file = states[handle]
   local formats = pack(...)
   local function iterate()
     if file.closed then error('file is already closed', 2) end
@@ -378,7 +365,7 @@ function io.lines(path, ...)
     if results[1] == nil then close(file) end
     return unpack(results, 1, results.n)
   end
-  return iterate, nil, nil, file
+  return iterate, nil, nil, handle
 end
 
 io.popen = not_available('io.popen')
@@ -576,8 +563,8 @@ function control.install(fn) active = fn end
 function control.cputime() return tointeger(floor(op('clock') * 1e12)) end
 function control.close_all()
   local files = {}
-  for file in next, open_files do files[#files + 1] = file end
-  for file in next, pending do files[#files + 1] = file end
+  for handle in next, files_to_flush do files[#files + 1] = states[handle] end
+  for handle in next, pending do files[#files + 1] = states[handle] end
   pending = {}
   for _, file in ipairs(files) do
     if not file.closed then pcall(close, file) end
