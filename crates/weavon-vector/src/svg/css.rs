@@ -1,5 +1,3 @@
-//! Parses the CSS subset of SVG `<style>` elements and matches its selectors.
-
 use std::sync::Arc;
 
 use super::Node;

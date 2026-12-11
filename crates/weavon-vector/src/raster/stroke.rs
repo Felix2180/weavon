@@ -1,5 +1,3 @@
-//! Converts strokes into filled polygons with joins and caps.
-
 use std::f64::consts::PI;
 
 use crate::VectorError;

@@ -1,5 +1,3 @@
-//! Resolves fills, strokes, gradients and clip paths.
-
 use std::sync::Arc;
 
 use crate::VecResult;

@@ -1,5 +1,3 @@
-//! Cuts stroke subpaths into dashes.
-
 use std::ops::ControlFlow;
 
 use crate::scene::Transform;
@@ -20,11 +18,8 @@ fn pat_val(pattern: &[f64], i: usize) -> f64 {
     pattern.get(i).copied().unwrap_or(0.0)
 }
 
-/// How a dash array applies to one stroke.
 enum Dashing {
-    /// The dash array is not usable, so the stroke has no dashes.
     Solid,
-    /// The transform collapses the stroke, so nothing is drawn.
     Hidden,
     Dashed {
         pattern: Vec<f64>,
@@ -73,7 +68,6 @@ fn dashing(dash_array: &[f64], full_xform: Transform) -> Dashing {
     }
 }
 
-/// Padded device-space viewport for pre-dash culling/clipping.
 fn dash_clip_rect(
     hw: f64,
     dev_scale: f64,
@@ -135,7 +129,6 @@ pub(super) fn apply_dash_pattern(
     dasher.out
 }
 
-/// Cuts subpaths into dashes, within the iteration and output limits.
 struct Dasher<'a> {
     pattern: &'a [f64],
     cycle: f64,
@@ -218,8 +211,6 @@ impl Dasher<'_> {
         ControlFlow::Continue(())
     }
 
-    /// Dashes the visible part `a`..`b` of one segment. Breaks when a limit
-    /// stops the whole dash pattern.
     #[inline(always)]
     fn segment(
         &mut self,
@@ -278,7 +269,6 @@ impl Dasher<'_> {
     }
 }
 
-/// The dash phase `(idx, rem, drawing)` and the open dash of one subpath.
 struct DashState<'a> {
     pattern: &'a [f64],
     cycle: f64,
@@ -289,8 +279,6 @@ struct DashState<'a> {
 }
 
 impl<'a> DashState<'a> {
-    /// Advances the pattern to the normalized `offset`, bounded to
-    /// `pattern.len()` steps.
     #[inline]
     fn start(pattern: &'a [f64], cycle: f64, offset: f64) -> Self {
         let mut offset = offset.rem_euclid(cycle);
@@ -314,8 +302,6 @@ impl<'a> DashState<'a> {
         }
     }
 
-    /// Emits the open dash when it is drawn and has two points, and drops it
-    /// otherwise.
     #[inline]
     fn flush(&mut self, out: &mut Vec<Subpath>) {
         if self.drawing && self.current.len() >= 2 {
@@ -328,15 +314,12 @@ impl<'a> DashState<'a> {
         }
     }
 
-    /// Ends the open dash and skips `dist` of the pattern.
     #[inline]
     fn skip(&mut self, out: &mut Vec<Subpath>, dist: f64) {
         self.flush(out);
         self.advance(dist);
     }
 
-    /// Moves to the next pattern entry, and opens a dash at `at` when the
-    /// entry is drawn.
     #[inline]
     fn next_entry(&mut self, at: (f64, f64)) {
         self.idx = if self.idx + 1 >= self.pattern.len() {
@@ -351,7 +334,6 @@ impl<'a> DashState<'a> {
         }
     }
 
-    /// Advances the dash phase forward by `dist` in O(`pattern.len()`).
     #[inline]
     fn advance(&mut self, dist: f64) {
         let pattern = self.pattern;

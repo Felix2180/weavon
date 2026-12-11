@@ -459,7 +459,7 @@ impl<'a> SvgParser<'a> {
         let xform = parent_xform.multiply(local_xform);
 
         let mut style = apply_properties(parent_style, &props);
-        let bbox_clip_id = self.element_clip(&props, xform, depth, &mut style)?;
+        let bbox_clip_id = self.apply_clip_path(&props, xform, depth, &mut style)?;
 
         match tag.to_ascii_lowercase().as_str() {
             "svg" => self.visit_svg_element(node_id, &style, xform, depth, is_root_svg, items)?,
@@ -537,9 +537,6 @@ impl<'a> SvgParser<'a> {
         Ok(())
     }
 
-    /// Returns `true` for an element that draws nothing: an element with
-    /// `display: none`, a non-rendered container or an unsupported element.
-    /// Records each unsupported feature of a visible element.
     fn skip_element(&mut self, node_id: usize, tag: &str, props: &HashMap<String, String>) -> bool {
         // Check `display: none` before descending into children.
         if props
@@ -600,10 +597,7 @@ impl<'a> SvgParser<'a> {
         }
     }
 
-    /// Resolves the element-level clip-path (in post-transform user space)
-    /// into `style.clip`. Returns the id of an `objectBoundingBox` clip,
-    /// which needs the bounds of the shape.
-    fn element_clip(
+    fn apply_clip_path(
         &mut self,
         props: &HashMap<String, String>,
         xform: Transform,

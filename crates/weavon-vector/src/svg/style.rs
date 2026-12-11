@@ -1,5 +1,3 @@
-//! Resolves presentation attributes and CSS properties into a style state.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 

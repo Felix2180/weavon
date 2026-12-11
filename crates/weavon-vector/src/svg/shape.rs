@@ -1,5 +1,3 @@
-//! Converts basic shapes and paths into path segments, and expands markers.
-
 use std::f64::consts::PI;
 
 use crate::VecResult;

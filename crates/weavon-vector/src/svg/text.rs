@@ -1,5 +1,3 @@
-//! Lays out `<text>` elements into text chunks.
-
 use std::sync::Arc;
 
 use crate::VecResult;

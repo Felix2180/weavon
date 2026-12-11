@@ -1,5 +1,3 @@
-//! Rasterizes filled edges with paints, clip masks and images.
-
 use crate::VectorError;
 use crate::scene::{
     ClipPath, Color, FillRule, GradientUnits, LinearGradient, Paint, RadialGradient, Transform,

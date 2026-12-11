@@ -152,37 +152,47 @@ pub(crate) fn parse_path_data(
         }
         let Some(active) = cmd else { break };
         let rel = active.is_ascii_lowercase();
-        let complete = match active {
+        let step = match active {
             b'M' | b'm' => {
-                let complete = path.move_to(&mut cur, rel)?;
+                let step = path.move_to(&mut cur, rel);
                 // Subsequent coordinate pairs after M/m are implicit L/l.
                 cmd = Some(if rel { b'l' } else { b'L' });
-                complete
+                step
             }
-            b'L' | b'l' => path.line_to(&mut cur, rel)?,
-            b'H' | b'h' => path.horizontal_to(&mut cur, rel)?,
-            b'V' | b'v' => path.vertical_to(&mut cur, rel)?,
-            b'C' | b'c' => path.cubic_to(&mut cur, rel)?,
-            b'S' | b's' => path.smooth_cubic_to(&mut cur, rel)?,
-            b'Q' | b'q' => path.quad_to(&mut cur, rel)?,
-            b'T' | b't' => path.smooth_quad_to(&mut cur, rel)?,
-            b'A' | b'a' => path.arc_to(&mut cur, rel)?,
+            b'L' | b'l' => path.line_to(&mut cur, rel),
+            b'H' | b'h' => path.horizontal_to(&mut cur, rel),
+            b'V' | b'v' => path.vertical_to(&mut cur, rel),
+            b'C' | b'c' => path.cubic_to(&mut cur, rel),
+            b'S' | b's' => path.smooth_cubic_to(&mut cur, rel),
+            b'Q' | b'q' => path.quad_to(&mut cur, rel),
+            b'T' | b't' => path.smooth_quad_to(&mut cur, rel),
+            b'A' | b'a' => path.arc_to(&mut cur, rel),
             b'Z' | b'z' => {
-                path.close_path()?;
                 cmd = None;
-                true
+                path.close_path()
             }
-            _ => false,
+            _ => break,
         };
-        if !complete {
-            break;
+        match step {
+            Ok(()) => {}
+            Err(Stop::Incomplete) => break,
+            Err(Stop::Error(err)) => return Err(err),
         }
     }
     Ok(path.segs)
 }
 
-/// The output and the current point of [`parse_path_data`]. Each command
-/// method returns `false` when its arguments are not complete.
+enum Stop {
+    Incomplete,
+    Error(VectorError),
+}
+
+impl From<VectorError> for Stop {
+    fn from(err: VectorError) -> Self {
+        Self::Error(err)
+    }
+}
+
 struct PathState<'a> {
     segs: Vec<PathSeg>,
     total: &'a mut usize,
@@ -207,10 +217,8 @@ impl PathState<'_> {
     }
 
     #[inline]
-    fn move_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+    fn move_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (nx, ny) = if rel {
             (self.cx + x, self.cy + y)
         } else {
@@ -223,14 +231,12 @@ impl PathState<'_> {
         self.sy = ny;
         self.last_cubic_ctrl = None;
         self.last_quad_ctrl = None;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn line_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+    fn line_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (nx, ny) = if rel {
             (self.cx + x, self.cy + y)
         } else {
@@ -241,47 +247,37 @@ impl PathState<'_> {
         self.cy = ny;
         self.last_cubic_ctrl = None;
         self.last_quad_ctrl = None;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn horizontal_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
-        let Some(x) = cur.next_number() else {
-            return Ok(false);
-        };
+    fn horizontal_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let x = cur.next_number().ok_or(Stop::Incomplete)?;
         let nx = if rel { self.cx + x } else { x };
         self.push(PathSeg::LineTo(nx, self.cy))?;
         self.cx = nx;
         self.last_cubic_ctrl = None;
         self.last_quad_ctrl = None;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn vertical_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
-        let Some(y) = cur.next_number() else {
-            return Ok(false);
-        };
+    fn vertical_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let y = cur.next_number().ok_or(Stop::Incomplete)?;
         let ny = if rel { self.cy + y } else { y };
         self.push(PathSeg::LineTo(self.cx, ny))?;
         self.cy = ny;
         self.last_cubic_ctrl = None;
         self.last_quad_ctrl = None;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn cubic_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
+    fn cubic_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
         let (cx, cy) = (self.cx, self.cy);
-        let Some((x1, y1)) = cur.next_pair() else {
-            return Ok(false);
-        };
-        let Some((x2, y2)) = cur.next_pair() else {
-            return Ok(false);
-        };
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+        let (x1, y1) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x2, y2) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (ax1, ay1, ax2, ay2, ax, ay) = if rel {
             (cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y)
         } else {
@@ -292,18 +288,14 @@ impl PathState<'_> {
         self.last_quad_ctrl = None;
         self.cx = ax;
         self.cy = ay;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn smooth_cubic_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
+    fn smooth_cubic_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
         let (cx, cy) = (self.cx, self.cy);
-        let Some((x2, y2)) = cur.next_pair() else {
-            return Ok(false);
-        };
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+        let (x2, y2) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (ax1, ay1) = match self.last_cubic_ctrl {
             Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
             None => (cx, cy),
@@ -318,18 +310,14 @@ impl PathState<'_> {
         self.last_quad_ctrl = None;
         self.cx = ax;
         self.cy = ay;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn quad_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
+    fn quad_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
         let (cx, cy) = (self.cx, self.cy);
-        let Some((x1, y1)) = cur.next_pair() else {
-            return Ok(false);
-        };
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+        let (x1, y1) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (ax1, ay1, ax, ay) = if rel {
             (cx + x1, cy + y1, cx + x, cy + y)
         } else {
@@ -340,15 +328,13 @@ impl PathState<'_> {
         self.last_cubic_ctrl = None;
         self.cx = ax;
         self.cy = ay;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn smooth_quad_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
+    fn smooth_quad_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
         let (cx, cy) = (self.cx, self.cy);
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (ax1, ay1) = match self.last_quad_ctrl {
             Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
             None => (cx, cy),
@@ -359,27 +345,17 @@ impl PathState<'_> {
         self.last_cubic_ctrl = None;
         self.cx = ax;
         self.cy = ay;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn arc_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<bool, VectorError> {
+    fn arc_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
         let (cx, cy) = (self.cx, self.cy);
-        let Some((rx, ry)) = cur.next_pair() else {
-            return Ok(false);
-        };
-        let Some(x_rot) = cur.next_number() else {
-            return Ok(false);
-        };
-        let Some(large_arc) = cur.next_flag() else {
-            return Ok(false);
-        };
-        let Some(sweep) = cur.next_flag() else {
-            return Ok(false);
-        };
-        let Some((x, y)) = cur.next_pair() else {
-            return Ok(false);
-        };
+        let (rx, ry) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let x_rot = cur.next_number().ok_or(Stop::Incomplete)?;
+        let large_arc = cur.next_flag().ok_or(Stop::Incomplete)?;
+        let sweep = cur.next_flag().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
         let (nx, ny) = if rel { (cx + x, cy + y) } else { (x, y) };
         arc_to_cubics(
             cx,
@@ -397,11 +373,11 @@ impl PathState<'_> {
         self.cy = ny;
         self.last_cubic_ctrl = None;
         self.last_quad_ctrl = None;
-        Ok(true)
+        Ok(())
     }
 
     #[inline]
-    fn close_path(&mut self) -> Result<(), VectorError> {
+    fn close_path(&mut self) -> Result<(), Stop> {
         self.push(PathSeg::Close)?;
         self.cx = self.sx;
         self.cy = self.sy;

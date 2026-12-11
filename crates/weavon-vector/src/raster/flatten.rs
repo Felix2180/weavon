@@ -1,5 +1,3 @@
-//! Flattens path segments into polylines and polygon edges.
-
 use crate::VectorError;
 use crate::scene::{PathSeg, Transform};
 
