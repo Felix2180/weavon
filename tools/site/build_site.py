@@ -38,6 +38,7 @@ import icons  # noqa: E402
 import site_copy  # noqa: E402
 import site_data as D  # noqa: E402
 import site_home  # noqa: E402
+import site_proof  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
@@ -65,6 +66,7 @@ NAV = [
     ("./playground.html", "Playground", "playground.html"),
     ("./benchmarks.html", "Benchmarks", "benchmarks.html"),
     ("./dashboard.html", "Compatibility", "dashboard.html"),
+    ("./proof.html", "Proof", "proof.html"),
     ("./install.html", "Install", "install.html"),
 ]
 
@@ -759,6 +761,7 @@ def facts_json(repo: dict | None = None) -> dict:
         "data": {
             "compatibility": f"{ORIGIN}data/latest.json",
             "benchmarks": f"{ORIGIN}data/benchmarks-{ver}.json",
+            "proof": f"{ORIGIN}data/proof.json",
             "llms": f"{ORIGIN}llms.txt",
             "llmsFull": f"{ORIGIN}llms-full.txt",
             "sitemap": f"{ORIGIN}sitemap.xml",
@@ -1922,6 +1925,23 @@ def render_dashboard(latest: dict) -> str:
     return render_article("dashboard.html", spec)
 
 
+def render_proof() -> str:
+    spec = dict(site_proof.PAGE)
+    spec["body"] = site_proof.body(ROOT)
+    spec["dataset"] = dataset(
+        "proof.html",
+        f"Weavon {D.WEAVON_VERSION} proof receipts",
+        "Each number of the Weavon proof page with the repository file and the JSON pointer that hold it, and the status of each pending check.",
+        ["data/proof.json"],
+        ["conformance units", "median wall time", "peak resident set size", "check status"],
+    )
+    page = render_article("proof.html", spec)
+    problems = site_proof.check_receipts(page, ROOT)
+    if problems:
+        raise SystemExit("site/proof.html has numbers without proof:\n  " + "\n  ".join(problems))
+    return page
+
+
 def render_playground() -> str:
     spec = dict(site_copy.PLAYGROUND)
     spec["main"] = playground_main()
@@ -2018,6 +2038,7 @@ PAGES = [
     "install.html",
     "playground.html",
     "dashboard.html",
+    "proof.html",
 ]
 
 CRAWLERS = [
@@ -2160,11 +2181,13 @@ def outputs() -> dict[str, str | bytes]:
 def _render_outputs(repo: dict) -> dict[str, str | bytes]:
     latest = latest_json(repo)
     bench = benchmarks_json()
+    proof = render_proof()
     files: dict[str, str | bytes] = {
         "CNAME": "weavon.org\n",
         "index.html": render_index(),
         "benchmarks.html": render_benchmarks(bench),
         "dashboard.html": render_dashboard(latest),
+        "proof.html": proof,
         "playground.html": render_playground(),
         "embedded-pdf.html": render_embedded_pdf(),
         "404.html": render_404(),
@@ -2184,6 +2207,8 @@ def _render_outputs(repo: dict) -> dict[str, str | bytes]:
             f"data/benchmarks-{repo['weavonVersion']}.json": dump(bench),
             "data/facts.json": dump(facts_json(repo)),
             "data/dashboard.schema.json": dump(dashboard_schema()),
+            "data/proof.json": dump(site_proof.proof_data(proof, ROOT)),
+            "data/proof.schema.json": dump(site_proof.RECEIPT_SCHEMA),
             "llms.txt": fill(site_copy.LLMS_TXT),
             "llms-full.txt": fill(site_copy.llms_full(latest, bench)),
             "robots.txt": robots_txt(),

@@ -27,6 +27,7 @@
 - [Playground](https://weavon.org/playground.html) runs the WebAssembly module in the browser.
 - [Benchmarks](https://weavon.org/benchmarks.html) has all 11 v0.3.0 workloads against Pandoc 3.14 on macOS, Linux, and Windows, the PDF engine results, SVG plots, and the method.
 - [Compatibility](https://weavon.org/dashboard.html) gives the status of each format, extension, option, and deliberate difference.
+- [Proof](https://weavon.org/proof.html) links each conformance, speed, and memory number to its result file and to the command that writes it, and shows the checks that have no run yet as pending.
 - [Install](https://weavon.org/install.html) covers one-line installers, Homebrew, Scoop, Cargo, GitHub Actions, Docker, pre-commit, Python, Node.js, VS Code, Neovim, Vim, and the pandoc link.
 - [Pandoc in Rust](https://weavon.org/pandoc-rust.html) explains the Rust architecture, provenance, safety, and drop-in migration.
 - [Weavon vs Carta](https://weavon.org/weavon-vs-carta.html) compares the scope of Weavon and Carta 0.0.16.
@@ -55,6 +56,8 @@
 - [facts.json](https://weavon.org/data/facts.json) holds key facts with their sources.
 - [latest.json](https://weavon.org/data/latest.json) holds the compatibility report.
 - [benchmarks-0.3.0.json](https://weavon.org/data/benchmarks-0.3.0.json) holds the v0.3.0 benchmark tables.
+- [proof.json](https://weavon.org/data/proof.json) holds each number of the proof page with its file and JSON pointer.
+- [proof.schema.json](https://weavon.org/data/proof.schema.json) is the schema of a receipt for a pending check.
 - [llms-full.txt](https://weavon.org/llms-full.txt) is the complete reference in one file.
 
 ## Optional
