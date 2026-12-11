@@ -48,7 +48,7 @@ pub(super) fn has_eager_blocker(bytes: &[u8]) -> bool {
 }
 
 struct ParagraphScan {
-    pub(super) end: usize,
+    pub(super) line_count: usize,
     boundary: ParagraphBoundary,
     first_tag: Option<usize>,
     para_flags: u8,
@@ -152,7 +152,7 @@ impl Parser {
     ) -> Result<usize> {
         let lines = all.get(at..).unwrap_or(&[]);
         let ParagraphScan {
-            end: j,
+            line_count: j,
             boundary,
             first_tag,
             para_flags,
@@ -392,7 +392,7 @@ impl Parser {
             j += 1;
         }
         ParagraphScan {
-            end: j,
+            line_count: j,
             boundary,
             first_tag,
             para_flags,

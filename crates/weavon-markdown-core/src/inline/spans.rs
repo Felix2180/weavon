@@ -306,12 +306,12 @@ impl<'s> Inl<'_, 's> {
         {
             return false;
         }
-        if !image
-            && self.ext(Extension::Footnotes)
-            && self.s.byte(open + 1) == Some(b'^')
-            && let Some(done) = self.note_bracket(open, close, out)
-        {
-            return done;
+        if !image && self.ext(Extension::Footnotes) && self.s.byte(open + 1) == Some(b'^') {
+            match self.note_bracket(open, close, out) {
+                NoteBracket::Read => return true,
+                NoteBracket::Rejected => return false,
+                NoteBracket::NotNote => {}
+            }
         }
         if image && self.ext(Extension::Footnotes) && self.s.byte(open + 1) == Some(b'^') {
             return false;
@@ -387,13 +387,13 @@ impl<'s> Inl<'_, 's> {
     }
 
     #[inline]
-    fn note_bracket(&mut self, open: usize, close: usize, out: &mut Vec<Inline>) -> Option<bool> {
+    fn note_bracket(&mut self, open: usize, close: usize, out: &mut Vec<Inline>) -> NoteBracket {
         let key_str = self.slice(open + 2, close);
         if self.p.in_note {
             if let Some((k, _)) = self.p.notes.get_key_value(key_str) {
                 self.p.used_notes.push(Rc::clone(k));
             }
-            return Some(false);
+            return NoteBracket::Rejected;
         }
         if let Some((k, (body, bytes))) = self.p.notes.get_key_value(key_str) {
             let bytes = *bytes;
@@ -402,13 +402,13 @@ impl<'s> Inl<'_, 's> {
             self.p.used_notes.push(key_rc);
             if self.p.counting {
                 self.p.note_number += 1;
-                return Some(true);
+                return NoteBracket::Read;
             }
             if let Some(left) = self.p.expansion_left.checked_sub(bytes) {
                 self.p.expansion_left = left;
             } else {
                 let _ = self.p.charge_expansion(bytes);
-                return Some(true);
+                return NoteBracket::Read;
             }
             let entry = match body {
                 crate::block::NoteBody::Blocks(blocks) => Ok(blocks.clone()),
@@ -431,7 +431,7 @@ impl<'s> Inl<'_, 's> {
                     out.push(Inline::Note(vec![Block::Para(inlines)]));
                 }
             }
-            return Some(true);
+            return NoteBracket::Read;
         }
         // A reference to a note with no definition is text, and it
         // takes a note number.
@@ -445,9 +445,9 @@ impl<'s> Inl<'_, 's> {
             self.i = close + 1;
             self.p.note_number += 1;
             out.push(Inline::Str(text));
-            return Some(true);
+            return NoteBracket::Read;
         }
-        None
+        NoteBracket::NotNote
     }
 
     #[inline]
@@ -700,4 +700,10 @@ fn make_span(attr: Attr, inner: Vec<Inline>) -> Inline {
         return Inline::SmallCaps(inner);
     }
     Inline::span(attr, inner)
+}
+
+enum NoteBracket {
+    Read,
+    Rejected,
+    NotNote,
 }

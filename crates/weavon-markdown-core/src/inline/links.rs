@@ -5,10 +5,30 @@ mod citations;
 pub use citations::{cite_key, find_cite_key, split_citations};
 
 struct LinkDestination<'s> {
-    scratch: Option<Text>,
-    borrowed: &'s str,
+    url: DestinationUrl<'s>,
     needs_slow: bool,
     end: usize,
+}
+
+enum DestinationUrl<'s> {
+    Built(Text),
+    Borrowed(&'s str),
+}
+
+impl DestinationUrl<'_> {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Built(buf) => buf.as_str(),
+            Self::Borrowed(url) => url,
+        }
+    }
+
+    fn into_scratch(self) -> Option<Text> {
+        match self {
+            Self::Built(buf) => Some(buf),
+            Self::Borrowed(_) => None,
+        }
+    }
 }
 
 impl<'s> Inl<'_, 's> {
@@ -206,8 +226,7 @@ impl<'s> Inl<'_, 's> {
             self.bare_destination(k)
         };
         let Some(LinkDestination {
-            scratch: url_scratch,
-            borrowed: borrowed_url,
+            url: destination_url,
             needs_slow: url_needs_slow,
             end: mut k,
         }) = destination
@@ -221,18 +240,15 @@ impl<'s> Inl<'_, 's> {
             k += c.len_utf8();
         }
         let Some((title, k)) = self.link_title(k) else {
-            self.give_back_scratch(url_scratch);
+            self.give_back_scratch(destination_url.into_scratch());
             return false;
         };
         if self.s.byte(k) != Some(b')') {
-            self.give_back_scratch(url_scratch);
+            self.give_back_scratch(destination_url.into_scratch());
             return false;
         }
         self.i = k + 1;
-        let url_raw: &str = match &url_scratch {
-            Some(buf) => buf.as_str(),
-            None => borrowed_url,
-        };
+        let url_raw = destination_url.as_str();
         let url = if !url_needs_slow {
             Text::new(url_raw)
         } else {
@@ -245,7 +261,7 @@ impl<'s> Inl<'_, 's> {
             let decoded = decode_entities_cow(&unescaped);
             Text::new(escape_uri_cow(&decoded).as_ref())
         };
-        self.give_back_scratch(url_scratch);
+        self.give_back_scratch(destination_url.into_scratch());
         let attr = self
             .trailing_attr(Extension::LinkAttributes)
             .unwrap_or_default();
@@ -286,8 +302,7 @@ impl<'s> Inl<'_, 's> {
             return None;
         }
         Some(LinkDestination {
-            scratch: None,
-            borrowed: self.slice(k + 1, j),
+            url: DestinationUrl::Borrowed(self.slice(k + 1, j)),
             needs_slow: url_needs_slow,
             end: j + 1,
         })
@@ -416,15 +431,15 @@ impl<'s> Inl<'_, 's> {
             return None;
         };
         crate::step(slice.len());
-        let mut borrowed_url = "";
-        if let Some(buf) = url_scratch.as_mut() {
-            buf.push_str(slice);
-        } else {
-            borrowed_url = slice;
-        }
+        let url = match url_scratch {
+            Some(mut buf) => {
+                buf.push_str(slice);
+                DestinationUrl::Built(buf)
+            }
+            None => DestinationUrl::Borrowed(slice),
+        };
         Some(LinkDestination {
-            scratch: url_scratch,
-            borrowed: borrowed_url,
+            url,
             needs_slow: url_needs_slow,
             end: k,
         })
