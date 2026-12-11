@@ -142,6 +142,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/pages.yml": {"--profile pages": True},
     ".github/workflows/docker.yml": {"--check container-image": True},
+    ".github/workflows/validate.yml": {"--profile validate": True},
 }
 
 # The pinned versions of the Cargo tools of the gate. To update a pin, change it
@@ -2159,6 +2160,8 @@ CHECKS: list[Check] = [
     Check("python-sdist", check_python_sdist, ("publish-pypi",), "PyPI upload set in dist/: 5 wheels, the source distribution, twine"),
     Check("npm-package", check_npm_package, ("publish-npm",), "npm package: tests with the packaged module and the packed file list"),
     Check("container-image", check_container_image, ("container",), "Container image (--image): weavon, pandoc name, one conversion"),
+    Check("pdf-epub-compliance", cmd_check([PYTHON, "-B", "tools/validate/verapdf_check.py"]), ("validate",), "veraPDF PDF/A-2u and PDF/UA-1 and EPUBCheck records for each output of tools/validate/corpus.py"),
+    Check("visual-gate", cmd_check([PYTHON, "-B", "tools/validate/visual_gate.py"]), ("validate",), "No missing glyph and no changed page in each PDF of tools/validate/corpus.py"),
 ]
 
 CHECKS_BY_NAME: dict[str, Check] = {check.name: check for check in CHECKS}
