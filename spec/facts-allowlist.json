@@ -115,6 +115,12 @@
       "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
     },
     {
+      "path": ".github/workflows/validate.yml",
+      "text": "EPUBCHECK_URL: https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip",
+      "class": "not-a-fact",
+      "reason": "pinned third-party EPUBCheck v5.4.0 download URL of the validate job, checked by SHA-256"
+    },
+    {
       "path": ".github/workflows/docker.yml",
       "text": "echo \"::error::the release $TAG has no Linux archives after 90 minutes.\"",
       "class": "not-a-fact",
@@ -6779,6 +6785,72 @@
       "text": "The parent process of `weavon mcp` does not convert, and its memory for one message has a bound. It refuses a message above the message limit before it decodes the message. For a message that it accepts, it keeps at most 3 copies: the message, the decoded strings of the message, and the arguments of the tool call for the child. With the default input limit of 64 MiB, the message limit is 385 MiB, so one message uses at most 3 times 385 MiB in the parent. The reply of the child uses at most 2 times the response limit: the reply and the JSON-RPC response.",
       "class": "not-a-fact",
       "reason": "the default --max-input of weavon mcp and the message limit that the code derives from it (FRAME_BYTES_PER_INPUT_BYTE, FRAME_ROOM)"
+    },
+    {
+      "path": "docs/recipes/hot-folder.md",
+      "text": "| `--settle SECONDS` | `2` | The time that the size and the modification time of a file must stay the same |",
+      "class": "not-a-fact",
+      "reason": "default value of an option of tools/recipes/hot_folder.py"
+    },
+    {
+      "path": "docs/recipes/hot-folder.md",
+      "text": "| `--poll SECONDS` | `0.5` | The time between two scans of the inbox |",
+      "class": "not-a-fact",
+      "reason": "default value of an option of tools/recipes/hot_folder.py"
+    },
+    {
+      "path": "docs/recipes/hot-folder.md",
+      "text": "| `--timeout SECONDS` | `600` | The time limit of one conversion |",
+      "class": "not-a-fact",
+      "reason": "default value of an option of tools/recipes/hot_folder.py"
+    },
+    {
+      "path": "docs/recipes/writing-tools.md",
+      "text": "| One | 300 | 2 |",
+      "class": "not-a-fact",
+      "reason": "example output of tools/recipes/chapter_report.lua for a test book"
+    },
+    {
+      "path": "docs/recipes/writing-tools.md",
+      "text": "| Two | 10 | 1 |",
+      "class": "not-a-fact",
+      "reason": "example output of tools/recipes/chapter_report.lua for a test book"
+    },
+    {
+      "path": "docs/recipes/writing-tools.md",
+      "text": "| Total | 310 | 2 |",
+      "class": "not-a-fact",
+      "reason": "example output of tools/recipes/chapter_report.lua for a test book"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "VERSION = \"import sys\\nprint('weavon 9.9.9 (stub)')\\n\"",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"broken: fail (1 tests, 1 failed)\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"good: pass (1 tests)\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"skipped: fail (1 tests, 1 skipped)\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"run_recipes: 1 of 4 recipes pass\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
     }
   ],
   "classes": [

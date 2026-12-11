@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools/check_adrs.py"
+OUTSIDE_LINK = re.compile(r"\]\((\.\./[^)#\s]+)")
 
 
 class CheckAdrsTest(unittest.TestCase):
@@ -19,6 +21,11 @@ class CheckAdrsTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.folder = self.root / "docs/adr"
         shutil.copytree(ROOT / "docs/adr", self.folder)
+        for record in self.folder.glob("*.md"):
+            for target in OUTSIDE_LINK.findall(record.read_text(encoding="utf-8")):
+                placeholder = (self.folder / target).resolve()
+                placeholder.parent.mkdir(parents=True, exist_ok=True)
+                placeholder.touch()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -45,7 +52,7 @@ class CheckAdrsTest(unittest.TestCase):
     def test_the_records_of_the_repository_pass(self) -> None:
         result = self.run_check(ROOT)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("10 records are in the index", result.stdout)
+        self.assertIn("11 records are in the index", result.stdout)
 
     def test_the_copy_passes_before_a_fault(self) -> None:
         self.assertEqual(self.run_check(self.root).returncode, 0)
@@ -53,6 +60,27 @@ class CheckAdrsTest(unittest.TestCase):
     def test_an_index_link_to_a_missing_file_fails(self) -> None:
         (self.folder / "review-sheet.md").unlink()
         self.assertFailsWith("README.md names review-sheet.md, which does not exist")
+
+    def test_a_record_link_to_a_missing_record_fails(self) -> None:
+        self.replace_text("0002-locators.md", "](0003-stability.md)", "](0003-stabilty.md)")
+        self.assertFailsWith("0002-locators.md names 0003-stabilty.md, which does not exist")
+
+    def test_a_link_with_a_title_to_a_missing_record_fails(self) -> None:
+        self.replace_text("0002-locators.md", "](0003-stability.md)", '](0003-stabilty.md "Stability")')
+        self.assertFailsWith("0002-locators.md names 0003-stabilty.md, which does not exist")
+
+    def test_an_angle_bracket_link_to_a_missing_file_fails(self) -> None:
+        self.replace_text("0002-locators.md", "](0003-stability.md)", "](<missing file.md>)")
+        self.assertFailsWith("0002-locators.md names missing file.md, which does not exist")
+
+    def test_a_reference_link_to_a_missing_file_fails(self) -> None:
+        path = self.folder / "0002-locators.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\nSee [the record][m].\n\n[m]: missing.md#part\n", encoding="utf-8")
+        self.assertFailsWith("0002-locators.md names missing.md, which does not exist")
+
+    def test_a_record_link_to_a_missing_file_outside_the_folder_fails(self) -> None:
+        self.replace_text("0004-seams.md", "](../ADR.md", "](../ADRS.md")
+        self.assertFailsWith("0004-seams.md names ../ADRS.md, which does not exist")
 
     def test_a_record_that_is_not_in_the_index_fails(self) -> None:
         shutil.copy(self.folder / "0009-scope-guard.md", self.folder / "0011-extra.md")

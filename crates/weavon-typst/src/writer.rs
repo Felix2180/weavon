@@ -592,28 +592,26 @@ impl Renderer<'_> {
 
     fn link(&mut self, inlines: &[Inline], target: &Target, depth: usize) -> Result<Doc> {
         let url = &target.url;
-        Ok(if let Some(id) = url.strip_prefix('#') {
+        let destination = if let Some(id) = url.strip_prefix('#') {
             let id = decode_percent(id, false).unwrap_or_default();
-            surround(
-                weavon_data::concat3(
-                    "#link(",
-                    &(label(&String::from_utf8_lossy(&id), false)),
-                    ")[",
-                ),
-                weavon_layout::nowrap(self.inlines(inlines, depth)?),
-                "]",
-            )
-        } else if url.split_once(':').is_some()
-            && matches!(inlines, [Inline::Str(text)] if text == url)
-        {
-            literal(weavon_data::concat3("#link(", &(quoted(url)), ")"))
+            label(&String::from_utf8_lossy(&id), false)
         } else {
-            surround(
-                weavon_data::concat3("#link(", &(quoted(url)), ")["),
-                weavon_layout::nowrap(self.inlines(inlines, depth)?),
-                "]",
-            )
-        })
+            quoted(url)
+        };
+        // Typst needs a body for a link to a label, so native mode keeps the body.
+        Ok(
+            if matches!(inlines, [Inline::Str(text)] if text == url)
+                && (!self.native || !url.starts_with('#'))
+            {
+                literal(weavon_data::concat3("#link(", &destination, ")"))
+            } else {
+                surround(
+                    weavon_data::concat3("#link(", &destination, ")["),
+                    weavon_layout::nowrap(self.inlines(inlines, depth)?),
+                    "]",
+                )
+            },
+        )
     }
 
     /// Writes a span. `first` is true when the span is the first inline of its list.

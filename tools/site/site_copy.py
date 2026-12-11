@@ -1208,6 +1208,7 @@ LLMS_TXT = f"""# Weavon
 - [Playground]({D.SITE_URL}/playground.html) runs the WebAssembly module in the browser.
 - [Benchmarks]({D.SITE_URL}/benchmarks.html) has all 11 v{V} workloads against Pandoc {P} on macOS, Linux, and Windows, the PDF engine results, SVG plots, and the method.
 - [Compatibility]({D.SITE_URL}/dashboard.html) gives the status of each format, extension, option, and deliberate difference.
+- [Proof]({D.SITE_URL}/proof.html) links each conformance, speed, and memory number to its result file and to the command that writes it, and shows the checks that have no run yet as pending.
 - [Install]({D.SITE_URL}/install.html) covers one-line installers, Homebrew, Scoop, Cargo, GitHub Actions, Docker, pre-commit, Python, Node.js, VS Code, Neovim, Vim, and the pandoc link.
 - [Pandoc in Rust]({D.SITE_URL}/pandoc-rust.html) explains the Rust architecture, provenance, safety, and drop-in migration.
 - [Weavon vs Carta]({D.SITE_URL}/weavon-vs-carta.html) compares the scope of Weavon and Carta 0.0.16.
@@ -1236,6 +1237,8 @@ LLMS_TXT = f"""# Weavon
 - [facts.json]({D.SITE_URL}/data/facts.json) holds key facts with their sources.
 - [latest.json]({D.SITE_URL}/data/latest.json) holds the compatibility report.
 - [benchmarks-{D.WEAVON_VERSION}.json]({D.SITE_URL}/data/benchmarks-{D.WEAVON_VERSION}.json) holds the v{D.WEAVON_VERSION} benchmark tables.
+- [proof.json]({D.SITE_URL}/data/proof.json) holds each number of the proof page with its file and JSON pointer.
+- [proof.schema.json]({D.SITE_URL}/data/proof.schema.json) is the schema of a receipt for a pending check.
 - [llms-full.txt]({D.SITE_URL}/llms-full.txt) is the complete reference in one file.
 
 ## Optional

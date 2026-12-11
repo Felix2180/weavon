@@ -1,0 +1,84 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "tools/validate/**"
+      - ".github/workflows/validate.yml"
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - name: Install fonts and Poppler for the validation corpus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-core poppler-utils
+      - name: Install veraPDF 1.30.4 and EPUBCheck 5.4.0 with SHA-256 checks
+        env:
+          VERAPDF_URL: https://software.verapdf.org/releases/1.30/verapdf-greenfield-1.30.4-installer.zip
+          VERAPDF_SHA256: 04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23
+          EPUBCHECK_URL: https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
+          EPUBCHECK_SHA256: 33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/verapdf.zip" "$VERAPDF_URL"
+          echo "$VERAPDF_SHA256  $RUNNER_TEMP/verapdf.zip" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/epubcheck.zip" "$EPUBCHECK_URL"
+          echo "$EPUBCHECK_SHA256  $RUNNER_TEMP/epubcheck.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verapdf.zip" -d "$RUNNER_TEMP"
+          unzip -q "$RUNNER_TEMP/epubcheck.zip" -d "$RUNNER_TEMP"
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><AutomatedInstallation langpack="eng">' \
+            '<com.izforge.izpack.panels.htmlhello.HTMLHelloPanel id="welcome"/>' \
+            "<com.izforge.izpack.panels.target.TargetPanel id=\"install_dir\"><installpath>$RUNNER_TEMP/verapdf</installpath></com.izforge.izpack.panels.target.TargetPanel>" \
+            '<com.izforge.izpack.panels.packs.PacksPanel id="sdk_pack_select"><pack index="0" name="veraPDF GUI" selected="true"/><pack index="1" name="veraPDF Batch files" selected="true"/><pack index="2" name="veraPDF Validation model" selected="false"/><pack index="3" name="veraPDF Documentation" selected="false"/><pack index="4" name="veraPDF Sample Plugins" selected="false"/></com.izforge.izpack.panels.packs.PacksPanel>' \
+            '<com.izforge.izpack.panels.install.InstallPanel id="install"/><com.izforge.izpack.panels.finish.FinishPanel id="finish"/></AutomatedInstallation>' \
+            > "$RUNNER_TEMP/verapdf-auto-install.xml"
+          "$JAVA_HOME_17_X64/bin/java" -Xmx1g -jar "$RUNNER_TEMP/verapdf-greenfield-1.30.4/verapdf-izpack-installer-1.30.4.jar" "$RUNNER_TEMP/verapdf-auto-install.xml"
+          {
+            echo "JAVA_HOME=$JAVA_HOME_17_X64"
+            echo "JAVA_OPTS=-Xmx1g"
+            echo "VERAPDF=$RUNNER_TEMP/verapdf/verapdf"
+            echo "EPUBCHECK=$JAVA_HOME_17_X64/bin/java -Xmx1g -jar $RUNNER_TEMP/epubcheck-5.4.0/epubcheck.jar"
+          } >> "$GITHUB_ENV"
+      - name: Build the weavon binary
+        run: cargo build --locked -p weavon-cli --bin weavon
+      - name: Convert the validation corpus
+        run: python3 -B tools/validate/corpus.py --weavon target/debug/weavon
+      - name: Run the validation gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile validate --keep-going
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: validate-receipts
+          path: |
+            bench/validate/manifest.json
+            bench/verapdf/result.json
+            bench/visual/result.json
+          if-no-files-found: error

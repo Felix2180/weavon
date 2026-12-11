@@ -227,11 +227,13 @@
     "https://weavon.org/benchmarks.html",
     "https://weavon.org/install.html",
     "https://weavon.org/playground.html",
-    "https://weavon.org/dashboard.html"
+    "https://weavon.org/dashboard.html",
+    "https://weavon.org/proof.html"
   ],
   "data": {
     "compatibility": "https://weavon.org/data/latest.json",
     "benchmarks": "https://weavon.org/data/benchmarks-0.3.0.json",
+    "proof": "https://weavon.org/data/proof.json",
     "llms": "https://weavon.org/llms.txt",
     "llmsFull": "https://weavon.org/llms-full.txt",
     "sitemap": "https://weavon.org/sitemap.xml"
