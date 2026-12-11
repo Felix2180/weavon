@@ -74,6 +74,17 @@ class BinaryScan(unittest.TestCase):
             found += any(b.length >= 4096 and second + 4096 - first in {o - b.offsets[0] for o in b.offsets} for b in blobs)
         self.assertEqual(found, 200)
 
+    def test_copied_periodic_region_is_one_blob(self):
+        for period, repeats in ((100, 80), (500, 30)):
+            region = noise(period, 74) * repeats
+            size = len(region)
+            data = noise(5000, 75) + b"\x01" + region + b"\x02" + noise(5000, 76) + b"\x03" + region + b"\x04" + noise(5000, 77)
+            first, second = 5001, 5001 + size + 1 + 5000 + 1
+            blobs, fills, wasted = scan(data)
+            self.assertEqual([(b.length, b.offsets) for b in blobs], [(size, (first, second))])
+            self.assertEqual(wasted, size)
+            self.assertEqual([(f.offset, f.length, f.period) for f in fills], [(first, size, period), (second, size, period)])
+
     def test_adjacent_copies_count_each_copy_once(self):
         blob = noise(4500, 7)
         data = noise(100, 8) + b"\x01" + blob * 3 + b"\x02" + noise(100, 9)
