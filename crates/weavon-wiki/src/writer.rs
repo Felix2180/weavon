@@ -434,8 +434,12 @@ impl Writer<'_> {
                         "<div",
                         &html_attr(attr),
                         ">\n",
-                        &(if blocks.is_empty() {
-                            content
+                        &(if content.trim_matches('\n').is_empty()
+                            && blocks
+                                .iter()
+                                .all(|b| matches!(b, Block::Plain(_) | Block::RawBlock(_)))
+                        {
+                            String::new()
                         } else {
                             ensure_newline(content)
                         }),
