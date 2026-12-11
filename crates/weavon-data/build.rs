@@ -283,9 +283,8 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         .get(glyf_off..glyf_off + glyf_len)
         .ok_or_else(|| io::Error::other("bad glyf range"))?;
 
-    let mut bboxes: Vec<(i16, i16, i16, i16)> = vec![(0, 0, 0, 0); num_glyphs];
     let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
-    for g in 0..num_glyphs {
+    for (g, base_gid) in base_gids.iter_mut().enumerate() {
         let start = usize::from(read_u16_be(bytes, loca_off + g * 2)?) * 2;
         let end = usize::from(read_u16_be(bytes, loca_off + (g + 1) * 2)?) * 2;
         let gd = glyf
@@ -311,11 +310,10 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
                 "glyph {g} lsb {lsb} != xmin {xmin}"
             )));
         }
-        bboxes[g] = (xmin, ymin, xmax, ymax);
         s.nconts.extend_from_slice(&nc.to_be_bytes());
         if nc < 0 {
             let rest = &gd[10..];
-            base_gids[g] = Some(usize::from(read_u16_be(rest, 2)?));
+            *base_gid = Some(usize::from(read_u16_be(rest, 2)?));
             let rlen = u16::try_from(rest.len()).map_err(io::Error::other)?;
             s.comp_data.extend_from_slice(&rlen.to_le_bytes());
             s.comp_data.extend_from_slice(rest);
@@ -436,7 +434,6 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             prev_adv = advs[g];
         }
     }
-    let _ = bboxes;
     Ok(())
 }
 
