@@ -1,6 +1,3 @@
-//! The `curl` transport: the arguments of one request, the metadata that
-//! `curl` writes on standard error, and one fetch without a redirect.
-
 use std::io;
 use std::net::IpAddr;
 use std::time::Duration;

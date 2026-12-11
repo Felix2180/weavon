@@ -1,6 +1,3 @@
-//! The template grammar (`Text.DocTemplates.Parser`): one `Parser` method
-//! for each rule, from the template body down to the pipes and borders.
-
 use std::sync::Arc;
 
 use weavon_ast::json::show_char;

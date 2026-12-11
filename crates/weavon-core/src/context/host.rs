@@ -1,6 +1,3 @@
-//! The host interface: the [`Host`] trait and the requests and replies
-//! that pass through it.
-
 use std::io;
 use std::time::Instant;
 

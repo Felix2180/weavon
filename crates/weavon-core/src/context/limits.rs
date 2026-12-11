@@ -1,5 +1,3 @@
-//! The limits of one conversion.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -1,6 +1,3 @@
-//! The value lookup of the renderer: a view of a value of the context, its
-//! fields and items, its pipes, its truth and its length.
-
 use std::borrow::Cow;
 
 use weavon_layout::{Doc, literal, remove_final_newline};
