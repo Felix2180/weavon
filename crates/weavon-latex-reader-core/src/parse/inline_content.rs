@@ -1279,9 +1279,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.round(&mut rounds)?;
             self.skip_blank();
             match self.fast_list_step(name, &mut items)? {
-                FastListStep::Continue => continue,
-                FastListStep::Break => break,
-                FastListStep::Fallback => {}
+                LoopStep::Continue => continue,
+                LoopStep::Break => break,
+                LoopStep::Fallback => {}
             }
             let Some(kind) = self.peek_kind()? else {
                 break;
@@ -1397,28 +1397,28 @@ impl<'a, 'c> Parser<'a, 'c> {
         ))
     }
 
-    fn fast_list_step(&mut self, name: &str, items: &mut Vec<Vec<Block>>) -> R<FastListStep> {
+    fn fast_list_step(&mut self, name: &str, items: &mut Vec<Vec<Block>>) -> R<LoopStep> {
         if self.finished
             || !self.pending.is_empty()
             || !self.skips.is_empty()
             || !self.recorders.is_empty()
         {
-            return Ok(FastListStep::Fallback);
+            return Ok(LoopStep::Fallback);
         }
         let Some(&tok) = self.tokens.get(self.position) else {
-            return Ok(FastListStep::Fallback);
+            return Ok(LoopStep::Fallback);
         };
         if tok.tag() != KindTag::Word || !tok.span.is_source() || tok.frozen {
-            return Ok(FastListStep::Fallback);
+            return Ok(LoopStep::Fallback);
         }
         let start = tok.span.byte_start();
         let src = &self.input[start..start + tok.span.len()];
         if !self.word_bytes_cannot_expand(src.as_bytes()) {
-            return Ok(FastListStep::Fallback);
+            return Ok(LoopStep::Fallback);
         }
         let w = src.strip_prefix('\\').unwrap_or(src);
         if w == "end" {
-            return Ok(FastListStep::Break);
+            return Ok(LoopStep::Break);
         }
         if w == "item" {
             let mut look = self.position + 1;
@@ -1434,7 +1434,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .get(look)
                 .is_some_and(|t| t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'<'))
             {
-                return Ok(FastListStep::Fallback);
+                return Ok(LoopStep::Fallback);
             }
             while self.tokens.get(look).is_some_and(|t| {
                 matches!(
@@ -1451,7 +1451,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 ) || (t.tag() == KindTag::Other && t.raw_payload() != u32::from(b'['))
             });
             if !has_plain_body {
-                return Ok(FastListStep::Fallback);
+                return Ok(LoopStep::Fallback);
             }
             self.bumps += look - self.position;
             self.position = look;
@@ -1489,7 +1489,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     vec![Block::Para(trimmed)]
                 };
                 items.push(content);
-                return Ok(FastListStep::Continue);
+                return Ok(LoopStep::Continue);
             }
             let mut content = Vec::with_capacity(2);
             if !trimmed.is_empty() {
@@ -1497,7 +1497,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             self.blocks_into(&mut content, End::Item(name))?;
             items.push(content);
-            return Ok(FastListStep::Continue);
+            return Ok(LoopStep::Continue);
         }
         if w == "def" && self.extensions.contains(Extension::LatexMacros) && !self.global {
             let mut scan = self.position + 1;
@@ -1554,7 +1554,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.bumps += end_idx + 1 - self.position;
                     self.position = end_idx + 1;
                     self.expansion_call = None;
-                    return Ok(FastListStep::Continue);
+                    return Ok(LoopStep::Continue);
                 }
             }
         } else if self.flags.is_empty()
@@ -1591,7 +1591,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     {
                         last_suffix.span.byte_start() + last_suffix.span.len()
                     } else {
-                        return Ok(FastListStep::Fallback);
+                        return Ok(LoopStep::Fallback);
                     }
                 };
                 if self.context.records_info() {
@@ -1605,10 +1605,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.bumps += scan - self.position;
                 self.position = scan;
                 self.expansion_call = None;
-                return Ok(FastListStep::Continue);
+                return Ok(LoopStep::Continue);
             }
         }
-        Ok(FastListStep::Fallback)
+        Ok(LoopStep::Fallback)
     }
 
     fn heading_fast(
@@ -2342,8 +2342,9 @@ fn coalesce_plain_text(
     (pos, end_byte)
 }
 
+/// What a parse loop does after one fast step.
 #[derive(Clone, Copy)]
-enum FastListStep {
+enum LoopStep {
     Continue,
     Break,
     Fallback,
