@@ -28,6 +28,10 @@ const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MIN_WRITE_TIME: Duration = Duration::from_secs(5);
 const CONVERSION_WORKERS: usize = 4;
 const WRITE_GRACE: Duration = Duration::from_millis(100);
+/// The largest part of an unread request body that the server drains.
+const DRAIN_BYTES: usize = 64 << 20;
+/// The longest time that the server drains an unread request body.
+const DRAIN_TIME: Duration = Duration::from_secs(1);
 const WAKE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PREPARATION_WAIT: Duration = Duration::from_secs(5);
 /// The largest number of requests on one persistent connection (`I-SERVER-02`).
@@ -1108,10 +1112,14 @@ fn finish_response(
     }
 }
 
+/// Reads and drops the rest of a request body after an error response, so
+/// that the close of the socket does not reset the connection before the
+/// client reads the response. The drain stops after [`DRAIN_BYTES`], after
+/// [`DRAIN_TIME`], or when the client closes the connection.
 fn drain_unread_body(mut stream: &TcpStream) {
-    let deadline = Deadline::new(WRITE_GRACE);
+    let deadline = Deadline::new(DRAIN_TIME);
     let mut buffer = [0_u8; 8192];
-    let mut bytes_left = 32 << 20;
+    let mut bytes_left = DRAIN_BYTES;
     while bytes_left != 0 {
         let remaining = deadline.remaining();
         if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
