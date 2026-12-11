@@ -566,6 +566,35 @@ fn a_sandboxed_date_counts_against_the_memory_limit() {
     assert_eq!(result.unwrap(), "string not enough memory");
 }
 
+/// The log of the conversion keeps each warning of a script and the name of
+/// its source until the conversion ends, so each warning counts against the
+/// memory limit of the script. Many large warnings, very many small ones,
+/// or warnings from a source with a long name stop the script.
+#[test]
+fn each_warning_counts_against_the_memory_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let missed: Vec<String> = [
+        "local s = ('x'):rep(1 << 20) for _ = 1, 200 do warn(s) end",
+        "for _ = 1, 400000 do warn('x') end",
+        "local f = load(\"warn('x')\", '=' .. ('n'):rep(1 << 16)) for _ = 1, 2000 do f() end",
+    ]
+    .iter()
+    .filter_map(|warnings| {
+        let result = sandboxed_with(
+            &format!("{warnings} return 'warned'"),
+            &mut sandbox_context(),
+            limits,
+        );
+        let text = format!("{result:?}");
+        (!text.contains("not enough memory")).then(|| format!("{warnings}: {text}"))
+    })
+    .collect();
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
 #[test]
 fn a_script_cannot_register_a_finalizer() {
     // Lua runs no hook in a `__gc` function, so an endless finalizer would
