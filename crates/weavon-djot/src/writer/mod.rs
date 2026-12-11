@@ -1,6 +1,8 @@
 mod captions;
 mod tables;
 
+use std::borrow::Cow;
+
 use weavon_ast::{
     Attr, Block, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, MathType, Pandoc,
     QuoteType, Target,
@@ -473,19 +475,25 @@ impl<'a> Render<'a> {
                 Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
             );
             let doc = if matches!(node, Inline::Str(_)) {
-                let mut text = group
-                    .iter()
-                    .filter_map(|node| match node {
-                        Inline::Str(text) => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<String>();
+                let mut text = match group {
+                    [Inline::Str(text)] => Cow::Borrowed(text.as_str()),
+                    _ => Cow::Owned(
+                        group
+                            .iter()
+                            .filter_map(|node| match node {
+                                Inline::Str(text) => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<String>(),
+                    ),
+                };
                 if matches!(next_node, Some(Inline::LineBreak)) {
                     // Pandoc drops the spaces and tabs that end the last
                     // string before a hard break.
                     if let Some(Inline::Str(last)) = group.last() {
                         let kept = last.trim_end_matches([' ', '\t']).len();
-                        text.truncate(text.len() - (last.len() - kept));
+                        let end = text.len() - (last.len() - kept);
+                        text.to_mut().truncate(end);
                     }
                 }
                 let line_start = after_linebreak || after_newline;
@@ -755,7 +763,7 @@ fn escape(
     spaces: LoneSpaces,
 ) -> Doc {
     let mut doc = Doc::default();
-    let mut result = String::new();
+    let mut result = String::with_capacity(text.len());
     let mut after_bracket = after_markup;
     let mut at_line_start = line_start;
     let mut after_space = spaces.after_space;
