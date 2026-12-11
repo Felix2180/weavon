@@ -175,7 +175,21 @@ fn read_u32_be(bytes: &[u8], off: usize) -> io::Result<u32> {
     Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
+#[derive(Default)]
+struct TableOffsets {
+    head_off: usize,
+    hhea_off: usize,
+    maxp_off: usize,
+    loca_off: usize,
+    glyf_off: usize,
+    glyf_len: usize,
+    hmtx_off: usize,
+    hmtx_len: usize,
+    cmap_off: usize,
+    cmap_len: usize,
+}
+
+fn read_table_directory(bytes: &[u8], s: &mut FontStreams) -> io::Result<TableOffsets> {
     let ntables = usize::from(read_u16_be(bytes, 4)?);
     let dir_end = 12 + ntables * 16;
     let file_len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
@@ -186,16 +200,7 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("truncated font directory"))?,
     );
 
-    let mut head_off = 0usize;
-    let mut hhea_off = 0usize;
-    let mut maxp_off = 0usize;
-    let mut loca_off = 0usize;
-    let mut glyf_off = 0usize;
-    let mut glyf_len = 0usize;
-    let mut hmtx_off = 0usize;
-    let mut hmtx_len = 0usize;
-    let mut cmap_off = 0usize;
-    let mut cmap_len = 0usize;
+    let mut t = TableOffsets::default();
     for i in 0..ntables {
         let rec = 12 + i * 16;
         let tag = &bytes[rec..rec + 4];
@@ -203,37 +208,38 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         let len = read_u32_be(bytes, rec + 12)? as usize;
         match tag {
             b"head" => {
-                head_off = off;
+                t.head_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
             b"hhea" => {
-                hhea_off = off;
+                t.hhea_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
             b"maxp" => {
-                maxp_off = off;
+                t.maxp_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
-            b"loca" => loca_off = off,
+            b"loca" => t.loca_off = off,
             b"glyf" => {
-                glyf_off = off;
-                glyf_len = len;
+                t.glyf_off = off;
+                t.glyf_len = len;
             }
             b"hmtx" => {
-                hmtx_off = off;
-                hmtx_len = len;
+                t.hmtx_off = off;
+                t.hmtx_len = len;
             }
             b"cmap" => {
-                cmap_off = off;
-                cmap_len = len;
+                t.cmap_off = off;
+                t.cmap_len = len;
             }
             _ => s.other.extend_from_slice(&bytes[off..off + len]),
         }
     }
-    // Encode cmap Format 4 (Format 12 is reconstructed from Format 4 at runtime).
-    let cmap = bytes
-        .get(cmap_off..cmap_off + cmap_len)
-        .ok_or_else(|| io::Error::other("bad cmap range"))?;
+    Ok(t)
+}
+
+/// Encodes cmap Format 4 (Format 12 is reconstructed from Format 4 at runtime).
+fn encode_cmap(cmap: &[u8], s: &mut FontStreams) -> io::Result<()> {
     let f4_off = read_u32_be(cmap, 8)? as usize;
     let f4_len = usize::from(read_u16_be(cmap, f4_off + 2)?);
     let segc = usize::from(read_u16_be(cmap, f4_off + 6)?) / 2;
@@ -268,21 +274,18 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         prev_gid = g;
     }
 
-    let loc_fmt = read_i16_be(bytes, head_off + 50)?;
-    if loc_fmt != 0 {
-        return Err(io::Error::other(format!(
-            "unsupported loca format {loc_fmt}"
-        )));
-    }
-    let num_glyphs = usize::from(read_u16_be(bytes, maxp_off + 4)?);
-    let num_hmetrics = usize::from(read_u16_be(bytes, hhea_off + 34)?);
-    let hmtx = bytes
-        .get(hmtx_off..hmtx_off + hmtx_len)
-        .ok_or_else(|| io::Error::other("bad hmtx range"))?;
-    let glyf = bytes
-        .get(glyf_off..glyf_off + glyf_len)
-        .ok_or_else(|| io::Error::other("bad glyf range"))?;
+    Ok(())
+}
 
+fn encode_glyphs(
+    bytes: &[u8],
+    loca_off: usize,
+    glyf: &[u8],
+    hmtx: &[u8],
+    num_glyphs: usize,
+    num_hmetrics: usize,
+    s: &mut FontStreams,
+) -> io::Result<Vec<Option<usize>>> {
     let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
     for (g, base_gid) in base_gids.iter_mut().enumerate() {
         let start = usize::from(read_u16_be(bytes, loca_off + g * 2)?) * 2;
@@ -418,7 +421,16 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             return Err(io::Error::other(format!("glyph {g} bbox mismatch")));
         }
     }
-    // Encode hmtx advance widths (composite glyphs predicted from first component).
+    Ok(base_gids)
+}
+
+/// Encodes the hmtx advance widths (composite glyphs predicted from first component).
+fn encode_hmtx(
+    hmtx: &[u8],
+    base_gids: &[Option<usize>],
+    num_hmetrics: usize,
+    s: &mut FontStreams,
+) -> io::Result<()> {
     let mut advs = Vec::with_capacity(num_hmetrics);
     for g in 0..num_hmetrics {
         advs.push(i32::from(read_u16_be(hmtx, g * 4)?));
@@ -435,6 +447,32 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
+    let t = read_table_directory(bytes, s)?;
+    let cmap = bytes
+        .get(t.cmap_off..t.cmap_off + t.cmap_len)
+        .ok_or_else(|| io::Error::other("bad cmap range"))?;
+    encode_cmap(cmap, s)?;
+
+    let loc_fmt = read_i16_be(bytes, t.head_off + 50)?;
+    if loc_fmt != 0 {
+        return Err(io::Error::other(format!(
+            "unsupported loca format {loc_fmt}"
+        )));
+    }
+    let num_glyphs = usize::from(read_u16_be(bytes, t.maxp_off + 4)?);
+    let num_hmetrics = usize::from(read_u16_be(bytes, t.hhea_off + 34)?);
+    let hmtx = bytes
+        .get(t.hmtx_off..t.hmtx_off + t.hmtx_len)
+        .ok_or_else(|| io::Error::other("bad hmtx range"))?;
+    let glyf = bytes
+        .get(t.glyf_off..t.glyf_off + t.glyf_len)
+        .ok_or_else(|| io::Error::other("bad glyf range"))?;
+
+    let base_gids = encode_glyphs(bytes, t.loca_off, glyf, hmtx, num_glyphs, num_hmetrics, s)?;
+    encode_hmtx(hmtx, &base_gids, num_hmetrics, s)
 }
 
 /// Compresses the embedded fonts and ICC profile into one solid zlib stream
