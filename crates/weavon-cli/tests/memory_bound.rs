@@ -58,6 +58,31 @@ fn probe() {
             let bytes = Vec::<u8>::with_capacity(512 << 20);
             std::hint::black_box(&bytes);
         }
+        "race" => {
+            let watcher = Watcher::start(limit, OnStop::Exit).unwrap();
+            watcher.arm();
+            // Each request is above the ceiling, so the allocator refuses
+            // each one. Two threads ask at the same time.
+            let refused = || {
+                let mut bytes = Vec::<u8>::new();
+                bytes.try_reserve_exact(1 << 30).is_ok()
+            };
+            std::thread::spawn(move || {
+                loop {
+                    std::hint::black_box(refused());
+                }
+            });
+            let mut kept = Vec::new();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                let mut bytes = Vec::<u8>::new();
+                if bytes.try_reserve_exact(3 * limit.bytes() as usize).is_ok() && kept.len() < 4 {
+                    kept.push(bytes);
+                }
+            }
+            eprintln!("passed the ceiling {} times", kept.len());
+            std::process::exit(0);
+        }
         _ => unreachable!("unknown probe {mode}"),
     }
 }
@@ -70,6 +95,16 @@ fn a_growing_vec_gives_the_exit_of_the_watcher_and_not_an_abort() {
         assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{stderr}");
         assert!(stderr.contains("stopped by the watcher"), "{stderr}");
     }
+}
+
+/// While the allocator refuses an allocation on one thread, its count of
+/// the free bytes passes zero for a moment, and an allocation on a second
+/// thread can pass the ceiling.
+#[test]
+fn an_allocation_that_passes_the_ceiling_during_a_refusal_stops_the_process() {
+    let output = run_probe("race");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{stderr}");
 }
 
 #[test]
