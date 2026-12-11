@@ -11,11 +11,13 @@ pub(super) fn run(_arguments: &[String]) -> Result<i32> {
 #[cfg(feature = "server")]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     use std::time::Duration;
+    use weavon::memory::MemoryLimit;
     use weavon_server::mcp::{MAX_INPUT_MIB, McpConfig, McpServer, bind_mcp_http, run_mcp_stdio};
 
     use super::args::{Arg, Args};
 
-    const KNOWN: &str = "http token root sandbox allow-write allow-network timeout max-input help";
+    const KNOWN: &str =
+        "http token root sandbox allow-write allow-network timeout max-input max-memory help";
     let mut args = Args::new("mcp", KNOWN, arguments);
     let mut config = McpConfig {
         root: Some(".".into()),
@@ -52,6 +54,13 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     }
                     config.max_input = mebibytes << 20;
                 }
+                "--max-memory" => {
+                    let value = args.value(&name, value)?;
+                    let limit = MemoryLimit::parse_mib(&value).map_err(|message| {
+                        crate::opt_err_fmt(format_args!("weavon mcp: {message}"))
+                    })?;
+                    config.max_memory = Some(limit);
+                }
                 "--sandbox" | "--allow-write" | "--allow-network" => {
                     args.flag(&name, value)?;
                     match name.as_str() {
@@ -68,6 +77,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     if sandbox {
         config.root = None;
     }
+    let fail = |error: std::io::Error| crate::app_err_fmt(format_args!("weavon mcp: {error}"));
+    config.isolation = crate::memory::child_isolation()?;
     let root_label = config
         .root
         .as_ref()
@@ -80,7 +91,6 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .unwrap_or_else(|| "none (--sandbox)".to_owned());
     let has_token = config.token.is_some();
     let auth_label = if has_token { "bearer" } else { "off" };
-    let fail = |error: std::io::Error| crate::app_err_fmt(format_args!("weavon mcp: {error}"));
     let server = McpServer::new(config).map_err(fail)?;
     let Some(addr) = http else {
         run_mcp_stdio(&server).map_err(fail)?;

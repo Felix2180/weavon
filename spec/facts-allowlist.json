@@ -3386,6 +3386,30 @@
     },
     {
       "path": "docs/ADR.md",
+      "text": "- **Cost.** With no limit, a `dist` build of `weavon` runs 0.5% to 4.4%",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "allocator costs −0.3% to 1.3%, and an allocator with the whole count",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "inlined costs 0.5% to 3.8%. So the cost comes from the test of the limit",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
+      "text": "such builds that finished needed 28 MB and 41 MB more.",
+      "class": "record",
+      "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
+    },
+    {
+      "path": "docs/ADR.md",
       "text": "(9,014,784 bytes).",
       "class": "record",
       "reason": "ADR CFF font subsetter binary-size and PDF-size trade study record"
@@ -6761,6 +6785,24 @@
       "text": "self.assertIn(\"Pandoc 3.14 rejects 15 documents\", text)",
       "class": "record",
       "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
+    },
+    {
+      "path": "crates/weavon-cli/src/memory/rts.rs",
+      "text": "/// gives the unit, `w` gives a word of 8 bytes, and each other last",
+      "class": "not-a-fact",
+      "reason": "the size of a word in the -M units of the GHC run time system"
+    },
+    {
+      "path": "crates/weavon-server/tests/loopback/connections.rs",
+      "text": "/// A wait of 5 ms before each accept gives 400 requests at least 2 s.",
+      "class": "not-a-fact",
+      "reason": "the poll wait that the test excludes"
+    },
+    {
+      "path": "docs/SERVER.md",
+      "text": "The parent process of `weavon mcp` does not convert, and its memory for one message has a bound. It refuses a message above the message limit before it decodes the message. For a message that it accepts, it keeps at most 3 copies: the message, the decoded strings of the message, and the arguments of the tool call for the child. With the default input limit of 64 MiB, the message limit is 385 MiB, so one message uses at most 3 times 385 MiB in the parent. The reply of the child uses at most 2 times the response limit: the reply and the JSON-RPC response.",
+      "class": "not-a-fact",
+      "reason": "the default --max-input of weavon mcp and the message limit that the code derives from it (FRAME_BYTES_PER_INPUT_BYTE, FRAME_ROOM)"
     },
     {
       "path": "docs/recipes/hot-folder.md",

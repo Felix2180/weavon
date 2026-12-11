@@ -98,7 +98,7 @@ impl Request {
 
 pub(crate) struct Response {
     pub status: u16,
-    pub headers: Vec<(&'static str, Cow<'static, str>)>,
+    pub headers: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     pub body: Vec<u8>,
 }
 
@@ -133,7 +133,7 @@ impl Response {
     pub fn with_body(status: u16, content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
-            headers: vec![("Content-Type", content_type.into())],
+            headers: vec![("Content-Type".into(), content_type.into())],
             body: body.into(),
         }
     }
@@ -177,7 +177,7 @@ impl Response {
 
     pub fn allow_origin(&mut self) {
         self.headers
-            .push(("Access-Control-Allow-Origin", "*".into()));
+            .push(("Access-Control-Allow-Origin".into(), "*".into()));
     }
 }
 

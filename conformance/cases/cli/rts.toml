@@ -1,0 +1,77 @@
+# The run time system options of Pandoc (`+RTS ... -RTS`). The forms that
+# need no heap stop. crates/weavon-cli/tests/memory_bound.rs tests the stop.
+
+[[case]]
+id = "rts-block-first"
+cmd = ["+RTS", "-N2", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-block-middle"
+cmd = ["-f", "markdown", "+RTS", "-N2", "-RTS", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-block-open-at-end"
+cmd = ["-f", "markdown", "-t", "html", "+RTS", "-N2"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-block-empty"
+cmd = ["+RTS", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-end-of-options"
+cmd = ["--RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-g"
+cmd = ["+RTS", "-M3g", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-upper-m"
+cmd = ["+RTS", "-M100M", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-k"
+cmd = ["+RTS", "-M200000k", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-bytes"
+cmd = ["+RTS", "-M200000000", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-fraction"
+cmd = ["+RTS", "-M1.5g", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-too-small"
+cmd = ["+RTS", "-M1k", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-zero"
+cmd = ["+RTS", "-M0", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-empty"
+cmd = ["+RTS", "-M", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-heap-bad"
+cmd = ["+RTS", "-Mabc", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"
+
+[[case]]
+id = "rts-other-options"
+cmd = ["+RTS", "-K100m", "-A64m", "-Z", "-RTS", "-f", "markdown", "-t", "html"]
+input = "# Hi\n\nText.\n"

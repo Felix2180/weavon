@@ -7,10 +7,11 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 use weavon::ast::diff::{DiffOptions, diff_documents_with_check, render_criticmarkup_diff};
-use weavon::ast::json::JsonValue;
+use weavon::ast::json::{JsonTape, JsonValue};
 use weavon::ast::walk::query_inlines;
 use weavon::ast::{Block, Inline, Pandoc};
 use weavon::citations_lock::{
@@ -28,8 +29,13 @@ use weavon::{
 use weavon_archive::media::{base64_decode, base64_encode};
 
 use crate::rpc::{self, Call, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
+use crate::worker::Isolation;
+use weavon::memory::MemoryLimit;
+mod child;
 mod transport;
 
+pub(crate) use child::ChildJob;
+pub use child::MAX_CHILDREN;
 pub use transport::{bind_mcp_http, run_mcp_stdio, serve_stream};
 
 /// The MCP protocol version of the server.
@@ -61,6 +67,11 @@ pub struct McpConfig {
     /// The largest input file in bytes. [`Limits::local_server`] sets the
     /// other limits of a call from this value.
     pub max_input: u64,
+    /// The memory limit of one tool call in a child process. `None` is
+    /// [`MemoryLimit::FACTOR`] times [`McpConfig::max_input`].
+    pub max_memory: Option<MemoryLimit>,
+    /// Where a tool call runs.
+    pub isolation: Isolation,
 }
 
 const MIB: u64 = 1 << 20;
@@ -79,6 +90,12 @@ const FRAME_ROOM: u64 = MIB;
 pub const MAX_INPUT_MIB: u64 = (usize::MAX as u64 - FRAME_ROOM) / FRAME_BYTES_PER_INPUT_BYTE / MIB;
 
 impl McpConfig {
+    /// Returns the memory limit of one tool call in a child process.
+    pub fn memory_limit(&self) -> MemoryLimit {
+        self.max_memory
+            .unwrap_or_else(|| MemoryLimit::for_input(self.max_input))
+    }
+
     /// Returns the largest message, in bytes. It holds one inline document
     /// of [`McpConfig::max_input`] bytes in which each byte has the longest
     /// JSON escape, and 1 MiB for the other members.
@@ -167,6 +184,8 @@ impl Default for McpConfig {
             token: None,
             timeout: Duration::from_secs(30),
             max_input: LOCAL_SERVER_INPUT,
+            max_memory: None,
+            isolation: Isolation::InProcess,
         }
     }
 }
@@ -176,6 +195,7 @@ impl Default for McpConfig {
 pub struct McpServer {
     config: McpConfig,
     root: Option<String>,
+    children: AtomicUsize,
 }
 
 type Fail = (i64, String);
@@ -243,7 +263,11 @@ impl McpServer {
             Some(root) => Some(std::fs::canonicalize(root)?.to_string_lossy().into_owned()),
             None => None,
         };
-        Ok(McpServer { config, root })
+        Ok(McpServer {
+            config,
+            root,
+            children: AtomicUsize::new(0),
+        })
     }
 
     /// Returns the settings.
@@ -255,20 +279,23 @@ impl McpServer {
     /// `None` when no message needs one. All messages of a batch share one
     /// time limit, [`McpConfig::timeout`].
     pub fn handle(&self, bytes: &[u8]) -> Option<String> {
-        self.respond(bytes).0
+        self.respond(rpc::parse(bytes), bytes.len()).0
     }
 
-    /// Handles a message like [`McpServer::handle`]. The flag is `true`
-    /// when an `initialize` request succeeded.
-    fn respond(&self, bytes: &[u8]) -> (Option<String>, bool) {
+    fn respond(
+        &self,
+        parsed: Result<JsonTape<'_>, String>,
+        message_len: usize,
+    ) -> (Option<String>, bool) {
         let deadline = Instant::now().checked_add(self.config.timeout);
         let mut initialized = false;
-        let reply = rpc::dispatch(bytes, deadline, self.config.max_response(), &mut |call| {
+        let max_response = self.config.max_response();
+        let reply = rpc::dispatch_parsed(parsed, deadline, max_response, &mut |call| {
             let result = match call.method {
                 "initialize" => Ok(initialize(call)),
                 "ping" => Ok("{}".to_owned()),
                 "tools/list" => Ok(tools_list()),
-                "tools/call" => self.tools_call(call, deadline),
+                "tools/call" => self.tools_call(call, deadline, message_len),
                 method => Err((
                     METHOD_NOT_FOUND,
                     weavon_data::concat2("unknown method ", method),
@@ -310,9 +337,27 @@ impl McpServer {
         context
     }
 
-    fn tools_call(&self, call: Call<'_>, deadline: Option<Instant>) -> Result<String, Fail> {
-        let name = call
-            .param("name")
+    fn tools_call(
+        &self,
+        call: Call<'_>,
+        deadline: Option<Instant>,
+        message_len: usize,
+    ) -> Result<String, Fail> {
+        match &self.config.isolation {
+            Isolation::InProcess => self.call_tool(call.params, deadline),
+            Isolation::Children(program) => {
+                self.call_in_child(program, call.params, deadline, message_len)
+            }
+        }
+    }
+
+    fn call_tool(
+        &self,
+        params: Option<JsonValue<'_>>,
+        deadline: Option<Instant>,
+    ) -> Result<String, Fail> {
+        let param = |key: &str| params.and_then(|params| params.lookup(key));
+        let name = param("name")
             .and_then(|name| name.as_str())
             .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
         let (_, _, props_spec, req_spec) = mcp_tool_rows()
@@ -323,7 +368,7 @@ impl McpServer {
                     weavon_data::concat2("unknown tool: ", &*name),
                 )
             })?;
-        let raw_args = call.param("arguments");
+        let raw_args = param("arguments");
         validate_tool_args(props_spec, req_spec, raw_args)?;
         let a = Args(raw_args);
         let mut cx = self.context(deadline);

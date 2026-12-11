@@ -19,10 +19,10 @@ pub mod defaults;
 mod filter;
 pub mod info;
 mod lua;
+pub mod memory;
 pub mod native;
 mod node;
 pub mod opts;
-mod rts;
 pub mod settings;
 mod stderr;
 mod steps;
@@ -137,10 +137,9 @@ pub fn try_fast_version() -> Option<i32> {
     }
     let arg0 = arg0.to_string_lossy();
     let program = fast_version_program(&arg0)?;
-    let mode = resolve_fast_version_mode(program).filter(|mode| rts::no_options(*mode))?;
+    let mode = resolve_fast_version_mode(program).filter(|mode| memory::rts::no_options(*mode))?;
     let display_program = if mode.is_native() { "weavon" } else { program };
-    let dir = default_user_data_dir();
-    let text = info::version_text(display_program, &dir);
+    let text = info::version_text(display_program, &default_user_data_dir());
     Some(exit_code(write_stdout_text(&text).map(|()| 0), None))
 }
 
@@ -190,7 +189,14 @@ fn resolve_fast_version_mode(program: &str) -> Option<CompatMode> {
 /// The first argument is the program name.
 pub fn main_with_args(mut args: Vec<String>) -> i32 {
     let program = program_name(&args);
-    if let Some(code) = rts::apply(&program, &mut args) {
+    #[cfg(feature = "server")]
+    if let Some((first, arguments)) = args.get(1..).unwrap_or_default().split_first()
+        && weavon_server::worker::is_worker_start(first)
+    {
+        let arguments = arguments.to_vec();
+        return on_conversion_thread(move || memory::serve_child(&arguments));
+    }
+    if let Some(code) = memory::rts::apply(&program, &mut args) {
         return code;
     }
     let rest = args.get(1..).unwrap_or_default();
@@ -216,7 +222,10 @@ pub fn main_with_args(mut args: Vec<String>) -> i32 {
                         &default_user_data_dir(),
                     ))
                 } else {
-                    weavon_server::run_cgi().map_err(|error| Error::App(error.to_string().into()))
+                    memory::child_isolation().and_then(|isolation| {
+                        weavon_server::run_cgi_with_isolation(&isolation)
+                            .map_err(|error| Error::App(error.to_string().into()))
+                    })
                 };
                 return server_result(result);
             }
@@ -227,9 +236,13 @@ pub fn main_with_args(mut args: Vec<String>) -> i32 {
             None => {}
         }
     }
+    on_conversion_thread(move || run(&args))
+}
+
+fn on_conversion_thread(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
     let worker = std::thread::Builder::new()
         .stack_size(CONVERSION_STACK_BYTES)
-        .spawn(move || run(&args));
+        .spawn(work);
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
         // The thread did not start or it panicked. Pandoc uses 62 for an internal error.
@@ -330,7 +343,12 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
         weavon_server::parse_server_args(arguments)
     };
     let result = match parsed {
-        Ok(ServerCliAction::Run(config)) => weavon_server::run_server(&config.with_compat(mode)),
+        Ok(ServerCliAction::Run(config)) => memory::child_isolation().and_then(|isolation| {
+            weavon_server::run_server(&weavon_server::ServerConfig {
+                isolation,
+                ..config.with_compat(mode)
+            })
+        }),
         Ok(ServerCliAction::Help(text)) => {
             if mode.is_native() {
                 write_stdout_text(&native_server_help(program))
@@ -816,8 +834,10 @@ fn run_native_with_origin(
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
-            convert::run_once(*settings, positional)?;
-            Ok(0)
+            match memory::limit_conversion(settings.native.max_memory)? {
+                Some(code) => Ok(code),
+                None => convert::run_once(*settings, positional).map(|()| 0),
+            }
         }
     }
 }
@@ -969,6 +989,7 @@ fn lua_interpreter(program: &str, arguments: &[String]) -> Result<()> {
 /// Writes bytes to standard output. A closed downstream pipe (`BrokenPipe`)
 /// exits cleanly like standard Unix CLI tools.
 pub fn write_stdout(bytes: &[u8]) -> Result<()> {
+    memory::end_watch_before_output();
     let mut stdout = std::io::stdout().lock();
     match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
         Ok(()) => Ok(()),

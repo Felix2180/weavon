@@ -1,0 +1,95 @@
+{
+  "oracle": "pandoc 3.14",
+  "units": {
+    "rts-block-empty#cmd": {
+      "key": "607bb471c80df012",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-block-first#cmd": {
+      "key": "bb499873d226f5a2",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-block-middle#cmd": {
+      "key": "206991a75144f636",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-block-open-at-end#cmd": {
+      "key": "3a284938cb8d8730",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-end-of-options#cmd": {
+      "key": "c3c05c4bab19c53c",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-heap-bad#cmd": {
+      "key": "5bfba07f8dc9262d",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "pandoc: error in RTS option -Mabc: size outside allowed range (4096 - 18446744073709551615)\n"
+    },
+    "rts-heap-bytes#cmd": {
+      "key": "3c4bc4642a0a45b5",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-heap-empty#cmd": {
+      "key": "67bc0c44a3bf8afe",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "pandoc: error in RTS option -M: size outside allowed range (4096 - 18446744073709551615)\n"
+    },
+    "rts-heap-fraction#cmd": {
+      "key": "b0cd89b454af339d",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-heap-g#cmd": {
+      "key": "a2de4c56f313160a",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-heap-k#cmd": {
+      "key": "ff7556e325a22b06",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-heap-too-small#cmd": {
+      "key": "9f280737f243bce4",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "pandoc: error in RTS option -M1k: size outside allowed range (4096 - 18446744073709551615)\n"
+    },
+    "rts-heap-upper-m#cmd": {
+      "key": "0569c5c159f44648",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    },
+    "rts-heap-zero#cmd": {
+      "key": "86c5771829a9ec0f",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "pandoc: error in RTS option -M0: size outside allowed range (4096 - 18446744073709551615)\n"
+    },
+    "rts-other-options#cmd": {
+      "key": "7915d7c176fba485",
+      "exit": 0,
+      "stdout": "<h1 id=\"hi\">Hi</h1>\n<p>Text.</p>\n",
+      "stderr": ""
+    }
+  }
+}

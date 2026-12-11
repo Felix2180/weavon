@@ -681,6 +681,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "weavon-alloc"
+version = "0.3.0"
+
+[[package]]
 name = "weavon-archive"
 version = "0.3.0"
 dependencies = [
@@ -775,6 +779,7 @@ dependencies = [
  "serde",
  "serde_json",
  "weavon",
+ "weavon-alloc",
  "weavon-archive",
  "weavon-bibtex",
  "weavon-buildutil",

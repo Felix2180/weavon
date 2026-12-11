@@ -112,7 +112,7 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         response.allow_origin();
         if structured {
             response.headers.push((
-                "Access-Control-Expose-Headers",
+                "Access-Control-Expose-Headers".into(),
                 crate::v1::EXPOSED_HEADERS.into(),
             ));
         }
@@ -171,10 +171,10 @@ fn preflight(request: &Request, method: &str) -> Response {
     response.allow_origin();
     response
         .headers
-        .push(("Access-Control-Allow-Methods", CORS_METHODS.into()));
+        .push(("Access-Control-Allow-Methods".into(), CORS_METHODS.into()));
     response
         .headers
-        .push(("Access-Control-Allow-Headers", CORS_HEADERS.into()));
+        .push(("Access-Control-Allow-Headers".into(), CORS_HEADERS.into()));
     response
 }
 
