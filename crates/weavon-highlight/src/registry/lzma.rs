@@ -103,9 +103,8 @@ impl Dec<'_> {
         res
     }
 
-    /// Decodes `bits` bits with a fixed probability of one half.
     #[inline(always)]
-    fn direct(&mut self, bits: u32) -> u32 {
+    fn direct_bits(&mut self, bits: u32) -> u32 {
         let mut value = 0u32;
         for _ in 0..bits {
             self.range >>= 1;
@@ -141,7 +140,6 @@ impl Dec<'_> {
     }
 }
 
-/// The adaptive bit probabilities of the decoder.
 struct Probs {
     is_match: [u16; NUM_STATES],
     is_rep: [u16; NUM_STATES],
@@ -219,8 +217,6 @@ fn decode_literal(
     Some(())
 }
 
-/// Decodes one match or rep match and copies it to `out`, up to
-/// `target_len` bytes in all.
 #[inline(always)]
 fn decode_match(
     dec: &mut Dec<'_>,
@@ -299,7 +295,7 @@ fn decode_distance(dec: &mut Dec<'_>, probs: &mut Probs, len: usize) -> u32 {
     if slot < END_POS_MODEL_INDEX {
         base + dec.rev_tree(&mut probs.spec_pos, (base - slot) as usize, footer)
     } else {
-        let direct = dec.direct(footer - ALIGN_BITS);
+        let direct = dec.direct_bits(footer - ALIGN_BITS);
         base + (direct << ALIGN_BITS) + dec.rev_tree(&mut probs.align, 0, ALIGN_BITS)
     }
 }

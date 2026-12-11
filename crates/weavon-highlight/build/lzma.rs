@@ -2,6 +2,7 @@
 //! Decoded by `lzma_decompress_prefix` in `src/registry/lzma.rs`.
 
 use std::io;
+use std::ops::ControlFlow;
 
 const LC: usize = 2;
 const NUM_STATES: usize = 12;
@@ -490,7 +491,6 @@ const HASH_MASK: usize = (1 << HASH_BITS) - 1;
 const WIN: usize = 128;
 const MAX_CHAIN: usize = 128;
 
-/// Hash chains of the 2-byte and 3-byte prefixes of the input.
 struct MatchFinder<'a> {
     raw: &'a [u8],
     head2: Vec<u32>,
@@ -534,8 +534,6 @@ impl<'a> MatchFinder<'a> {
         }
     }
 
-    /// Pushes each match at `p` that is longer than the matches before it
-    /// on `matches`, and returns the longest length.
     fn find_matches(&self, p: usize, max_len: usize, matches: &mut Vec<(usize, usize)>) -> usize {
         let raw = self.raw;
         matches.clear();
@@ -671,8 +669,6 @@ fn compress_greedy(raw: &[u8], rc: &mut RangeEnc) {
     }
 }
 
-/// The cheapest known way to reach one position of a window: the
-/// operation that ends there and the encoder state after it.
 #[derive(Clone, Copy)]
 struct Opt {
     price: u32,
@@ -697,10 +693,7 @@ impl Window {
         }
     }
 
-    /// The end of the operations to emit: the furthest reached position
-    /// in the window, or past the window the position of the lowest price
-    /// for each byte.
-    fn end(&self, win_len: usize) -> usize {
+    fn cheapest_end(&self, win_len: usize) -> usize {
         if self.furthest <= win_len {
             return self.furthest;
         }
@@ -789,7 +782,6 @@ impl<'a> OptimalParser<'a> {
         }
     }
 
-    /// The cheapest operations from `pos` to the end of its window.
     fn parse_window(
         &mut self,
         m: &ProbModel,
@@ -811,13 +803,13 @@ impl<'a> OptimalParser<'a> {
         self.window.furthest = 0;
 
         for cur in 0..win_len {
-            if !self.relax(m, pos + cur, cur) {
+            if self.relax(m, pos + cur, cur).is_break() {
                 break;
             }
         }
 
         self.ops.clear();
-        let mut k = self.window.end(win_len);
+        let mut k = self.window.cheapest_end(win_len);
         while k > 0 {
             let o = self.window.opts[k];
             self.ops.push((o.len, o.dist, o.rep));
@@ -834,13 +826,11 @@ impl<'a> OptimalParser<'a> {
         }
     }
 
-    /// Offers each operation that starts at window offset `cur`. Returns
-    /// false when a long match at the window start ends the window.
-    fn relax(&mut self, m: &ProbModel, p: usize, cur: usize) -> bool {
+    fn relax(&mut self, m: &ProbModel, p: usize, cur: usize) -> ControlFlow<()> {
         let from = self.window.opts[cur];
         if from.price == u32::MAX {
             self.insert_once(p);
-            return true;
+            return ControlFlow::Continue(());
         }
         let max_len = (self.raw.len() - p).min(MAX_MATCH_LEN);
         self.relax_literal(m, p, cur, &from);
@@ -848,7 +838,10 @@ impl<'a> OptimalParser<'a> {
         let best_ml = self.mf.find_matches(p, max_len, &mut self.matches);
         self.insert_once(p);
         self.relax_matches(m, cur, &from);
-        !(cur == 0 && (best_ml >= 64 || max_rep_len >= 64))
+        if cur == 0 && (best_ml >= 64 || max_rep_len >= 64) {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
     }
 
     fn relax_literal(&mut self, m: &ProbModel, p: usize, cur: usize, from: &Opt) {
@@ -875,8 +868,6 @@ impl<'a> OptimalParser<'a> {
         );
     }
 
-    /// Offers the short rep0 and the full rep matches, and returns the
-    /// longest rep match.
     fn relax_reps(
         &mut self,
         m: &ProbModel,
