@@ -1531,13 +1531,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/numbering.rs",
+      "path": "crates/weavon-docx/src/numbering/bodies.rs",
       "text": "// Check opening quote after `=` (MID is 26 bytes: `\"><w:startOverride w:val=\"`).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-docx/src/numbering.rs",
+      "path": "crates/weavon-docx/src/numbering/lazy.rs",
       "text": "// Fast path for `<w:num w:numId=\"...\">` (99%+ of top-level children in large numbering.xml).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
