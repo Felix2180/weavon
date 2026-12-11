@@ -487,64 +487,9 @@ pub(crate) fn extract_ruled_tables(
         }
 
         let coord = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
-        // Compute internal wall matrices.
-        let mut v_wall = BoolGrid::new(num_rows, num_cols);
-        for r in 0..num_rows {
-            let (y_top, y_bot) = (coord(&ys, r), coord(&ys, r + 1));
-            for c in 1..num_cols {
-                let x = coord(&xs, c);
-                let has = cv.iter().any(|v| {
-                    (v.x0 - x).abs() <= 3.0 && overlap_fraction(v.y0, v.y1, y_bot, y_top) >= 0.45
-                });
-                v_wall.set(r, c, has);
-            }
-        }
-        let mut h_wall = BoolGrid::new(num_rows, num_cols);
-        for r in 1..num_rows {
-            let y = coord(&ys, r);
-            for c in 0..num_cols {
-                let (x_l, x_r) = (coord(&xs, c), coord(&xs, c + 1));
-                let has = ch.iter().any(|h| {
-                    (h.y0 - y).abs() <= 3.0 && overlap_fraction(h.x0, h.x1, x_l, x_r) >= 0.45
-                });
-                h_wall.set(r, c, has);
-            }
-        }
+        let (v_wall, h_wall) = grid_walls(&xs, &ys, &cv, &ch);
 
-        // Partition the grid into rectangular merged cells.
-        let mut visited = BoolGrid::new(num_rows, num_cols);
-        let mut cell_specs: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); num_rows];
-        for (r, row_specs) in cell_specs.iter_mut().enumerate() {
-            for c in 0..num_cols {
-                if visited.get(r, c) {
-                    continue;
-                }
-                let mut col_span = 1usize;
-                while c + col_span < num_cols
-                    && !v_wall.get(r, c + col_span)
-                    && !visited.get(r, c + col_span)
-                {
-                    col_span += 1;
-                }
-                let mut row_span = 1usize;
-                while r + row_span < num_rows {
-                    let next_r = r + row_span;
-                    let open_top = (0..col_span)
-                        .all(|dc| !h_wall.get(next_r, c + dc) && !visited.get(next_r, c + dc));
-                    let no_inner_v = (1..col_span).all(|dc| !v_wall.get(next_r, c + dc));
-                    let left_aligned = c == 0 || v_wall.get(next_r, c);
-                    let right_aligned =
-                        c + col_span == num_cols || v_wall.get(next_r, c + col_span);
-                    if open_top && no_inner_v && left_aligned && right_aligned {
-                        row_span += 1;
-                    } else {
-                        break;
-                    }
-                }
-                visited.fill_rect(r, c, row_span, col_span);
-                row_specs.push((c, row_span, col_span));
-            }
-        }
+        let cell_specs = merged_cells(&v_wall, &h_wall, num_rows, num_cols);
 
         // Assign each run inside the table to its containing merged cell.
         let mut cell_runs: Vec<Vec<Vec<&TextRun>>> = cell_specs
@@ -579,45 +524,7 @@ pub(crate) fn extract_ruled_tables(
             continue;
         }
 
-        // Determine header row count without splitting any row_span across head/body.
-        let row_is_bold = |r: usize| -> bool {
-            let mut has_text = false;
-            for runs in cell_runs.get(r).map(Vec::as_slice).unwrap_or(&[]) {
-                for run in runs {
-                    if !run.text.trim().is_empty() {
-                        has_text = true;
-                        if !run.bold {
-                            return false;
-                        }
-                    }
-                }
-            }
-            has_text
-        };
-        let all_bold = (0..num_rows).all(row_is_bold);
-        let mut head_rows = 0usize;
-        if !all_bold && row_is_bold(0) {
-            head_rows = 1;
-            while head_rows < num_rows && row_is_bold(head_rows) {
-                head_rows += 1;
-            }
-        }
-        // Extend head_rows if any header cell spans past the boundary.
-        let mut extended = true;
-        while extended && head_rows > 0 && head_rows < num_rows {
-            extended = false;
-            for (r, specs) in cell_specs.iter().enumerate().take(head_rows) {
-                for &(_, rs, _) in specs {
-                    if r + rs > head_rows {
-                        head_rows = r + rs;
-                        extended = true;
-                    }
-                }
-            }
-        }
-        if head_rows >= num_rows {
-            head_rows = 0;
-        }
+        let head_rows = ruled_header_rows(&cell_specs, &cell_runs, num_rows);
 
         let build_row = |r: usize, is_header: bool| -> Row {
             let specs = cell_specs.get(r).map(Vec::as_slice).unwrap_or(&[]);
@@ -683,6 +590,128 @@ pub(crate) fn extract_ruled_tables(
 
     tables.sort_cold_by(|a, b| b.bbox[3].total_cmp(&a.bbox[3]));
     Ok((tables, consumed))
+}
+
+/// The internal wall matrices of a ruled grid: `(vertical, horizontal)`.
+fn grid_walls(xs: &[f64], ys: &[f64], cv: &[PageRule], ch: &[PageRule]) -> (BoolGrid, BoolGrid) {
+    let num_rows = ys.len() - 1;
+    let num_cols = xs.len() - 1;
+    let coord = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
+
+    let mut v_wall = BoolGrid::new(num_rows, num_cols);
+    for r in 0..num_rows {
+        let (y_top, y_bot) = (coord(ys, r), coord(ys, r + 1));
+        for c in 1..num_cols {
+            let x = coord(xs, c);
+            let has = cv.iter().any(|v| {
+                (v.x0 - x).abs() <= 3.0 && overlap_fraction(v.y0, v.y1, y_bot, y_top) >= 0.45
+            });
+            v_wall.set(r, c, has);
+        }
+    }
+    let mut h_wall = BoolGrid::new(num_rows, num_cols);
+    for r in 1..num_rows {
+        let y = coord(ys, r);
+        for c in 0..num_cols {
+            let (x_l, x_r) = (coord(xs, c), coord(xs, c + 1));
+            let has = ch
+                .iter()
+                .any(|h| (h.y0 - y).abs() <= 3.0 && overlap_fraction(h.x0, h.x1, x_l, x_r) >= 0.45);
+            h_wall.set(r, c, has);
+        }
+    }
+    (v_wall, h_wall)
+}
+
+/// Partitions the grid into rectangular merged cells: for each row, the
+/// `(column, row_span, col_span)` of each cell that starts in it.
+fn merged_cells(
+    v_wall: &BoolGrid,
+    h_wall: &BoolGrid,
+    num_rows: usize,
+    num_cols: usize,
+) -> Vec<Vec<(usize, usize, usize)>> {
+    let mut visited = BoolGrid::new(num_rows, num_cols);
+    let mut cell_specs: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); num_rows];
+    for (r, row_specs) in cell_specs.iter_mut().enumerate() {
+        for c in 0..num_cols {
+            if visited.get(r, c) {
+                continue;
+            }
+            let mut col_span = 1usize;
+            while c + col_span < num_cols
+                && !v_wall.get(r, c + col_span)
+                && !visited.get(r, c + col_span)
+            {
+                col_span += 1;
+            }
+            let mut row_span = 1usize;
+            while r + row_span < num_rows {
+                let next_r = r + row_span;
+                let open_top = (0..col_span)
+                    .all(|dc| !h_wall.get(next_r, c + dc) && !visited.get(next_r, c + dc));
+                let no_inner_v = (1..col_span).all(|dc| !v_wall.get(next_r, c + dc));
+                let left_aligned = c == 0 || v_wall.get(next_r, c);
+                let right_aligned = c + col_span == num_cols || v_wall.get(next_r, c + col_span);
+                if open_top && no_inner_v && left_aligned && right_aligned {
+                    row_span += 1;
+                } else {
+                    break;
+                }
+            }
+            visited.fill_rect(r, c, row_span, col_span);
+            row_specs.push((c, row_span, col_span));
+        }
+    }
+    cell_specs
+}
+
+/// The count of header rows: the leading bold rows, extended so that no
+/// row span crosses the head and body border.
+fn ruled_header_rows(
+    cell_specs: &[Vec<(usize, usize, usize)>],
+    cell_runs: &[Vec<Vec<&TextRun>>],
+    num_rows: usize,
+) -> usize {
+    let row_is_bold = |r: usize| -> bool {
+        let mut has_text = false;
+        for runs in cell_runs.get(r).map(Vec::as_slice).unwrap_or(&[]) {
+            for run in runs {
+                if !run.text.trim().is_empty() {
+                    has_text = true;
+                    if !run.bold {
+                        return false;
+                    }
+                }
+            }
+        }
+        has_text
+    };
+    let all_bold = (0..num_rows).all(row_is_bold);
+    let mut head_rows = 0usize;
+    if !all_bold && row_is_bold(0) {
+        head_rows = 1;
+        while head_rows < num_rows && row_is_bold(head_rows) {
+            head_rows += 1;
+        }
+    }
+    // Extend head_rows if any header cell spans past the boundary.
+    let mut extended = true;
+    while extended && head_rows > 0 && head_rows < num_rows {
+        extended = false;
+        for (r, specs) in cell_specs.iter().enumerate().take(head_rows) {
+            for &(_, rs, _) in specs {
+                if r + rs > head_rows {
+                    head_rows = r + rs;
+                    extended = true;
+                }
+            }
+        }
+    }
+    if head_rows >= num_rows {
+        head_rows = 0;
+    }
+    head_rows
 }
 
 /// Assembles text runs inside a table cell in visual reading order.
