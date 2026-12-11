@@ -174,7 +174,11 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped())
         .spawn()?;
-    let held = child.stderr.take().map(forward).unwrap_or_default();
+    let held = child
+        .stderr
+        .take()
+        .map(|stderr| forward(stderr, report))
+        .unwrap_or_default();
     let status = child.wait();
     let code = status.map(|status| exit_code(status, &held, report));
     if matches!(code, Ok(MEMORY_EXIT_CODE)) {
@@ -185,14 +189,20 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
 }
 
 /// Passes each line of `stderr` on to the standard error of this process,
-/// and keeps the lines from the first allocation failure on.
-fn forward(stderr: ChildStderr) -> Vec<u8> {
+/// and keeps the lines from the first allocation failure or the first line
+/// of the report of the watcher on. A filter that writes with the C library
+/// of Lua can write after the report, and the parent writes the report last.
+fn forward(stderr: ChildStderr, report: &str) -> Vec<u8> {
+    let report = report.split_inclusive('\n').next().unwrap_or_default();
     let mut reader = BufReader::new(stderr);
     let mut out = io::stderr().lock();
     let mut line = Vec::new();
     let mut held = Vec::new();
     while matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
-        if held.is_empty() && !line.starts_with(ALLOCATION_FAILURE.as_bytes()) {
+        if held.is_empty()
+            && !line.starts_with(ALLOCATION_FAILURE.as_bytes())
+            && line != report.as_bytes()
+        {
             let _ = out.write_all(&line);
         } else if held.len() < HELD_BYTES {
             held.extend_from_slice(&line);
