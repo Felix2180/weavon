@@ -411,7 +411,6 @@ impl Parser {
         Ok(Some(j))
     }
 
-    /// Returns the number of an example item, and records a new label.
     #[inline]
     fn example_number(&mut self, m: &Marker, start_line: u32) -> i64 {
         let known = m
@@ -442,8 +441,6 @@ impl Parser {
         }
     }
 
-    /// Collects the lines of an item from line `j`, after its first line.
-    /// Returns the index after the item and the marker of the next item.
     #[inline]
     fn item_lines(
         &mut self,
@@ -550,8 +547,6 @@ impl Parser {
         (j, next)
     }
 
-    /// Parses the lines of an item as blocks inside a list. The item ends
-    /// before `next_line`.
     fn item_blocks(&mut self, item: &[Ln], next_line: Option<u32>) -> Result<Vec<Block>> {
         let saved = std::mem::replace(&mut self.in_list, true);
         let end_line = self.end_line;
@@ -564,8 +559,6 @@ impl Parser {
         blocks
     }
 
-    /// Makes a loose list from items with paragraphs, compacts the items and
-    /// pushes the list to `out`.
     #[inline]
     fn finish_list(
         &mut self,

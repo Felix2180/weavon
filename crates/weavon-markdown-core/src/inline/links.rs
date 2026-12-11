@@ -4,15 +4,10 @@ mod citations;
 
 pub use citations::{cite_key, find_cite_key, split_citations};
 
-/// A link destination that `inline_link` has read.
 struct LinkDestination<'s> {
-    /// The destination when it is built from parts, else `None`.
     scratch: Option<Text>,
-    /// The destination as a slice of the source, when `scratch` is `None`.
     borrowed: &'s str,
-    /// `true` when the destination needs unescaping, entity decoding or URI escaping.
     needs_slow: bool,
-    /// The index after the destination.
     end: usize,
 }
 
@@ -298,8 +293,6 @@ impl<'s> Inl<'_, 's> {
         })
     }
 
-    /// Reads a destination without angle brackets that starts at `k`. A
-    /// destination with spaces is built in the scratch buffer of the parser.
     #[inline]
     fn bare_destination(&mut self, mut k: usize) -> Option<LinkDestination<'s>> {
         let mut url_scratch: Option<Text> = None;
@@ -437,8 +430,6 @@ impl<'s> Inl<'_, 's> {
         })
     }
 
-    /// Reads the optional quoted title at `k`. Returns the title and the index
-    /// of the `)` after it.
     #[inline]
     fn link_title(&self, k: usize) -> Option<(Text, usize)> {
         if !matches!(self.s.byte(k), Some(b'"' | b'\'')) {

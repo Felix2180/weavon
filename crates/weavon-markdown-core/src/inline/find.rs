@@ -1,7 +1,5 @@
 use super::*;
 
-/// Returns the first index in `from..limit` whose byte passes `is_candidate`
-/// and that `accept` takes.
 #[inline(always)]
 fn next_accepted(
     bytes: &[u8],

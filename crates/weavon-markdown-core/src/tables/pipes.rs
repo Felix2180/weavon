@@ -212,8 +212,6 @@ fn skip_code_span(bytes: &[u8], index: usize, parser: &mut dyn CellParser) -> Re
     })
 }
 
-/// The closers that `split_pipes` already knows are absent from the rest of
-/// the row, so that it does not search for them again.
 #[derive(Default)]
 struct PipeScan {
     pub(super) no_more_gt: bool,
@@ -228,7 +226,6 @@ struct PipeScan {
 }
 
 impl PipeScan {
-    /// Skips a backslash escape or a backslash math span at `index`.
     #[inline(always)]
     fn skip_escape(
         &mut self,
@@ -259,8 +256,6 @@ impl PipeScan {
         Ok(index)
     }
 
-    /// Finds the end of a `\(`/`\[` math span (`slashes` backslashes) whose body
-    /// starts at `from`, and records when the row has no such closer.
     #[inline(always)]
     fn backslash_math(
         &mut self,

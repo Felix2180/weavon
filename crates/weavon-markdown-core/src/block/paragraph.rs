@@ -47,17 +47,12 @@ pub(super) fn has_eager_blocker(bytes: &[u8]) -> bool {
     bytes.iter().any(|&b| EAGER_BLOCKER[usize::from(b)])
 }
 
-/// What the line scan of a paragraph found.
 struct ParagraphScan {
-    /// The number of lines of the paragraph.
     pub(super) end: usize,
     boundary: ParagraphBoundary,
-    /// The block tag in the first line.
     first_tag: Option<usize>,
-    /// The flags of all lines of the paragraph.
     para_flags: u8,
     any_line_tagged: bool,
-    /// `true` when a line was inside a token that spans lines.
     ever_inside: bool,
 }
 
@@ -282,8 +277,6 @@ impl Parser {
         Ok(j)
     }
 
-    /// Finds the lines of the paragraph at line `at` of `all` and the block
-    /// that ends it.
     #[inline(always)]
     fn paragraph_extent(&mut self, all: &[Ln], at: usize, fences: &mut FenceMemo) -> ParagraphScan {
         let lines = all.get(at..).unwrap_or(&[]);

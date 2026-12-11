@@ -142,8 +142,6 @@ impl Parser {
         Some(used)
     }
 
-    /// Splits the text after the label into the destination and the text
-    /// after it.
     fn reference_destination<'t>(&self, t: &'t str) -> Option<(&'t str, &'t str)> {
         let has_attributes = self.ext(Extension::LinkAttributes);
         let attr_only = has_attributes && t.starts_with('{') && self.parse_attr(t).is_some();
@@ -206,7 +204,6 @@ impl Parser {
         Some((destination, t.get(end..)?))
     }
 
-    /// Builds the target from the raw destination and title.
     fn reference_target(&self, url_str: &str, title: Cow<'_, str>) -> Target {
         let url_fast = url_str.as_bytes().iter().all(|&b| {
             b > b' '

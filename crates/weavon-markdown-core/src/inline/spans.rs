@@ -386,8 +386,6 @@ impl<'s> Inl<'_, 's> {
         true
     }
 
-    /// Parses a footnote reference `[^key]`. Returns `None` when the bracket is
-    /// not a note reference, so that the other bracket forms get a try.
     #[inline]
     fn note_bracket(&mut self, open: usize, close: usize, out: &mut Vec<Inline>) -> Option<bool> {
         let key_str = self.slice(open + 2, close);
