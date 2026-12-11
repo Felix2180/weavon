@@ -1,6 +1,18 @@
 use super::*;
 
-impl Inl<'_, '_> {
+/// A link destination that `inline_link` has read.
+struct LinkDestination<'s> {
+    /// The destination when it is built from parts, else `None`.
+    scratch: Option<Text>,
+    /// The destination as a slice of the source, when `scratch` is `None`.
+    borrowed: &'s str,
+    /// `true` when the destination needs unescaping, entity decoding or URI escaping.
+    needs_slow: bool,
+    /// The index after the destination.
+    end: usize,
+}
+
+impl<'s> Inl<'_, 's> {
     /// Returns the `)` that matches the `(` at `open`. One pass with a stack
     /// matches all parentheses of the text; escaped ones do not count.
     pub fn paren_close(&mut self, open: usize) -> Option<usize> {
@@ -189,250 +201,32 @@ impl Inl<'_, '_> {
             }
             k += c.len_utf8();
         }
-        let url_start = k;
-        let mut url_scratch: Option<Text> = None;
-        let mut borrowed_url: &str = "";
-        let mut url_needs_slow = false;
-        if self.s.byte(k) == Some(b'<') {
-            let mut j = k + 1;
-            let bytes = self.s.bytes();
-            let hi = self.s.hi;
-            while j < hi && !matches!(bytes[j], b'>' | b'\n') {
-                let b = bytes[j];
-                if b >= 0x7F
-                    || b <= b' '
-                    || matches!(
-                        b,
-                        b'\\' | b'&' | b'<' | b'|' | b'"' | b'{' | b'}' | b'[' | b']' | b'^' | b'`'
-                    )
-                {
-                    url_needs_slow = true;
-                }
-                j += 1;
-            }
-            if self.s.byte(j) != Some(b'>') {
-                return false;
-            }
-            borrowed_url = self.slice(url_start + 1, j);
-            k = j + 1;
+        let destination = if self.s.byte(k) == Some(b'<') {
+            self.angle_destination(k)
         } else {
-            let bytes = self.s.bytes();
-            let hi = self.s.hi;
-            let mut depth = 0usize;
-            let mut part_start = k;
-            loop {
-                if k >= hi {
-                    if let Some(s) = url_scratch {
-                        self.p.scratch = s;
-                    }
-                    return false;
-                }
-                let b = bytes[k];
-                match b {
-                    b'\\' => {
-                        if k + 1 >= hi {
-                            if let Some(s) = url_scratch {
-                                self.p.scratch = s;
-                            }
-                            return false;
-                        }
-                        url_needs_slow = true;
-                        k = self.s.next_pos(k + 1);
-                    }
-                    b'(' => {
-                        depth += 1;
-                        k += 1;
-                    }
-                    b')' if depth == 0 => break,
-                    b')' => {
-                        depth -= 1;
-                        k += 1;
-                    }
-                    b if b < 0x80 => {
-                        if is_ascii_unicode_whitespace(b) {
-                            let mut m = k + 1;
-                            while let Some(ch) = self.s.char_at(m) {
-                                if !ch.is_whitespace() {
-                                    break;
-                                }
-                                m += ch.len_utf8();
-                            }
-                            if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
-                                break;
-                            }
-                            let Some(slice) = self.s.slice(part_start..k) else {
-                                if let Some(s) = url_scratch {
-                                    self.p.scratch = s;
-                                }
-                                return false;
-                            };
-                            crate::step(slice.len());
-                            let buf = url_scratch.get_or_insert_with(|| {
-                                let mut s = std::mem::take(&mut self.p.scratch);
-                                s.clear();
-                                s
-                            });
-                            buf.push_str(slice);
-                            buf.push(' ');
-                            url_needs_slow = true;
-                            part_start = m;
-                            k = m;
-                        } else {
-                            if b < 0x20
-                                || b == 0x7F
-                                || matches!(
-                                    b,
-                                    b'&' | b'<'
-                                        | b'>'
-                                        | b'|'
-                                        | b'"'
-                                        | b'{'
-                                        | b'}'
-                                        | b'['
-                                        | b']'
-                                        | b'^'
-                                        | b'`'
-                                )
-                            {
-                                url_needs_slow = true;
-                            }
-                            k += 1;
-                        }
-                    }
-                    _ => {
-                        url_needs_slow = true;
-                        let Some(ch) = self.s.char_at(k) else {
-                            if let Some(s) = url_scratch {
-                                self.p.scratch = s;
-                            }
-                            return false;
-                        };
-                        if ch.is_whitespace() {
-                            let mut m = k + ch.len_utf8();
-                            while let Some(c2) = self.s.char_at(m) {
-                                if !c2.is_whitespace() {
-                                    break;
-                                }
-                                m += c2.len_utf8();
-                            }
-                            if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
-                                break;
-                            }
-                            let Some(slice) = self.s.slice(part_start..k) else {
-                                if let Some(s) = url_scratch {
-                                    self.p.scratch = s;
-                                }
-                                return false;
-                            };
-                            crate::step(slice.len());
-                            let buf = url_scratch.get_or_insert_with(|| {
-                                let mut s = std::mem::take(&mut self.p.scratch);
-                                s.clear();
-                                s
-                            });
-                            buf.push_str(slice);
-                            buf.push(' ');
-                            part_start = m;
-                            k = m;
-                        } else {
-                            k += ch.len_utf8();
-                        }
-                    }
-                }
-            }
-            let Some(slice) = self.s.slice(part_start..k) else {
-                if let Some(s) = url_scratch {
-                    self.p.scratch = s;
-                }
-                return false;
-            };
-            crate::step(slice.len());
-            if let Some(buf) = url_scratch.as_mut() {
-                buf.push_str(slice);
-            } else {
-                borrowed_url = slice;
-            }
-        }
+            self.bare_destination(k)
+        };
+        let Some(LinkDestination {
+            scratch: url_scratch,
+            borrowed: borrowed_url,
+            needs_slow: url_needs_slow,
+            end: mut k,
+        }) = destination
+        else {
+            return false;
+        };
         while let Some(c) = self.s.char_at(k) {
             if !c.is_whitespace() {
                 break;
             }
             k += c.len_utf8();
         }
-        let mut title = Text::default();
-        if matches!(self.s.byte(k), Some(b'"' | b'\'')) {
-            let close_q = self.s.byte(k).unwrap_or(b'"');
-            let mut j = k + 1;
-            let mut found = None;
-            let bytes = self.s.bytes();
-            let hi = self.s.hi;
-            let mut title_needs_slow = false;
-            while j < hi {
-                let b = bytes[j];
-                if b == b'\\' {
-                    if j + 1 >= hi {
-                        break;
-                    }
-                    title_needs_slow = true;
-                    j = self.s.next_pos(j + 1);
-                    continue;
-                }
-                if b == close_q {
-                    let mut m = j + 1;
-                    while m < hi && matches!(bytes[m], b' ' | b'\n') {
-                        m += 1;
-                    }
-                    if self.s.byte(m) == Some(b')') {
-                        found = Some((j, m));
-                        break;
-                    }
-                }
-                if b == b'\n' || b == b'&' || b >= 0x80 {
-                    title_needs_slow = true;
-                }
-                j += 1;
-            }
-            let Some((end, paren)) = found else {
-                if let Some(s) = url_scratch {
-                    self.p.scratch = s;
-                }
-                return false;
-            };
-            let slice = self.slice(k + 1, end);
-            if slice.chars().next().is_some_and(char::is_whitespace)
-                || slice
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c != '\n' && c.is_whitespace())
-            {
-                if let Some(s) = url_scratch {
-                    self.p.scratch = s;
-                }
-                return false;
-            }
-            if !title_needs_slow {
-                title = Text::new(slice);
-            } else {
-                let replaced: Cow<'_, str> = if slice.contains('\u{a0}') {
-                    Cow::Owned(slice.replace('\u{a0}', " "))
-                } else {
-                    Cow::Borrowed(slice)
-                };
-                let Some(lines_title) = title_lines(&replaced) else {
-                    if let Some(s) = url_scratch {
-                        self.p.scratch = s;
-                    }
-                    return false;
-                };
-                let unescaped = unescape_cow(&lines_title);
-                title = Text::new(decode_entities_cow(&unescaped).as_ref());
-            }
-            k = paren;
-        }
+        let Some((title, k)) = self.link_title(k) else {
+            self.give_back_scratch(url_scratch);
+            return false;
+        };
         if self.s.byte(k) != Some(b')') {
-            if let Some(s) = url_scratch {
-                self.p.scratch = s;
-            }
+            self.give_back_scratch(url_scratch);
             return false;
         }
         self.i = k + 1;
@@ -452,9 +246,7 @@ impl Inl<'_, '_> {
             let decoded = decode_entities_cow(&unescaped);
             Text::new(escape_uri_cow(&decoded).as_ref())
         };
-        if let Some(s) = url_scratch {
-            self.p.scratch = s;
-        }
+        self.give_back_scratch(url_scratch);
         let attr = self
             .trailing_attr(Extension::LinkAttributes)
             .unwrap_or_default();
@@ -470,6 +262,244 @@ impl Inl<'_, '_> {
         }
         out.push(link);
         true
+    }
+
+    #[inline]
+    fn angle_destination(&self, k: usize) -> Option<LinkDestination<'s>> {
+        let mut url_needs_slow = false;
+        let mut j = k + 1;
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        while j < hi && !matches!(bytes[j], b'>' | b'\n') {
+            let b = bytes[j];
+            if b >= 0x7F
+                || b <= b' '
+                || matches!(
+                    b,
+                    b'\\' | b'&' | b'<' | b'|' | b'"' | b'{' | b'}' | b'[' | b']' | b'^' | b'`'
+                )
+            {
+                url_needs_slow = true;
+            }
+            j += 1;
+        }
+        if self.s.byte(j) != Some(b'>') {
+            return None;
+        }
+        Some(LinkDestination {
+            scratch: None,
+            borrowed: self.slice(k + 1, j),
+            needs_slow: url_needs_slow,
+            end: j + 1,
+        })
+    }
+
+    /// Reads a destination without angle brackets that starts at `k`. A
+    /// destination with spaces is built in the scratch buffer of the parser.
+    #[inline]
+    fn bare_destination(&mut self, mut k: usize) -> Option<LinkDestination<'s>> {
+        let mut url_scratch: Option<Text> = None;
+        let mut url_needs_slow = false;
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        let mut depth = 0usize;
+        let mut part_start = k;
+        loop {
+            if k >= hi {
+                self.give_back_scratch(url_scratch);
+                return None;
+            }
+            let b = bytes[k];
+            match b {
+                b'\\' => {
+                    if k + 1 >= hi {
+                        self.give_back_scratch(url_scratch);
+                        return None;
+                    }
+                    url_needs_slow = true;
+                    k = self.s.next_pos(k + 1);
+                }
+                b'(' => {
+                    depth += 1;
+                    k += 1;
+                }
+                b')' if depth == 0 => break,
+                b')' => {
+                    depth -= 1;
+                    k += 1;
+                }
+                b if b < 0x80 => {
+                    if is_ascii_unicode_whitespace(b) {
+                        let mut m = k + 1;
+                        while let Some(ch) = self.s.char_at(m) {
+                            if !ch.is_whitespace() {
+                                break;
+                            }
+                            m += ch.len_utf8();
+                        }
+                        if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
+                            break;
+                        }
+                        let Some(slice) = self.s.slice(part_start..k) else {
+                            self.give_back_scratch(url_scratch);
+                            return None;
+                        };
+                        crate::step(slice.len());
+                        let buf = url_scratch.get_or_insert_with(|| {
+                            let mut s = std::mem::take(&mut self.p.scratch);
+                            s.clear();
+                            s
+                        });
+                        buf.push_str(slice);
+                        buf.push(' ');
+                        url_needs_slow = true;
+                        part_start = m;
+                        k = m;
+                    } else {
+                        if b < 0x20
+                            || b == 0x7F
+                            || matches!(
+                                b,
+                                b'&' | b'<'
+                                    | b'>'
+                                    | b'|'
+                                    | b'"'
+                                    | b'{'
+                                    | b'}'
+                                    | b'['
+                                    | b']'
+                                    | b'^'
+                                    | b'`'
+                            )
+                        {
+                            url_needs_slow = true;
+                        }
+                        k += 1;
+                    }
+                }
+                _ => {
+                    url_needs_slow = true;
+                    let Some(ch) = self.s.char_at(k) else {
+                        self.give_back_scratch(url_scratch);
+                        return None;
+                    };
+                    if ch.is_whitespace() {
+                        let mut m = k + ch.len_utf8();
+                        while let Some(c2) = self.s.char_at(m) {
+                            if !c2.is_whitespace() {
+                                break;
+                            }
+                            m += c2.len_utf8();
+                        }
+                        if matches!(self.s.byte(m), Some(b'"' | b'\'' | b')')) {
+                            break;
+                        }
+                        let Some(slice) = self.s.slice(part_start..k) else {
+                            self.give_back_scratch(url_scratch);
+                            return None;
+                        };
+                        crate::step(slice.len());
+                        let buf = url_scratch.get_or_insert_with(|| {
+                            let mut s = std::mem::take(&mut self.p.scratch);
+                            s.clear();
+                            s
+                        });
+                        buf.push_str(slice);
+                        buf.push(' ');
+                        part_start = m;
+                        k = m;
+                    } else {
+                        k += ch.len_utf8();
+                    }
+                }
+            }
+        }
+        let Some(slice) = self.s.slice(part_start..k) else {
+            self.give_back_scratch(url_scratch);
+            return None;
+        };
+        crate::step(slice.len());
+        let mut borrowed_url = "";
+        if let Some(buf) = url_scratch.as_mut() {
+            buf.push_str(slice);
+        } else {
+            borrowed_url = slice;
+        }
+        Some(LinkDestination {
+            scratch: url_scratch,
+            borrowed: borrowed_url,
+            needs_slow: url_needs_slow,
+            end: k,
+        })
+    }
+
+    /// Reads the optional quoted title at `k`. Returns the title and the index
+    /// of the `)` after it.
+    #[inline]
+    fn link_title(&self, k: usize) -> Option<(Text, usize)> {
+        if !matches!(self.s.byte(k), Some(b'"' | b'\'')) {
+            return Some((Text::default(), k));
+        }
+        let close_q = self.s.byte(k).unwrap_or(b'"');
+        let mut j = k + 1;
+        let mut found = None;
+        let bytes = self.s.bytes();
+        let hi = self.s.hi;
+        let mut title_needs_slow = false;
+        while j < hi {
+            let b = bytes[j];
+            if b == b'\\' {
+                if j + 1 >= hi {
+                    break;
+                }
+                title_needs_slow = true;
+                j = self.s.next_pos(j + 1);
+                continue;
+            }
+            if b == close_q {
+                let mut m = j + 1;
+                while m < hi && matches!(bytes[m], b' ' | b'\n') {
+                    m += 1;
+                }
+                if self.s.byte(m) == Some(b')') {
+                    found = Some((j, m));
+                    break;
+                }
+            }
+            if b == b'\n' || b == b'&' || b >= 0x80 {
+                title_needs_slow = true;
+            }
+            j += 1;
+        }
+        let (end, paren) = found?;
+        let slice = self.slice(k + 1, end);
+        if slice.chars().next().is_some_and(char::is_whitespace)
+            || slice
+                .chars()
+                .next_back()
+                .is_some_and(|c| c != '\n' && c.is_whitespace())
+        {
+            return None;
+        }
+        let title = if !title_needs_slow {
+            Text::new(slice)
+        } else {
+            let replaced: Cow<'_, str> = if slice.contains('\u{a0}') {
+                Cow::Owned(slice.replace('\u{a0}', " "))
+            } else {
+                Cow::Borrowed(slice)
+            };
+            let lines_title = title_lines(&replaced)?;
+            let unescaped = unescape_cow(&lines_title);
+            Text::new(decode_entities_cow(&unescaped).as_ref())
+        };
+        Some((title, paren))
+    }
+
+    fn give_back_scratch(&mut self, scratch: Option<Text>) {
+        if let Some(s) = scratch {
+            self.p.scratch = s;
+        }
     }
 
     pub fn reference_link(
