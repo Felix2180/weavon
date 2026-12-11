@@ -14,37 +14,14 @@ pub(in super::super) fn parse_box_declarations(decls: &[(String, String)], out: 
     for (name, value) in decls {
         let lower = value.to_ascii_lowercase();
         match name.as_str() {
-            "display" => match lower.as_str() {
-                "flex" | "inline-flex" => out.display = Some(Display::Flex),
-                "block" | "inline" | "inline-block" => out.display = Some(Display::Block),
-                "none" => out.display = Some(Display::None),
-                _ => {}
-            },
-            "flex-direction" => match lower.as_str() {
-                "row" => out.flex_direction = Some(FlexDirection::Row),
-                "column" => out.flex_direction = Some(FlexDirection::Column),
-                _ => {}
-            },
+            "display" | "flex-direction" | "flex-wrap" | "flex-flow" | "justify-content"
+            | "align-items" | "flex" | "flex-grow" | "flex-shrink" | "flex-basis" => {
+                apply_flex_property(name, value, &lower, out);
+            }
             "direction" => {
                 out.direction = parse_direction(value).or(out.direction);
             }
             "page" => out.page = parse_page_name(value).or_else(|| out.page.clone()),
-            "flex-wrap" => match lower.as_str() {
-                "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
-                "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
-                _ => {}
-            },
-            "flex-flow" => {
-                for tok in lower.split_whitespace() {
-                    match tok {
-                        "row" => out.flex_direction = Some(FlexDirection::Row),
-                        "column" => out.flex_direction = Some(FlexDirection::Column),
-                        "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
-                        "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
-                        _ => {}
-                    }
-                }
-            }
             "gap" | "grid-gap" => {
                 let parts: Vec<f64> = value
                     .split_whitespace()
@@ -73,48 +50,6 @@ pub(in super::super) fn parse_box_declarations(decls: &[(String, String)], out: 
                     out.row_gap = Some(pts);
                 }
             }
-            "justify-content" => match lower.as_str() {
-                "flex-start" | "start" | "left" => {
-                    out.justify_content = Some(JustifyContent::FlexStart);
-                }
-                "center" => out.justify_content = Some(JustifyContent::Center),
-                "flex-end" | "end" | "right" => {
-                    out.justify_content = Some(JustifyContent::FlexEnd);
-                }
-                "space-between" => out.justify_content = Some(JustifyContent::SpaceBetween),
-                "space-around" => out.justify_content = Some(JustifyContent::SpaceAround),
-                "space-evenly" => out.justify_content = Some(JustifyContent::SpaceEvenly),
-                _ => {}
-            },
-            "align-items" => match lower.as_str() {
-                "stretch" => out.align_items = Some(AlignItems::Stretch),
-                "flex-start" | "start" => out.align_items = Some(AlignItems::FlexStart),
-                "flex-end" | "end" => out.align_items = Some(AlignItems::FlexEnd),
-                "center" => out.align_items = Some(AlignItems::Center),
-                _ => {}
-            },
-            "flex" => apply_flex_shorthand(value, out),
-            "flex-grow" => {
-                if let Ok(v) = lower.parse::<f64>()
-                    && v.is_finite()
-                    && v >= 0.0
-                {
-                    out.flex_grow = Some(v.clamp(0.0, MAX_FLEX_FACTOR));
-                }
-            }
-            "flex-shrink" => {
-                if let Ok(v) = lower.parse::<f64>()
-                    && v.is_finite()
-                    && v >= 0.0
-                {
-                    out.flex_shrink = Some(v.clamp(0.0, MAX_FLEX_FACTOR));
-                }
-            }
-            "flex-basis" => {
-                if let Some(basis) = parse_flex_basis(value) {
-                    out.flex_basis = Some(basis);
-                }
-            }
             "width" => {
                 if let Some(basis) = parse_flex_basis(value) {
                     out.width = Some(basis);
@@ -138,57 +73,8 @@ pub(in super::super) fn parse_box_declarations(decls: &[(String, String)], out: 
                     out.fill = Some(color);
                 }
             }
-            "border" => {
-                if let Some(parsed) = parse_border_value(value) {
-                    match parsed {
-                        Some((color, width)) => {
-                            out.border_style = Some(true);
-                            out.border_color = Some(color);
-                            out.border_width = Some(width);
-                        }
-                        None => {
-                            out.border_style = Some(false);
-                            out.border_color = Some(None);
-                            out.border_width = Some(0.75);
-                        }
-                    }
-                }
-            }
-            "border-color" => {
-                if let Some(color) = parse_color(value) {
-                    out.border_color = Some(Some(color));
-                }
-            }
-            "border-width" => {
-                if let Some(pts) = parse_non_neg_pts(value) {
-                    out.border_width = Some(if pts == 0.0 {
-                        0.0
-                    } else {
-                        pts.clamp(0.25, 6.0)
-                    });
-                }
-            }
-            "border-style" => {
-                if matches!(lower.as_str(), "none" | "hidden") {
-                    out.border_style = Some(false);
-                } else if matches!(
-                    lower.as_str(),
-                    "solid"
-                        | "dashed"
-                        | "dotted"
-                        | "double"
-                        | "groove"
-                        | "ridge"
-                        | "inset"
-                        | "outset"
-                ) {
-                    out.border_style = Some(true);
-                }
-            }
-            "border-radius" => {
-                if let Some(pts) = value.split_whitespace().next().and_then(parse_non_neg_pts) {
-                    out.border_radius = Some(pts.clamp(0.0, 36.0));
-                }
+            "border" | "border-color" | "border-width" | "border-style" | "border-radius" => {
+                apply_border_property(name, value, &lower, out);
             }
             "padding" => {
                 if let Some((py, px)) = parse_padding_value(value) {
@@ -245,6 +131,132 @@ pub(in super::super) fn parse_box_declarations(decls: &[(String, String)], out: 
             }
             _ => {}
         }
+    }
+}
+
+fn apply_flex_property(name: &str, value: &str, lower: &str, out: &mut BoxRule) {
+    match name {
+        "display" => match lower {
+            "flex" | "inline-flex" => out.display = Some(Display::Flex),
+            "block" | "inline" | "inline-block" => out.display = Some(Display::Block),
+            "none" => out.display = Some(Display::None),
+            _ => {}
+        },
+        "flex-direction" => match lower {
+            "row" => out.flex_direction = Some(FlexDirection::Row),
+            "column" => out.flex_direction = Some(FlexDirection::Column),
+            _ => {}
+        },
+        "flex-wrap" => match lower {
+            "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
+            "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
+            _ => {}
+        },
+        "flex-flow" => {
+            for tok in lower.split_whitespace() {
+                match tok {
+                    "row" => out.flex_direction = Some(FlexDirection::Row),
+                    "column" => out.flex_direction = Some(FlexDirection::Column),
+                    "wrap" => out.flex_wrap = Some(FlexWrap::Wrap),
+                    "nowrap" => out.flex_wrap = Some(FlexWrap::Nowrap),
+                    _ => {}
+                }
+            }
+        }
+        "justify-content" => match lower {
+            "flex-start" | "start" | "left" => {
+                out.justify_content = Some(JustifyContent::FlexStart);
+            }
+            "center" => out.justify_content = Some(JustifyContent::Center),
+            "flex-end" | "end" | "right" => {
+                out.justify_content = Some(JustifyContent::FlexEnd);
+            }
+            "space-between" => out.justify_content = Some(JustifyContent::SpaceBetween),
+            "space-around" => out.justify_content = Some(JustifyContent::SpaceAround),
+            "space-evenly" => out.justify_content = Some(JustifyContent::SpaceEvenly),
+            _ => {}
+        },
+        "align-items" => match lower {
+            "stretch" => out.align_items = Some(AlignItems::Stretch),
+            "flex-start" | "start" => out.align_items = Some(AlignItems::FlexStart),
+            "flex-end" | "end" => out.align_items = Some(AlignItems::FlexEnd),
+            "center" => out.align_items = Some(AlignItems::Center),
+            _ => {}
+        },
+        "flex" => apply_flex_shorthand(value, out),
+        "flex-grow" => {
+            if let Ok(v) = lower.parse::<f64>()
+                && v.is_finite()
+                && v >= 0.0
+            {
+                out.flex_grow = Some(v.clamp(0.0, MAX_FLEX_FACTOR));
+            }
+        }
+        "flex-shrink" => {
+            if let Ok(v) = lower.parse::<f64>()
+                && v.is_finite()
+                && v >= 0.0
+            {
+                out.flex_shrink = Some(v.clamp(0.0, MAX_FLEX_FACTOR));
+            }
+        }
+        "flex-basis" => {
+            if let Some(basis) = parse_flex_basis(value) {
+                out.flex_basis = Some(basis);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_border_property(name: &str, value: &str, lower: &str, out: &mut BoxRule) {
+    match name {
+        "border" => {
+            if let Some(parsed) = parse_border_value(value) {
+                match parsed {
+                    Some((color, width)) => {
+                        out.border_style = Some(true);
+                        out.border_color = Some(color);
+                        out.border_width = Some(width);
+                    }
+                    None => {
+                        out.border_style = Some(false);
+                        out.border_color = Some(None);
+                        out.border_width = Some(0.75);
+                    }
+                }
+            }
+        }
+        "border-color" => {
+            if let Some(color) = parse_color(value) {
+                out.border_color = Some(Some(color));
+            }
+        }
+        "border-width" => {
+            if let Some(pts) = parse_non_neg_pts(value) {
+                out.border_width = Some(if pts == 0.0 {
+                    0.0
+                } else {
+                    pts.clamp(0.25, 6.0)
+                });
+            }
+        }
+        "border-style" => {
+            if matches!(lower, "none" | "hidden") {
+                out.border_style = Some(false);
+            } else if matches!(
+                lower,
+                "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"
+            ) {
+                out.border_style = Some(true);
+            }
+        }
+        "border-radius" => {
+            if let Some(pts) = value.split_whitespace().next().and_then(parse_non_neg_pts) {
+                out.border_radius = Some(pts.clamp(0.0, 36.0));
+            }
+        }
+        _ => {}
     }
 }
 
