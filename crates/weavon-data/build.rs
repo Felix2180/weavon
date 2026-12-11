@@ -553,12 +553,8 @@ fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Resul
     Ok(())
 }
 
-fn main() -> io::Result<()> {
-    let manifest = env::var_os("CARGO_MANIFEST_DIR")
-        .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
-    let data = PathBuf::from(manifest).join("data");
-    println!("cargo:rerun-if-changed=data");
-    // The files that `data_file` gives: the templates and dzslides.
+/// The files that `data_file` gives: the templates and dzslides.
+fn public_templates(data: &std::path::Path) -> io::Result<Vec<String>> {
     let mut public = vec!["dzslides/template.html".to_string()];
     for entry in fs::read_dir(data.join("templates"))? {
         let name = entry?
@@ -570,56 +566,60 @@ fn main() -> io::Result<()> {
         }
     }
     public.sort();
-    let aliases = fs::read_to_string(data.join("babel_aliases.tsv"))?;
-    let keys = aliases
-        .lines()
-        .skip(1)
-        .filter_map(|row| row.split_once('\t').map(|(key, _)| key));
-    if !keys.is_sorted() {
-        return Err(io::Error::other("Babel aliases are out of order"));
-    }
-    // Group files by format family before packing into zlib streams so sibling
-    // templates share 32 KiB LZ77 dictionary matches.
-    fn family_key(path: &str) -> (u8, &str) {
-        let group = if path.ends_with(".html")
-            || path.ends_with(".html4")
-            || path.ends_with(".html5")
-            || path.ends_with(".epub2")
-            || path.ends_with(".epub3")
-            || path.ends_with(".chunkedhtml")
-            || path.ends_with(".revealjs")
-            || path.ends_with(".slidy")
-            || path.ends_with(".slideous")
-            || path.ends_with(".s5")
-            || path.ends_with(".dzslides")
-        {
-            0
-        } else if path.ends_with(".latex")
-            || path.ends_with(".beamer")
-            || path.ends_with(".context")
-        {
-            1
-        } else if path.ends_with(".jats")
-            || path.ends_with(".jats_archiving")
-            || path.ends_with(".jats_articleauthoring")
-            || path.ends_with(".jats_publishing")
-            || path.ends_with(".docbook4")
-            || path.ends_with(".docbook5")
-            || path.ends_with(".tei")
-            || path.ends_with(".opml")
-            || path.ends_with(".icml")
-            || path.ends_with(".opendocument")
-            || path.ends_with(".openxml")
-            || path.ends_with(".csl")
-        {
-            2
-        } else if path.ends_with(".tsv") {
-            4
-        } else {
-            3
-        };
-        (group, path)
-    }
+    Ok(public)
+}
+
+// Group files by format family before packing into zlib streams so sibling
+// templates share 32 KiB LZ77 dictionary matches.
+fn family_key(path: &str) -> (u8, &str) {
+    let group = if path.ends_with(".html")
+        || path.ends_with(".html4")
+        || path.ends_with(".html5")
+        || path.ends_with(".epub2")
+        || path.ends_with(".epub3")
+        || path.ends_with(".chunkedhtml")
+        || path.ends_with(".revealjs")
+        || path.ends_with(".slidy")
+        || path.ends_with(".slideous")
+        || path.ends_with(".s5")
+        || path.ends_with(".dzslides")
+    {
+        0
+    } else if path.ends_with(".latex") || path.ends_with(".beamer") || path.ends_with(".context") {
+        1
+    } else if path.ends_with(".jats")
+        || path.ends_with(".jats_archiving")
+        || path.ends_with(".jats_articleauthoring")
+        || path.ends_with(".jats_publishing")
+        || path.ends_with(".docbook4")
+        || path.ends_with(".docbook5")
+        || path.ends_with(".tei")
+        || path.ends_with(".opml")
+        || path.ends_with(".icml")
+        || path.ends_with(".opendocument")
+        || path.ends_with(".openxml")
+        || path.ends_with(".csl")
+    {
+        2
+    } else if path.ends_with(".tsv") {
+        4
+    } else {
+        3
+    };
+    (group, path)
+}
+
+struct TextSlots {
+    public: Vec<(String, usize)>,
+    private: Vec<(String, usize)>,
+    tags: Vec<(String, usize)>,
+    terms: Vec<String>,
+}
+
+fn pack_texts(
+    data: &std::path::Path,
+    public: &[String],
+) -> io::Result<(Vec<(String, bool)>, TextSlots)> {
     let mut ordered: Vec<(String, bool)> = public
         .iter()
         .map(|p| (p.clone(), true))
@@ -649,8 +649,28 @@ fn main() -> io::Result<()> {
         tags.push((tag.to_ascii_lowercase(), texts.len()));
         texts.push((text, false));
     }
-    let (blob, groups, slots) = compress(&texts)?;
     tags.sort();
+    let text_slots = TextSlots {
+        public: public_slots,
+        private: private_slots,
+        tags,
+        terms,
+    };
+    Ok((texts, text_slots))
+}
+
+fn write_index(
+    count: usize,
+    text_slots: &TextSlots,
+    groups: &str,
+    slots: &str,
+) -> io::Result<String> {
+    let TextSlots {
+        public: public_slots,
+        private: private_slots,
+        tags,
+        terms,
+    } = text_slots;
     let mut index = String::new();
     let fmt = io::Error::other;
     let mut index_text = String::new();
@@ -675,7 +695,7 @@ fn main() -> io::Result<()> {
         .map(|(path, slot)| Ok((intern(path)?, *slot)))
         .collect::<io::Result<_>>()?;
     writeln!(index, "/// The number of texts.").map_err(fmt)?;
-    writeln!(index, "const COUNT: usize = {};", texts.len()).map_err(fmt)?;
+    writeln!(index, "const COUNT: usize = {count};").map_err(fmt)?;
     writeln!(
         index,
         "/// The packed text of `TERM_NAMES`, `TERM_TAGS` and `FILES`."
@@ -760,6 +780,26 @@ fn main() -> io::Result<()> {
         "static GROUPS: &[(u32, u32, u32, u16)] = &[\n{groups}];"
     )
     .map_err(fmt)?;
+    Ok(index)
+}
+
+fn main() -> io::Result<()> {
+    let manifest = env::var_os("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
+    let data = PathBuf::from(manifest).join("data");
+    println!("cargo:rerun-if-changed=data");
+    let public = public_templates(&data)?;
+    let aliases = fs::read_to_string(data.join("babel_aliases.tsv"))?;
+    let keys = aliases
+        .lines()
+        .skip(1)
+        .filter_map(|row| row.split_once('\t').map(|(key, _)| key));
+    if !keys.is_sorted() {
+        return Err(io::Error::other("Babel aliases are out of order"));
+    }
+    let (texts, text_slots) = pack_texts(&data, &public)?;
+    let (blob, groups, slots) = compress(&texts)?;
+    let index = write_index(texts.len(), &text_slots, &groups, &slots)?;
     let out = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
