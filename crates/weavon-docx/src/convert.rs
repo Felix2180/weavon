@@ -38,8 +38,9 @@ use crate::numbering::Numbering;
 use crate::omml::{omml_fast_runs_to_tex, omml_to_tex};
 use crate::styles::{FastRunStyle, ParaProps, StyleNames, StyleSheet, heading_info};
 use crate::xml::{
-    CompactDoc, ElemRef, FastLink, FastPara, FastRun, FastTable, FastTableCell, FastTableRow,
-    FastTextKind, KnownTag, StreamError, stream_docx_body,
+    Arena, BodySink, CompactDoc, ElemRef, FastLink, FastParaView, FastRun, FastTableCell,
+    FastTableRow, FastTableView, FastText, FastTextKind, KnownTag, StreamError, SymId,
+    stream_docx_body,
 };
 
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
@@ -142,7 +143,6 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         })
         .map(|source| OfficeShadow::new(OfficeFamily::Docx, Arc::clone(source)));
     let replay = shadow.is_some();
-    let mut raw_xml = replay.then(Vec::new);
     let mut conv = Converter {
         archive: &mut archive,
         shadow,
@@ -189,142 +189,34 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
 
     let has_external_tables =
         footnotes.has_tables() || endnotes.has_tables() || comments.has_tables();
-    let mut raw_items: Vec<BodyItem> = Vec::with_capacity(if replay {
-        (main_bytes.len() / 512).min(16_384)
-    } else {
-        64
-    });
-    let mut streamed_blocks: Vec<Block> = if replay {
-        Vec::new()
-    } else {
-        Vec::with_capacity((main_bytes.len() / 512).min(16_384))
+    let capacity = (main_bytes.len() / 512).min(16_384);
+    let mut stream = BodyStream {
+        conv: &mut conv,
+        ns: DocxNs::default(),
+        page_width: DEFAULT_PAGE_WIDTH,
+        raw_items: Vec::with_capacity(if replay { capacity } else { 64 }),
+        streamed_blocks: if replay {
+            Vec::new()
+        } else {
+            Vec::with_capacity(capacity)
+        },
+        list_counters: ListCounters::new(),
+        raw_xml: replay.then(Vec::new),
+        doc_rels: &doc_rels,
+        rels_part: &rels_part,
     };
-    let mut list_counters = ListCounters::new();
-    let found_body = stream_docx_body(
-        main_bytes,
-        &xml_limits,
-        has_external_tables,
-        |root, arena| {
-            let main_ns = DocxNs::from_arena(arena);
-            if main_ns.w_uri == 0 || !main_ns.is_w(root, "document") || root.prefix() != Some("w") {
-                return Err(Error::Some(DOC_ERROR.into()));
-            }
-            Ok((
-                main_ns.w_uri,
-                (
-                    main_ns,
-                    DEFAULT_PAGE_WIDTH,
-                    &mut conv,
-                    &mut raw_items,
-                    &mut streamed_blocks,
-                    &mut list_counters,
-                    &mut raw_xml,
-                ),
-            ))
-        },
-        |sect, (main_ns, page_width, _, _, _, _, _)| {
-            *page_width = extract_page_width_from_sect(sect, main_ns);
-        },
-        |fp,
-         runs,
-         links,
-         source,
-         decoded,
-         (_main_ns, page_width, conv, raw_items, streamed_blocks, list_counters, raw_xml)| {
-            conv.page_width = *page_width;
-            conv.depth = 1;
-            let res = conv.try_fast_paragraph(
-                fp,
-                runs,
-                links,
-                source,
-                decoded,
-                &doc_rels,
-                raw_items,
-                if raw_xml.is_none() {
-                    Some((streamed_blocks, list_counters))
-                } else {
-                    None
-                },
-            );
-            conv.depth = 0;
-            let handled = res?;
-            if handled && let Some(raw) = raw_xml.as_mut() {
-                raw.push(Some(Arc::<str>::from(&source[fp.raw_start..fp.raw_end])));
-            }
-            Ok(handled)
-        },
-        |ft,
-         grid_widths,
-         rows,
-         cells,
-         runs,
-         links,
-         source,
-         decoded,
-         (_main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
-            if raw_xml.is_some() {
-                return Ok(false);
-            }
-            conv.page_width = *page_width;
-            conv.depth = 1;
-            let res = conv.try_fast_table(
-                ft,
-                grid_widths,
-                rows,
-                cells,
-                runs,
-                links,
-                source,
-                decoded,
-                &doc_rels,
-                raw_items,
-            );
-            conv.depth = 0;
-            res
-        },
-        |child, (main_ns, page_width, conv, raw_items, _, _, raw_xml)| {
-            let empty = raw_xml.is_none()
-                && main_ns.is_w(child, "p")
-                && !child.has_element_children()
-                && conv.drops_empty_paragraph();
-            if empty && raw_items.is_empty() {
-                return Ok(());
-            }
-            conv.page_width = *page_width;
-            conv.depth = 1;
-            let start = raw_items.len();
-            let res = conv.parse_body_element(
-                child,
-                main_ns,
-                &rels_part,
-                PartRels::Loaded(&doc_rels),
-                raw_items,
-            );
-            conv.depth = 0;
-            if empty
-                && let [.., before, last] = raw_items.as_slice()
-                && raw_items.len() == start + 1
-                && repeats_empty_paragraph(before, last)
-            {
-                raw_items.pop();
-            }
-            if let Some(raw) = raw_xml.as_mut() {
-                if raw_items.len() == start + 1
-                    && (main_ns.is_w(child, "p") || main_ns.is_w(child, "tbl"))
-                {
-                    raw.push(child.raw_xml().map(Arc::<str>::from));
-                } else {
-                    raw.resize(raw_items.len(), None);
-                }
-            }
-            res
-        },
-    )
-    .map_err(|err| match err {
-        StreamError::Xml(xml_err) => map_xml_error(xml_err),
-        StreamError::App(app_err) => app_err,
-    })?;
+    let found_body = stream_docx_body(main_bytes, &xml_limits, has_external_tables, &mut stream)
+        .map_err(|err| match err {
+            StreamError::Xml(xml_err) => map_xml_error(xml_err),
+            StreamError::App(app_err) => app_err,
+        })?;
+    let BodyStream {
+        mut raw_items,
+        mut streamed_blocks,
+        mut list_counters,
+        raw_xml,
+        ..
+    } = stream;
     if !found_body {
         return Err(Error::Some(DOC_ERROR.into()));
     }
@@ -964,17 +856,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_fast_runs<'s>(
         &mut self,
         runs: &[FastRun],
-        links: &[FastLink],
-        source: &'s str,
-        decoded: &str,
+        text: FastText<'s>,
         doc_rels: &parts::RelsIndex,
-        keep_styles: bool,
-        allow_notes_and_bookmarks: bool,
-        defer_heading_bm: bool,
+        mode: FastRunMode,
         deferred_heading_bms: &mut Vec<&'s str>,
     ) -> Result<Option<(Vec<Inline>, bool)>> {
         let mut scratch = std::mem::take(&mut self.inline_scratch);
@@ -997,25 +884,24 @@ impl<'a, 'b> Converter<'a, 'b> {
                     text_start,
                     text_len_and_flags,
                 } => {
-                    let (text, is_ascii) =
-                        FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                    if !is_ascii && has_pua_char(text) {
+                    let (run_text, is_ascii) = text.text(text_start, text_len_and_flags);
+                    if !is_ascii && has_pua_char(run_text) {
                         bailed = true;
                         break;
                     }
-                    if text.is_empty() {
+                    if run_text.is_empty() {
                         continue;
                     }
                     if kind == FastTextKind::Plain {
-                        has_non_ws |= push_text_tokens(text, &mut scratch, str_merge_floor);
+                        has_non_ws |= push_text_tokens(run_text, &mut scratch, str_merge_floor);
                         prev_is_fmt = false;
                     } else {
-                        if prev_is_fmt || has_edge_ws(text) {
+                        if prev_is_fmt || has_edge_ws(run_text) {
                             bailed = true;
                             break;
                         }
                         let mut inner = Vec::with_capacity(3);
-                        push_text_tokens(text, &mut inner, 0);
+                        push_text_tokens(run_text, &mut inner, 0);
                         scratch.push(if kind == FastTextKind::Bold {
                             Inline::Strong(inner)
                         } else {
@@ -1031,28 +917,30 @@ impl<'a, 'b> Converter<'a, 'b> {
                     text_start,
                     text_len_and_flags,
                 } => {
-                    let (text, is_ascii) =
-                        FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                    if !is_ascii && has_pua_char(text) {
+                    let (run_text, is_ascii) = text.text(text_start, text_len_and_flags);
+                    if !is_ascii && has_pua_char(run_text) {
                         bailed = true;
                         break;
                     }
-                    if text.is_empty() {
+                    if run_text.is_empty() {
                         continue;
                     }
-                    let sid = &source[style_start as usize..(style_start + style_len) as usize];
-                    match self.styles.classify_run_style_fast(sid, keep_styles, false) {
+                    let sid = text.slice(style_start, style_len);
+                    match self
+                        .styles
+                        .classify_run_style_fast(sid, mode.keep_styles, false)
+                    {
                         FastRunStyle::PlainCode => {
                             if matches!(scratch.last(), Some(Inline::Code(_))) {
                                 bailed = true;
                                 break;
                             }
-                            scratch.push(Inline::code(Attr::default(), text.into()));
+                            scratch.push(Inline::code(Attr::default(), run_text.into()));
                             has_non_ws = true;
                             prev_is_fmt = false;
                         }
                         FastRunStyle::Plain => {
-                            has_non_ws |= push_text_tokens(text, &mut scratch, str_merge_floor);
+                            has_non_ws |= push_text_tokens(run_text, &mut scratch, str_merge_floor);
                             prev_is_fmt = false;
                         }
                         FastRunStyle::Other => {
@@ -1062,49 +950,13 @@ impl<'a, 'b> Converter<'a, 'b> {
                     }
                 }
                 FastRun::Hyperlink(link_idx) => {
-                    let link = links[link_idx as usize];
-                    let (text, is_ascii) = FastRun::resolve_text(
-                        link.text_start,
-                        link.text_len_and_flags,
-                        source,
-                        decoded,
-                    );
-                    if text.is_empty() || (!is_ascii && has_pua_char(text)) || has_edge_ws(text) {
-                        bailed = true;
-                        break;
-                    }
-                    let rid_start = link.rid_start as usize;
-                    let rid = &source[rid_start..rid_start + link.rid_len as usize];
-                    let Some(rel) = doc_rels.get(rid) else {
+                    let link = text.links[link_idx as usize];
+                    let Some(inline) = self.fast_link(link, text, doc_rels, mode.keep_styles)
+                    else {
                         bailed = true;
                         break;
                     };
-                    if rel.target.is_empty() {
-                        bailed = true;
-                        break;
-                    }
-                    if rel.target.starts_with('#') {
-                        self.has_hash_links = true;
-                    }
-                    if link.style_len > 0 {
-                        let sid_start = link.style_start as usize;
-                        let sid = &source[sid_start..sid_start + link.style_len as usize];
-                        if self.styles.classify_run_style_fast(sid, keep_styles, true)
-                            != FastRunStyle::Plain
-                        {
-                            bailed = true;
-                            break;
-                        }
-                    }
-                    let mut inner = Vec::with_capacity(3);
-                    push_text_tokens(text, &mut inner, 0);
-                    let tip_start = link.tip_start as usize;
-                    let tip = &source[tip_start..tip_start + link.tip_len as usize];
-                    scratch.push(Inline::link(
-                        Attr::default(),
-                        inner,
-                        Target::new(rel.target, tip),
-                    ));
+                    scratch.push(inline);
                     has_non_ws = true;
                     prev_is_fmt = false;
                 }
@@ -1113,7 +965,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     prev_is_fmt = false;
                 }
                 FastRun::OMath { start, end } => {
-                    let body = &source[start as usize..end as usize];
+                    let body = &text.source[start as usize..end as usize];
                     let tex = omml_fast_runs_to_tex(body);
                     scratch.push(Inline::Math(MathType::InlineMath, tex));
                     has_non_ws = true;
@@ -1122,9 +974,8 @@ impl<'a, 'b> Converter<'a, 'b> {
                 FastRun::Bookmark {
                     name_start,
                     name_len,
-                } if allow_notes_and_bookmarks => {
-                    let ns = name_start as usize;
-                    let name = &source[ns..ns + name_len as usize];
+                } if mode.notes_and_bookmarks => {
+                    let name = text.slice(name_start, name_len);
                     if name.eq_ignore_ascii_case("_GoBack") {
                         bailed = true;
                         break;
@@ -1132,7 +983,7 @@ impl<'a, 'b> Converter<'a, 'b> {
                     let next_is_space = matches!(runs.get(run_idx + 1), Some(FastRun::Space));
                     let prev_is_space =
                         matches!(scratch.last(), Some(Inline::Space | Inline::SoftBreak));
-                    if defer_heading_bm && !prev_is_space && !next_is_space {
+                    if mode.defer_heading_bookmarks && !prev_is_space && !next_is_space {
                         deferred_heading_bms.push(name);
                         // Preserve inline boundary separation at the bookmark so adjacent
                         // plain text runs do not coalesce into a single `Str`.
@@ -1152,18 +1003,15 @@ impl<'a, 'b> Converter<'a, 'b> {
                         prev_is_fmt = false;
                     }
                 }
-                FastRun::FootnoteRef { id_start, id_len } if allow_notes_and_bookmarks => {
-                    let ids = id_start as usize;
-                    let id = &source[ids..ids + id_len as usize];
-                    let note = self.expand_note(NoteKind::Footnote, id)?;
+                FastRun::FootnoteRef { id_start, id_len } if mode.notes_and_bookmarks => {
+                    let note =
+                        self.expand_note(NoteKind::Footnote, text.slice(id_start, id_len))?;
                     scratch.push(note);
                     has_non_ws = true;
                     prev_is_fmt = false;
                 }
-                FastRun::EndnoteRef { id_start, id_len } if allow_notes_and_bookmarks => {
-                    let ids = id_start as usize;
-                    let id = &source[ids..ids + id_len as usize];
-                    let note = self.expand_note(NoteKind::Endnote, id)?;
+                FastRun::EndnoteRef { id_start, id_len } if mode.notes_and_bookmarks => {
+                    let note = self.expand_note(NoteKind::Endnote, text.slice(id_start, id_len))?;
                     scratch.push(note);
                     has_non_ws = true;
                     prev_is_fmt = false;
@@ -1193,21 +1041,81 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(Some((exact, has_non_ws)))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Renders a fast hyperlink run. Returns `None` when the general path
+    /// must render the paragraph.
+    fn fast_link(
+        &mut self,
+        link: FastLink,
+        text: FastText<'_>,
+        doc_rels: &parts::RelsIndex,
+        keep_styles: bool,
+    ) -> Option<Inline> {
+        let (link_text, is_ascii) = text.text(link.text_start, link.text_len_and_flags);
+        if link_text.is_empty() || (!is_ascii && has_pua_char(link_text)) || has_edge_ws(link_text)
+        {
+            return None;
+        }
+        let rel = doc_rels.get(text.slice(link.rid_start, link.rid_len))?;
+        if rel.target.is_empty() {
+            return None;
+        }
+        if rel.target.starts_with('#') {
+            self.has_hash_links = true;
+        }
+        if link.style_len > 0 {
+            let sid = text.slice(link.style_start, link.style_len);
+            if self.styles.classify_run_style_fast(sid, keep_styles, true) != FastRunStyle::Plain {
+                return None;
+            }
+        }
+        let mut inner = Vec::with_capacity(3);
+        push_text_tokens(link_text, &mut inner, 0);
+        let tip = text.slice(link.tip_start, link.tip_len);
+        Some(Inline::link(
+            Attr::default(),
+            inner,
+            Target::new(rel.target, tip),
+        ))
+    }
+
+    /// Records the counters that a fast path restores when it falls back.
+    fn fast_snapshot(&self) -> FastSnapshot {
+        FastSnapshot {
+            anchor_count: self.anchor_count,
+            has_anchors: self.has_anchors,
+            has_hash_links: self.has_hash_links,
+            has_notes: self.has_notes,
+            has_comments: self.has_comments,
+            expanded_nodes_used: self.expanded_nodes_used,
+            expanded_text_bytes_used: self.expanded_text_bytes_used,
+        }
+    }
+
+    fn restore_fast_snapshot(&mut self, snapshot: FastSnapshot) {
+        self.anchor_count = snapshot.anchor_count;
+        self.has_anchors = snapshot.has_anchors;
+        self.has_hash_links = snapshot.has_hash_links;
+        self.has_notes = snapshot.has_notes;
+        self.has_comments = snapshot.has_comments;
+        self.expanded_nodes_used = snapshot.expanded_nodes_used;
+        self.expanded_text_bytes_used = snapshot.expanded_text_bytes_used;
+    }
+
     fn try_fast_table(
         &mut self,
-        ft: &FastTable,
-        grid_widths: &[f64],
-        rows: &[FastTableRow],
-        cells: &[FastTableCell],
-        runs: &[FastRun],
-        links: &[FastLink],
-        source: &str,
-        decoded: &str,
+        view: FastTableView<'_>,
         doc_rels: &parts::RelsIndex,
         out: &mut Vec<BodyItem>,
     ) -> Result<bool> {
         self.context.check_deadline()?;
+        let FastTableView {
+            table,
+            grid_widths,
+            rows,
+            cells,
+            runs,
+            text,
+        } = view;
         if self.shadow.is_some()
             || self.keep_styles()
             || self.empty_paragraphs()
@@ -1227,76 +1135,15 @@ impl<'a, 'b> Converter<'a, 'b> {
         if self.table_cells_used.saturating_add(total_cells) > self.context.limits.max_table_cells {
             return Ok(false);
         }
-
-        // Verify uniform row width and contiguous leading header rows.
-        let mut header_count = 0usize;
-        let mut saw_body_row = false;
-        for row in rows {
-            if (row.cell_end - row.cell_start) as usize != num_cols {
-                return Ok(false);
-            }
-            if row.is_header {
-                if saw_body_row {
-                    return Ok(false);
-                }
-                header_count += 1;
-            } else {
-                saw_body_row = true;
-            }
-        }
-        if header_count == 0 && ft.tbl_look_first_row {
-            header_count = 1;
+        let Some(header_count) = fast_table_header_count(rows, num_cols, table.tbl_look_first_row)
+        else {
+            return Ok(false);
+        };
+        if !self.fast_cell_styles_ok(cells, text) {
+            return Ok(false);
         }
 
-        // Validate every cell's paragraph style (caching the previous style slice
-        // since almost all cells share e.g. `"Compact"`).
-        let mut last_checked_style: Option<&str> = None;
-        let mut checked_empty_style = false;
-        for cell in cells {
-            let sid = (cell.style_len > 0).then(|| {
-                &source[cell.style_start as usize..(cell.style_start + cell.style_len) as usize]
-            });
-            if let Some(s) = sid {
-                if last_checked_style == Some(s) {
-                    continue;
-                }
-            } else if checked_empty_style {
-                continue;
-            }
-            let ok = self.styles.with_para_style(sid, |cached| match cached {
-                Some((p, names, _)) => {
-                    !p.drop_cap
-                        && p.num_pr.is_none()
-                        && p.indent_left.is_none()
-                        && !is_caption_style(names)
-                        && !is_source_code_style(names)
-                        && !names.is_blockquote()
-                        && !names.is_def_term()
-                        && !names.is_def_body()
-                        && !names.is_heading()
-                        && sid
-                            .or(p.style_id.as_deref())
-                            .is_none_or(|id| self.numbering.by_style_id(id).is_none())
-                }
-                None => sid.is_none(),
-            });
-            if !ok {
-                return Ok(false);
-            }
-            if let Some(s) = sid {
-                last_checked_style = Some(s);
-            } else {
-                checked_empty_style = true;
-            }
-        }
-
-        let saved_anchors = self.anchor_count;
-        let saved_has_anchors = self.has_anchors;
-        let saved_has_hash_links = self.has_hash_links;
-        let saved_has_notes = self.has_notes;
-        let saved_expanded_nodes = self.expanded_nodes_used;
-        let saved_expanded_bytes = self.expanded_text_bytes_used;
-
+        let snapshot = self.fast_snapshot();
         let mut head_rows = Vec::with_capacity(header_count);
         let mut body_rows = Vec::with_capacity(num_rows - header_count);
         let mut unused_bms = Vec::new();
@@ -1307,22 +1154,13 @@ impl<'a, 'b> Converter<'a, 'b> {
                 let cell_runs = &runs[cell.run_start as usize..cell.run_end as usize];
                 let Some((mut inlines, _)) = self.render_fast_runs(
                     cell_runs,
-                    links,
-                    source,
-                    decoded,
+                    text,
                     doc_rels,
-                    false,
-                    false,
-                    false,
+                    FastRunMode::CELL,
                     &mut unused_bms,
                 )?
                 else {
-                    self.anchor_count = saved_anchors;
-                    self.has_anchors = saved_has_anchors;
-                    self.has_hash_links = saved_has_hash_links;
-                    self.has_notes = saved_has_notes;
-                    self.expanded_nodes_used = saved_expanded_nodes;
-                    self.expanded_text_bytes_used = saved_expanded_bytes;
+                    self.restore_fast_snapshot(snapshot);
                     return Ok(false);
                 };
                 trim_para_edges_in_place(&mut inlines);
@@ -1352,7 +1190,6 @@ impl<'a, 'b> Converter<'a, 'b> {
 
         // Column alignments come from the first body row, else from the
         // first row.
-        let mut col_specs = Vec::with_capacity(num_cols);
         let body_cells = rows
             .get(if header_count < num_rows {
                 header_count
@@ -1360,34 +1197,12 @@ impl<'a, 'b> Converter<'a, 'b> {
                 0
             })
             .map(|r| &cells[r.cell_start as usize..r.cell_end as usize]);
-        if !grid_widths.is_empty() && ft.grid_widths_valid {
-            let columns = grid_widths.len();
-            let base = (self.page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0);
-            let total: f64 = grid_widths.iter().map(|&w| w / base).sum();
-            for (c_idx, &w) in grid_widths.iter().take(num_cols).enumerate() {
-                let mut f = w / base;
-                if total > 1.0 {
-                    f /= total;
-                }
-                let width = if f == 0.0 {
-                    weavon_ast::ColWidth::ColWidthDefault
-                } else {
-                    weavon_ast::ColWidth::ColWidth(f)
-                };
-                let align =
-                    body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
-                col_specs.push(weavon_ast::ColSpec { align, width });
-            }
+        let grid_widths = if table.grid_widths_valid {
+            grid_widths
         } else {
-            for c_idx in 0..num_cols {
-                let align =
-                    body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
-                col_specs.push(weavon_ast::ColSpec {
-                    align,
-                    width: weavon_ast::ColWidth::ColWidthDefault,
-                });
-            }
-        }
+            &[]
+        };
+        let col_specs = fast_col_specs(grid_widths, body_cells, num_cols, self.page_width);
 
         self.table_cells_used += total_cells;
         let table = Box::new(Table {
@@ -1410,14 +1225,53 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Checks the paragraph style of each fast table cell. The check of the
+    /// previous style is cached, since almost all cells share a style such
+    /// as `"Compact"`.
+    fn fast_cell_styles_ok(&self, cells: &[FastTableCell], text: FastText<'_>) -> bool {
+        let mut last_checked_style: Option<&str> = None;
+        let mut checked_empty_style = false;
+        for cell in cells {
+            let sid = (cell.style_len > 0).then(|| text.slice(cell.style_start, cell.style_len));
+            if let Some(s) = sid {
+                if last_checked_style == Some(s) {
+                    continue;
+                }
+            } else if checked_empty_style {
+                continue;
+            }
+            let ok = self.styles.with_para_style(sid, |cached| match cached {
+                Some((p, names, _)) => {
+                    !p.drop_cap
+                        && p.num_pr.is_none()
+                        && p.indent_left.is_none()
+                        && !is_caption_style(names)
+                        && !is_source_code_style(names)
+                        && !names.is_blockquote()
+                        && !names.is_def_term()
+                        && !names.is_def_body()
+                        && !names.is_heading()
+                        && sid
+                            .or(p.style_id.as_deref())
+                            .is_none_or(|id| self.numbering.by_style_id(id).is_none())
+                }
+                None => sid.is_none(),
+            });
+            if !ok {
+                return false;
+            }
+            if let Some(s) = sid {
+                last_checked_style = Some(s);
+            } else {
+                checked_empty_style = true;
+            }
+        }
+        true
+    }
+
     fn try_fast_paragraph(
         &mut self,
-        fp: &FastPara,
-        runs: &[FastRun],
-        links: &[FastLink],
-        source: &str,
-        decoded: &str,
+        view: FastParaView<'_>,
         doc_rels: &parts::RelsIndex,
         out: &mut Vec<BodyItem>,
         direct: Option<(&mut Vec<Block>, &mut ListCounters)>,
@@ -1429,17 +1283,8 @@ impl<'a, 'b> Converter<'a, 'b> {
         {
             return Ok(false);
         }
-        let style_id = (fp.style_len > 0).then(|| {
-            let start = fp.style_start as usize;
-            &source[start..start + fp.style_len as usize]
-        });
-
-        enum ParaRoute {
-            DirectPara,
-            DirectHeader(i64, Option<Text>),
-            Buffered(Box<(ParaProps, StyleNames)>),
-        }
-
+        let fp = view.para;
+        let style_id = (fp.style_len > 0).then(|| view.text.slice(fp.style_start, fp.style_len));
         let can_direct = direct.is_some()
             && self.shadow.is_none()
             && !self.has_mergeable_para
@@ -1447,8 +1292,103 @@ impl<'a, 'b> Converter<'a, 'b> {
             && !self.keep_styles()
             && !fp.has_num_pr
             && self.loose_comments.as_ref().is_none_or(Vec::is_empty);
+        let Some((is_code_para, route)) = self.fast_para_route(style_id, can_direct) else {
+            return Ok(false);
+        };
 
-        let Some((is_code_para, route)) = self.styles.with_para_style(style_id, |cached| {
+        let snapshot = self.fast_snapshot();
+        let mut deferred_heading_bms: Vec<&str> = Vec::new();
+        let defer_heading_bm =
+            matches!(route, ParaRoute::DirectHeader(..)) && !self.context.compat_mode().is_native();
+        let Some((mut inlines, has_non_ws)) = self.fast_para_inlines(
+            view,
+            doc_rels,
+            is_code_para,
+            defer_heading_bm,
+            &mut deferred_heading_bms,
+        )?
+        else {
+            self.restore_fast_snapshot(snapshot);
+            if let Some(loose) = self.loose_comments.as_mut() {
+                loose.clear();
+            }
+            return Ok(false);
+        };
+
+        let (mut props, style_names) = match (route, has_non_ws, direct) {
+            (ParaRoute::DirectHeader(level, custom_class), true, Some((blocks, list_counters))) => {
+                if !out.is_empty() {
+                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
+                }
+                self.has_headings = true;
+                if !self.keep_heading_edges() {
+                    trim_para_edges_in_place(&mut inlines);
+                }
+                let block_idx = blocks.len();
+                for name in deferred_heading_bms {
+                    self.heading_bookmarks.push((block_idx, Text::from(name)));
+                }
+                blocks.push(Block::header(
+                    level,
+                    Attr::new("", custom_class.into_iter().collect(), Vec::new()),
+                    inlines,
+                ));
+                return Ok(true);
+            }
+            (ParaRoute::DirectPara, true, Some((blocks, list_counters))) => {
+                if !out.is_empty() {
+                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
+                }
+                trim_para_edges_in_place(&mut inlines);
+                blocks.push(Block::Para(inlines));
+                return Ok(true);
+            }
+            (ParaRoute::DirectPara, false, Some(_))
+                if inlines.is_empty() && out.is_empty() && self.drops_empty_paragraph() =>
+            {
+                return Ok(true);
+            }
+            (ParaRoute::DirectPara | ParaRoute::DirectHeader(..), _, _) => {
+                self.styles.resolve_para_by_id(style_id)
+            }
+            (ParaRoute::Buffered(pair), _, _) => *pair,
+        };
+        self.set_fast_para_num_pr(view, style_id, &mut props);
+
+        if let Some(loose) = self
+            .loose_comments
+            .as_mut()
+            .filter(|loose| !loose.is_empty())
+        {
+            inlines.splice(0..0, loose.drain(..));
+        }
+
+        out.push(BodyItem::Para(ParsedPara {
+            props,
+            style_names,
+            inlines,
+            mark_change: ParaMarkChange::None,
+            extra: None,
+            has_seq_any: false,
+            is_bibl_start: false,
+            is_bibl_end: false,
+            rule: false,
+            only_rule: false,
+            needs_normalize: false,
+            holds_moved_text: false,
+        }));
+        Ok(true)
+    }
+
+    /// Chooses how a fast paragraph with the style `style_id` goes to the
+    /// output. Returns whether the paragraph is source code, and the route,
+    /// or `None` when the general path must parse it.
+    fn fast_para_route(
+        &self,
+        style_id: Option<&str>,
+        can_direct: bool,
+    ) -> Option<(bool, ParaRoute)> {
+        self.styles.with_para_style(style_id, |cached| {
             if let Some((p, names, style_left)) = cached {
                 if p.drop_cap || is_caption_style(names) {
                     return None;
@@ -1502,146 +1442,64 @@ impl<'a, 'b> Converter<'a, 'b> {
                 };
                 Some((is_code, ParaRoute::Buffered(Box::new((props, names)))))
             }
-        }) else {
-            return Ok(false);
-        };
+        })
+    }
 
-        let saved_anchors = self.anchor_count;
-        let saved_has_anchors = self.has_anchors;
-        let saved_has_hash_links = self.has_hash_links;
-        let saved_has_notes = self.has_notes;
-        let saved_has_comments = self.has_comments;
-        let saved_expanded_nodes = self.expanded_nodes_used;
-        let saved_expanded_bytes = self.expanded_text_bytes_used;
-        let mut deferred_heading_bms: Vec<&str> = Vec::new();
-        let defer_heading_bm =
-            matches!(route, ParaRoute::DirectHeader(..)) && !self.context.compat_mode().is_native();
-
-        macro_rules! bail_fast {
-            () => {{
-                self.anchor_count = saved_anchors;
-                self.has_anchors = saved_has_anchors;
-                self.has_hash_links = saved_has_hash_links;
-                self.has_notes = saved_has_notes;
-                self.has_comments = saved_has_comments;
-                if let Some(loose) = self.loose_comments.as_mut() {
-                    loose.clear();
-                }
-                self.expanded_nodes_used = saved_expanded_nodes;
-                self.expanded_text_bytes_used = saved_expanded_bytes;
-                return Ok(false);
-            }};
-        }
-
-        let mut has_non_ws = false;
-        let mut inlines = if is_code_para {
-            let mut code = Text::with_capacity(runs.len().saturating_mul(16));
-            for &run in runs {
-                match run {
-                    FastRun::Space => code.push(' '),
-                    FastRun::LineBreak => code.push('\n'),
-                    FastRun::Bookmark { .. } => {}
-                    FastRun::Hyperlink(_)
-                    | FastRun::FootnoteRef { .. }
-                    | FastRun::EndnoteRef { .. }
-                    | FastRun::OMath { .. } => bail_fast!(),
-                    FastRun::Text {
-                        text_start,
-                        text_len_and_flags,
-                        ..
-                    }
-                    | FastRun::Styled {
-                        text_start,
-                        text_len_and_flags,
-                        ..
-                    } => {
-                        let (text, is_ascii) =
-                            FastRun::resolve_text(text_start, text_len_and_flags, source, decoded);
-                        if !is_ascii && has_pua_char(text) {
-                            bail_fast!();
-                        }
-                        code.push_str(text);
-                    }
-                }
-            }
-            if code.is_empty() {
-                Vec::new()
-            } else {
-                has_non_ws = true;
-                vec![Inline::Str(code)]
-            }
-        } else {
-            let keep_styles = self.keep_styles();
-            let Some((rendered, non_ws)) = self.render_fast_runs(
-                runs,
-                links,
-                source,
-                decoded,
-                doc_rels,
-                keep_styles,
-                true,
-                defer_heading_bm,
-                &mut deferred_heading_bms,
-            )?
-            else {
-                bail_fast!();
+    /// Renders the runs of a fast paragraph. Returns the inlines and whether
+    /// they hold more than white space, or `None` when the general path must
+    /// parse the paragraph.
+    fn fast_para_inlines<'s>(
+        &mut self,
+        view: FastParaView<'s>,
+        doc_rels: &parts::RelsIndex,
+        is_code_para: bool,
+        defer_heading_bookmarks: bool,
+        deferred_heading_bms: &mut Vec<&'s str>,
+    ) -> Result<Option<(Vec<Inline>, bool)>> {
+        if is_code_para {
+            let Some(code) = fast_code_text(view.runs, view.text) else {
+                return Ok(None);
             };
-            has_non_ws = non_ws;
-            if self.loose_comments.as_ref().is_some_and(|l| !l.is_empty()) {
-                // A note expanded inside this paragraph left pending loose comments;
-                // fall back to the general path so attachment matches exact scope.
-                bail_fast!();
-            }
-            if !deferred_heading_bms.is_empty() && !has_non_ws {
-                // Empty heading with bookmark: bail to general path so bookmark semantics match.
-                bail_fast!();
-            }
-            rendered
+            return Ok(Some(if code.is_empty() {
+                (Vec::new(), false)
+            } else {
+                (vec![Inline::Str(code)], true)
+            }));
+        }
+        let mode = FastRunMode {
+            keep_styles: self.keep_styles(),
+            notes_and_bookmarks: true,
+            defer_heading_bookmarks,
         };
+        let Some((rendered, has_non_ws)) =
+            self.render_fast_runs(view.runs, view.text, doc_rels, mode, deferred_heading_bms)?
+        else {
+            return Ok(None);
+        };
+        if self.loose_comments.as_ref().is_some_and(|l| !l.is_empty()) {
+            // A note expanded inside this paragraph left pending loose comments;
+            // fall back to the general path so attachment matches exact scope.
+            return Ok(None);
+        }
+        if !deferred_heading_bms.is_empty() && !has_non_ws {
+            // Empty heading with bookmark: bail to general path so bookmark semantics match.
+            return Ok(None);
+        }
+        Ok(Some((rendered, has_non_ws)))
+    }
 
-        let (mut props, style_names) = match (route, has_non_ws, direct) {
-            (ParaRoute::DirectHeader(level, custom_class), true, Some((blocks, list_counters))) => {
-                if !out.is_empty() {
-                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
-                }
-                self.has_headings = true;
-                if !self.keep_heading_edges() {
-                    trim_para_edges_in_place(&mut inlines);
-                }
-                let block_idx = blocks.len();
-                for name in deferred_heading_bms {
-                    self.heading_bookmarks.push((block_idx, Text::from(name)));
-                }
-                blocks.push(Block::header(
-                    level,
-                    Attr::new("", custom_class.into_iter().collect(), Vec::new()),
-                    inlines,
-                ));
-                return Ok(true);
-            }
-            (ParaRoute::DirectPara, true, Some((blocks, list_counters))) => {
-                if !out.is_empty() {
-                    self.build_blocks_into(out, true, true, None, list_counters, blocks)?;
-                }
-                trim_para_edges_in_place(&mut inlines);
-                blocks.push(Block::Para(inlines));
-                return Ok(true);
-            }
-            (ParaRoute::DirectPara, false, Some(_))
-                if inlines.is_empty() && out.is_empty() && self.drops_empty_paragraph() =>
-            {
-                return Ok(true);
-            }
-            (ParaRoute::DirectPara | ParaRoute::DirectHeader(..), _, _) => {
-                self.styles.resolve_para_by_id(style_id)
-            }
-            (ParaRoute::Buffered(pair), _, _) => *pair,
-        };
+    /// Sets the numbering of a fast paragraph: its own `w:numPr`, else the
+    /// numbering of its style, else the numbering that names its style.
+    fn set_fast_para_num_pr(
+        &self,
+        view: FastParaView<'_>,
+        style_id: Option<&str>,
+        props: &mut ParaProps,
+    ) {
+        let fp = view.para;
         if fp.has_num_pr {
-            let num_start = fp.num_id_start as usize;
-            let num_id = &source[num_start..num_start + fp.num_id_len as usize];
             props.num_pr = Some(crate::styles::NumPr {
-                num_id: Text::from(num_id),
+                num_id: Text::from(view.text.slice(fp.num_id_start, fp.num_id_len)),
                 ilvl: fp.ilvl,
             });
         } else if props.num_pr.is_none()
@@ -1653,30 +1511,6 @@ impl<'a, 'b> Converter<'a, 'b> {
                 ilvl,
             });
         }
-
-        if let Some(loose) = self
-            .loose_comments
-            .as_mut()
-            .filter(|loose| !loose.is_empty())
-        {
-            inlines.splice(0..0, loose.drain(..));
-        }
-
-        out.push(BodyItem::Para(ParsedPara {
-            props,
-            style_names,
-            inlines,
-            mark_change: ParaMarkChange::None,
-            extra: None,
-            has_seq_any: false,
-            is_bibl_start: false,
-            is_bibl_end: false,
-            rule: false,
-            only_rule: false,
-            needs_normalize: false,
-            holds_moved_text: false,
-        }));
-        Ok(true)
     }
 
     fn parse_paragraph(
@@ -1888,4 +1722,257 @@ fn has_edge_ws(text: &str) -> bool {
     let bytes = text.as_bytes();
     matches!(bytes.first(), Some(b' ' | b'\t' | b'\n' | b'\r'))
         || matches!(bytes.last(), Some(b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+/// How a fast paragraph goes to the output.
+enum ParaRoute {
+    /// Straight to the output blocks as a `Para`.
+    DirectPara,
+    /// Straight to the output blocks as a `Header` with this level and class.
+    DirectHeader(i64, Option<Text>),
+    /// To the body items, with these properties and style names.
+    Buffered(Box<(ParaProps, StyleNames)>),
+}
+
+/// What the fast run renderer takes.
+#[derive(Clone, Copy)]
+struct FastRunMode {
+    keep_styles: bool,
+    /// Bookmarks and note references give inlines. Else they stop the fast path.
+    notes_and_bookmarks: bool,
+    /// A bookmark between two non-space runs goes to the heading bookmarks.
+    defer_heading_bookmarks: bool,
+}
+
+impl FastRunMode {
+    /// The mode of a fast table cell.
+    const CELL: Self = Self {
+        keep_styles: false,
+        notes_and_bookmarks: false,
+        defer_heading_bookmarks: false,
+    };
+}
+
+/// The converter counters that a fast path restores when it falls back to
+/// the general path.
+#[derive(Clone, Copy)]
+struct FastSnapshot {
+    anchor_count: usize,
+    has_anchors: bool,
+    has_hash_links: bool,
+    has_notes: bool,
+    has_comments: bool,
+    expanded_nodes_used: usize,
+    expanded_text_bytes_used: u64,
+}
+
+/// Returns the number of leading header rows of a fast table, or `None`
+/// when a row has a different width or a header row follows a body row.
+fn fast_table_header_count(
+    rows: &[FastTableRow],
+    num_cols: usize,
+    look_first_row: bool,
+) -> Option<usize> {
+    let mut header_count = 0usize;
+    let mut saw_body_row = false;
+    for row in rows {
+        if (row.cell_end - row.cell_start) as usize != num_cols {
+            return None;
+        }
+        if row.is_header {
+            if saw_body_row {
+                return None;
+            }
+            header_count += 1;
+        } else {
+            saw_body_row = true;
+        }
+    }
+    if header_count == 0 && look_first_row {
+        header_count = 1;
+    }
+    Some(header_count)
+}
+
+/// Returns the column specifications of a fast table. The widths come from
+/// `grid_widths` when it is not empty, and the alignments from `body_cells`.
+fn fast_col_specs(
+    grid_widths: &[f64],
+    body_cells: Option<&[FastTableCell]>,
+    num_cols: usize,
+    page_width: f64,
+) -> Vec<weavon_ast::ColSpec> {
+    let align_of =
+        |c_idx: usize| body_cells.map_or(weavon_ast::Alignment::AlignDefault, |bc| bc[c_idx].align);
+    if grid_widths.is_empty() {
+        return (0..num_cols)
+            .map(|c_idx| weavon_ast::ColSpec {
+                align: align_of(c_idx),
+                width: weavon_ast::ColWidth::ColWidthDefault,
+            })
+            .collect();
+    }
+    let columns = grid_widths.len();
+    let base = (page_width - 10.0 * ((columns.saturating_sub(1)) as f64)).max(1.0);
+    let total: f64 = grid_widths.iter().map(|&w| w / base).sum();
+    grid_widths
+        .iter()
+        .take(num_cols)
+        .enumerate()
+        .map(|(c_idx, &w)| {
+            let mut f = w / base;
+            if total > 1.0 {
+                f /= total;
+            }
+            let width = if f == 0.0 {
+                weavon_ast::ColWidth::ColWidthDefault
+            } else {
+                weavon_ast::ColWidth::ColWidth(f)
+            };
+            weavon_ast::ColSpec {
+                align: align_of(c_idx),
+                width,
+            }
+        })
+        .collect()
+}
+
+/// Returns the plain text of a fast source-code paragraph, or `None` when a
+/// run is not text, a space, a line break or a bookmark.
+fn fast_code_text(runs: &[FastRun], text: FastText<'_>) -> Option<Text> {
+    let mut code = Text::with_capacity(runs.len().saturating_mul(16));
+    for &run in runs {
+        match run {
+            FastRun::Space => code.push(' '),
+            FastRun::LineBreak => code.push('\n'),
+            FastRun::Bookmark { .. } => {}
+            FastRun::Hyperlink(_)
+            | FastRun::FootnoteRef { .. }
+            | FastRun::EndnoteRef { .. }
+            | FastRun::OMath { .. } => return None,
+            FastRun::Text {
+                text_start,
+                text_len_and_flags,
+                ..
+            }
+            | FastRun::Styled {
+                text_start,
+                text_len_and_flags,
+                ..
+            } => {
+                let (run_text, is_ascii) = text.text(text_start, text_len_and_flags);
+                if !is_ascii && has_pua_char(run_text) {
+                    return None;
+                }
+                code.push_str(run_text);
+            }
+        }
+    }
+    Some(code)
+}
+
+/// The sink of the streamed main document part. It turns each direct child
+/// of `<w:body>` into body items, or into blocks when the reader does not
+/// replay the package.
+struct BodyStream<'c, 'a, 'b> {
+    conv: &'c mut Converter<'a, 'b>,
+    ns: DocxNs,
+    page_width: f64,
+    raw_items: Vec<BodyItem>,
+    streamed_blocks: Vec<Block>,
+    list_counters: ListCounters,
+    /// The source XML of each body item, when the reader replays the package.
+    raw_xml: Option<Vec<Option<Arc<str>>>>,
+    doc_rels: &'c parts::RelsIndex,
+    rels_part: &'c str,
+}
+
+impl BodySink for BodyStream<'_, '_, '_> {
+    type Error = Error;
+
+    fn root(&mut self, root: ElemRef<'_>, arena: &Arena) -> Result<SymId> {
+        let main_ns = DocxNs::from_arena(arena);
+        if main_ns.w_uri == 0 || !main_ns.is_w(root, "document") || root.prefix() != Some("w") {
+            return Err(Error::Some(DOC_ERROR.into()));
+        }
+        self.ns = main_ns;
+        Ok(main_ns.w_uri)
+    }
+
+    fn sect_pr(&mut self, sect: ElemRef<'_>) {
+        self.page_width = extract_page_width_from_sect(sect, &self.ns);
+    }
+
+    fn fast_para(&mut self, view: FastParaView<'_>) -> Result<bool> {
+        self.conv.page_width = self.page_width;
+        self.conv.depth = 1;
+        let direct = if self.raw_xml.is_none() {
+            Some((&mut self.streamed_blocks, &mut self.list_counters))
+        } else {
+            None
+        };
+        let res = self
+            .conv
+            .try_fast_paragraph(view, self.doc_rels, &mut self.raw_items, direct);
+        self.conv.depth = 0;
+        let handled = res?;
+        if handled && let Some(raw) = self.raw_xml.as_mut() {
+            let para = view.para;
+            raw.push(Some(Arc::<str>::from(
+                &view.text.source[para.raw_start..para.raw_end],
+            )));
+        }
+        Ok(handled)
+    }
+
+    fn fast_table(&mut self, view: FastTableView<'_>) -> Result<bool> {
+        if self.raw_xml.is_some() {
+            return Ok(false);
+        }
+        self.conv.page_width = self.page_width;
+        self.conv.depth = 1;
+        let res = self
+            .conv
+            .try_fast_table(view, self.doc_rels, &mut self.raw_items);
+        self.conv.depth = 0;
+        res
+    }
+
+    fn body_child(&mut self, child: ElemRef<'_>) -> Result<()> {
+        let ns = &self.ns;
+        let raw_items = &mut self.raw_items;
+        let empty = self.raw_xml.is_none()
+            && ns.is_w(child, "p")
+            && !child.has_element_children()
+            && self.conv.drops_empty_paragraph();
+        if empty && raw_items.is_empty() {
+            return Ok(());
+        }
+        self.conv.page_width = self.page_width;
+        self.conv.depth = 1;
+        let start = raw_items.len();
+        let res = self.conv.parse_body_element(
+            child,
+            ns,
+            self.rels_part,
+            PartRels::Loaded(self.doc_rels),
+            raw_items,
+        );
+        self.conv.depth = 0;
+        if empty
+            && let [.., before, last] = raw_items.as_slice()
+            && raw_items.len() == start + 1
+            && repeats_empty_paragraph(before, last)
+        {
+            raw_items.pop();
+        }
+        if let Some(raw) = self.raw_xml.as_mut() {
+            if raw_items.len() == start + 1 && (ns.is_w(child, "p") || ns.is_w(child, "tbl")) {
+                raw.push(child.raw_xml().map(Arc::<str>::from));
+            } else {
+                raw.resize(raw_items.len(), None);
+            }
+        }
+        res
+    }
 }

@@ -895,26 +895,59 @@ impl FastRun {
             | if is_ascii { Self::ASCII_BIT } else { 0 }
             | if is_decoded { Self::DECODED_BIT } else { 0 }
     }
+}
 
+/// The text that the runs of a fast paragraph or table point into: the part
+/// source, the entity-decoded text, and the hyperlinks.
+#[derive(Clone, Copy)]
+pub(crate) struct FastText<'s> {
+    pub source: &'s str,
+    pub decoded: &'s str,
+    pub links: &'s [FastLink],
+}
+
+impl<'s> FastText<'s> {
+    /// Returns the run text at `text_start` and whether it is ASCII.
     #[inline(always)]
-    pub(crate) fn resolve_text<'a>(
-        text_start: u32,
-        len_and_flags: u32,
-        source: &'a str,
-        decoded: &'a str,
-    ) -> (&'a str, bool) {
+    pub(crate) fn text(self, text_start: u32, len_and_flags: u32) -> (&'s str, bool) {
         let start = text_start as usize;
-        let len = (len_and_flags & Self::LEN_MASK) as usize;
-        let buf = if (len_and_flags & Self::DECODED_BIT) == 0 {
-            source
+        let len = (len_and_flags & FastRun::LEN_MASK) as usize;
+        let buf = if (len_and_flags & FastRun::DECODED_BIT) == 0 {
+            self.source
         } else {
-            decoded
+            self.decoded
         };
         (
             &buf[start..start + len],
-            (len_and_flags & Self::ASCII_BIT) != 0,
+            (len_and_flags & FastRun::ASCII_BIT) != 0,
         )
     }
+
+    /// Returns the source text at `start` with `len` bytes.
+    #[inline(always)]
+    pub(crate) fn slice(self, start: u32, len: u32) -> &'s str {
+        let start = start as usize;
+        &self.source[start..start + len as usize]
+    }
+}
+
+/// A direct zero-arena `<w:p>` paragraph with its runs.
+#[derive(Clone, Copy)]
+pub(crate) struct FastParaView<'s> {
+    pub para: &'s FastPara,
+    pub runs: &'s [FastRun],
+    pub text: FastText<'s>,
+}
+
+/// A direct zero-arena `<w:tbl>` table with its grid, rows, cells and runs.
+#[derive(Clone, Copy)]
+pub(crate) struct FastTableView<'s> {
+    pub table: &'s FastTable,
+    pub grid_widths: &'s [f64],
+    pub rows: &'s [FastTableRow],
+    pub cells: &'s [FastTableCell],
+    pub runs: &'s [FastRun],
+    pub text: FastText<'s>,
 }
 
 /// Parsed header and DOM budget delta for a direct zero-arena `<w:tbl>` table.
@@ -944,44 +977,44 @@ pub(crate) struct FastTableCell {
     pub run_end: u32,
 }
 
-/// Streams a DOCX `word/document.xml` part, calling `on_root` on `<w:document>`,
-/// `on_sect_pr` on the first direct `<w:sectPr>` child of `<w:body>` (lazily
-/// before the first table or external-table body), `on_fast_para` on eligible
-/// direct `<w:p>` children without materializing arena nodes, `on_fast_table`
-/// on eligible direct `<w:tbl>` children without materializing arena nodes, and
-/// `on_body_child` on all remaining direct child elements using a single reused
-/// compact arena.
+/// The receiver of a streamed DOCX `word/document.xml` body.
+pub(crate) trait BodySink {
+    /// The error that a method of the sink returns to stop the stream.
+    type Error;
+
+    /// Checks the `<w:document>` root and returns the interned URI of its `w`
+    /// namespace. The stream calls the other methods only after this one.
+    fn root(&mut self, root: ElemRef<'_>, arena: &Arena) -> Result<SymId, Self::Error>;
+
+    /// Takes the first direct `<w:sectPr>` child of `<w:body>`. The stream
+    /// looks ahead for it before the first table, or before the first body
+    /// child when the notes or comments have tables.
+    fn sect_pr(&mut self, sect: ElemRef<'_>);
+
+    /// Takes a direct `<w:p>` child that the stream scanned without arena
+    /// nodes. Returns `false` to get the paragraph again through `body_child`.
+    fn fast_para(&mut self, view: FastParaView<'_>) -> Result<bool, Self::Error>;
+
+    /// Takes a direct `<w:tbl>` child that the stream scanned without arena
+    /// nodes. Returns `false` to get the table again through `body_child`.
+    fn fast_table(&mut self, view: FastTableView<'_>) -> Result<bool, Self::Error>;
+
+    /// Takes each other direct child element of `<w:body>`.
+    fn body_child(&mut self, child: ElemRef<'_>) -> Result<(), Self::Error>;
+}
+
+/// Streams a DOCX `word/document.xml` part into `sink` with a single reused
+/// compact arena. The arena holds one direct child of `<w:body>` at a time,
+/// and eligible `<w:p>` and `<w:tbl>` children skip the arena.
 ///
 /// Falls back to full [`CompactDoc::parse_bytes`] only when the input contains
 /// an internal `<!DOCTYPE`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stream_docx_body<S, E, FRoot, FSec, FFast, FFastTbl, FChild>(
+pub(crate) fn stream_docx_body<S: BodySink>(
     bytes: Vec<u8>,
     limits: &XmlLimits,
     has_external_tables: bool,
-    on_root: FRoot,
-    mut on_sect_pr: FSec,
-    mut on_fast_para: FFast,
-    mut on_fast_table: FFastTbl,
-    mut on_body_child: FChild,
-) -> Result<bool, StreamError<E>>
-where
-    FRoot: FnOnce(ElemRef<'_>, &Arena) -> Result<(SymId, S), E>,
-    FSec: FnMut(ElemRef<'_>, &mut S),
-    FFast: FnMut(&FastPara, &[FastRun], &[FastLink], &str, &str, &mut S) -> Result<bool, E>,
-    FFastTbl: FnMut(
-        &FastTable,
-        &[f64],
-        &[FastTableRow],
-        &[FastTableCell],
-        &[FastRun],
-        &[FastLink],
-        &str,
-        &str,
-        &mut S,
-    ) -> Result<bool, E>,
-    FChild: FnMut(ElemRef<'_>, &mut S) -> Result<(), E>,
-{
+    sink: &mut S,
+) -> Result<bool, StreamError<S::Error>> {
     let (source, start_offset) = decode_owned_utf8(bytes).map_err(StreamError::Xml)?;
     if source.len() > MAX_INDEX {
         return Err(StreamError::Xml(XmlError::DomBudget));
@@ -1000,7 +1033,7 @@ where
         let doc =
             CompactDoc::parse_owned(source, start_offset, limits).map_err(StreamError::Xml)?;
         let root = doc.root();
-        let (w_uri, mut user_state) = on_root(root, doc.arena()).map_err(StreamError::App)?;
+        let w_uri = sink.root(root, doc.arena()).map_err(StreamError::App)?;
         let body = root
             .elements()
             .find(|&c| w_uri != 0 && c.ns_id() == w_uri && c.local() == "body");
@@ -1011,10 +1044,10 @@ where
             .elements()
             .find(|&c| c.ns_id() == w_uri && c.known_tag() == KnownTag::SectPr)
         {
-            on_sect_pr(sect, &mut user_state);
+            sink.sect_pr(sect);
         }
         for child in body.elements() {
-            on_body_child(child, &mut user_state).map_err(StreamError::App)?;
+            sink.body_child(child).map_err(StreamError::App)?;
         }
         return Ok(true);
     }
@@ -1024,18 +1057,55 @@ where
     state
         .charge_dom(0, source.len())
         .map_err(StreamError::Xml)?;
-    let streamed = state.stream_body(
-        &source,
-        &mut arena,
-        has_external_tables,
-        on_root,
-        &mut on_sect_pr,
-        &mut on_fast_para,
-        &mut on_fast_table,
-        &mut on_body_child,
-    )?;
+    let mut stream = StreamState::new(has_external_tables);
+    let streamed = state.stream_body(&source, &mut arena, &mut stream, sink)?;
     limits.commit(state.dom.used());
     Ok(streamed)
+}
+
+/// The state of one streamed `word/document.xml` body.
+struct StreamState {
+    /// The notes or comments have tables, so the first direct `<w:sectPr>`
+    /// is looked up before the first body child.
+    has_external_tables: bool,
+    /// The interned URI of the `w` namespace of the root.
+    w_uri: SymId,
+    /// The sink accepted the root, so it takes the body children.
+    root_seen: bool,
+    found_body: bool,
+    in_body: bool,
+    /// The `w`, `r` and `m` prefixes of `<w:body>` are bound to their namespaces.
+    w_bound: bool,
+    r_bound: bool,
+    m_bound: bool,
+    sect_pr_resolved: bool,
+    buffers: FastBuffers,
+}
+
+impl StreamState {
+    fn new(has_external_tables: bool) -> Self {
+        Self {
+            has_external_tables,
+            w_uri: 0,
+            root_seen: false,
+            found_body: false,
+            in_body: false,
+            w_bound: false,
+            r_bound: false,
+            m_bound: false,
+            sect_pr_resolved: false,
+            buffers: FastBuffers::new(),
+        }
+    }
+
+    fn fast_scan<'s>(&self, source: &'s str, max_attr_bytes: usize) -> FastScan<'s> {
+        FastScan {
+            source,
+            r_bound: self.r_bound,
+            m_bound: self.m_bound,
+            max_attr_bytes,
+        }
+    }
 }
 
 /// Lightweight `Copy` handle to an element inside a [`CompactDoc`] or streamed [`Arena`].
@@ -1545,322 +1615,77 @@ impl ParserState {
         Ok(ParseOutcome::Done)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn stream_body<S, E, FRoot, FSec, FFast, FFastTbl, FChild>(
+    fn stream_body<S: BodySink>(
         &mut self,
         source: &str,
         arena: &mut Arena,
-        has_external_tables: bool,
-        on_root: FRoot,
-        on_sect_pr: &mut FSec,
-        on_fast_para: &mut FFast,
-        on_fast_table: &mut FFastTbl,
-        on_body_child: &mut FChild,
-    ) -> Result<bool, StreamError<E>>
-    where
-        FRoot: FnOnce(ElemRef<'_>, &Arena) -> Result<(SymId, S), E>,
-        FSec: FnMut(ElemRef<'_>, &mut S),
-        FFast: FnMut(&FastPara, &[FastRun], &[FastLink], &str, &str, &mut S) -> Result<bool, E>,
-        FFastTbl: FnMut(
-            &FastTable,
-            &[f64],
-            &[FastTableRow],
-            &[FastTableCell],
-            &[FastRun],
-            &[FastLink],
-            &str,
-            &str,
-            &mut S,
-        ) -> Result<bool, E>,
-        FChild: FnMut(ElemRef<'_>, &mut S) -> Result<(), E>,
-    {
-        let mut on_root = Some(on_root);
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<bool, StreamError<S::Error>> {
         let bytes = source.as_bytes();
         let len = bytes.len();
-        let mut w_uri: SymId = 0;
-        let mut user_state: Option<S> = None;
-        let mut found_body = false;
-        let mut in_body = false;
-        let mut w_bound = false;
-        let mut r_bound = false;
-        let mut m_bound = false;
-        let mut sect_pr_resolved = false;
-        let mut fast_runs: Vec<FastRun> = Vec::with_capacity(64);
-        let mut fast_links: Vec<FastLink> = Vec::with_capacity(8);
-        let mut fast_decoded: String = String::with_capacity(256);
-        let mut fast_grid_widths: Vec<f64> = Vec::with_capacity(8);
-        let mut fast_tbl_rows: Vec<FastTableRow> = Vec::with_capacity(8);
-        let mut fast_tbl_cells: Vec<FastTableCell> = Vec::with_capacity(32);
-
         while self.pos < len {
-            let b = bytes[self.pos];
-            if b == b'<' {
-                let tag_start = self.pos;
-                self.pos += 1;
-                if self.pos >= len {
-                    return Err(StreamError::Xml(self.syntax(
-                        source,
-                        tag_start,
-                        len,
-                        "unexpected EOF after '<'",
-                    )));
-                }
-                match bytes[self.pos] {
-                    b'/' => {
-                        let closed_depth = self.stack.len();
-                        let closed_elem = self
-                            .parse_end_tag(source, arena, tag_start)
-                            .map_err(StreamError::Xml)?;
-                        if in_body && closed_depth == 3 {
-                            // A direct child of `<w:body>` just closed: emit it and reset arena!
-                            if closed_elem != NONE
-                                && let Some(st) = user_state.as_mut()
-                            {
-                                let el = ElemRef {
-                                    source,
-                                    arena,
-                                    id: closed_elem,
-                                };
-                                if !sect_pr_resolved {
-                                    if el.ns_id() == w_uri && el.known_tag() == KnownTag::SectPr {
-                                        on_sect_pr(el, st);
-                                        sect_pr_resolved = true;
-                                    } else if self.saw_tbl {
-                                        self.resolve_first_direct_sect_pr(
-                                            source, arena, w_uri, on_sect_pr, st,
-                                        );
-                                        sect_pr_resolved = true;
-                                    }
-                                }
-                                on_body_child(el, st).map_err(StreamError::App)?;
-                                arena.clear_nodes();
-                                self.saw_tbl = false;
-                            }
-                        } else if in_body && closed_depth == 2 {
-                            in_body = false;
-                        }
-                    }
-                    b'?' => self.parse_pi(source, tag_start).map_err(StreamError::Xml)?,
-                    b'!' => {
-                        let materialize = in_body && self.stack.len() >= 3;
-                        if self
-                            .parse_bang(source, arena, tag_start, materialize)
-                            .map_err(StreamError::Xml)?
-                            .is_some()
-                        {
-                            return Err(StreamError::Xml(self.syntax(
-                                source,
-                                tag_start,
-                                self.pos,
-                                "unexpected DOCTYPE",
-                            )));
-                        }
-                    }
-                    _ => {
-                        let depth_before = self.stack.len();
-                        if depth_before == 0 {
-                            // Root element `<w:document>`: materialize temporarily to validate.
-                            let (elem_id, empty) = self
-                                .parse_start_tag(source, arena, tag_start, true)
-                                .map_err(StreamError::Xml)?;
-                            let root_ref = ElemRef {
-                                source,
-                                arena,
-                                id: elem_id,
-                            };
-                            if let Some(on_root) = on_root.take() {
-                                let (w, st) = on_root(root_ref, arena).map_err(StreamError::App)?;
-                                w_uri = w;
-                                user_state = Some(st);
-                            }
-                            arena.clear_nodes();
-                            if !empty && let Some(top) = self.stack.last_mut() {
-                                top.elem_id = NONE;
-                                top.last_child = NONE;
-                            }
-                        } else if depth_before == 1 {
-                            // Direct child of `<w:document>`: check if this is the first `<w:body>`.
-                            let (elem_id, empty) = self
-                                .parse_start_tag(source, arena, tag_start, !found_body)
-                                .map_err(StreamError::Xml)?;
-                            if !found_body && elem_id != NONE {
-                                let el = ElemRef {
-                                    source,
-                                    arena,
-                                    id: elem_id,
-                                };
-                                if w_uri != 0 && el.ns_id() == w_uri && el.local() == "body" {
-                                    found_body = true;
-                                    if !empty {
-                                        in_body = true;
-                                        w_bound = self
-                                            .ns_bindings
-                                            .iter()
-                                            .rev()
-                                            .find(|&&(p, _)| arena.pool.get(p) == "w")
-                                            .is_some_and(|&(_, u)| u == w_uri);
-                                        r_bound = self
-                                            .ns_bindings
-                                            .iter()
-                                            .rev()
-                                            .find(|&&(p, _)| arena.pool.get(p) == "r")
-                                            .is_some_and(|&(_, u)| {
-                                                u == R_TRANS_ID || u == R_STRICT_ID
-                                            });
-                                        m_bound = self
-                                            .ns_bindings
-                                            .iter()
-                                            .rev()
-                                            .find(|&&(p, _)| arena.pool.get(p) == "m")
-                                            .is_some_and(|&(_, u)| {
-                                                u == M_TRANS_ID || u == M_STRICT_ID
-                                            });
-                                    }
-                                }
-                                arena.clear_nodes();
-                                if !empty && let Some(top) = self.stack.last_mut() {
-                                    top.elem_id = NONE;
-                                    top.last_child = NONE;
-                                }
-                                if in_body
-                                    && has_external_tables
-                                    && !sect_pr_resolved
-                                    && let Some(st) = user_state.as_mut()
-                                {
-                                    self.resolve_first_direct_sect_pr(
-                                        source, arena, w_uri, on_sect_pr, st,
-                                    );
-                                    sect_pr_resolved = true;
-                                }
-                            }
-                        } else if in_body {
-                            // Direct zero-arena fast path for common `<w:p>...</w:p>` direct body children.
-                            if depth_before == 2
-                                && w_bound
-                                && self.stack.len() + 6 < self.limits.max_depth
-                                && self.limits.max_attr_bytes >= 8
-                                && eq5(bytes, tag_start, b"<w:p>")
-                                && let Some(st) = user_state.as_mut()
-                                && let Some(fp) = scan_fast_para(
-                                    bytes,
-                                    source,
-                                    tag_start,
-                                    r_bound,
-                                    m_bound,
-                                    self.limits.max_attr_bytes,
-                                    self.dom.left() / NODE_RECORD_BYTES,
-                                    self.dom.left(),
-                                    &mut fast_runs,
-                                    &mut fast_links,
-                                    &mut fast_decoded,
-                                )
-                                .map_err(StreamError::Xml)?
-                                && on_fast_para(
-                                    &fp,
-                                    &fast_runs,
-                                    &fast_links,
-                                    source,
-                                    &fast_decoded,
-                                    st,
-                                )
-                                .map_err(StreamError::App)?
-                            {
-                                self.dom.add(node_bytes(fp.add_nodes, fp.add_bytes));
-                                self.pos = fp.raw_end;
-                                continue;
-                            }
-                            // Direct zero-arena fast path for simple `<w:tbl>...</w:tbl>` direct body children.
-                            if depth_before == 2
-                                && w_bound
-                                && self.stack.len() + 8 < self.limits.max_depth
-                                && self.limits.max_attr_bytes >= 8
-                                && eq7(bytes, tag_start, b"<w:tbl>")
-                                && let Some(st) = user_state.as_mut()
-                                && let Some(ft) = scan_fast_table(
-                                    bytes,
-                                    source,
-                                    tag_start,
-                                    r_bound,
-                                    m_bound,
-                                    self.limits.max_attr_bytes,
-                                    self.dom.left() / NODE_RECORD_BYTES,
-                                    self.dom.left(),
-                                    &mut fast_grid_widths,
-                                    &mut fast_tbl_rows,
-                                    &mut fast_tbl_cells,
-                                    &mut fast_runs,
-                                    &mut fast_links,
-                                    &mut fast_decoded,
-                                )
-                                .map_err(StreamError::Xml)?
-                            {
-                                if !sect_pr_resolved {
-                                    let saved_pos = self.pos;
-                                    self.pos = ft.raw_end;
-                                    self.resolve_first_direct_sect_pr(
-                                        source, arena, w_uri, on_sect_pr, st,
-                                    );
-                                    self.pos = saved_pos;
-                                    sect_pr_resolved = true;
-                                }
-                                if on_fast_table(
-                                    &ft,
-                                    &fast_grid_widths,
-                                    &fast_tbl_rows,
-                                    &fast_tbl_cells,
-                                    &fast_runs,
-                                    &fast_links,
-                                    source,
-                                    &fast_decoded,
-                                    st,
-                                )
-                                .map_err(StreamError::App)?
-                                {
-                                    self.dom.add(node_bytes(ft.add_nodes, ft.add_bytes));
-                                    self.pos = ft.raw_end;
-                                    continue;
-                                }
-                            }
-                            // Inside `<w:body>` (depth >= 2): materialize this child subtree.
-                            let (elem_id, empty) = self
-                                .parse_start_tag(source, arena, tag_start, true)
-                                .map_err(StreamError::Xml)?;
-                            if empty
-                                && depth_before == 2
-                                && elem_id != NONE
-                                && let Some(st) = user_state.as_mut()
-                            {
-                                let el = ElemRef {
-                                    source,
-                                    arena,
-                                    id: elem_id,
-                                };
-                                if !sect_pr_resolved {
-                                    if el.ns_id() == w_uri && el.known_tag() == KnownTag::SectPr {
-                                        on_sect_pr(el, st);
-                                        sect_pr_resolved = true;
-                                    } else if self.saw_tbl {
-                                        self.resolve_first_direct_sect_pr(
-                                            source, arena, w_uri, on_sect_pr, st,
-                                        );
-                                        sect_pr_resolved = true;
-                                    }
-                                }
-                                on_body_child(el, st).map_err(StreamError::App)?;
-                                arena.clear_nodes();
-                                self.saw_tbl = false;
-                            }
-                        } else {
-                            // Outside `<w:body>`: validate XML well-formedness & limits without storing nodes.
-                            self.parse_start_tag(source, arena, tag_start, false)
-                                .map_err(StreamError::Xml)?;
-                        }
-                    }
-                }
-            } else {
-                let materialize = in_body && self.stack.len() >= 3;
+            if bytes[self.pos] != b'<' {
+                let materialize = st.in_body && self.stack.len() >= 3;
                 self.parse_text(source, arena, materialize)
                     .map_err(StreamError::Xml)?;
+                continue;
+            }
+            let tag_start = self.pos;
+            self.pos += 1;
+            if self.pos >= len {
+                return Err(StreamError::Xml(self.syntax(
+                    source,
+                    tag_start,
+                    len,
+                    "unexpected EOF after '<'",
+                )));
+            }
+            match bytes[self.pos] {
+                b'/' => self.stream_end_tag(source, arena, tag_start, st, sink)?,
+                b'?' => self.parse_pi(source, tag_start).map_err(StreamError::Xml)?,
+                b'!' => {
+                    let materialize = st.in_body && self.stack.len() >= 3;
+                    if self
+                        .parse_bang(source, arena, tag_start, materialize)
+                        .map_err(StreamError::Xml)?
+                        .is_some()
+                    {
+                        return Err(StreamError::Xml(self.syntax(
+                            source,
+                            tag_start,
+                            self.pos,
+                            "unexpected DOCTYPE",
+                        )));
+                    }
+                }
+                _ => {
+                    let depth_before = self.stack.len();
+                    if depth_before == 0 {
+                        self.stream_root_start(source, arena, tag_start, st, sink)?;
+                    } else if depth_before == 1 {
+                        self.stream_document_child(source, arena, tag_start, st, sink)?;
+                    } else if st.in_body {
+                        if depth_before == 2
+                            && (self.try_stream_fast_para(source, tag_start, st, sink)?
+                                || self
+                                    .try_stream_fast_table(source, arena, tag_start, st, sink)?)
+                        {
+                            continue;
+                        }
+                        // Inside `<w:body>` (depth >= 2): materialize this child subtree.
+                        let (elem_id, empty) = self
+                            .parse_start_tag(source, arena, tag_start, true)
+                            .map_err(StreamError::Xml)?;
+                        if empty && depth_before == 2 && elem_id != NONE && st.root_seen {
+                            self.emit_body_child(source, arena, elem_id, st, sink)?;
+                        }
+                    } else {
+                        // Outside `<w:body>`: validate XML well-formedness & limits without storing nodes.
+                        self.parse_start_tag(source, arena, tag_start, false)
+                            .map_err(StreamError::Xml)?;
+                    }
+                }
             }
         }
 
@@ -1881,7 +1706,228 @@ impl ParserState {
                 "missing root element",
             )));
         }
-        Ok(found_body)
+        Ok(st.found_body)
+    }
+
+    /// Parses an end tag. When it closes a direct child of `<w:body>`, gives
+    /// the child to the sink and resets the arena.
+    fn stream_end_tag<S: BodySink>(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<(), StreamError<S::Error>> {
+        let closed_depth = self.stack.len();
+        let closed_elem = self
+            .parse_end_tag(source, arena, tag_start)
+            .map_err(StreamError::Xml)?;
+        if st.in_body && closed_depth == 3 {
+            if closed_elem != NONE && st.root_seen {
+                self.emit_body_child(source, arena, closed_elem, st, sink)?;
+            }
+        } else if st.in_body && closed_depth == 2 {
+            st.in_body = false;
+        }
+        Ok(())
+    }
+
+    /// Gives the direct `<w:body>` child `id` to the sink, after the first
+    /// direct `<w:sectPr>` when the stream has not given that yet, and resets
+    /// the arena.
+    fn emit_body_child<S: BodySink>(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        id: ElemId,
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<(), StreamError<S::Error>> {
+        let el = ElemRef { source, arena, id };
+        if !st.sect_pr_resolved {
+            if el.ns_id() == st.w_uri && el.known_tag() == KnownTag::SectPr {
+                sink.sect_pr(el);
+                st.sect_pr_resolved = true;
+            } else if self.saw_tbl {
+                self.resolve_first_direct_sect_pr(source, arena, st.w_uri, sink);
+                st.sect_pr_resolved = true;
+            }
+        }
+        sink.body_child(el).map_err(StreamError::App)?;
+        arena.clear_nodes();
+        self.saw_tbl = false;
+        Ok(())
+    }
+
+    /// Parses the root element `<w:document>`: materializes it temporarily so
+    /// the sink can check it.
+    fn stream_root_start<S: BodySink>(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<(), StreamError<S::Error>> {
+        let (elem_id, empty) = self
+            .parse_start_tag(source, arena, tag_start, true)
+            .map_err(StreamError::Xml)?;
+        if !st.root_seen {
+            let root_ref = ElemRef {
+                source,
+                arena,
+                id: elem_id,
+            };
+            st.w_uri = sink.root(root_ref, arena).map_err(StreamError::App)?;
+            st.root_seen = true;
+        }
+        arena.clear_nodes();
+        if !empty && let Some(top) = self.stack.last_mut() {
+            top.elem_id = NONE;
+            top.last_child = NONE;
+        }
+        Ok(())
+    }
+
+    /// Parses a direct child of `<w:document>` and finds the first `<w:body>`.
+    fn stream_document_child<S: BodySink>(
+        &mut self,
+        source: &str,
+        arena: &mut Arena,
+        tag_start: usize,
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<(), StreamError<S::Error>> {
+        let (elem_id, empty) = self
+            .parse_start_tag(source, arena, tag_start, !st.found_body)
+            .map_err(StreamError::Xml)?;
+        if st.found_body || elem_id == NONE {
+            return Ok(());
+        }
+        let el = ElemRef {
+            source,
+            arena,
+            id: elem_id,
+        };
+        if st.w_uri != 0 && el.ns_id() == st.w_uri && el.local() == "body" {
+            st.found_body = true;
+            if !empty {
+                st.in_body = true;
+                let w_uri = st.w_uri;
+                st.w_bound = self.prefix_bound(arena, "w", |u| u == w_uri);
+                st.r_bound = self.prefix_bound(arena, "r", |u| u == R_TRANS_ID || u == R_STRICT_ID);
+                st.m_bound = self.prefix_bound(arena, "m", |u| u == M_TRANS_ID || u == M_STRICT_ID);
+            }
+        }
+        arena.clear_nodes();
+        if !empty && let Some(top) = self.stack.last_mut() {
+            top.elem_id = NONE;
+            top.last_child = NONE;
+        }
+        if st.in_body && st.has_external_tables && !st.sect_pr_resolved && st.root_seen {
+            self.resolve_first_direct_sect_pr(source, arena, st.w_uri, sink);
+            st.sect_pr_resolved = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the innermost binding of `prefix` names a namespace that `is_ns` accepts.
+    fn prefix_bound(&self, arena: &Arena, prefix: &str, is_ns: impl Fn(SymId) -> bool) -> bool {
+        self.ns_bindings
+            .iter()
+            .rev()
+            .find(|&&(p, _)| arena.pool.get(p) == prefix)
+            .is_some_and(|&(_, u)| is_ns(u))
+    }
+
+    /// The fast budget of one direct body child: what the DOM charge has left.
+    fn fast_budget(&self) -> FastBudget {
+        FastBudget::new(self.dom.left() / NODE_RECORD_BYTES, self.dom.left())
+    }
+
+    /// Gives a common direct `<w:p>` child to the sink without arena nodes.
+    /// Returns `false` when the general path must parse it.
+    fn try_stream_fast_para<S: BodySink>(
+        &mut self,
+        source: &str,
+        tag_start: usize,
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<bool, StreamError<S::Error>> {
+        if !(st.w_bound
+            && self.stack.len() + 6 < self.limits.max_depth
+            && self.limits.max_attr_bytes >= 8
+            && eq5(source.as_bytes(), tag_start, b"<w:p>")
+            && st.root_seen)
+        {
+            return Ok(false);
+        }
+        let scan = st.fast_scan(source, self.limits.max_attr_bytes);
+        let Some(para) = scan_fast_para(scan, tag_start, self.fast_budget(), &mut st.buffers)
+            .map_err(StreamError::Xml)?
+        else {
+            return Ok(false);
+        };
+        let view = FastParaView {
+            para: &para,
+            runs: &st.buffers.runs,
+            text: st.buffers.text(source),
+        };
+        if !sink.fast_para(view).map_err(StreamError::App)? {
+            return Ok(false);
+        }
+        self.dom.add(node_bytes(para.add_nodes, para.add_bytes));
+        self.pos = para.raw_end;
+        Ok(true)
+    }
+
+    /// Gives a simple direct `<w:tbl>` child to the sink without arena nodes.
+    /// Returns `false` when the general path must parse it.
+    fn try_stream_fast_table<S: BodySink>(
+        &mut self,
+        source: &str,
+        arena: &Arena,
+        tag_start: usize,
+        st: &mut StreamState,
+        sink: &mut S,
+    ) -> Result<bool, StreamError<S::Error>> {
+        if !(st.w_bound
+            && self.stack.len() + 8 < self.limits.max_depth
+            && self.limits.max_attr_bytes >= 8
+            && eq7(source.as_bytes(), tag_start, b"<w:tbl>")
+            && st.root_seen)
+        {
+            return Ok(false);
+        }
+        let scan = st.fast_scan(source, self.limits.max_attr_bytes);
+        let Some(table) = scan_fast_table(scan, tag_start, self.fast_budget(), &mut st.buffers)
+            .map_err(StreamError::Xml)?
+        else {
+            return Ok(false);
+        };
+        if !st.sect_pr_resolved {
+            let saved_pos = self.pos;
+            self.pos = table.raw_end;
+            self.resolve_first_direct_sect_pr(source, arena, st.w_uri, sink);
+            self.pos = saved_pos;
+            st.sect_pr_resolved = true;
+        }
+        let buffers = &st.buffers;
+        let view = FastTableView {
+            table: &table,
+            grid_widths: &buffers.grid_widths,
+            rows: &buffers.rows,
+            cells: &buffers.cells,
+            runs: &buffers.runs,
+            text: buffers.text(source),
+        };
+        if !sink.fast_table(view).map_err(StreamError::App)? {
+            return Ok(false);
+        }
+        self.dom.add(node_bytes(table.add_nodes, table.add_bytes));
+        self.pos = table.raw_end;
+        Ok(true)
     }
 
     /// Cold lookahead inside `<w:body>` to locate and materialize only the first
@@ -1889,16 +1935,13 @@ impl ParserState {
     /// needs page width before `<w:sectPr>` is reached by streaming.
     #[cold]
     #[inline(never)]
-    fn resolve_first_direct_sect_pr<S, FSec>(
+    fn resolve_first_direct_sect_pr<S: BodySink>(
         &self,
         source: &str,
         arena: &Arena,
         w_uri: SymId,
-        on_sect_pr: &mut FSec,
-        st: &mut S,
-    ) where
-        FSec: FnMut(ElemRef<'_>, &mut S),
-    {
+        sink: &mut S,
+    ) {
         if w_uri == 0 || self.stack.len() < 2 {
             return;
         }
@@ -1912,24 +1955,20 @@ impl ParserState {
         let Some(rel) = rest.find("sectPr") else {
             return;
         };
-        if self.try_resolve_tail_sect_pr(source, arena, w_uri, self.pos + rel, on_sect_pr, st) {
+        if self.try_resolve_tail_sect_pr(source, arena, w_uri, self.pos + rel, sink) {
             return;
         }
-        self.resolve_first_direct_sect_pr_slow(source, arena, w_uri, on_sect_pr, st);
+        self.resolve_first_direct_sect_pr_slow(source, arena, w_uri, sink);
     }
 
-    fn try_resolve_tail_sect_pr<S, FSec>(
+    fn try_resolve_tail_sect_pr<S: BodySink>(
         &self,
         source: &str,
         arena: &Arena,
         w_uri: SymId,
         sect_name_pos: usize,
-        on_sect_pr: &mut FSec,
-        st: &mut S,
-    ) -> bool
-    where
-        FSec: FnMut(ElemRef<'_>, &mut S),
-    {
+        sink: &mut S,
+    ) -> bool {
         let bytes = source.as_bytes();
         // Walk back from `sectPr` to find `<` (at most 64 bytes for prefix).
         let search_start = sect_name_pos.saturating_sub(64).max(self.pos);
@@ -2075,7 +2114,7 @@ impl ParserState {
                 id: elem_id,
             };
             if el.ns_id() == w_uri && el.known_tag() == KnownTag::SectPr {
-                on_sect_pr(el, st);
+                sink.sect_pr(el);
             }
         }
         true
@@ -2083,16 +2122,13 @@ impl ParserState {
 
     #[cold]
     #[inline(never)]
-    fn resolve_first_direct_sect_pr_slow<S, FSec>(
+    fn resolve_first_direct_sect_pr_slow<S: BodySink>(
         &self,
         source: &str,
         arena: &Arena,
         w_uri: SymId,
-        on_sect_pr: &mut FSec,
-        st: &mut S,
-    ) where
-        FSec: FnMut(ElemRef<'_>, &mut S),
-    {
+        sink: &mut S,
+    ) {
         let mut scratch = Arena {
             decoded: String::new(),
             pool: arena.pool.clone(),
@@ -2142,7 +2178,7 @@ impl ParserState {
                                 id: closed_elem,
                             };
                             if el.ns_id() == w_uri && el.known_tag() == KnownTag::SectPr {
-                                on_sect_pr(el, st);
+                                sink.sect_pr(el);
                                 return;
                             }
                             scratch.clear_nodes();
@@ -2186,7 +2222,7 @@ impl ParserState {
                                 el.ns_id() == w_uri && el.known_tag() == KnownTag::SectPr;
                             if empty {
                                 if is_match {
-                                    on_sect_pr(el, st);
+                                    sink.sect_pr(el);
                                     return;
                                 }
                                 scratch.clear_nodes();
@@ -3206,12 +3242,12 @@ type FastWtRun = (usize, usize, u32, bool, usize);
 /// decoding predefined/numeric XML entities into `decoded` when present.
 /// Returns `(text_start, text_len, len_flags, has_space_attr, after_r_close)`.
 fn scan_wt_run_close(
-    bytes: &[u8],
     source: &str,
     pos: usize,
     decoded: &mut String,
     max_decoded: usize,
 ) -> Result<Option<FastWtRun>, XmlError> {
+    let bytes = source.as_bytes();
     const WT_PRESERVE_LEN: usize = 26; // b"<w:t xml:space=\"preserve\">"
     let (start, has_space_attr) = if let Some(head) = bytes.get(pos..pos + WT_PRESERVE_LEN)
         && load_u64_slice(&head[..8]) == u64::from_ne_bytes(*b"<w:t xml")
@@ -3270,7 +3306,6 @@ fn scan_wt_run_close(
             }
             if b == b'&' {
                 return scan_wt_run_close_entities(
-                    bytes,
                     source,
                     start,
                     p,
@@ -3294,9 +3329,7 @@ fn scan_wt_run_close(
 /// Entity-decoding slow tail for [`scan_wt_run_close`] so runs containing `&quot;`,
 /// `&amp;`, `&lt;`, `&gt;`, `&apos;`, or numeric character references stay on
 /// the zero-arena fast path.
-#[allow(clippy::too_many_arguments)]
 fn scan_wt_run_close_entities(
-    bytes: &[u8],
     source: &str,
     start: usize,
     mut p: usize,
@@ -3305,6 +3338,7 @@ fn scan_wt_run_close_entities(
     decoded: &mut String,
     max_decoded: usize,
 ) -> Result<Option<FastWtRun>, XmlError> {
+    let bytes = source.as_bytes();
     let dec_start = decoded.len();
     if p > start {
         if p - start > max_decoded {
@@ -3576,44 +3610,122 @@ fn scan_fast_omath(
     None
 }
 
-#[inline(always)]
-fn check_fast_budget(
-    add_nodes: usize,
-    add_bytes: usize,
-    rem_nodes: usize,
-    rem_bytes: usize,
-) -> Result<(), XmlError> {
-    if add_nodes > rem_nodes || add_bytes > rem_bytes {
-        return Err(XmlError::DomBudget);
+/// The source text and the prefix facts that the zero-arena fast scanners read.
+#[derive(Clone, Copy)]
+struct FastScan<'s> {
+    source: &'s str,
+    /// The `r` prefix is bound to the relationships namespace.
+    r_bound: bool,
+    /// The `m` prefix is bound to the math namespace.
+    m_bound: bool,
+    max_attr_bytes: usize,
+}
+
+impl<'s> FastScan<'s> {
+    #[inline(always)]
+    fn bytes(self) -> &'s [u8] {
+        self.source.as_bytes()
     }
-    Ok(())
+}
+
+/// The DOM nodes and bytes that one fast-scanned paragraph or table adds,
+/// and the most that the parser has left.
+struct FastBudget {
+    nodes: usize,
+    bytes: usize,
+    max_nodes: usize,
+    max_bytes: usize,
+}
+
+impl FastBudget {
+    fn new(max_nodes: usize, max_bytes: usize) -> Self {
+        Self {
+            nodes: 0,
+            bytes: 0,
+            max_nodes,
+            max_bytes,
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, nodes: usize, bytes: usize) {
+        self.nodes += nodes;
+        self.bytes += bytes;
+    }
+
+    #[inline(always)]
+    fn check(&self) -> Result<(), XmlError> {
+        if self.nodes > self.max_nodes || self.bytes > self.max_bytes {
+            return Err(XmlError::DomBudget);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn bytes_left(&self) -> usize {
+        self.max_bytes.saturating_sub(self.bytes)
+    }
+}
+
+/// The output buffers of the fast scanners. The stream reuses them for each
+/// body child.
+struct FastBuffers {
+    runs: Vec<FastRun>,
+    links: Vec<FastLink>,
+    decoded: String,
+    grid_widths: Vec<f64>,
+    rows: Vec<FastTableRow>,
+    cells: Vec<FastTableCell>,
+}
+
+impl FastBuffers {
+    fn new() -> Self {
+        Self {
+            runs: Vec::with_capacity(64),
+            links: Vec::with_capacity(8),
+            decoded: String::with_capacity(256),
+            grid_widths: Vec::with_capacity(8),
+            rows: Vec::with_capacity(8),
+            cells: Vec::with_capacity(32),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.grid_widths.clear();
+        self.rows.clear();
+        self.cells.clear();
+        self.runs.clear();
+        self.links.clear();
+        self.decoded.clear();
+    }
+
+    fn text<'s>(&'s self, source: &'s str) -> FastText<'s> {
+        FastText {
+            source,
+            decoded: &self.decoded,
+            links: &self.links,
+        }
+    }
 }
 
 /// Scans a common `<w:p>...</w:p>` paragraph directly from validated XML bytes
-/// into `runs` without allocating `Arena` nodes. Returns `Ok(None)` on any uncommon
+/// into `out.runs` without allocating `Arena` nodes. Returns `Ok(None)` on any uncommon
 /// construct so the caller falls back cleanly to the general DOM path, or
 /// `Err(XmlError::DomBudget)` immediately if the XML budget is exceeded.
-#[allow(clippy::too_many_arguments)]
 fn scan_fast_para(
-    bytes: &[u8],
-    source: &str,
+    scan: FastScan<'_>,
     tag_start: usize,
-    r_bound: bool,
-    m_bound: bool,
-    max_attr_bytes: usize,
-    rem_nodes: usize,
-    rem_bytes: usize,
-    runs: &mut Vec<FastRun>,
-    links: &mut Vec<FastLink>,
-    decoded: &mut String,
+    mut budget: FastBudget,
+    out: &mut FastBuffers,
 ) -> Result<Option<FastPara>, XmlError> {
-    runs.clear();
-    links.clear();
-    decoded.clear();
+    out.runs.clear();
+    out.links.clear();
+    out.decoded.clear();
+    let bytes = scan.bytes();
+    let max_attr_bytes = scan.max_attr_bytes;
     let mut p = tag_start + 5; // after `<w:p>`
-    let mut add_nodes = 1usize; // `<w:p>`
-    let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 1;
-    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 1); // `<w:p>`
+    budget.check()?;
 
     let mut style_start = 0u32;
     let mut style_len = 0u32;
@@ -3625,21 +3737,18 @@ fn scan_fast_para(
     // Optional `<w:pPr>...</w:pPr>`.
     if eq7(bytes, p, b"<w:pPr>") {
         p += 7;
-        add_nodes += 1;
-        add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 3);
         if let Some((vs, vl, next)) =
             scan_w_val_tag(bytes, p, b"<w:pStyle w:val=\"", max_attr_bytes)
         {
             style_start = vs as u32;
             style_len = vl as u32;
-            add_nodes += 2;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
+            budget.add(2, ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl);
             p = next;
         }
         if eq8(bytes, p, b"<w:numPr") && bytes.get(p + 8) == Some(&b'>') {
             p += 9;
-            add_nodes += 1;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 5;
+            budget.add(1, ELEMENT_OVERHEAD_BYTES + 5);
             if let Some((vs, vl, next)) =
                 scan_w_val_tag(bytes, p, b"<w:ilvl w:val=\"", max_attr_bytes)
             {
@@ -3647,8 +3756,7 @@ fn scan_fast_para(
                     return Ok(None);
                 };
                 ilvl = parsed;
-                add_nodes += 2;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 4 + 5 + vl;
+                budget.add(2, ELEMENT_OVERHEAD_BYTES + 4 + 5 + vl);
                 p = next;
             }
             let Some((ns, nl, next)) =
@@ -3659,8 +3767,7 @@ fn scan_fast_para(
             num_id_start = ns as u32;
             num_id_len = nl as u32;
             has_num_pr = true;
-            add_nodes += 2;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 5 + 5 + nl;
+            budget.add(2, ELEMENT_OVERHEAD_BYTES + 5 + 5 + nl);
             p = next;
             if !(eq8(bytes, p, b"</w:numP") && bytes.get(p + 8..p + 10) == Some(b"r>")) {
                 return Ok(None);
@@ -3671,24 +3778,11 @@ fn scan_fast_para(
             return Ok(None);
         }
         p += 8;
-        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+        budget.check()?;
     }
 
     // Scan child runs and hyperlinks up to `</w:p>`.
-    let Some((end_pos, run_nodes, run_bytes)) = scan_fast_para_runs(
-        bytes,
-        source,
-        p,
-        r_bound,
-        m_bound,
-        max_attr_bytes,
-        rem_nodes - add_nodes,
-        rem_bytes - add_bytes,
-        runs,
-        links,
-        decoded,
-    )?
-    else {
+    let Some(end_pos) = scan_fast_para_runs(scan, p, &mut budget, out)? else {
         return Ok(None);
     };
     Ok(Some(FastPara {
@@ -3700,28 +3794,22 @@ fn scan_fast_para(
         num_id_len,
         ilvl,
         has_num_pr,
-        add_nodes: add_nodes + run_nodes,
-        add_bytes: add_bytes + run_bytes,
+        add_nodes: budget.nodes,
+        add_bytes: budget.bytes,
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Scans the runs, bookmarks, math and hyperlinks of a fast paragraph up to
+/// `</w:p>`. Returns the position after `</w:p>`, or `None` when a child is
+/// not one that the fast path takes.
 fn scan_fast_para_runs(
-    bytes: &[u8],
-    source: &str,
+    scan: FastScan<'_>,
     mut p: usize,
-    r_bound: bool,
-    m_bound: bool,
-    max_attr_bytes: usize,
-    rem_nodes: usize,
-    rem_bytes: usize,
-    runs: &mut Vec<FastRun>,
-    links: &mut Vec<FastLink>,
-    decoded: &mut String,
-) -> Result<Option<(usize, usize, usize)>, XmlError> {
+    budget: &mut FastBudget,
+    out: &mut FastBuffers,
+) -> Result<Option<usize>, XmlError> {
+    let bytes = scan.bytes();
     let len = bytes.len();
-    let mut add_nodes = 0usize;
-    let mut add_bytes = 0usize;
     while p < len {
         if bytes[p] != b'<' {
             return Ok(None);
@@ -3730,410 +3818,411 @@ fn scan_fast_para_runs(
             return Ok(None);
         };
         if next_b == b'/' {
-            if eq6(bytes, p, b"</w:p>") {
-                return Ok(Some((p + 6, add_nodes, add_bytes)));
-            }
-            return Ok(None);
+            return Ok(eq6(bytes, p, b"</w:p>").then_some(p + 6));
         }
-        if eq5(bytes, p, b"<w:r>") {
-            p += 5;
-            add_nodes += 1;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
-            enum RKind {
-                Text(FastTextKind),
-                Styled(u32, u32),
-            }
-            // Dispatch on `<w:X` using inline u32 compare so the dominant plain `<w:t>` case
-            // does zero wasted checks for `<w:rPr>` or `<w:br>`.
-            let kind = match bytes.get(p..p + 4).map(load_u32_slice) {
-                Some(w) if w == u32::from_ne_bytes(*b"<w:t") => {
-                    if is_wt_space_run(bytes, p) {
-                        add_nodes += 3;
-                        add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + 9 + 8 + 1;
-                        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                        runs.push(FastRun::Space);
-                        p += 39;
-                        continue;
-                    }
-                    RKind::Text(FastTextKind::Plain)
-                }
-                Some(w) if w == u32::from_ne_bytes(*b"<w:r") && eq7(bytes, p, b"<w:rPr>") => {
-                    p += 7;
-                    add_nodes += 1;
-                    add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
-                    let k = match bytes.get(p + 3) {
-                        Some(&b'r') => {
-                            let Some((vs, vl, next)) =
-                                scan_w_val_tag(bytes, p, b"<w:rStyle w:val=\"", max_attr_bytes)
-                            else {
-                                return Ok(None);
-                            };
-                            add_nodes += 2;
-                            add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
-                            p = next;
-                            RKind::Styled(vs as u32, vl as u32)
-                        }
-                        Some(&b'b') => {
-                            let Some(next) = scan_empty_tag(bytes, p, b"<w:b") else {
-                                return Ok(None);
-                            };
-                            p = next;
-                            add_nodes += 1;
-                            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
-                            if let Some(next2) = scan_empty_tag(bytes, p, b"<w:bCs") {
-                                add_nodes += 1;
-                                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
-                                p = next2;
-                            }
-                            RKind::Text(FastTextKind::Bold)
-                        }
-                        Some(&b'i') => {
-                            let Some(next) = scan_empty_tag(bytes, p, b"<w:i") else {
-                                return Ok(None);
-                            };
-                            p = next;
-                            add_nodes += 1;
-                            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
-                            if let Some(next2) = scan_empty_tag(bytes, p, b"<w:iCs") {
-                                add_nodes += 1;
-                                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
-                                p = next2;
-                            }
-                            RKind::Text(FastTextKind::Italic)
-                        }
-                        _ => return Ok(None),
-                    };
-                    if !eq8(bytes, p, b"</w:rPr>") {
-                        return Ok(None);
-                    }
-                    p += 8;
-                    k
-                }
-                Some(w) if w == u32::from_ne_bytes(*b"<w:b") => {
-                    let Some(after_br) = scan_empty_tag(bytes, p, b"<w:br") else {
-                        return Ok(None);
-                    };
-                    if !eq6(bytes, after_br, b"</w:r>") {
-                        return Ok(None);
-                    }
-                    add_nodes += 1;
-                    add_bytes += ELEMENT_OVERHEAD_BYTES + 2;
-                    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                    runs.push(FastRun::LineBreak);
-                    p = after_br + 6;
-                    continue;
-                }
-                Some(w) if w == u32::from_ne_bytes(*b"<w:f") => {
-                    let Some((id_start, id_len, after_ref)) =
-                        scan_w_val_tag(bytes, p, b"<w:footnoteReference w:id=\"", max_attr_bytes)
-                    else {
-                        return Ok(None);
-                    };
-                    if !eq6(bytes, after_ref, b"</w:r>") {
-                        return Ok(None);
-                    }
-                    add_nodes += 2;
-                    add_bytes += ELEMENT_OVERHEAD_BYTES + 17 + 4 + id_len;
-                    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                    runs.push(FastRun::FootnoteRef {
-                        id_start: id_start as u32,
-                        id_len: id_len as u32,
-                    });
-                    p = after_ref + 6;
-                    continue;
-                }
-                Some(w) if w == u32::from_ne_bytes(*b"<w:e") => {
-                    let Some((id_start, id_len, after_ref)) =
-                        scan_w_val_tag(bytes, p, b"<w:endnoteReference w:id=\"", max_attr_bytes)
-                    else {
-                        return Ok(None);
-                    };
-                    if !eq6(bytes, after_ref, b"</w:r>") {
-                        return Ok(None);
-                    }
-                    add_nodes += 2;
-                    add_bytes += ELEMENT_OVERHEAD_BYTES + 16 + 4 + id_len;
-                    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                    runs.push(FastRun::EndnoteRef {
-                        id_start: id_start as u32,
-                        id_len: id_len as u32,
-                    });
-                    p = after_ref + 6;
-                    continue;
-                }
-                _ => return Ok(None),
-            };
-            // After `<w:rPr>...</w:rPr>`, a run may hold `<w:footnoteReference/>` or `<w:endnoteReference/>`
-            // instead of `<w:t>`.
-            if bytes.get(p..p + 4) == Some(b"<w:f") {
-                let Some((id_start, id_len, after_ref)) =
-                    scan_w_val_tag(bytes, p, b"<w:footnoteReference w:id=\"", max_attr_bytes)
-                else {
-                    return Ok(None);
-                };
-                if !eq6(bytes, after_ref, b"</w:r>") {
-                    return Ok(None);
-                }
-                add_nodes += 2;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 17 + 4 + id_len;
-                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                runs.push(FastRun::FootnoteRef {
-                    id_start: id_start as u32,
-                    id_len: id_len as u32,
-                });
-                p = after_ref + 6;
-                continue;
-            }
-            if bytes.get(p..p + 4) == Some(b"<w:e") {
-                let Some((id_start, id_len, after_ref)) =
-                    scan_w_val_tag(bytes, p, b"<w:endnoteReference w:id=\"", max_attr_bytes)
-                else {
-                    return Ok(None);
-                };
-                if !eq6(bytes, after_ref, b"</w:r>") {
-                    return Ok(None);
-                }
-                add_nodes += 2;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 16 + 4 + id_len;
-                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                runs.push(FastRun::EndnoteRef {
-                    id_start: id_start as u32,
-                    id_len: id_len as u32,
-                });
-                p = after_ref + 6;
-                continue;
-            }
-            let max_decoded = rem_bytes.saturating_sub(add_bytes);
-            let Some((ts, tl, len_flags, has_space, after_r)) =
-                scan_wt_run_close(bytes, source, p, decoded, max_decoded)?
-            else {
-                return Ok(None);
-            };
-            add_nodes += 1 + usize::from(has_space) + usize::from(tl > 0);
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl;
-            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-            let run = match kind {
-                RKind::Text(tk) => FastRun::Text {
-                    kind: tk,
-                    text_start: ts as u32,
-                    text_len_and_flags: len_flags,
-                },
-                RKind::Styled(style_start, style_len) => FastRun::Styled {
-                    style_start,
-                    style_len,
-                    text_start: ts as u32,
-                    text_len_and_flags: len_flags,
-                },
-            };
-            runs.push(run);
-            p = after_r;
-            continue;
-        }
-        // `<w:bookmarkStart w:id="..." w:name="..." />` and `<w:bookmarkEnd w:id="..." />`
-        if eq8(bytes, p, b"<w:bookm") {
-            if eq8(bytes, p + 8, b"arkStart") && bytes.get(p + 16) == Some(&b' ') {
-                let mut bp = p + 17;
-                let mut name_start = 0usize;
-                let mut name_len = 0usize;
-                let mut seen_id = false;
-                let mut seen_name = false;
-                let mut attrs_bytes = 0usize;
-                let mut attr_count = 0usize;
-                let closed_at = loop {
-                    if bytes.get(bp..bp + 2) == Some(b"/>") {
-                        break Some(bp + 2);
-                    }
-                    if bytes.get(bp..bp + 3) == Some(b" />") {
-                        break Some(bp + 3);
-                    }
-                    if bytes.get(bp) == Some(&b' ') {
-                        bp += 1;
-                    }
-                    if eq6(bytes, bp, b"w:id=\"") {
-                        if seen_id {
-                            break None;
-                        }
-                        let Some((vl, next)) = scan_quoted_plain(bytes, bp + 6, max_attr_bytes)
-                        else {
-                            return Ok(None);
-                        };
-                        seen_id = true;
-                        attr_count += 1;
-                        attrs_bytes += 4 + vl;
-                        bp = next;
-                    } else if eq8(bytes, bp, b"w:name=\"") {
-                        if seen_name {
-                            break None;
-                        }
-                        let ns = bp + 8;
-                        let Some((vl, next)) = scan_quoted_plain(bytes, ns, max_attr_bytes) else {
-                            return Ok(None);
-                        };
-                        seen_name = true;
-                        name_start = ns;
-                        name_len = vl;
-                        attr_count += 1;
-                        attrs_bytes += 6 + vl;
-                        bp = next;
-                    } else {
-                        break None;
-                    }
-                };
-                let Some(after) = closed_at else {
-                    return Ok(None);
-                };
-                add_nodes += 1 + attr_count;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 13 + attrs_bytes;
-                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                if seen_name && name_len > 0 {
-                    runs.push(FastRun::Bookmark {
-                        name_start: name_start as u32,
-                        name_len: name_len as u32,
-                    });
-                }
-                p = after;
-                continue;
-            }
-            if eq8(bytes, p + 8, b"arkEnd w") {
-                let Some((_, vl, after)) =
-                    scan_w_val_tag(bytes, p, b"<w:bookmarkEnd w:id=\"", max_attr_bytes)
-                else {
-                    return Ok(None);
-                };
-                add_nodes += 2;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 11 + 4 + vl;
-                check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-                p = after;
-                continue;
-            }
-            return Ok(None);
-        }
-        // Simple `<m:oMath>...</m:oMath>`
-        if m_bound && eq8(bytes, p, b"<m:oMath") {
-            let Some((bs, be, after, mn, mb)) = scan_fast_omath(bytes, p, max_attr_bytes) else {
-                return Ok(None);
-            };
-            add_nodes += mn;
-            add_bytes += mb;
-            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-            runs.push(FastRun::OMath {
-                start: bs as u32,
-                end: be as u32,
-            });
-            p = after;
-            continue;
-        }
-        // `<w:hyperlink r:id="..." [w:tooltip="..."]><w:r>[<w:rPr><w:rStyle w:val="..."/></w:rPr>]<w:t ...>TEXT</w:t></w:r></w:hyperlink>`
-        if r_bound
+        let next = if eq5(bytes, p, b"<w:r>") {
+            scan_fast_run(scan, p + 5, budget, out)?
+        } else if eq8(bytes, p, b"<w:bookm") {
+            scan_fast_bookmark(scan, p, budget, &mut out.runs)?
+        } else if scan.m_bound && eq8(bytes, p, b"<m:oMath") {
+            scan_fast_math(scan, p, budget, &mut out.runs)?
+        } else if scan.r_bound
             && eq8(bytes, p, b"<w:hyper")
             && eq8(bytes, p + 8, b"link r:i")
             && bytes.get(p + 16..p + 19) == Some(b"d=\"")
         {
-            let rid_start = p + 19;
-            let Some((rid_len, mut hp)) = scan_quoted_plain(bytes, rid_start, max_attr_bytes)
-            else {
-                return Ok(None);
-            };
-            let mut tip_start = 0usize;
-            let mut tip_len = 0usize;
-            let mut has_tip = false;
-            if eq12(bytes, hp, b" w:tooltip=\"") {
-                tip_start = hp + 12;
-                let Some((tl, after_tip)) = scan_quoted_plain(bytes, tip_start, max_attr_bytes)
-                else {
-                    return Ok(None);
-                };
-                tip_len = tl;
-                has_tip = true;
-                hp = after_tip;
-            }
-            if bytes.get(hp) != Some(&b'>') {
-                return Ok(None);
-            }
-            hp += 1;
-            add_nodes += 2 + usize::from(has_tip);
-            add_bytes +=
-                ELEMENT_OVERHEAD_BYTES + 9 + 4 + rid_len + if has_tip { 9 + tip_len } else { 0 };
-            if !eq5(bytes, hp, b"<w:r>") {
-                return Ok(None);
-            }
-            hp += 5;
-            add_nodes += 1;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
-            let mut h_style_start = 0u32;
-            let mut h_style_len = 0u32;
-            if eq7(bytes, hp, b"<w:rPr>") {
-                hp += 7;
-                add_nodes += 1;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
-                let Some((vs, vl, next)) =
-                    scan_w_val_tag(bytes, hp, b"<w:rStyle w:val=\"", max_attr_bytes)
-                else {
-                    return Ok(None);
-                };
-                if !eq8(bytes, next, b"</w:rPr>") {
-                    return Ok(None);
-                }
-                h_style_start = vs as u32;
-                h_style_len = vl as u32;
-                add_nodes += 2;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
-                hp = next + 8;
-            }
-            let max_decoded = rem_bytes.saturating_sub(add_bytes);
-            let Some((ts, tl, len_flags, has_space, after_r)) =
-                scan_wt_run_close(bytes, source, hp, decoded, max_decoded)?
-            else {
-                return Ok(None);
-            };
-            if !(eq8(bytes, after_r, b"</w:hype") && eq6(bytes, after_r + 8, b"rlink>")) {
-                return Ok(None);
-            }
-            add_nodes += 1 + usize::from(has_space) + usize::from(tl > 0);
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl;
-            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-            let link_idx = links.len() as u32;
-            links.push(FastLink {
-                rid_start: rid_start as u32,
-                rid_len: rid_len as u32,
-                tip_start: tip_start as u32,
-                tip_len: tip_len as u32,
-                style_start: h_style_start,
-                style_len: h_style_len,
-                text_start: ts as u32,
-                text_len_and_flags: len_flags,
-            });
-            runs.push(FastRun::Hyperlink(link_idx));
-            p = after_r + 14;
-            continue;
-        }
-        return Ok(None);
+            scan_fast_hyperlink(scan, p + 19, budget, out)?
+        } else {
+            None
+        };
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        p = next;
     }
     Ok(None)
 }
 
-/// Scans `<w:tblPr>...</w:tblPr>` containing only simple empty `w:*` property tags
-/// (e.g. `tblStyle`, `tblW`, `tblLook`, `tblInd`, `tblLayout`, `jc`).
-/// Returns `Ok(Some((tbl_look_first_row, after_tbl_pr, add_nodes, add_bytes)))`.
-fn scan_fast_tbl_pr(
-    bytes: &[u8],
-    source: &str,
+/// The text form of a fast run before its `<w:t>`.
+enum RunKind {
+    Text(FastTextKind),
+    Styled(u32, u32),
+}
+
+/// Scans one `<w:r>` run whose content starts at `p` and pushes it to
+/// `out.runs`. Returns the position after `</w:r>`.
+#[inline(always)]
+fn scan_fast_run(
+    scan: FastScan<'_>,
     mut p: usize,
-    max_attr_bytes: usize,
-    rem_nodes: usize,
-    rem_bytes: usize,
-) -> Result<Option<(bool, usize, usize, usize)>, XmlError> {
+    budget: &mut FastBudget,
+    out: &mut FastBuffers,
+) -> Result<Option<usize>, XmlError> {
+    let bytes = scan.bytes();
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 1);
+    // Dispatch on `<w:X` using inline u32 compare so the dominant plain `<w:t>` case
+    // does zero wasted checks for `<w:rPr>` or `<w:br>`.
+    let kind = match bytes.get(p..p + 4).map(load_u32_slice) {
+        Some(w) if w == u32::from_ne_bytes(*b"<w:t") => {
+            if is_wt_space_run(bytes, p) {
+                budget.add(3, ELEMENT_OVERHEAD_BYTES + 1 + 9 + 8 + 1);
+                budget.check()?;
+                out.runs.push(FastRun::Space);
+                return Ok(Some(p + 39));
+            }
+            RunKind::Text(FastTextKind::Plain)
+        }
+        Some(w) if w == u32::from_ne_bytes(*b"<w:r") && eq7(bytes, p, b"<w:rPr>") => {
+            let Some((kind, next)) = scan_fast_run_props(scan, p, budget) else {
+                return Ok(None);
+            };
+            p = next;
+            kind
+        }
+        Some(w) if w == u32::from_ne_bytes(*b"<w:b") => {
+            let Some(after_br) = scan_empty_tag(bytes, p, b"<w:br") else {
+                return Ok(None);
+            };
+            if !eq6(bytes, after_br, b"</w:r>") {
+                return Ok(None);
+            }
+            budget.add(1, ELEMENT_OVERHEAD_BYTES + 2);
+            budget.check()?;
+            out.runs.push(FastRun::LineBreak);
+            return Ok(Some(after_br + 6));
+        }
+        Some(w) if w == u32::from_ne_bytes(*b"<w:f") => {
+            return scan_fast_note_ref(scan, p, NoteRef::Footnote, budget, &mut out.runs);
+        }
+        Some(w) if w == u32::from_ne_bytes(*b"<w:e") => {
+            return scan_fast_note_ref(scan, p, NoteRef::Endnote, budget, &mut out.runs);
+        }
+        _ => return Ok(None),
+    };
+    // After `<w:rPr>...</w:rPr>`, a run may hold `<w:footnoteReference/>` or `<w:endnoteReference/>`
+    // instead of `<w:t>`.
+    if bytes.get(p..p + 4) == Some(b"<w:f") {
+        return scan_fast_note_ref(scan, p, NoteRef::Footnote, budget, &mut out.runs);
+    }
+    if bytes.get(p..p + 4) == Some(b"<w:e") {
+        return scan_fast_note_ref(scan, p, NoteRef::Endnote, budget, &mut out.runs);
+    }
+    let Some((ts, tl, len_flags, has_space, after_r)) =
+        scan_wt_run_close(scan.source, p, &mut out.decoded, budget.bytes_left())?
+    else {
+        return Ok(None);
+    };
+    budget.add(
+        1 + usize::from(has_space) + usize::from(tl > 0),
+        ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl,
+    );
+    budget.check()?;
+    out.runs.push(match kind {
+        RunKind::Text(tk) => FastRun::Text {
+            kind: tk,
+            text_start: ts as u32,
+            text_len_and_flags: len_flags,
+        },
+        RunKind::Styled(style_start, style_len) => FastRun::Styled {
+            style_start,
+            style_len,
+            text_start: ts as u32,
+            text_len_and_flags: len_flags,
+        },
+    });
+    Ok(Some(after_r))
+}
+
+/// Scans the `<w:rPr>` at `p` of a fast run: one `w:rStyle`, or `w:b` or
+/// `w:i` with its complex-script twin. Returns the run kind and the position
+/// after `</w:rPr>`.
+fn scan_fast_run_props(
+    scan: FastScan<'_>,
+    mut p: usize,
+    budget: &mut FastBudget,
+) -> Option<(RunKind, usize)> {
+    let bytes = scan.bytes();
+    p += 7;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 3);
+    let kind = match bytes.get(p + 3) {
+        Some(&b'r') => {
+            let (vs, vl, next) =
+                scan_w_val_tag(bytes, p, b"<w:rStyle w:val=\"", scan.max_attr_bytes)?;
+            budget.add(2, ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl);
+            p = next;
+            RunKind::Styled(vs as u32, vl as u32)
+        }
+        Some(&b'b') => {
+            p = scan_empty_tag(bytes, p, b"<w:b")?;
+            budget.add(1, ELEMENT_OVERHEAD_BYTES + 1);
+            if let Some(next) = scan_empty_tag(bytes, p, b"<w:bCs") {
+                budget.add(1, ELEMENT_OVERHEAD_BYTES + 3);
+                p = next;
+            }
+            RunKind::Text(FastTextKind::Bold)
+        }
+        Some(&b'i') => {
+            p = scan_empty_tag(bytes, p, b"<w:i")?;
+            budget.add(1, ELEMENT_OVERHEAD_BYTES + 1);
+            if let Some(next) = scan_empty_tag(bytes, p, b"<w:iCs") {
+                budget.add(1, ELEMENT_OVERHEAD_BYTES + 3);
+                p = next;
+            }
+            RunKind::Text(FastTextKind::Italic)
+        }
+        _ => return None,
+    };
+    eq8(bytes, p, b"</w:rPr>").then_some((kind, p + 8))
+}
+
+/// The kind of a note reference in a fast run.
+#[derive(Clone, Copy)]
+enum NoteRef {
+    Footnote,
+    Endnote,
+}
+
+/// Scans a `<w:footnoteReference w:id="..."/>` or `<w:endnoteReference
+/// w:id="..."/>` at `p` that ends its run. Returns the position after `</w:r>`.
+#[inline]
+fn scan_fast_note_ref(
+    scan: FastScan<'_>,
+    p: usize,
+    kind: NoteRef,
+    budget: &mut FastBudget,
+    runs: &mut Vec<FastRun>,
+) -> Result<Option<usize>, XmlError> {
+    let bytes = scan.bytes();
+    let (prefix, name_bytes): (&[u8], usize) = match kind {
+        NoteRef::Footnote => (b"<w:footnoteReference w:id=\"", 17),
+        NoteRef::Endnote => (b"<w:endnoteReference w:id=\"", 16),
+    };
+    let Some((id_start, id_len, after_ref)) = scan_w_val_tag(bytes, p, prefix, scan.max_attr_bytes)
+    else {
+        return Ok(None);
+    };
+    if !eq6(bytes, after_ref, b"</w:r>") {
+        return Ok(None);
+    }
+    budget.add(2, ELEMENT_OVERHEAD_BYTES + name_bytes + 4 + id_len);
+    budget.check()?;
+    let (id_start, id_len) = (id_start as u32, id_len as u32);
+    runs.push(match kind {
+        NoteRef::Footnote => FastRun::FootnoteRef { id_start, id_len },
+        NoteRef::Endnote => FastRun::EndnoteRef { id_start, id_len },
+    });
+    Ok(Some(after_ref + 6))
+}
+
+/// Scans `<w:bookmarkStart w:id="..." w:name="..." />` or
+/// `<w:bookmarkEnd w:id="..." />` at `p`. Returns the position after the tag.
+fn scan_fast_bookmark(
+    scan: FastScan<'_>,
+    p: usize,
+    budget: &mut FastBudget,
+    runs: &mut Vec<FastRun>,
+) -> Result<Option<usize>, XmlError> {
+    let bytes = scan.bytes();
+    let max_attr_bytes = scan.max_attr_bytes;
+    if eq8(bytes, p + 8, b"arkStart") && bytes.get(p + 16) == Some(&b' ') {
+        let mut bp = p + 17;
+        let mut name_start = 0usize;
+        let mut name_len = 0usize;
+        let mut seen_id = false;
+        let mut seen_name = false;
+        let mut attrs_bytes = 0usize;
+        let mut attr_count = 0usize;
+        let closed_at = loop {
+            if bytes.get(bp..bp + 2) == Some(b"/>") {
+                break Some(bp + 2);
+            }
+            if bytes.get(bp..bp + 3) == Some(b" />") {
+                break Some(bp + 3);
+            }
+            if bytes.get(bp) == Some(&b' ') {
+                bp += 1;
+            }
+            if eq6(bytes, bp, b"w:id=\"") {
+                if seen_id {
+                    break None;
+                }
+                let Some((vl, next)) = scan_quoted_plain(bytes, bp + 6, max_attr_bytes) else {
+                    return Ok(None);
+                };
+                seen_id = true;
+                attr_count += 1;
+                attrs_bytes += 4 + vl;
+                bp = next;
+            } else if eq8(bytes, bp, b"w:name=\"") {
+                if seen_name {
+                    break None;
+                }
+                let ns = bp + 8;
+                let Some((vl, next)) = scan_quoted_plain(bytes, ns, max_attr_bytes) else {
+                    return Ok(None);
+                };
+                seen_name = true;
+                name_start = ns;
+                name_len = vl;
+                attr_count += 1;
+                attrs_bytes += 6 + vl;
+                bp = next;
+            } else {
+                break None;
+            }
+        };
+        let Some(after) = closed_at else {
+            return Ok(None);
+        };
+        budget.add(1 + attr_count, ELEMENT_OVERHEAD_BYTES + 13 + attrs_bytes);
+        budget.check()?;
+        if seen_name && name_len > 0 {
+            runs.push(FastRun::Bookmark {
+                name_start: name_start as u32,
+                name_len: name_len as u32,
+            });
+        }
+        return Ok(Some(after));
+    }
+    if eq8(bytes, p + 8, b"arkEnd w") {
+        let Some((_, vl, after)) =
+            scan_w_val_tag(bytes, p, b"<w:bookmarkEnd w:id=\"", max_attr_bytes)
+        else {
+            return Ok(None);
+        };
+        budget.add(2, ELEMENT_OVERHEAD_BYTES + 11 + 4 + vl);
+        budget.check()?;
+        return Ok(Some(after));
+    }
+    Ok(None)
+}
+
+/// Scans a simple `<m:oMath>...</m:oMath>` at `p`. Returns the position
+/// after `</m:oMath>`.
+fn scan_fast_math(
+    scan: FastScan<'_>,
+    p: usize,
+    budget: &mut FastBudget,
+    runs: &mut Vec<FastRun>,
+) -> Result<Option<usize>, XmlError> {
+    let Some((bs, be, after, mn, mb)) = scan_fast_omath(scan.bytes(), p, scan.max_attr_bytes)
+    else {
+        return Ok(None);
+    };
+    budget.add(mn, mb);
+    budget.check()?;
+    runs.push(FastRun::OMath {
+        start: bs as u32,
+        end: be as u32,
+    });
+    Ok(Some(after))
+}
+
+/// Scans `<w:hyperlink r:id="..." [w:tooltip="..."]><w:r>[<w:rPr><w:rStyle
+/// w:val="..."/></w:rPr>]<w:t ...>TEXT</w:t></w:r></w:hyperlink>`, where
+/// `rid_start` is the start of the `r:id` value. Returns the position after
+/// `</w:hyperlink>`.
+fn scan_fast_hyperlink(
+    scan: FastScan<'_>,
+    rid_start: usize,
+    budget: &mut FastBudget,
+    out: &mut FastBuffers,
+) -> Result<Option<usize>, XmlError> {
+    let bytes = scan.bytes();
+    let max_attr_bytes = scan.max_attr_bytes;
+    let Some((rid_len, mut hp)) = scan_quoted_plain(bytes, rid_start, max_attr_bytes) else {
+        return Ok(None);
+    };
+    let mut tip_start = 0usize;
+    let mut tip_len = 0usize;
+    let mut has_tip = false;
+    if eq12(bytes, hp, b" w:tooltip=\"") {
+        tip_start = hp + 12;
+        let Some((tl, after_tip)) = scan_quoted_plain(bytes, tip_start, max_attr_bytes) else {
+            return Ok(None);
+        };
+        tip_len = tl;
+        has_tip = true;
+        hp = after_tip;
+    }
+    if bytes.get(hp) != Some(&b'>') {
+        return Ok(None);
+    }
+    hp += 1;
+    budget.add(
+        2 + usize::from(has_tip),
+        ELEMENT_OVERHEAD_BYTES + 9 + 4 + rid_len + if has_tip { 9 + tip_len } else { 0 },
+    );
+    if !eq5(bytes, hp, b"<w:r>") {
+        return Ok(None);
+    }
+    hp += 5;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 1);
+    let mut h_style_start = 0u32;
+    let mut h_style_len = 0u32;
+    if eq7(bytes, hp, b"<w:rPr>") {
+        hp += 7;
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 3);
+        let Some((vs, vl, next)) = scan_w_val_tag(bytes, hp, b"<w:rStyle w:val=\"", max_attr_bytes)
+        else {
+            return Ok(None);
+        };
+        if !eq8(bytes, next, b"</w:rPr>") {
+            return Ok(None);
+        }
+        h_style_start = vs as u32;
+        h_style_len = vl as u32;
+        budget.add(2, ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl);
+        hp = next + 8;
+    }
+    let Some((ts, tl, len_flags, has_space, after_r)) =
+        scan_wt_run_close(scan.source, hp, &mut out.decoded, budget.bytes_left())?
+    else {
+        return Ok(None);
+    };
+    if !(eq8(bytes, after_r, b"</w:hype") && eq6(bytes, after_r + 8, b"rlink>")) {
+        return Ok(None);
+    }
+    budget.add(
+        1 + usize::from(has_space) + usize::from(tl > 0),
+        ELEMENT_OVERHEAD_BYTES + 1 + if has_space { 9 + 8 } else { 0 } + tl,
+    );
+    budget.check()?;
+    let link_idx = out.links.len() as u32;
+    out.links.push(FastLink {
+        rid_start: rid_start as u32,
+        rid_len: rid_len as u32,
+        tip_start: tip_start as u32,
+        tip_len: tip_len as u32,
+        style_start: h_style_start,
+        style_len: h_style_len,
+        text_start: ts as u32,
+        text_len_and_flags: len_flags,
+    });
+    out.runs.push(FastRun::Hyperlink(link_idx));
+    Ok(Some(after_r + 14))
+}
+
+/// Scans `<w:tblPr>...</w:tblPr>` containing only simple empty `w:*` property tags
+/// (e.g. `tblStyle`, `tblW`, `tblLook`, `tblInd`, `tblLayout`, `jc`), where `p` is
+/// after `<w:tblPr>`. Returns `Ok(Some((tbl_look_first_row, after_tbl_pr)))`.
+fn scan_fast_tbl_pr(
+    scan: FastScan<'_>,
+    mut p: usize,
+    budget: &mut FastBudget,
+) -> Result<Option<(bool, usize)>, XmlError> {
+    let bytes = scan.bytes();
+    let source = scan.source;
     let len = bytes.len();
-    let mut add_nodes = 1usize; // `<w:tblPr>`
-    let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 5;
-    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 5); // `<w:tblPr>`
+    budget.check()?;
     let mut tbl_look_first_row = false;
     let mut seen_tbl_look = false;
     let mut attr_names: [(usize, usize); 12] = [(0, 0); 12];
 
     while p < len {
         if eq8(bytes, p, b"</w:tblP") && bytes.get(p + 8..p + 10) == Some(b"r>") {
-            return Ok(Some((tbl_look_first_row, p + 10, add_nodes, add_bytes)));
+            return Ok(Some((tbl_look_first_row, p + 10)));
         }
         if bytes.get(p..p + 3) != Some(b"<w:") {
             return Ok(None);
@@ -4156,8 +4245,7 @@ fn scan_fast_tbl_pr(
         {
             return Ok(None);
         }
-        add_nodes += 1;
-        add_bytes += ELEMENT_OVERHEAD_BYTES + tag_local.len();
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + tag_local.len());
         p = np;
 
         let mut attr_count = 0usize;
@@ -4200,11 +4288,10 @@ fn scan_fast_tbl_pr(
             attr_names[attr_count] = (as_, ap);
             attr_count += 1;
             let vs = ap + 2;
-            let Some((vl, next)) = scan_quoted_plain(bytes, vs, max_attr_bytes) else {
+            let Some((vl, next)) = scan_quoted_plain(bytes, vs, scan.max_attr_bytes) else {
                 return Ok(None);
             };
-            add_nodes += 1;
-            add_bytes += (ap - as_ + 2) + vl;
+            budget.add(1, (ap - as_ + 2) + vl);
             if is_tbl_look && !seen_tbl_look {
                 if a_local == b"firstRow" {
                     first_row_attr = Some(&source[vs..vs + vl]);
@@ -4214,7 +4301,7 @@ fn scan_fast_tbl_pr(
             }
             p = next;
         }
-        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+        budget.check()?;
         if is_tbl_look && !seen_tbl_look {
             seen_tbl_look = true;
             // Only the general path knows the mode, which decides the other
@@ -4245,87 +4332,38 @@ pub(crate) fn look_first_row(first_row: Option<&str>, val: Option<&str>, native:
 /// materializing Arena nodes. Returns `Ok(None)` on any uncommon construct so the caller
 /// falls back cleanly to the general DOM path, or `Err(XmlError::DomBudget)` immediately
 /// as soon as incremental XML node or byte limits are exceeded.
-#[allow(clippy::too_many_arguments)]
 fn scan_fast_table(
-    bytes: &[u8],
-    source: &str,
+    scan: FastScan<'_>,
     tag_start: usize,
-    r_bound: bool,
-    m_bound: bool,
-    max_attr_bytes: usize,
-    rem_nodes: usize,
-    rem_bytes: usize,
-    grid_widths: &mut Vec<f64>,
-    rows: &mut Vec<FastTableRow>,
-    cells: &mut Vec<FastTableCell>,
-    runs: &mut Vec<FastRun>,
-    links: &mut Vec<FastLink>,
-    decoded: &mut String,
+    mut budget: FastBudget,
+    out: &mut FastBuffers,
 ) -> Result<Option<FastTable>, XmlError> {
-    grid_widths.clear();
-    rows.clear();
-    cells.clear();
-    runs.clear();
-    links.clear();
-    decoded.clear();
-
+    out.clear();
+    let bytes = scan.bytes();
     let len = bytes.len();
     let mut p = tag_start + 7; // after `<w:tbl>`
-    let mut add_nodes = 1usize; // `<w:tbl>`
-    let mut add_bytes = ELEMENT_OVERHEAD_BYTES + 3;
-    check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 3); // `<w:tbl>`
+    budget.check()?;
     let mut tbl_look_first_row = false;
     let mut grid_widths_valid = true;
 
     // Optional `<w:tblPr>...</w:tblPr>`
     if eq8(bytes, p, b"<w:tblPr") && bytes.get(p + 8) == Some(&b'>') {
-        let Some((fl, next, n, b)) = scan_fast_tbl_pr(
-            bytes,
-            source,
-            p + 9,
-            max_attr_bytes,
-            rem_nodes - add_nodes,
-            rem_bytes - add_bytes,
-        )?
-        else {
+        let Some((first_row, next)) = scan_fast_tbl_pr(scan, p + 9, &mut budget)? else {
             return Ok(None);
         };
-        tbl_look_first_row = fl;
-        add_nodes += n;
-        add_bytes += b;
+        tbl_look_first_row = first_row;
         p = next;
     }
 
     // Optional `<w:tblGrid>...</w:tblGrid>`
     if eq8(bytes, p, b"<w:tblGr") && bytes.get(p + 8..p + 11) == Some(b"id>") {
-        p += 11;
-        add_nodes += 1;
-        add_bytes += ELEMENT_OVERHEAD_BYTES + 7;
-        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-        while p < len {
-            if eq12(bytes, p, b"</w:tblGrid>") {
-                p += 12;
-                break;
-            }
-            let Some((vs, vl, next)) =
-                scan_w_val_tag(bytes, p, b"<w:gridCol w:w=\"", max_attr_bytes)
-            else {
-                return Ok(None);
-            };
-            add_nodes += 2;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 7 + 3 + vl;
-            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-            let raw = source[vs..vs + vl].trim();
-            let digits = raw.strip_prefix('-').unwrap_or(raw);
-            let parsed = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                raw.parse::<f64>().ok()
-            } else {
-                None
-            };
-            grid_widths_valid &= parsed.is_some();
-            grid_widths.push(parsed.unwrap_or(0.0));
-            p = next;
-        }
+        let Some((valid, next)) = scan_fast_grid(scan, p + 11, &mut budget, &mut out.grid_widths)?
+        else {
+            return Ok(None);
+        };
+        grid_widths_valid = valid;
+        p = next;
     }
 
     // Scan `<w:tr>...</w:tr>` rows up to `</w:tbl>`
@@ -4335,48 +4373,28 @@ fn scan_fast_table(
                 raw_end: p + 8,
                 tbl_look_first_row,
                 grid_widths_valid,
-                add_nodes,
-                add_bytes,
+                add_nodes: budget.nodes,
+                add_bytes: budget.bytes,
             }));
         }
         if !eq6(bytes, p, b"<w:tr>") {
             return Ok(None);
         }
         p += 6;
-        add_nodes += 1;
-        add_bytes += ELEMENT_OVERHEAD_BYTES + 2;
-        check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 2);
+        budget.check()?;
 
         let mut is_header = false;
         if eq8(bytes, p, b"<w:trPr>") {
-            p += 8;
-            add_nodes += 1;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 4;
-            if let Some(next) = scan_empty_tag(bytes, p, b"<w:tblHeader") {
-                is_header = true;
-                add_nodes += 1;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 9;
-                p = next;
-            } else if let Some((vs, vl, next)) =
-                scan_w_val_tag(bytes, p, b"<w:tblHeader w:val=\"", max_attr_bytes)
-            {
-                let v = &source[vs..vs + vl];
-                is_header = !(v == "0"
-                    || v.eq_ignore_ascii_case("false")
-                    || v.eq_ignore_ascii_case("off")
-                    || v.eq_ignore_ascii_case("none"));
-                add_nodes += 2;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 9 + 5 + vl;
-                p = next;
-            }
-            if !(eq8(bytes, p, b"</w:trPr") && bytes.get(p + 8) == Some(&b'>')) {
+            let Some((header, next)) = scan_fast_row_props(scan, p + 8, &mut budget) else {
                 return Ok(None);
-            }
-            p += 9;
-            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
+            };
+            is_header = header;
+            p = next;
+            budget.check()?;
         }
 
-        let cell_start = cells.len() as u32;
+        let cell_start = out.cells.len() as u32;
         while p < len {
             if eq7(bytes, p, b"</w:tr>") {
                 p += 7;
@@ -4385,112 +4403,171 @@ fn scan_fast_table(
             if !eq6(bytes, p, b"<w:tc>") {
                 return Ok(None);
             }
-            p += 6;
-            add_nodes += 1;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 2;
-
-            // Optional empty `<w:tcPr />` or `<w:tcPr/>` or `<w:tcPr></w:tcPr>`
-            if let Some(next) = scan_empty_tag(bytes, p, b"<w:tcPr") {
-                add_nodes += 1;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 4;
-                p = next;
-            } else if eq8(bytes, p, b"<w:tcPr>")
-                && eq8(bytes, p + 8, b"</w:tcPr")
-                && bytes.get(p + 16) == Some(&b'>')
-            {
-                add_nodes += 1;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 4;
-                p += 17;
-            }
-
-            // Single `<w:p>...</w:p>` inside `<w:tc>`
-            if !eq5(bytes, p, b"<w:p>") {
-                return Ok(None);
-            }
-            p += 5;
-            add_nodes += 1;
-            add_bytes += ELEMENT_OVERHEAD_BYTES + 1;
-
-            let mut style_start = 0u32;
-            let mut style_len = 0u32;
-            let mut align = weavon_ast::Alignment::AlignDefault;
-
-            if eq7(bytes, p, b"<w:pPr>") {
-                p += 7;
-                add_nodes += 1;
-                add_bytes += ELEMENT_OVERHEAD_BYTES + 3;
-                if let Some((vs, vl, next)) =
-                    scan_w_val_tag(bytes, p, b"<w:pStyle w:val=\"", max_attr_bytes)
-                {
-                    style_start = vs as u32;
-                    style_len = vl as u32;
-                    add_nodes += 2;
-                    add_bytes += ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl;
-                    p = next;
-                }
-                if let Some((vs, vl, next)) =
-                    scan_w_val_tag(bytes, p, b"<w:jc w:val=\"", max_attr_bytes)
-                {
-                    align = match &bytes[vs..vs + vl] {
-                        b"left" | b"both" => weavon_ast::Alignment::AlignLeft,
-                        b"center" => weavon_ast::Alignment::AlignCenter,
-                        b"right" => weavon_ast::Alignment::AlignRight,
-                        _ => weavon_ast::Alignment::AlignDefault,
-                    };
-                    add_nodes += 2;
-                    add_bytes += ELEMENT_OVERHEAD_BYTES + 2 + 5 + vl;
-                    p = next;
-                }
-                if !eq8(bytes, p, b"</w:pPr>") {
-                    return Ok(None);
-                }
-                p += 8;
-            }
-            check_fast_budget(add_nodes, add_bytes, rem_nodes, rem_bytes)?;
-
-            let run_start = runs.len() as u32;
-            let Some((after_p, rn, rb)) = scan_fast_para_runs(
-                bytes,
-                source,
-                p,
-                r_bound,
-                m_bound,
-                max_attr_bytes,
-                rem_nodes - add_nodes,
-                rem_bytes - add_bytes,
-                runs,
-                links,
-                decoded,
-            )?
-            else {
+            let Some(next) = scan_fast_cell(scan, p + 6, &mut budget, out)? else {
                 return Ok(None);
             };
-            let run_end = runs.len() as u32;
-            add_nodes += rn;
-            add_bytes += rb;
-            p = after_p;
-
-            if !eq7(bytes, p, b"</w:tc>") {
-                return Ok(None);
-            }
-            p += 7;
-
-            cells.push(FastTableCell {
-                align,
-                style_start,
-                style_len,
-                run_start,
-                run_end,
-            });
+            p = next;
         }
-        let cell_end = cells.len() as u32;
-        rows.push(FastTableRow {
+        let cell_end = out.cells.len() as u32;
+        out.rows.push(FastTableRow {
             is_header,
             cell_start,
             cell_end,
         });
     }
     Ok(None)
+}
+
+/// Scans the `<w:gridCol>` children of a `<w:tblGrid>`, where `p` is after
+/// `<w:tblGrid>`, into `grid_widths`. Returns whether each width is a number,
+/// and the position after `</w:tblGrid>`.
+fn scan_fast_grid(
+    scan: FastScan<'_>,
+    mut p: usize,
+    budget: &mut FastBudget,
+    grid_widths: &mut Vec<f64>,
+) -> Result<Option<(bool, usize)>, XmlError> {
+    let bytes = scan.bytes();
+    let len = bytes.len();
+    let mut grid_widths_valid = true;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 7);
+    budget.check()?;
+    while p < len {
+        if eq12(bytes, p, b"</w:tblGrid>") {
+            p += 12;
+            break;
+        }
+        let Some((vs, vl, next)) =
+            scan_w_val_tag(bytes, p, b"<w:gridCol w:w=\"", scan.max_attr_bytes)
+        else {
+            return Ok(None);
+        };
+        budget.add(2, ELEMENT_OVERHEAD_BYTES + 7 + 3 + vl);
+        budget.check()?;
+        let raw = scan.source[vs..vs + vl].trim();
+        let digits = raw.strip_prefix('-').unwrap_or(raw);
+        let parsed = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            raw.parse::<f64>().ok()
+        } else {
+            None
+        };
+        grid_widths_valid &= parsed.is_some();
+        grid_widths.push(parsed.unwrap_or(0.0));
+        p = next;
+    }
+    Ok(Some((grid_widths_valid, p)))
+}
+
+/// Scans a `<w:trPr>` that holds at most a `<w:tblHeader>`, where `p` is
+/// after `<w:trPr>`. Returns whether the row is a header row, and the
+/// position after `</w:trPr>`.
+fn scan_fast_row_props(
+    scan: FastScan<'_>,
+    mut p: usize,
+    budget: &mut FastBudget,
+) -> Option<(bool, usize)> {
+    let bytes = scan.bytes();
+    let mut is_header = false;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 4);
+    if let Some(next) = scan_empty_tag(bytes, p, b"<w:tblHeader") {
+        is_header = true;
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 9);
+        p = next;
+    } else if let Some((vs, vl, next)) =
+        scan_w_val_tag(bytes, p, b"<w:tblHeader w:val=\"", scan.max_attr_bytes)
+    {
+        let v = &scan.source[vs..vs + vl];
+        is_header = !(v == "0"
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("none"));
+        budget.add(2, ELEMENT_OVERHEAD_BYTES + 9 + 5 + vl);
+        p = next;
+    }
+    (eq8(bytes, p, b"</w:trPr") && bytes.get(p + 8) == Some(&b'>')).then_some((is_header, p + 9))
+}
+
+/// Scans one `<w:tc>` that holds a single paragraph, where `p` is after
+/// `<w:tc>`, and pushes it to `out.cells`. Returns the position after `</w:tc>`.
+fn scan_fast_cell(
+    scan: FastScan<'_>,
+    mut p: usize,
+    budget: &mut FastBudget,
+    out: &mut FastBuffers,
+) -> Result<Option<usize>, XmlError> {
+    let bytes = scan.bytes();
+    let max_attr_bytes = scan.max_attr_bytes;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 2);
+
+    // Optional empty `<w:tcPr />` or `<w:tcPr/>` or `<w:tcPr></w:tcPr>`
+    if let Some(next) = scan_empty_tag(bytes, p, b"<w:tcPr") {
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 4);
+        p = next;
+    } else if eq8(bytes, p, b"<w:tcPr>")
+        && eq8(bytes, p + 8, b"</w:tcPr")
+        && bytes.get(p + 16) == Some(&b'>')
+    {
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 4);
+        p += 17;
+    }
+
+    // Single `<w:p>...</w:p>` inside `<w:tc>`
+    if !eq5(bytes, p, b"<w:p>") {
+        return Ok(None);
+    }
+    p += 5;
+    budget.add(1, ELEMENT_OVERHEAD_BYTES + 1);
+
+    let mut style_start = 0u32;
+    let mut style_len = 0u32;
+    let mut align = weavon_ast::Alignment::AlignDefault;
+
+    if eq7(bytes, p, b"<w:pPr>") {
+        p += 7;
+        budget.add(1, ELEMENT_OVERHEAD_BYTES + 3);
+        if let Some((vs, vl, next)) =
+            scan_w_val_tag(bytes, p, b"<w:pStyle w:val=\"", max_attr_bytes)
+        {
+            style_start = vs as u32;
+            style_len = vl as u32;
+            budget.add(2, ELEMENT_OVERHEAD_BYTES + 6 + 5 + vl);
+            p = next;
+        }
+        if let Some((vs, vl, next)) = scan_w_val_tag(bytes, p, b"<w:jc w:val=\"", max_attr_bytes) {
+            align = match &bytes[vs..vs + vl] {
+                b"left" | b"both" => weavon_ast::Alignment::AlignLeft,
+                b"center" => weavon_ast::Alignment::AlignCenter,
+                b"right" => weavon_ast::Alignment::AlignRight,
+                _ => weavon_ast::Alignment::AlignDefault,
+            };
+            budget.add(2, ELEMENT_OVERHEAD_BYTES + 2 + 5 + vl);
+            p = next;
+        }
+        if !eq8(bytes, p, b"</w:pPr>") {
+            return Ok(None);
+        }
+        p += 8;
+    }
+    budget.check()?;
+
+    let run_start = out.runs.len() as u32;
+    let Some(after_p) = scan_fast_para_runs(scan, p, budget, out)? else {
+        return Ok(None);
+    };
+    let run_end = out.runs.len() as u32;
+    p = after_p;
+
+    if !eq7(bytes, p, b"</w:tc>") {
+        return Ok(None);
+    }
+    out.cells.push(FastTableCell {
+        align,
+        style_start,
+        style_len,
+        run_start,
+        run_end,
+    });
+    Ok(Some(p + 7))
 }
 
 #[cold]
@@ -4524,16 +4601,37 @@ mod tests {
 
     const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
+    /// A sink that takes the root namespace and ignores the body.
+    struct NoopSink;
+
+    impl BodySink for NoopSink {
+        type Error = ();
+
+        fn root(&mut self, root: ElemRef<'_>, _arena: &Arena) -> Result<SymId, ()> {
+            Ok(root.ns_id())
+        }
+
+        fn sect_pr(&mut self, _sect: ElemRef<'_>) {}
+
+        fn fast_para(&mut self, _view: FastParaView<'_>) -> Result<bool, ()> {
+            Ok(false)
+        }
+
+        fn fast_table(&mut self, _view: FastTableView<'_>) -> Result<bool, ()> {
+            Ok(false)
+        }
+
+        fn body_child(&mut self, _child: ElemRef<'_>) -> Result<(), ()> {
+            Ok(())
+        }
+    }
+
     fn stream_xml(xml: &str) -> Result<bool, StreamError<()>> {
         stream_docx_body(
             xml.as_bytes().to_vec(),
             &XmlLimits::default(),
             false,
-            |root, _arena| Ok((root.ns_id(), ())),
-            |_sect, _| {},
-            |_fp, _runs, _links, _src, _dec, _| Ok(false),
-            |_ft, _gw, _rows, _cells, _runs, _links, _src, _dec, _| Ok(false),
-            |_child, _| Ok(()),
+            &mut NoopSink,
         )
     }
 
@@ -4743,34 +4841,20 @@ mod tests {
             tbl.push_str("</w:tr>");
         }
         tbl.push_str("</w:tbl>");
-        let mut grid_widths = Vec::new();
-        let mut rows = Vec::new();
-        let mut cells = Vec::new();
-        let mut runs = Vec::new();
-        let mut links = Vec::new();
-        let mut decoded = String::new();
-        let err = scan_fast_table(
-            tbl.as_bytes(),
-            &tbl,
-            0,
-            false,
-            false,
-            1024,
-            50,
-            1024 * 1024,
-            &mut grid_widths,
-            &mut rows,
-            &mut cells,
-            &mut runs,
-            &mut links,
-            &mut decoded,
-        );
+        let scan = FastScan {
+            source: &tbl,
+            r_bound: false,
+            m_bound: false,
+            max_attr_bytes: 1024,
+        };
+        let mut out = FastBuffers::new();
+        let err = scan_fast_table(scan, 0, FastBudget::new(50, 1024 * 1024), &mut out);
         assert!(matches!(err, Err(XmlError::DomBudget)));
         assert!(
-            cells.len() <= 20 && runs.len() <= 20,
+            out.cells.len() <= 20 && out.runs.len() <= 20,
             "scanner allocated too eagerly before budget abort: cells={}, runs={}",
-            cells.len(),
-            runs.len()
+            out.cells.len(),
+            out.runs.len()
         );
     }
 }
