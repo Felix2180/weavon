@@ -28,7 +28,7 @@ pub fn run_cgi() -> io::Result<()> {
 /// worker. A conversion over the limit gets `413`, and a conversion over the
 /// time limit gets `503`.
 ///
-/// Returns an I/O error if the worker cannot start or the response cannot be written.
+/// Returns an I/O error if the conversion thread cannot start or the response cannot be written.
 pub fn run_cgi_with_isolation(isolation: &Isolation) -> io::Result<()> {
     let timeout = number("PANDOC_SERVER_TIMEOUT").unwrap_or(ServerConfig::default().timeout_secs);
     let deadline = Deadline::new(Duration::from_secs(timeout));

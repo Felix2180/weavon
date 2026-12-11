@@ -177,8 +177,7 @@ impl Drop for Registration<'_> {
 }
 
 /// Answers `/healthz` and `/metrics` in native mode, without the conversion
-/// pool. `/healthz` gives 503 when `ready` gives `false`. Returns `None` for
-/// each other path.
+/// pool. Returns `None` for each other path.
 pub(crate) fn route(
     request: &Request,
     metrics: &ServerMetrics,

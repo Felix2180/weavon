@@ -174,7 +174,6 @@ struct Shared {
     active: AtomicUsize,
     /// The connections that keep their worker for a next request.
     keep_alive: AtomicUsize,
-    /// The child processes of the conversions, with [`Isolation::Children`].
     pool: Option<Arc<Pool>>,
 }
 
@@ -193,9 +192,10 @@ impl Shared {
         }
     }
 
-    /// Returns `true` when a conversion can start.
     fn ready(&self) -> bool {
-        self.pool.as_ref().is_none_or(|pool| pool.ready())
+        self.pool
+            .as_ref()
+            .is_none_or(|pool| pool.ready_or_start_child())
     }
 
     /// Counts one connection that has a worker, until the guard drops.

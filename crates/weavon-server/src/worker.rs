@@ -26,9 +26,6 @@ pub fn is_worker_start(first: &str) -> bool {
 /// parent and the key that the child sends first.
 pub const CHANNEL_VARIABLE: &str = "WEAVON_WORKER_CHANNEL";
 
-/// The version that a child sends after its key. A parent ends a child of a
-/// different version, for example a new program at the same path after an
-/// upgrade. Change the protocol number with each change of a frame.
 const VERSION: &str = concat!("weavon ", env!("CARGO_PKG_VERSION"), " (worker protocol 1)");
 
 const MAX_VERSION: usize = 256;
@@ -236,23 +233,12 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    /// Starts a child and sends it `settings`. A failed start goes to the
-    /// standard error of this process, because a caller can only refuse a
-    /// request with it.
     pub(crate) fn start(
         program: &Path,
         limit: MemoryLimit,
         kind: &str,
         settings: &[u8],
     ) -> io::Result<Self> {
-        Self::spawn(program, limit, kind, settings).inspect_err(|error| {
-            log(&format!(
-                "weavon: a conversion process did not start: {error}\n"
-            ));
-        })
-    }
-
-    fn spawn(program: &Path, limit: MemoryLimit, kind: &str, settings: &[u8]) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let key = new_key();
         let port = listener.local_addr()?.port();
@@ -412,14 +398,10 @@ pub(crate) fn run_once(
     }
 }
 
-/// Writes a message for the operator to standard error, with each control
-/// character as a picture.
 pub(crate) fn log(message: &str) {
     let _ = io::stderr().write_all(weavon::terminal_text(message).as_bytes());
 }
 
-/// Returns `false` for a job that is larger than `limit`. Such a job gets
-/// [`Outcome::MemoryStop`] before a child gets it.
 pub(crate) fn fits(limit: MemoryLimit, job: &[&[u8]]) -> bool {
     job.iter().map(|part| part.len() as u64).sum::<u64>() <= limit.bytes()
 }
@@ -433,9 +415,6 @@ fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, bool, Vec<u8>)> {
     Some((number, peak, last, frame))
 }
 
-/// Returns `true` for a child that its watcher stopped with
-/// [`STOP_MARK`] and [`MEMORY_EXIT_CODE`], or that ended with an abort after
-/// the allocator refused an allocation.
 fn is_memory_stop(code: Option<i32>, aborted: bool, stderr: &[u8]) -> bool {
     let holds = |part: &[u8]| stderr.windows(part.len()).any(|window| window == part);
     (code == Some(MEMORY_EXIT_CODE) && holds(STOP_MARK))
@@ -691,8 +670,6 @@ mod tests {
         assert!(matches!(outcome, Outcome::MemoryStop), "{outcome:?}");
     }
 
-    /// The state of a child when the thread that reads its standard error
-    /// does not start.
     #[cfg(unix)]
     #[test]
     fn a_child_with_only_its_process_ends_the_process_when_it_drops() {

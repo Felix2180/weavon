@@ -187,7 +187,6 @@ pub(crate) struct Pool {
     native: bool,
     settings: Vec<u8>,
     idle: Mutex<Vec<Child>>,
-    /// The children that run a job.
     busy: AtomicUsize,
 }
 
@@ -213,9 +212,7 @@ impl Pool {
         })
     }
 
-    /// Returns `true` when a child can take a job: an idle child runs, a
-    /// child runs a job, or a new child starts now.
-    pub(crate) fn ready(&self) -> bool {
+    pub(crate) fn ready_or_start_child(&self) -> bool {
         let Ok(mut idle) = self.idle.lock() else {
             return false;
         };
@@ -227,7 +224,11 @@ impl Pool {
     }
 
     fn start_child(&self) -> io::Result<Child> {
-        Child::start(&self.program, self.limit, KIND, &self.settings)
+        Child::start(&self.program, self.limit, KIND, &self.settings).inspect_err(|error| {
+            worker::log(&format!(
+                "weavon: a conversion process did not start: {error}\n"
+            ));
+        })
     }
 
     pub(crate) fn run(
@@ -325,7 +326,10 @@ pub(crate) fn run_cgi_request(
         }
         Outcome::MemoryStop => memory_response(limit.message(LimitOptions::None), false),
         Outcome::Stopped => Response::empty(503),
-        Outcome::Failed(_) => Response::empty(500),
+        Outcome::Failed(message) => {
+            worker::log(&format!("weavon: {message}\n"));
+            Response::empty(500)
+        }
     }
 }
 
