@@ -665,3 +665,30 @@ fn a_match_time_capture_drops_its_values_in_linear_time() {
         "{small} s for 3000 values, {large} s for 30000"
     );
 }
+
+#[test]
+fn a_compilation_without_memory_gives_a_memory_error() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(2_000_000_000),
+        max_memory: Some(64 << 20),
+    };
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let runtime = LuaRuntime::with_limits(mode, limits).unwrap();
+        let result = eval(
+            &runtime,
+            r#"
+            local p = lpeg.P(('x'):rep(1 << 20))
+            local filler = {}
+            repeat
+              filler[#filler + 1] = ('y'):rep(1 << 18)
+              collectgarbage()
+            until collectgarbage('count') >= (61 << 10)
+            local handled = false
+            local ok, message = xpcall(lpeg.match, function(m) handled = true return m end, p, 'x')
+            filler = nil
+            return tostring(ok) .. ' ' .. tostring(message) .. ' ' .. tostring(handled)
+            "#,
+        );
+        assert_eq!(result, "false not enough memory false", "{mode:?}");
+    }
+}

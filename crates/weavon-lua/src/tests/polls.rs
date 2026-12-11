@@ -513,3 +513,37 @@ fn a_loop_that_pays_work_at_each_step_keeps_the_size_of_its_stack() {
         Err(error) => panic!("the loop stopped: {error}"),
     }
 }
+
+#[test]
+fn the_work_of_a_state_counts_after_a_nested_state_ends() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(2_000_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let outer = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    let compare: mlua::Function = outer
+        .lua()
+        .load(
+            "local a, b = ('x'):rep(4 << 20), ('x'):rep(4 << 20) \
+             return function() for _ = 1, 3 do local _ = a == b end end",
+        )
+        .eval()
+        .unwrap();
+    let inner = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    run(&inner, "local s = ('x'):rep(1 << 20)").unwrap();
+    drop(inner);
+    let steps = || {
+        outer
+            .lua()
+            .app_data_ref::<std::rc::Rc<crate::runtime::VmControl>>()
+            .unwrap()
+            .steps_charged()
+    };
+    let before = steps();
+    compare.call::<()>(()).unwrap();
+    let charged = steps() - before;
+    assert!(
+        charged >= 3 * ((4 << 20) >> 6),
+        "the comparisons charged {charged} steps"
+    );
+}
