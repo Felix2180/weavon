@@ -260,8 +260,7 @@ impl Writer<'_> {
             .iter()
             .find(|c| ADMONITIONS.contains(&c.as_str()))
         {
-            if kind != "admonition"
-                && let Some((Block::Div(b), body)) = blocks.split_first()
+            if let Some((Block::Div(b), body)) = blocks.split_first()
                 && b.0.has_class("title")
             {
                 content = body;
