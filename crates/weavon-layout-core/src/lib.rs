@@ -4,9 +4,10 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod sink;
+#[macro_use]
+pub mod width;
 #[doc(hidden)]
 pub mod tables;
-pub mod width;
 
 pub use sink::{DeferredCr, FastLine, FastLineCheckpoint, Mark, Sink, Tape, TapeEvent};
 pub use width::{

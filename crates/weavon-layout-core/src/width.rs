@@ -16,6 +16,38 @@ pub(crate) enum Class {
     EmojiSkinToneMod = 6,
 }
 
+pub(crate) const CLASS_BITS: u32 = 3;
+const CLASS_MASK: u32 = (1 << CLASS_BITS) - 1;
+pub(crate) const EMOJI_FLAG_BITS: u32 = 2;
+pub(crate) const VARIATION_FLAG: u32 = 0b10;
+pub(crate) const SKIN_TONE_FLAG: u32 = 0b01;
+
+macro_rules! ranges {
+    ($(($start:literal, $class:ident)),* $(,)?) => {
+        pub(crate) static RANGES: &[u32] = &[$(
+            ($start << $crate::width::CLASS_BITS) | $crate::width::Class::$class as u32
+        ),*];
+
+        #[cfg(test)]
+        pub(crate) static RANGE_ROWS: &[(u32, $crate::width::Class)] =
+            &[$(($start, $crate::width::Class::$class)),*];
+    };
+}
+
+macro_rules! emojis {
+    ($(($start:literal, $variation:literal, $skin:literal)),* $(,)?) => {
+        pub(crate) static EMOJI: &[u32] = &[$(
+            ($start << $crate::width::EMOJI_FLAG_BITS)
+                | ($variation as u32 * $crate::width::VARIATION_FLAG)
+                | ($skin as u32 * $crate::width::SKIN_TONE_FLAG)
+        ),*];
+
+        #[cfg(any(test, feature = "test-hooks"))]
+        pub static EMOJI_ROWS: &[(u32, bool, bool)] =
+            &[$(($start, $variation, $skin)),*];
+    };
+}
+
 /// The class of the code points in the ranges that `doclayout` checks
 /// before its table. For a few code points the result differs from the
 /// table, and Pandoc uses this result.
@@ -115,11 +147,11 @@ fn class_of(c: char) -> Class {
 
 fn table_class(c: char) -> Class {
     let cp = u32::from(c);
-    let index = RANGES.partition_point(|&entry| entry >> 3 <= cp);
+    let index = RANGES.partition_point(|&entry| entry >> CLASS_BITS <= cp);
     match index
         .checked_sub(1)
         .and_then(|i| RANGES.get(i))
-        .map(|entry| entry & 7)
+        .map(|entry| entry & CLASS_MASK)
     {
         Some(0) => Class::Narrow,
         Some(1) => Class::Wide,
@@ -135,10 +167,10 @@ fn table_class(c: char) -> Class {
 fn emoji_info(c: char) -> Option<(bool, bool)> {
     let cp = u32::from(c);
     EMOJI
-        .binary_search_by_key(&cp, |&entry| entry >> 2)
+        .binary_search_by_key(&cp, |&entry| entry >> EMOJI_FLAG_BITS)
         .ok()
         .and_then(|i| EMOJI.get(i))
-        .map(|&entry| (entry & 2 != 0, entry & 1 != 0))
+        .map(|&entry| (entry & VARIATION_FLAG != 0, entry & SKIN_TONE_FLAG != 0))
 }
 
 #[cfg(test)]

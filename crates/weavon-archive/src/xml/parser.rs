@@ -74,7 +74,7 @@ struct Parser<'a, 'pi> {
     interned: Vec<Arc<str>>,
     entities: BTreeMap<Text, Text>,
     external_system_ids: BTreeMap<Text, Text>,
-    /// The parameter entities under [`ExternalEntities::Refuse`]: the system
+    /// The parameter entities under [`ExternalEntities::Refuse`](super::ExternalEntities::Refuse): the system
     /// identifier of an external one, `None` for an internal one.
     parameter_entities: BTreeMap<Text, Option<Text>>,
     entity_bytes: usize,
