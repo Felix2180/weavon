@@ -629,64 +629,9 @@ impl<'a> SvgParser<'a> {
             return Ok(());
         };
         let tag = node.tag.clone();
-
-        // Check `display: none` before descending into children.
         let props = self.collect_properties(node_id);
-        if props
-            .get("display")
-            .is_some_and(|v| v.eq_ignore_ascii_case("none"))
-        {
+        if self.skip_element(node_id, &tag, &props) {
             return Ok(());
-        }
-
-        // Record unsupported attributes on visible elements.
-        if let Some(f) = props.get("filter")
-            && !f.eq_ignore_ascii_case("none")
-        {
-            self.note_unsupported("filter", format!("filter=\"{f}\""));
-        }
-        if let Some(m) = props.get("mask")
-            && !m.eq_ignore_ascii_case("none")
-        {
-            self.note_unsupported("mask", format!("mask=\"{m}\""));
-        }
-
-        // Handle non-rendered container or unsupported element tags.
-        match tag.to_ascii_lowercase().as_str() {
-            "defs" | "style" | "title" | "desc" | "metadata" | "clippath" | "lineargradient"
-            | "radialgradient" | "marker" => return Ok(()),
-            // A symbol is drawn only as the target of a `<use>` element.
-            "symbol" if self.use_stack.last() != Some(&node_id) => return Ok(()),
-            "filter" => {
-                self.note_unsupported("filter", "<filter> element is not supported");
-                return Ok(());
-            }
-            "mask" => {
-                self.note_unsupported("mask", "<mask> element is not supported");
-                return Ok(());
-            }
-            "pattern" => {
-                self.note_unsupported("pattern", "<pattern> element is not supported");
-                return Ok(());
-            }
-            "foreignobject" => {
-                self.note_unsupported("foreignObject", "<foreignObject> element is not supported");
-                return Ok(());
-            }
-            "image" => {
-                let href = self
-                    .nodes
-                    .get(node_id)
-                    .and_then(Node::href)
-                    .unwrap_or("")
-                    .to_owned();
-                self.note_unsupported(
-                    "image",
-                    format!("<image> reference \"{href}\" is not supported"),
-                );
-                return Ok(());
-            }
-            _ => {}
         }
 
         let local_xform = self
@@ -695,77 +640,13 @@ impl<'a> SvgParser<'a> {
             .and_then(|n| n.attr("transform"))
             .map(parse_transform)
             .unwrap_or_default();
-        let mut xform = parent_xform.multiply(local_xform);
+        let xform = parent_xform.multiply(local_xform);
 
         let mut style = apply_properties(parent_style, &props);
-
-        // Resolve element-level clip-path (in post-transform user space).
-        let mut bbox_clip_id: Option<String> = None;
-        if let Some(clip_attr) = props.get("clip-path")
-            && let Some(cid) = extract_url_id(clip_attr)
-            && let Some((clip_paths, clip_xform, is_obb)) = self.resolve_clip_path(&cid, depth)?
-        {
-            if is_obb {
-                bbox_clip_id = Some(cid);
-            } else {
-                style.clip = Some(push_clip(
-                    &style.clip,
-                    ClipPath {
-                        paths: clip_paths,
-                        transform: xform.multiply(clip_xform),
-                    },
-                ));
-            }
-        }
+        let bbox_clip_id = self.element_clip(&props, xform, depth, &mut style)?;
 
         match tag.to_ascii_lowercase().as_str() {
-            "svg" => {
-                let parent_viewport = (self.viewport_w, self.viewport_h);
-                if !is_root_svg {
-                    let Some(node) = self.nodes.get(node_id) else {
-                        return Ok(());
-                    };
-                    let length = |name, reference| {
-                        node.attr(name)
-                            .and_then(|v| parse_length(v, reference, style.font_size))
-                    };
-                    let x = length("x", self.viewport_w).unwrap_or(0.0);
-                    let y = length("y", self.viewport_h).unwrap_or(0.0);
-                    let width = length("width", self.viewport_w).unwrap_or(self.viewport_w);
-                    let height = length("height", self.viewport_h).unwrap_or(self.viewport_h);
-                    if width <= 0.0 || height <= 0.0 {
-                        return Ok(());
-                    }
-                    xform = xform.multiply(Transform::translate(x, y));
-                    let view_box = node.attr("viewBox").and_then(parse_view_box);
-                    if view_box.is_some() {
-                        let sub = Scene {
-                            width,
-                            height,
-                            view_box,
-                            baseline: None,
-                            items: Vec::new(),
-                        };
-                        xform = xform.multiply(sub.view_box_transform());
-                    }
-                    self.viewport_w = view_box.map_or(width, |vb| vb[2]);
-                    self.viewport_h = view_box.map_or(height, |vb| vb[3]);
-                }
-                let children = self.element_children(node_id);
-                self.ancestors.push(node_id);
-                let mut res = Ok(());
-                for cid in children {
-                    if let Err(err) =
-                        self.visit_element(cid, &style, xform, depth + 1, false, items)
-                    {
-                        res = Err(err);
-                        break;
-                    }
-                }
-                self.ancestors.pop();
-                (self.viewport_w, self.viewport_h) = parent_viewport;
-                res?;
-            }
+            "svg" => self.visit_svg_element(node_id, &style, xform, depth, is_root_svg, items)?,
             "g" | "a" | "symbol" => {
                 if bbox_clip_id.is_some() {
                     self.note_unsupported(
@@ -773,91 +654,9 @@ impl<'a> SvgParser<'a> {
                         "objectBoundingBox clips on containers and text are not supported",
                     );
                 }
-                let children = self.element_children(node_id);
-                self.ancestors.push(node_id);
-                let mut res = Ok(());
-                for cid in children {
-                    if let Err(err) =
-                        self.visit_element(cid, &style, xform, depth + 1, false, items)
-                    {
-                        res = Err(err);
-                        break;
-                    }
-                }
-                self.ancestors.pop();
-                res?;
+                self.visit_children(node_id, &style, xform, depth, items)?;
             }
-            "use" => {
-                let (href, ux, uy) = self
-                    .nodes
-                    .get(node_id)
-                    .map(|n| {
-                        let href = n.href().map(str::to_owned);
-                        let ux = n
-                            .attr("x")
-                            .and_then(|v| parse_length(v, self.viewport_w, style.font_size))
-                            .unwrap_or(0.0);
-                        let uy = n
-                            .attr("y")
-                            .and_then(|v| parse_length(v, self.viewport_h, style.font_size))
-                            .unwrap_or(0.0);
-                        (href, ux, uy)
-                    })
-                    .unwrap_or((None, 0.0, 0.0));
-                if let Some(href) = href
-                    && let Some(target_name) = href.trim().strip_prefix('#')
-                    && let Some(&target_id) = self.ids.get(target_name)
-                {
-                    if self.use_stack.contains(&target_id) {
-                        return Err(BoxVecErr(Box::new(VectorError::UseCycle(
-                            target_name.to_owned(),
-                        ))));
-                    }
-                    self.use_expansions = self.use_expansions.saturating_add(1);
-                    if self.use_expansions > self.limits.max_use_expansions {
-                        return Err(limit_err("max_use_expansions"));
-                    }
-                    let mut use_xform = xform.multiply(Transform::translate(ux, uy));
-                    let parent_viewport = (self.viewport_w, self.viewport_h);
-                    if let Some(symbol) = self
-                        .nodes
-                        .get(target_id)
-                        .filter(|n| n.tag.eq_ignore_ascii_case("symbol"))
-                    {
-                        // The symbol is drawn like a nested `<svg>`. Its width and height come
-                        // from the `<use>` element, or else fill the current viewport.
-                        let size = |name, reference| {
-                            self.nodes
-                                .get(node_id)
-                                .and_then(|n| n.attr(name))
-                                .and_then(|v| parse_length(v, reference, style.font_size))
-                                .unwrap_or(reference)
-                        };
-                        let width = size("width", self.viewport_w);
-                        let height = size("height", self.viewport_h);
-                        if width <= 0.0 || height <= 0.0 {
-                            return Ok(());
-                        }
-                        let view_box = symbol.attr("viewBox").and_then(parse_view_box);
-                        let viewport = Scene {
-                            width,
-                            height,
-                            view_box,
-                            baseline: None,
-                            items: Vec::new(),
-                        };
-                        use_xform = use_xform.multiply(viewport.view_box_transform());
-                        self.viewport_w = view_box.map_or(width, |vb| vb[2]);
-                        self.viewport_h = view_box.map_or(height, |vb| vb[3]);
-                    }
-                    self.use_stack.push(target_id);
-                    let res =
-                        self.visit_element(target_id, &style, use_xform, depth + 1, false, items);
-                    self.use_stack.pop();
-                    (self.viewport_w, self.viewport_h) = parent_viewport;
-                    res?;
-                }
-            }
+            "use" => self.visit_use(node_id, &style, xform, depth, items)?,
             "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "path" => {
                 if !style.visible {
                     return Ok(());
@@ -916,24 +715,249 @@ impl<'a> SvgParser<'a> {
                 }
                 self.emit_text_element(node_id, &style, xform, depth, items)?;
             }
-            _ => {
-                // Unknown container element: still traverse children gracefully.
-                let children = self.element_children(node_id);
-                self.ancestors.push(node_id);
-                let mut res = Ok(());
-                for cid in children {
-                    if let Err(err) =
-                        self.visit_element(cid, &style, xform, depth + 1, false, items)
-                    {
-                        res = Err(err);
-                        break;
-                    }
-                }
-                self.ancestors.pop();
-                res?;
-            }
+            // Unknown container element: still traverse children gracefully.
+            _ => self.visit_children(node_id, &style, xform, depth, items)?,
         }
         Ok(())
+    }
+
+    /// Returns `true` for an element that draws nothing: an element with
+    /// `display: none`, a non-rendered container or an unsupported element.
+    /// Records each unsupported feature of a visible element.
+    fn skip_element(&mut self, node_id: usize, tag: &str, props: &HashMap<String, String>) -> bool {
+        // Check `display: none` before descending into children.
+        if props
+            .get("display")
+            .is_some_and(|v| v.eq_ignore_ascii_case("none"))
+        {
+            return true;
+        }
+
+        // Record unsupported attributes on visible elements.
+        if let Some(f) = props.get("filter")
+            && !f.eq_ignore_ascii_case("none")
+        {
+            self.note_unsupported("filter", format!("filter=\"{f}\""));
+        }
+        if let Some(m) = props.get("mask")
+            && !m.eq_ignore_ascii_case("none")
+        {
+            self.note_unsupported("mask", format!("mask=\"{m}\""));
+        }
+
+        // Handle non-rendered container or unsupported element tags.
+        match tag.to_ascii_lowercase().as_str() {
+            "defs" | "style" | "title" | "desc" | "metadata" | "clippath" | "lineargradient"
+            | "radialgradient" | "marker" => true,
+            // A symbol is drawn only as the target of a `<use>` element.
+            "symbol" if self.use_stack.last() != Some(&node_id) => true,
+            "filter" => {
+                self.note_unsupported("filter", "<filter> element is not supported");
+                true
+            }
+            "mask" => {
+                self.note_unsupported("mask", "<mask> element is not supported");
+                true
+            }
+            "pattern" => {
+                self.note_unsupported("pattern", "<pattern> element is not supported");
+                true
+            }
+            "foreignobject" => {
+                self.note_unsupported("foreignObject", "<foreignObject> element is not supported");
+                true
+            }
+            "image" => {
+                let href = self
+                    .nodes
+                    .get(node_id)
+                    .and_then(Node::href)
+                    .unwrap_or("")
+                    .to_owned();
+                self.note_unsupported(
+                    "image",
+                    format!("<image> reference \"{href}\" is not supported"),
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Resolves the element-level clip-path (in post-transform user space)
+    /// into `style.clip`. Returns the id of an `objectBoundingBox` clip,
+    /// which needs the bounds of the shape.
+    fn element_clip(
+        &mut self,
+        props: &HashMap<String, String>,
+        xform: Transform,
+        depth: usize,
+        style: &mut StyleState,
+    ) -> VecResult<Option<String>> {
+        if let Some(clip_attr) = props.get("clip-path")
+            && let Some(cid) = extract_url_id(clip_attr)
+            && let Some((clip_paths, clip_xform, is_obb)) = self.resolve_clip_path(&cid, depth)?
+        {
+            if is_obb {
+                return Ok(Some(cid));
+            }
+            style.clip = Some(push_clip(
+                &style.clip,
+                ClipPath {
+                    paths: clip_paths,
+                    transform: xform.multiply(clip_xform),
+                },
+            ));
+        }
+        Ok(None)
+    }
+
+    fn visit_children(
+        &mut self,
+        node_id: usize,
+        style: &StyleState,
+        xform: Transform,
+        depth: usize,
+        items: &mut Vec<Item>,
+    ) -> VecResult<()> {
+        let children = self.element_children(node_id);
+        self.ancestors.push(node_id);
+        let mut res = Ok(());
+        for cid in children {
+            if let Err(err) = self.visit_element(cid, style, xform, depth + 1, false, items) {
+                res = Err(err);
+                break;
+            }
+        }
+        self.ancestors.pop();
+        res
+    }
+
+    fn visit_svg_element(
+        &mut self,
+        node_id: usize,
+        style: &StyleState,
+        mut xform: Transform,
+        depth: usize,
+        is_root_svg: bool,
+        items: &mut Vec<Item>,
+    ) -> VecResult<()> {
+        let parent_viewport = (self.viewport_w, self.viewport_h);
+        if !is_root_svg {
+            let Some(node) = self.nodes.get(node_id) else {
+                return Ok(());
+            };
+            let length = |name, reference| {
+                node.attr(name)
+                    .and_then(|v| parse_length(v, reference, style.font_size))
+            };
+            let x = length("x", self.viewport_w).unwrap_or(0.0);
+            let y = length("y", self.viewport_h).unwrap_or(0.0);
+            let width = length("width", self.viewport_w).unwrap_or(self.viewport_w);
+            let height = length("height", self.viewport_h).unwrap_or(self.viewport_h);
+            if width <= 0.0 || height <= 0.0 {
+                return Ok(());
+            }
+            xform = xform.multiply(Transform::translate(x, y));
+            let view_box = node.attr("viewBox").and_then(parse_view_box);
+            if view_box.is_some() {
+                let sub = Scene {
+                    width,
+                    height,
+                    view_box,
+                    baseline: None,
+                    items: Vec::new(),
+                };
+                xform = xform.multiply(sub.view_box_transform());
+            }
+            self.viewport_w = view_box.map_or(width, |vb| vb[2]);
+            self.viewport_h = view_box.map_or(height, |vb| vb[3]);
+        }
+        let res = self.visit_children(node_id, style, xform, depth, items);
+        (self.viewport_w, self.viewport_h) = parent_viewport;
+        res
+    }
+
+    fn visit_use(
+        &mut self,
+        node_id: usize,
+        style: &StyleState,
+        xform: Transform,
+        depth: usize,
+        items: &mut Vec<Item>,
+    ) -> VecResult<()> {
+        let (href, ux, uy) = self
+            .nodes
+            .get(node_id)
+            .map(|n| {
+                let href = n.href().map(str::to_owned);
+                let ux = n
+                    .attr("x")
+                    .and_then(|v| parse_length(v, self.viewport_w, style.font_size))
+                    .unwrap_or(0.0);
+                let uy = n
+                    .attr("y")
+                    .and_then(|v| parse_length(v, self.viewport_h, style.font_size))
+                    .unwrap_or(0.0);
+                (href, ux, uy)
+            })
+            .unwrap_or((None, 0.0, 0.0));
+        let Some(href) = href else {
+            return Ok(());
+        };
+        let Some(target_name) = href.trim().strip_prefix('#') else {
+            return Ok(());
+        };
+        let Some(&target_id) = self.ids.get(target_name) else {
+            return Ok(());
+        };
+        if self.use_stack.contains(&target_id) {
+            return Err(BoxVecErr(Box::new(VectorError::UseCycle(
+                target_name.to_owned(),
+            ))));
+        }
+        self.use_expansions = self.use_expansions.saturating_add(1);
+        if self.use_expansions > self.limits.max_use_expansions {
+            return Err(limit_err("max_use_expansions"));
+        }
+        let mut use_xform = xform.multiply(Transform::translate(ux, uy));
+        let parent_viewport = (self.viewport_w, self.viewport_h);
+        if let Some(symbol) = self
+            .nodes
+            .get(target_id)
+            .filter(|n| n.tag.eq_ignore_ascii_case("symbol"))
+        {
+            // The symbol is drawn like a nested `<svg>`. Its width and height come
+            // from the `<use>` element, or else fill the current viewport.
+            let size = |name, reference| {
+                self.nodes
+                    .get(node_id)
+                    .and_then(|n| n.attr(name))
+                    .and_then(|v| parse_length(v, reference, style.font_size))
+                    .unwrap_or(reference)
+            };
+            let width = size("width", self.viewport_w);
+            let height = size("height", self.viewport_h);
+            if width <= 0.0 || height <= 0.0 {
+                return Ok(());
+            }
+            let view_box = symbol.attr("viewBox").and_then(parse_view_box);
+            let viewport = Scene {
+                width,
+                height,
+                view_box,
+                baseline: None,
+                items: Vec::new(),
+            };
+            use_xform = use_xform.multiply(viewport.view_box_transform());
+            self.viewport_w = view_box.map_or(width, |vb| vb[2]);
+            self.viewport_h = view_box.map_or(height, |vb| vb[3]);
+        }
+        self.use_stack.push(target_id);
+        let res = self.visit_element(target_id, style, use_xform, depth + 1, false, items);
+        self.use_stack.pop();
+        (self.viewport_w, self.viewport_h) = parent_viewport;
+        res
     }
 
     fn element_children(&self, node_id: usize) -> Vec<usize> {
