@@ -278,9 +278,6 @@ impl Child {
         deadline: Option<Instant>,
         stop: &dyn Fn() -> bool,
     ) -> Outcome {
-        if job.iter().map(|part| part.len() as u64).sum::<u64>() > self.limit.bytes() {
-            return Outcome::MemoryStop;
-        }
         self.job += 1;
         let number = self.job.to_le_bytes();
         let mut parts = vec![number.as_slice()];
@@ -363,10 +360,19 @@ pub(crate) fn run_once(
     job: &[&[u8]],
     deadline: Option<Instant>,
 ) -> Outcome {
+    if !fits(limit, job) {
+        return Outcome::MemoryStop;
+    }
     match Child::start(program, limit, kind, settings) {
         Ok(mut child) => child.run(job, deadline, &|| false),
         Err(error) => Outcome::Failed(format!("the conversion process did not start: {error}")),
     }
+}
+
+/// Returns `false` for a job that is larger than `limit`. Such a job gets
+/// [`Outcome::MemoryStop`] before a child gets it.
+pub(crate) fn fits(limit: MemoryLimit, job: &[&[u8]]) -> bool {
+    job.iter().map(|part| part.len() as u64).sum::<u64>() <= limit.bytes()
 }
 
 fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, bool, Vec<u8>)> {

@@ -10,7 +10,7 @@ use weavon_core::{CancelToken, CompatMode};
 
 use crate::http::{Deadline, Request, Response};
 use crate::routes::{self, Scope};
-use crate::worker::{Child, Decoder, Encoder, Job, Outcome, Reply};
+use crate::worker::{self, Child, Decoder, Encoder, Job, Outcome, Reply};
 use crate::{ServerConfig, ServerLimits, v1};
 
 const KIND: &str = "http";
@@ -221,16 +221,20 @@ impl Pool {
         respond: impl FnOnce(Response),
     ) {
         let structured = self.native && v1::handles(&request.target);
-        let taken = self.idle.lock().ok().and_then(|mut idle| idle.pop());
-        let Some(mut child) = taken.map_or_else(|| self.start_child().ok(), Some) else {
-            respond(error_response(500, structured));
-            return;
-        };
         let (path, query) = request
             .target
             .split_once('?')
             .unwrap_or((&request.target, ""));
         let job = encode_job(request, path, query, deadline.remaining());
+        if !worker::fits(self.limit, &[&job]) {
+            respond(self.response(Outcome::MemoryStop, structured));
+            return;
+        }
+        let taken = self.idle.lock().ok().and_then(|mut idle| idle.pop());
+        let Some(mut child) = taken.map_or_else(|| self.start_child().ok(), Some) else {
+            respond(error_response(500, structured));
+            return;
+        };
         let kill_at = deadline
             .instant()
             .and_then(|instant| instant.checked_add(KILL_GRACE));
