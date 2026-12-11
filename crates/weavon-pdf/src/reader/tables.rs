@@ -487,7 +487,10 @@ pub(crate) fn extract_ruled_tables(
         }
 
         let coord = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
-        let (v_wall, h_wall) = grid_walls(&xs, &ys, &cv, &ch);
+        let GridWalls {
+            vertical: v_wall,
+            horizontal: h_wall,
+        } = grid_walls(&xs, &ys, &cv, &ch);
 
         let cell_specs = merged_cells(&v_wall, &h_wall, num_rows, num_cols);
 
@@ -592,7 +595,12 @@ pub(crate) fn extract_ruled_tables(
     Ok((tables, consumed))
 }
 
-fn grid_walls(xs: &[f64], ys: &[f64], cv: &[PageRule], ch: &[PageRule]) -> (BoolGrid, BoolGrid) {
+struct GridWalls {
+    vertical: BoolGrid,
+    horizontal: BoolGrid,
+}
+
+fn grid_walls(xs: &[f64], ys: &[f64], cv: &[PageRule], ch: &[PageRule]) -> GridWalls {
     let num_rows = ys.len() - 1;
     let num_cols = xs.len() - 1;
     let coord = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
@@ -619,7 +627,10 @@ fn grid_walls(xs: &[f64], ys: &[f64], cv: &[PageRule], ch: &[PageRule]) -> (Bool
             h_wall.set(r, c, has);
         }
     }
-    (v_wall, h_wall)
+    GridWalls {
+        vertical: v_wall,
+        horizontal: h_wall,
+    }
 }
 
 fn merged_cells(

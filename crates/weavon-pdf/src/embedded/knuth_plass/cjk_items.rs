@@ -140,7 +140,7 @@ impl CjkItemStream<'_> {
         // (the common case after `words()` splits CJK text at UAX #14
         // break points): skips `strip_soft_hyphens`, `RunStyle::clone`,
         // and `grapheme_clusters`.
-        if self.push_cjk_atom_fast(raw_text, style_id) {
+        if self.try_push_cjk_atom_fast(raw_text, style_id) {
             return Some(());
         }
 
@@ -230,7 +230,7 @@ impl CjkItemStream<'_> {
         (self.items.len() <= MAX_KP_ITEMS).then_some(())
     }
 
-    fn push_cjk_atom_fast(&mut self, raw_text: &str, style_id: StyleId) -> bool {
+    fn try_push_cjk_atom_fast(&mut self, raw_text: &str, style_id: StyleId) -> bool {
         let mut fast_chars = raw_text.chars();
         if let (Some(first_ch), None) = (fast_chars.next(), fast_chars.next())
             && first_ch != '\u{00AD}'
