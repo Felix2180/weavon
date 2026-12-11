@@ -242,6 +242,53 @@ fn read_utf8_lf(path: &Path) -> std::io::Result<String> {
     String::from_utf8(raw).map_err(std::io::Error::other)
 }
 
+/// The check of the C stack of the thread for the C calls of Lua, in place of
+/// `luaE_checkcstack` of lstate.c.
+const WEAVON_CSTACK_C: &str = r#"/*
+** The C stack that the C calls of Lua leave on the thread. A C call with
+** less than WEAVON_CSTACK_RESERVE bytes left stops with "C stack
+** overflow", as the call of LUAI_MAXCCALLS does. The message handler of
+** that error runs with the stack between the two values, and a C call
+** with less than WEAVON_CSTACK_ERRRESERVE bytes left raises an error in
+** error handling. WEAVON_CSTACK_ERRRESERVE is more than four times the
+** largest stack that a test measured from one C call of Lua to the next,
+** in a clang build of its kind. The build with no optimization was also
+** measured with the address sanitizer.
+*/
+#if defined(__OPTIMIZE__)
+#define WEAVON_CSTACK_RESERVE	(128 * 1024)
+#define WEAVON_CSTACK_ERRRESERVE	(64 * 1024)
+#else
+#define WEAVON_CSTACK_RESERVE	(512 * 1024)
+#define WEAVON_CSTACK_ERRRESERVE	(256 * 1024)
+#endif
+
+
+/* return true when the C stack of the thread is short for a C call */
+int weavon_cstack_short (void) {
+  char here;
+  return weavon_stack_left(&here) < WEAVON_CSTACK_RESERVE;
+}
+
+
+/*
+** Called when 'getCcalls(L)' is larger or equal to LUAI_MAXCCALLS, or when
+** the C stack of the thread is short. A short stack counts as the call of
+** LUAI_MAXCCALLS, so the message handler of the error has the same room
+** of calls.
+*/
+void luaE_checkcstack (lua_State *L) {
+  char here;
+  if (getCcalls(L) < LUAI_MAXCCALLS)
+    L->nCcalls += LUAI_MAXCCALLS - getCcalls(L);
+  if (getCcalls(L) == LUAI_MAXCCALLS)
+    luaG_runerror(L, "C stack overflow");
+  else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11) ||
+           weavon_stack_left(&here) < WEAVON_CSTACK_ERRRESERVE)
+    luaD_errerr(L);  /* error while handling stack error */
+}
+"#;
+
 /// Generates `$OUT_DIR/weavon_poll.h` and instrumented copies of Lua C files
 /// whose loops can run for a long time without returning to the Lua VM.
 /// The vendored files in `lua-5.4.8/` and `lpeg-1.1.0/` stay byte-identical to
@@ -259,6 +306,8 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         "extern void weavon_taint(lua_State *L);\n",
         "extern void weavon_track_file(lua_State *L);\n",
         "extern void weavon_throw_stopped(lua_State *L);\n",
+        "extern size_t weavon_stack_left(const void *at);\n",
+        "extern int weavon_cstack_short(void);\n",
         "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
         "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
         "extern void weavon_lpeg_caplist_free(lua_State *L, int caplist_idx);\n",
@@ -563,6 +612,8 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
 
     // 9. ldo.c: charge large Lua stack growth and stack overflows against the
     //    work budget so repeated recursion overflows inside pcall stop promptly.
+    //    A C call of Lua and a resume also stop when the C stack of the thread
+    //    is short (`weavon_cstack_short` in lstate.c).
     let mut ldo = read_utf8_lf(&lua_dir.join("ldo.c"))?;
     for (needle, replacement) in [
         (
@@ -572,6 +623,14 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         (
             "    if (l_likely(newsize <= LUAI_MAXSTACK))\n      return luaD_reallocstack(L, newsize, raiseerror);\n  }\n  /* else stack overflow */\n  /* add extra size to be able to handle the error message */\n  luaD_reallocstack(L, ERRORSTACKSIZE, raiseerror);\n  if (raiseerror)\n    luaG_runerror(L, \"stack overflow\");\n",
             "    if (l_likely(newsize <= LUAI_MAXSTACK)) {\n      int ok = luaD_reallocstack(L, newsize, raiseerror);\n      if (ok && raiseerror && newsize >= 1024) {\n        weavon_charge_work(L, (unsigned int)newsize * 64u);\n      }\n      return ok;\n    }\n  }\n  /* else stack overflow */\n  /* add extra size to be able to handle the error message */\n  luaD_reallocstack(L, ERRORSTACKSIZE, raiseerror);\n  if (raiseerror) {\n    weavon_charge_work(L, (unsigned int)LUAI_MAXSTACK * 64u);\n    luaG_runerror(L, \"stack overflow\");\n  }\n",
+        ),
+        (
+            "  L->nCcalls += inc;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS)) {\n",
+            "  L->nCcalls += inc;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short())) {\n",
+        ),
+        (
+            "  if (getCcalls(L) >= LUAI_MAXCCALLS)\n    return resume_error(L, \"C stack overflow\", nargs);\n",
+            "  if (getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short())\n    return resume_error(L, \"C stack overflow\", nargs);\n",
         ),
     ] {
         ldo = patch_once(&ldo, "ldo.c", needle, replacement)?;
@@ -632,6 +691,27 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
     )?;
     std::fs::write(out.join("loslib_inst.c"), loslib)?;
+
+    // 13. lstate.c: the C calls of Lua also stop when the C stack of the
+    //     thread is short, with the error of LUAI_MAXCCALLS.
+    let mut lstate = read_utf8_lf(&lua_dir.join("lstate.c"))?;
+    for (needle, replacement) in [
+        (
+            "#include \"ltm.h\"\n",
+            "#include \"ltm.h\"\n#include \"weavon_poll.h\"\n",
+        ),
+        (
+            "void luaE_checkcstack (lua_State *L) {\n  if (getCcalls(L) == LUAI_MAXCCALLS)\n    luaG_runerror(L, \"C stack overflow\");\n  else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11))\n    luaD_errerr(L);  /* error while handling stack error */\n}\n",
+            WEAVON_CSTACK_C,
+        ),
+        (
+            "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS))\n    luaE_checkcstack(L);\n",
+            "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short()))\n    luaE_checkcstack(L);\n",
+        ),
+    ] {
+        lstate = patch_once(&lstate, "lstate.c", needle, replacement)?;
+    }
+    std::fs::write(out.join("lstate_inst.c"), lstate)?;
     std::fs::write(
         out.join("weavon_finalizer.c"),
         read_utf8_lf(Path::new("src/weavon_finalizer.c"))?,
@@ -798,7 +878,7 @@ fn main() -> std::io::Result<()> {
         "#include \"lmem.c\"\n",
         "#include \"lundump.c\"\n",
         "#include \"ldump.c\"\n",
-        "#include \"lstate.c\"\n",
+        "#include \"lstate_inst.c\"\n",
         "#include \"lgc_inst.c\"\n",
         "#include \"llex.c\"\n",
         "#include \"lcode.c\"\n",

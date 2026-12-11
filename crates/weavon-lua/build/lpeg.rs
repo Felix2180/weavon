@@ -39,16 +39,16 @@ pub(super) fn generate(lpeg_dir: &Path, out: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The bound of each recursive walk of a pattern tree, which `lptree.c`
-/// implements. A walk of a tree that is too deep for the C stack gives a Lua
-/// error in place of a C stack overflow.
+/// The bound of each recursive walk of a pattern tree and of the captures of
+/// a match, which `lptree.c` implements. A walk or a capture that is too deep
+/// for the C stack gives a Lua error in place of a C stack overflow.
 const WEAVON_LPEG_H: &str = r#"/*
 ** The bound of each recursive walk of a pattern tree. Each recursive
 ** walker stops when the C stack of its thread has less than
 ** WEAVON_LPEG_RESERVE bytes left, and charges its work to the state that
 ** began the walk. A walker with a state raises a Lua error at a limit. A
 ** walker with no state stops, and the function that began the walk raises
-** the error.
+** the error. The captures of a match also stop at WEAVON_LPEG_RESERVE.
 */
 
 #ifndef weavon_lpeg_h
@@ -97,11 +97,12 @@ typedef struct WeavonLpegWalk {
   int stop;  /* WEAVON_LPEG_GO, or why a walker stopped */
 } WeavonLpegWalk;
 
-extern int weavon_stack_limits (uintptr_t *low, uintptr_t *high);
+extern size_t weavon_stack_left (const void *at);
 extern int weavon_protected_call (lua_State *L,
                                   void (*f) (lua_State *L, void *ud), void *ud);
 extern int weavon_charge_work_quiet (lua_State *L, unsigned int steps);
 
+int weavon_lpeg_short (void);
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L);
 void weavon_lpeg_check (lua_State *L);
 void weavon_lpeg_end (lua_State *L, WeavonLpegWalk saved);
@@ -620,35 +621,28 @@ static Instruction *getcode (lua_State *L, Pattern *p, int idx) {
 static WEAVON_TLS WeavonLpegWalk weavon_walk;
 
 /*
-** The stack of this thread, from 'weavon_stack_low' to 'weavon_stack_high'.
-** Both are 0 when the thread gives no limits.
-*/
-static WEAVON_TLS int weavon_stack_read;
-static WEAVON_TLS uintptr_t weavon_stack_low;
-static WEAVON_TLS uintptr_t weavon_stack_high;
-
-
-static void readstack (void) {
-  uintptr_t low, high;
-  weavon_stack_read = 1;
-  if (weavon_stack_limits(&low, &high) && low < high) {
-    weavon_stack_low = low;
-    weavon_stack_high = high;
-  }
-}
-
-
-/*
 ** Return true when a walker of 'cost' must not enter. A frame that is not
 ** on the stack of the thread, as in a coroutine of the host, uses the
 ** depth of the walk.
 */
 static int toodeep (int cost) {
-  volatile char here = 0;
-  uintptr_t at = (uintptr_t)&here;
-  if (weavon_stack_low < at && at <= weavon_stack_high)
-    return at - weavon_stack_low < WEAVON_LPEG_RESERVE;
+  char here;
+  size_t left = weavon_stack_left(&here);
+  if (left != SIZE_MAX)
+    return left < WEAVON_LPEG_RESERVE;
   return weavon_walk.depth > WEAVON_LPEG_MAXDEPTH - cost;
+}
+
+
+/*
+** Return true when the C stack of the thread has less than
+** WEAVON_LPEG_RESERVE bytes left. The recursion of the captures of a match
+** stops there, and at MAXRECLEVEL levels.
+*/
+int weavon_lpeg_short (void) {
+  char here;
+  size_t left = weavon_stack_left(&here);
+  return left != SIZE_MAX && left < WEAVON_LPEG_RESERVE;
 }
 
 
@@ -658,8 +652,6 @@ static int toodeep (int cost) {
 */
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L) {
   WeavonLpegWalk saved = weavon_walk;
-  if (!weavon_stack_read)
-    readstack();
   weavon_walk.L = L;
   weavon_walk.depth = 0;
   weavon_walk.stop = WEAVON_LPEG_GO;
@@ -941,7 +933,7 @@ const LPVM_C: Patches = &[
 const LPCAP_C: Patches = &[
     (
         "#include \"lauxlib.h\"\n",
-        "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n",
+        "#include \"lauxlib.h\"\n#include \"weavon_poll.h\"\n#include \"weavon_lpeg.h\"\n",
     ),
     (
         "  int idx = cs->ptop + 1;  /* stack index of cache for Lua values */\n",
@@ -949,7 +941,7 @@ const LPCAP_C: Patches = &[
     ),
     (
         "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n",
-        "  if (cs->reclevel++ > MAXRECLEVEL)\n    return luaL_error(L, \"subcapture nesting too deep\");\n  WEAVON_POLL(L);\n",
+        "  if (cs->reclevel++ > MAXRECLEVEL || weavon_lpeg_short())\n    return luaL_error(L, \"subcapture nesting too deep\");\n  WEAVON_POLL(L);\n",
     ),
     (
         "  Capture *capture = (Capture *)lua_touserdata(L, caplistidx(ptop));\n",
