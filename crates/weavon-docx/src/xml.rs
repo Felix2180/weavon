@@ -2594,107 +2594,18 @@ impl ParserState {
                 && (key_bytes.len() == 5 || key_bytes[5] == b':');
 
             if is_xmlns {
-                let key = &source[key_start..key_end];
-                if let Some(set) = &mut large_attr_set {
-                    if !set.insert(key) {
-                        self.pos = pos;
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            format!("duplicated attribute {key}"),
-                        ));
-                    }
-                } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
-                    for &(ps, pe) in &self.attr_keys {
-                        if &bytes[ps..pe] == key_bytes {
-                            self.pos = pos;
-                            return Err(self.syntax(
-                                source,
-                                tag_start,
-                                key_end,
-                                format!("duplicated attribute {key}"),
-                            ));
-                        }
-                    }
-                    self.attr_keys.push((key_start, key_end));
-                } else {
-                    let mut set = HashSet::with_capacity(self.attr_keys.len() * 2);
-                    for &(ps, pe) in &self.attr_keys {
-                        set.insert(&source[ps..pe]);
-                    }
-                    if !set.insert(key) {
-                        self.pos = pos;
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            key_end,
-                            format!("duplicated attribute {key}"),
-                        ));
-                    }
-                    large_attr_set = Some(set);
-                }
+                self.check_xmlns_duplicate(
+                    source,
+                    tag_start,
+                    key_start,
+                    key_end,
+                    &mut large_attr_set,
+                )?;
             }
 
-            while pos < len && is_xml_ws_byte(bytes[pos]) {
-                pos += 1;
-            }
-            if pos >= len || bytes[pos] != b'=' {
-                self.pos = pos;
-                return Err(self.syntax(
-                    source,
-                    tag_start,
-                    pos,
-                    "expected '=' after attribute name",
-                ));
-            }
-            pos += 1;
-            while pos < len && is_xml_ws_byte(bytes[pos]) {
-                pos += 1;
-            }
-            if pos >= len {
-                self.pos = pos;
-                return Err(self.syntax(source, tag_start, len, "expected attribute value quote"));
-            }
-            let quote = bytes[pos];
-            if quote != b'"' && quote != b'\'' {
-                self.pos = pos;
-                return Err(self.syntax(
-                    source,
-                    tag_start,
-                    pos,
-                    "expected '\"' or '\\'' for attribute value",
-                ));
-            }
-            pos += 1;
-            let val_start = pos;
-            let mut has_amp = false;
-            while pos < len {
-                let vb = bytes[pos];
-                if vb <= b'<' {
-                    if vb == quote {
-                        break;
-                    }
-                    if vb == b'&' {
-                        has_amp = true;
-                    } else if vb == b'<' {
-                        self.pos = pos;
-                        return Err(self.syntax(
-                            source,
-                            tag_start,
-                            pos + 1,
-                            "unescaped '<' in attribute value",
-                        ));
-                    }
-                }
-                pos += 1;
-            }
-            if pos >= len {
-                self.pos = pos;
-                return Err(self.syntax(source, tag_start, len, "unclosed attribute value"));
-            }
-            let val_end = pos;
-            pos += 1;
+            let (val_start, val_end, has_amp, next) =
+                self.scan_attr_value(source, tag_start, pos)?;
+            pos = next;
 
             let (val_ref, val_len) = if !has_amp {
                 let vlen = val_end - val_start;
@@ -2751,6 +2662,127 @@ impl ParserState {
             }
         }
         Ok((empty, ns_decl_count, has_pending_attrs))
+    }
+
+    /// Rejects an `xmlns` attribute at `key_start..key_end` that the start
+    /// tag already declares. A tag with many declarations moves to a set.
+    fn check_xmlns_duplicate<'s>(
+        &mut self,
+        source: &'s str,
+        tag_start: usize,
+        key_start: usize,
+        key_end: usize,
+        large_attr_set: &mut Option<HashSet<&'s str>>,
+    ) -> Result<(), XmlError> {
+        let key = &source[key_start..key_end];
+        if let Some(set) = large_attr_set {
+            if !set.insert(key) {
+                self.pos = key_end;
+                return Err(self.syntax(
+                    source,
+                    tag_start,
+                    key_end,
+                    format!("duplicated attribute {key}"),
+                ));
+            }
+        } else if self.attr_keys.len() < OWN_DUPLICATE_CHECK_MAX {
+            for &(ps, pe) in &self.attr_keys {
+                if &source.as_bytes()[ps..pe] == key.as_bytes() {
+                    self.pos = key_end;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        key_end,
+                        format!("duplicated attribute {key}"),
+                    ));
+                }
+            }
+            self.attr_keys.push((key_start, key_end));
+        } else {
+            let mut set = HashSet::with_capacity(self.attr_keys.len() * 2);
+            for &(ps, pe) in &self.attr_keys {
+                set.insert(&source[ps..pe]);
+            }
+            if !set.insert(key) {
+                self.pos = key_end;
+                return Err(self.syntax(
+                    source,
+                    tag_start,
+                    key_end,
+                    format!("duplicated attribute {key}"),
+                ));
+            }
+            *large_attr_set = Some(set);
+        }
+        Ok(())
+    }
+
+    /// Scans `="value"` after an attribute name at `pos`, with optional white
+    /// space around `=`. Returns the value span, whether the value holds `&`,
+    /// and the position after the closing quote.
+    fn scan_attr_value(
+        &mut self,
+        source: &str,
+        tag_start: usize,
+        mut pos: usize,
+    ) -> Result<(usize, usize, bool, usize), XmlError> {
+        let bytes = source.as_bytes();
+        let len = bytes.len();
+        while pos < len && is_xml_ws_byte(bytes[pos]) {
+            pos += 1;
+        }
+        if pos >= len || bytes[pos] != b'=' {
+            self.pos = pos;
+            return Err(self.syntax(source, tag_start, pos, "expected '=' after attribute name"));
+        }
+        pos += 1;
+        while pos < len && is_xml_ws_byte(bytes[pos]) {
+            pos += 1;
+        }
+        if pos >= len {
+            self.pos = pos;
+            return Err(self.syntax(source, tag_start, len, "expected attribute value quote"));
+        }
+        let quote = bytes[pos];
+        if quote != b'"' && quote != b'\'' {
+            self.pos = pos;
+            return Err(self.syntax(
+                source,
+                tag_start,
+                pos,
+                "expected '\"' or '\\'' for attribute value",
+            ));
+        }
+        pos += 1;
+        let val_start = pos;
+        let mut has_amp = false;
+        while pos < len {
+            let vb = bytes[pos];
+            if vb <= b'<' {
+                if vb == quote {
+                    break;
+                }
+                if vb == b'&' {
+                    has_amp = true;
+                } else if vb == b'<' {
+                    self.pos = pos;
+                    return Err(self.syntax(
+                        source,
+                        tag_start,
+                        pos + 1,
+                        "unescaped '<' in attribute value",
+                    ));
+                }
+            }
+            pos += 1;
+        }
+        if pos >= len {
+            self.pos = pos;
+            return Err(self.syntax(source, tag_start, len, "unclosed attribute value"));
+        }
+        let val_end = pos;
+        pos += 1;
+        Ok((val_start, val_end, has_amp, pos))
     }
 
     #[inline(always)]
