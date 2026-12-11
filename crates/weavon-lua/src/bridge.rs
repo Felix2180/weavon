@@ -255,11 +255,70 @@ pub(crate) fn close_finalizers(lua: &Lua) {
 /// Returns the bytes of the stack of the current thread below the caller,
 /// or `usize::MAX` when the thread gives no limits of its stack.
 #[allow(unsafe_code, reason = "calls the C function `weavon_stack_left`")]
-pub(crate) fn stack_left() -> usize {
+fn stack_left() -> usize {
     let here = 0u8;
     // SAFETY: `weavon_stack_left` compares the address of `here` with the
     // limits of the stack of the current thread and reads no memory there.
     unsafe { ffi::weavon_stack_left(std::ptr::from_ref(&here).cast()) }
+}
+
+/// The stack that a host function on the Lua thread can need for one level
+/// of a document or of a Lua table. It is more than twice the largest need
+/// that a probe measured for work with no check on each level, in each kind
+/// of build.
+const HOST_LEVEL_STACK: usize = if cfg!(debug_assertions) {
+    12 << 10
+} else {
+    3 << 10
+};
+
+/// The stack that a reader, a writer, `tostring` or the JSON code can need
+/// for one level of a document. It is more than one and a half times the
+/// largest need that a probe measured, for each format and each kind of
+/// container, in each kind of build.
+const FORMAT_LEVEL_STACK: usize = if cfg!(debug_assertions) {
+    32 << 10
+} else {
+    8 << 10
+};
+
+/// The stack for `levels` levels of a document, and eight levels more for the
+/// work around them.
+fn stack_for(levels: usize, level_stack: usize) -> usize {
+    levels.saturating_add(8).saturating_mul(level_stack)
+}
+
+/// Gives the Lua error of a short C stack unless the stack of the current
+/// thread holds the work of a host function on `levels` more levels.
+pub(crate) fn ensure_stack(levels: usize) -> mlua::Result<()> {
+    if stack_left() > stack_for(levels, HOST_LEVEL_STACK) {
+        Ok(())
+    } else {
+        Err(mlua::Error::runtime("C stack overflow"))
+    }
+}
+
+/// Runs `work` for a document of `levels` levels. The work runs on the
+/// current thread when its stack holds it, and else on a new thread with a
+/// stack that is large enough, because a script can call the host near the
+/// end of the stack.
+pub(crate) fn on_enough_stack<R: Send>(
+    levels: usize,
+    work: impl FnOnce() -> R + Send,
+) -> mlua::Result<R> {
+    let need = stack_for(levels, FORMAT_LEVEL_STACK);
+    if stack_left() > need {
+        return Ok(work());
+    }
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .stack_size(need)
+            .spawn_scoped(scope, work)
+            .map_err(|_| mlua::Error::runtime("C stack overflow"))?;
+        thread
+            .join()
+            .map_err(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// The hook function, the event mask and the count of a thread.

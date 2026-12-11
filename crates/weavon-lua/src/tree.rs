@@ -767,6 +767,7 @@ impl SInline {
 }
 
 pub(crate) fn inlines_from_ast(lua: &Lua, items: &[Inline]) -> mlua::Result<Vec<SInline>> {
+    crate::bridge::ensure_stack(0)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         out.push(SInline::from_ast(lua, item)?);
@@ -1868,6 +1869,7 @@ impl SBlock {
 }
 
 pub(crate) fn blocks_from_ast(lua: &Lua, items: &[Block]) -> mlua::Result<Vec<SBlock>> {
+    crate::bridge::ensure_stack(0)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         out.push(SBlock::from_ast(lua, item)?);
@@ -1896,6 +1898,7 @@ pub(crate) enum SMetaValue {
 
 impl SMetaValue {
     pub(crate) fn from_ast(lua: &Lua, value: &MetaValue) -> mlua::Result<Self> {
+        crate::bridge::ensure_stack(0)?;
         Ok(match value {
             MetaValue::MetaMap(map) => {
                 let mut out = BTreeMap::new();

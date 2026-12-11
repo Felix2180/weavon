@@ -404,7 +404,15 @@ pub(crate) fn block_tag(block: &Block) -> &'static str {
 }
 
 impl Cx<'_> {
+    /// Reads the element `value` of type `type_name`. A host function can
+    /// walk the whole element, so the stack must hold its levels.
     pub(crate) fn object(&self, type_name: &str, value: &Value) -> Peek<Node> {
+        let node = self.object_value(type_name, value)?;
+        crate::bridge::ensure_stack(node.stats().child_height as usize)?;
+        Ok(node)
+    }
+
+    fn object_value(&self, type_name: &str, value: &Value) -> Peek<Node> {
         let base = || {
             with_node(value, |node| self.clone_node(node))
                 .unwrap_or_else(|| Err(mismatch(type_name, value)))

@@ -10,6 +10,10 @@
 - Each C call of Lua checks the C stack that is left on its thread. A
   chain of C calls stops with the Lua error "C stack overflow", also on a
   thread with a small stack.
+- `pandoc.read`, `pandoc.write`, `tostring` and `pandoc.json` give their
+  result for each document within the nesting limit, also when a Lua script
+  calls them near the end of the stack of its thread. Each other function
+  of `pandoc` gives its result or the Lua error "C stack overflow".
 
 ### Fixed
 

@@ -194,62 +194,42 @@ pub(crate) fn show_version(parts: &[i64]) -> String {
     parts.join(".")
 }
 
-/// The stack that the text of one level of an element can need. It is more
-/// than three times the largest need that a probe measured, for nested
-/// tables, in each kind of build.
-const LEVEL_STACK: usize = if cfg!(debug_assertions) {
-    32 << 10
-} else {
-    8 << 10
-};
-
-/// Gives the text of `value` with `show`. When the stack of the thread is
-/// short for `max_depth` levels, `show` runs on a new thread with a stack
-/// that is large enough.
-fn on_enough_stack<T: Sync>(
+/// Gives the text of `value` with `show`, on a stack that holds `levels`
+/// levels.
+fn shown<T: Sync>(
     value: &T,
+    levels: u32,
     max_depth: usize,
     show: fn(&T, usize) -> String,
 ) -> mlua::Result<String> {
-    let need = max_depth.saturating_add(8).saturating_mul(LEVEL_STACK);
-    if crate::bridge::stack_left() > need {
-        return Ok(show(value, max_depth));
-    }
-    std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new()
-            .stack_size(need)
-            .spawn_scoped(scope, || show(value, max_depth))
-            .map_err(|_| mlua::Error::runtime("C stack overflow"))?;
-        thread
-            .join()
-            .map_err(|panic| std::panic::resume_unwind(panic))
-    })
+    crate::bridge::on_enough_stack(levels as usize, || show(value, max_depth))
 }
 
 /// Shows the value of an object. `ListAttributes` has no such text in
 /// Pandoc, so its result is `None`.
 pub(crate) fn show_node(node: &Node, max_depth: usize) -> mlua::Result<Option<String>> {
+    let levels = node.stats().child_height;
     let text = match node {
-        Node::Inline(inline) => on_enough_stack(&inline.to_ast(), max_depth, |inline, depth| {
+        Node::Inline(inline) => shown(&inline.to_ast(), levels, max_depth, |inline, depth| {
             show_inline(inline, depth).into_string()
         })?,
-        Node::Block(block) => on_enough_stack(&block.to_ast(), max_depth, |block, depth| {
+        Node::Block(block) => shown(&block.to_ast(), levels, max_depth, |block, depth| {
             show_block(block, depth).into_string()
         })?,
-        Node::Pandoc(doc) => on_enough_stack(&doc.to_ast(), max_depth, show_pandoc)?,
+        Node::Pandoc(doc) => shown(&doc.to_ast(), levels, max_depth, show_pandoc)?,
         Node::Attr(attr) => show_attr(attr.get(), max_depth),
         Node::AttributeList(pairs) => {
             let attr = Attr::new("", Vec::new(), pairs.get().to_vec());
             between(&show_attr(&attr, max_depth), "(\"\",[],", ")")
         }
-        Node::Citation(citation) => on_enough_stack(&citation.to_ast(), max_depth, show_citation)?,
+        Node::Citation(citation) => shown(&citation.to_ast(), levels, max_depth, show_citation)?,
         Node::ListAttributes(_) => return Ok(None),
-        Node::Cell(cell) => on_enough_stack(&cell.to_ast(), max_depth, show_cell)?,
-        Node::Row(row) => on_enough_stack(&row.to_ast(), max_depth, show_row)?,
-        Node::TableHead(head) => on_enough_stack(&head.to_ast(), max_depth, show_head)?,
-        Node::TableFoot(foot) => on_enough_stack(&foot.to_ast(), max_depth, show_foot)?,
-        Node::TableBody(body) => on_enough_stack(&body.to_ast(), max_depth, show_body)?,
-        Node::Caption(caption) => on_enough_stack(&caption.to_ast(), max_depth, show_caption)?,
+        Node::Cell(cell) => shown(&cell.to_ast(), levels, max_depth, show_cell)?,
+        Node::Row(row) => shown(&row.to_ast(), levels, max_depth, show_row)?,
+        Node::TableHead(head) => shown(&head.to_ast(), levels, max_depth, show_head)?,
+        Node::TableFoot(foot) => shown(&foot.to_ast(), levels, max_depth, show_foot)?,
+        Node::TableBody(body) => shown(&body.to_ast(), levels, max_depth, show_body)?,
+        Node::Caption(caption) => shown(&caption.to_ast(), levels, max_depth, show_caption)?,
         Node::Version(parts) => show_version(parts.get()),
     };
     Ok(Some(text))

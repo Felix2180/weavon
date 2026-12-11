@@ -77,7 +77,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             if typed && may_be_typed_json(text) {
                 crate::runtime::charge_host_work(lua, (text.len() as u64).min(100_000_000))?;
                 crate::tree::check_can_alloc_peek(cx, text.len().saturating_mul(4))?;
-                if let Some(value) = decode_typed(lua, text, json_depth(cx.max_depth))? {
+                if let Some(value) = decode_typed(cx, text)? {
                     return Ok(vec![value]);
                 }
             }
@@ -176,11 +176,23 @@ fn json_depth(max_depth: usize) -> usize {
     max_depth.saturating_mul(9).saturating_add(2)
 }
 
-/// Reads the JSON text of a document value into a [`Json`] value.
-fn document_json(text: &str, max_depth: usize) -> Result<Json, Fail> {
-    Parser::new(text, json_depth(max_depth))
-        .document()
-        .map_err(|()| Fail::Error(PeekError::throw("internal error: bad JSON".into())))
+/// Gives the [`Json`] value of `element` with the key order of `encode`, and
+/// the length of its JSON text. The work runs on a stack that holds `levels`
+/// levels.
+fn element_json<T: Sync>(
+    element: &T,
+    levels: usize,
+    max_depth: usize,
+    to_text: fn(&T) -> String,
+) -> Result<(usize, Json), Fail> {
+    let (bytes, json) = crate::bridge::on_enough_stack(levels, || {
+        let text = to_text(element);
+        let json = Parser::new(&text, json_depth(max_depth)).document();
+        (text.len(), json)
+    })?;
+    let json =
+        json.map_err(|()| Fail::Error(PeekError::throw("internal error: bad JSON".into())))?;
+    Ok((bytes, json))
 }
 
 fn to_json(
@@ -192,6 +204,7 @@ fn to_json(
     if depth > cx.max_depth {
         return Err(Fail::Error(PeekError::throw(depth_message(cx.max_depth))));
     }
+    crate::bridge::ensure_stack(0)?;
     tracker.account(cx, std::mem::size_of::<Json>())?;
     Ok(match value {
         Value::Nil => Json::Null,
@@ -211,23 +224,44 @@ fn to_json(
             }
             let thrown = |error: PeekError| Fail::Error(error.thrown());
             let type_name = node_type_name(value).unwrap_or("");
-            let text = match cx.object(type_name, value).map_err(thrown)? {
-                Node::Inline(inline) => value_to_json(&inline.to_ast()),
-                Node::Block(block) => value_to_json(&block.to_ast()),
-                Node::Pandoc(doc) => weavon_ast::json::to_json(&doc.to_ast()),
-                Node::Attr(attr) => value_to_json(attr.get()),
-                Node::Citation(citation) => value_to_json(&citation.to_ast()),
-                Node::Caption(caption) => value_to_json(&caption.to_ast()),
-                Node::Cell(cell) => value_to_json(&cell.to_ast()),
-                Node::Row(row) => value_to_json(&row.to_ast()),
-                Node::TableHead(head) => value_to_json(&head.to_ast()),
-                Node::TableFoot(foot) => value_to_json(&foot.to_ast()),
-                Node::TableBody(body) => value_to_json(&body.to_ast()),
-                Node::ListAttributes(attributes) => value_to_json(&attributes),
+            let node = cx.object(type_name, value).map_err(thrown)?;
+            let levels = node.stats().child_height as usize;
+            let max_depth = cx.max_depth;
+            let (bytes, json) = match node {
+                Node::Inline(inline) => {
+                    element_json(&inline.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Block(block) => {
+                    element_json(&block.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Pandoc(doc) => {
+                    element_json(&doc.to_ast(), levels, max_depth, weavon_ast::json::to_json)?
+                }
+                Node::Attr(attr) => element_json(attr.get(), levels, max_depth, value_to_json)?,
+                Node::Citation(citation) => {
+                    element_json(&citation.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Caption(caption) => {
+                    element_json(&caption.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Cell(cell) => element_json(&cell.to_ast(), levels, max_depth, value_to_json)?,
+                Node::Row(row) => element_json(&row.to_ast(), levels, max_depth, value_to_json)?,
+                Node::TableHead(head) => {
+                    element_json(&head.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::TableFoot(foot) => {
+                    element_json(&foot.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::TableBody(body) => {
+                    element_json(&body.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::ListAttributes(attributes) => {
+                    element_json(&attributes, levels, max_depth, value_to_json)?
+                }
                 Node::AttributeList(_) | Node::Version(_) => return Err(Fail::NoToJson),
             };
-            tracker.account(cx, text.len())?;
-            document_json(&text, cx.max_depth)?
+            tracker.account(cx, bytes)?;
+            json
         }
         Value::Table(table) => table_json(cx, table, depth, tracker)?,
         _ => return Err(Fail::NoToJson),
@@ -268,13 +302,15 @@ fn table_json(
                 let items: Vec<Inline> = cx
                     .inlines_fuzzy(&value)
                     .map_err(|e| Fail::Error(e.thrown()))?;
-                return document_json(&value_to_json(&items), cx.max_depth);
+                return element_json(&items, cx.max_depth, cx.max_depth, value_to_json)
+                    .map(|(_, json)| json);
             }
             Some("Blocks") => {
                 let items: Vec<Block> = cx
                     .blocks_fuzzy(&value)
                     .map_err(|e| Fail::Error(e.thrown()))?;
-                return document_json(&value_to_json(&items), cx.max_depth);
+                return element_json(&items, cx.max_depth, cx.max_depth, value_to_json)
+                    .map(|(_, json)| json);
             }
             _ => {}
         }
@@ -455,28 +491,44 @@ fn may_be_typed_json(text: &str) -> bool {
     }
 }
 
+/// A document value that `decode` reads from JSON.
+enum Typed {
+    Inline(Inline),
+    Block(Block),
+    Pandoc(Pandoc),
+    Inlines(Vec<Inline>),
+    Blocks(Vec<Block>),
+}
+
 /// Tries the document types in the order of Pandoc.
-fn decode_typed(lua: &Lua, text: &str, limit: usize) -> Peek<Option<Value>> {
+fn decode_typed(cx: &Cx, text: &str) -> Peek<Option<Value>> {
+    let lua = cx.lua;
+    let limit = json_depth(cx.max_depth);
     let first = text.trim_start().as_bytes().first().copied();
-    if first == Some(b'{') {
-        if let Ok(inline) = value_from_json_with_limit::<Inline>(text, limit) {
-            return Ok(Some(push::inline(lua, &inline)?));
+    let typed = crate::bridge::on_enough_stack(cx.max_depth, || {
+        if first == Some(b'{') {
+            value_from_json_with_limit(text, limit)
+                .map(Typed::Inline)
+                .or_else(|_| value_from_json_with_limit(text, limit).map(Typed::Block))
+                .or_else(|_| value_from_json_with_limit(text, limit).map(Typed::Pandoc))
+                .ok()
+        } else if first == Some(b'[') {
+            value_from_json_with_limit(text, limit)
+                .map(Typed::Inlines)
+                .or_else(|_| value_from_json_with_limit(text, limit).map(Typed::Blocks))
+                .ok()
+        } else {
+            None
         }
-        if let Ok(block) = value_from_json_with_limit::<Block>(text, limit) {
-            return Ok(Some(push::block(lua, &block)?));
-        }
-        if let Ok(doc) = value_from_json_with_limit::<Pandoc>(text, limit) {
-            return Ok(Some(push::pandoc(lua, &doc)?));
-        }
-    } else if first == Some(b'[') {
-        if let Ok(inlines) = value_from_json_with_limit::<Vec<Inline>>(text, limit) {
-            return Ok(Some(push::inlines(lua, &inlines)?));
-        }
-        if let Ok(blocks) = value_from_json_with_limit::<Vec<Block>>(text, limit) {
-            return Ok(Some(push::blocks(lua, &blocks)?));
-        }
-    }
-    Ok(None)
+    })?;
+    Ok(match typed {
+        Some(Typed::Inline(inline)) => Some(push::inline(lua, &inline)?),
+        Some(Typed::Block(block)) => Some(push::block(lua, &block)?),
+        Some(Typed::Pandoc(doc)) => Some(push::pandoc(lua, &doc)?),
+        Some(Typed::Inlines(inlines)) => Some(push::inlines(lua, &inlines)?),
+        Some(Typed::Blocks(blocks)) => Some(push::blocks(lua, &blocks)?),
+        None => None,
+    })
 }
 
 enum LuaParseErr {
@@ -564,6 +616,7 @@ impl<'a> LuaParser<'a> {
         if depth > self.max_depth {
             return Err(LuaParseErr::Syntax);
         }
+        crate::bridge::ensure_stack(0)?;
         self.tick()?;
         self.space();
         match self.peek().ok_or(LuaParseErr::Syntax)? {
