@@ -486,3 +486,32 @@ fn raw_block_and_inline_format_case_differences_report_zero_diff() {
     assert_eq!(diff_stats.words_added, 2);
     assert_eq!(diff_stats.words_removed, 2);
 }
+
+#[test]
+fn deeply_nested_changes_diff_in_time_linear_in_the_depth() {
+    let quote = |depth: usize, text: &str| {
+        (0..depth).fold(para(text), |block, _| Block::BlockQuote(vec![block]))
+    };
+    let run = move |depth: usize| {
+        let old = doc(vec![quote(depth, "a red door")]);
+        let new = doc(vec![quote(depth, "a blue door")]);
+        let started = std::time::Instant::now();
+        let result = diff_documents(&old, &new, &DiffOptions::default());
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(result.stats.blocks_modified, 1);
+        assert_eq!(
+            (result.stats.words_added, result.stats.words_removed),
+            (1, 1)
+        );
+        elapsed
+    };
+    let (small, large) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || (run(1_000), run(4_000)))
+        .unwrap()
+        .join()
+        .unwrap();
+    if std::env::var_os("WEAVON_TIMING").is_some() {
+        assert!(large < small * 9.0 + 0.15, "{small:.3}s then {large:.3}s");
+    }
+}
