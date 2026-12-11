@@ -14,7 +14,8 @@ first.
 | [HTTP and CGI server](SERVER.md) | `weavon server` and `pandoc-server` routes, limits, and production panic profiles |
 | [Integrations](INTEGRATIONS.md) | How to use Weavon with GitHub Actions, Homebrew, Scoop, Docker, pre-commit, editors, Quarto, Python, and Node.js |
 | [Changelog](../CHANGELOG.md) | Changes by release |
-| [Security policy](../SECURITY.md) | Vulnerability reporting and security boundaries |
+| [Security policy](../SECURITY.md) | Vulnerability reporting, response times, and security boundaries |
+| [Governance](../GOVERNANCE.md) | Roles, decisions, and maintainer rules |
 | [`../AGENTS.md`](../AGENTS.md) | Rules, setup, checks, and repository map for AI coding tools and new contributors |
 
 ## Architecture and design
@@ -107,6 +108,7 @@ first.
 | `tools/readers/` | Reader compatibility suite across all <!-- fact:compat_inputs -->52<!-- /fact --> Pandoc input formats |
 | `tools/errors/` | Exit code and conversion log verification suite |
 | `tools/ast/` | JSON and `native` AST round-trip verification suite |
+| `tools/roundtrip/` | Round-trip scores of DOCX, ODT, EPUB, HTML, LaTeX, and Markdown through Markdown, against `benchmarks/roundtrip/baseline.json` |
 | `tools/custom-writers/` | Lua custom writer probe suite (10 probes for each of the 400 pivot trees) |
 | `tools/server/` | `pandoc-server` HTTP and CGI compatibility suite |
 | `tools/extension-caps/` | Extension capability probes across all 1,719 `(direction, format, extension)` pairs |
@@ -119,7 +121,7 @@ first.
 | `tools/commonmark-cases/` | Generators for the CommonMark rule cases, the delimiter run matrix, and the oracle matrices, and a random differential run |
 | `tools/asciidoc-grid/` | Judge of the inline marks of the native AsciiDoc writer, with Asciidoctor 2.0.26 as the judge (CI runs it) |
 | `tools/math-parity/` | Writers of the golden files for the math parity tests |
-| `tools/site/` | Site generator (`build_site.py`, with `--check` for CI) and the IndexNow notifier |
+| `tools/site/` | Site generator (`build_site.py`, with `--check` for CI), the dashboard data check (`check_dashboard.py`), and the IndexNow notifier |
 | `tools/fetch-csl-locales.sh` | Installs the optional upstream CSL style and locale files into a data directory |
 | `tools/icc_gen.py` | Writes the small sRGB ICC profile that the PDF writer embeds |
 | `tools/changelog/join.py` | Joins the fragments of `changelog.d/` into the `[Unreleased]` text of `CHANGELOG.md` (`--check` prints the text, `--release VERSION` writes the version section) |
