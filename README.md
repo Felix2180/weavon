@@ -123,10 +123,10 @@ scoop bucket add weavon https://github.com/weavon/scoop-bucket
 scoop install weavon/weavon
 ```
 
-The release page also has a `.deb` package and an `.rpm` package for each
-Linux GNU target. A package installs `/usr/bin/weavon` and the shell
-completions for bash, zsh and fish. Download the package for your CPU, then
-install it with `apt` on Debian and Ubuntu, or with `dnf` on Fedora.
+From v0.3.1, the release page also has a `.deb` package and an `.rpm`
+package for each Linux GNU target. A package installs `/usr/bin/weavon` and
+the shell completions for bash, zsh and fish. Download the package for your
+CPU, then install it with `apt` on Debian and Ubuntu, or with `dnf` on Fedora.
 
 ```sh
 sudo apt install ./weavon-vVERSION-x86_64-unknown-linux-gnu.deb

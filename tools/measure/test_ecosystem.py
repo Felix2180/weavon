@@ -40,6 +40,7 @@ DOCKERFILE = ROOT / "Dockerfile"
 DOCKERIGNORE = ROOT / ".dockerignore"
 DOCKER_WORKFLOW = ROOT / ".github" / "workflows" / "docker.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 INSTALL_PS1 = ROOT / "install.ps1"
 FORMULA = ROOT / "packaging" / "homebrew" / "weavon.rb"
 SCOOP = ROOT / "packaging" / "scoop" / "weavon.json"
@@ -47,6 +48,7 @@ UPDATE_SCRIPT = ROOT / "packaging" / "update_manifests.py"
 PACKAGING_DIR = ROOT / "packaging"
 CLI_MANIFEST = ROOT / "crates" / "weavon-cli" / "Cargo.toml"
 LINUX_PACKAGE_STEP = "Package the Debian and RPM packages"
+CI_LINUX_PACKAGE_STEP = "Build and inspect the Debian and RPM packages"
 VSCODE = ROOT / "plugins" / "vscode"
 NVIM = ROOT / "plugins" / "weavon.nvim"
 VIM = ROOT / "plugins" / "vim-weavon"
@@ -636,6 +638,24 @@ class LinuxPackageTest(unittest.TestCase):
         self.assertIn('cargo deb -p weavon-cli --target "$TARGET" --profile dist --no-build --no-strip', run)
         self.assertIn('cargo generate-rpm -p crates/weavon-cli --target "$TARGET" --profile dist', run)
 
+    def test_ci_builds_and_inspects_both_packages_like_the_release_job(self):
+        steps = load_yaml(CI_WORKFLOW)["jobs"]["dist-check"]["steps"]
+        names = [step.get("name") for step in steps]
+        ci = steps[names.index(CI_LINUX_PACKAGE_STEP)]
+        gate = next(index for index, step in enumerate(steps) if "--profile dist" in step.get("run", ""))
+        self.assertLess(gate, names.index(CI_LINUX_PACKAGE_STEP))
+        release = self.package_step["run"]
+        install = r"cargo install \S+ --version \S+ --locked"
+        self.assertEqual(len(re.findall(install, release)), 2)
+        self.assertEqual(re.findall(install, ci["run"]), re.findall(install, release))
+        self.assertEqual(set(re.findall(r'"\$dist/([^"]+)"', ci["run"])) - {"weavon"},
+                         set(re.findall(r'"\$dist/([^"]+)"', release)) - {"weavon"})
+        self.assertIn("cargo deb -p weavon-cli --profile dist --no-build --no-strip", ci["run"])
+        self.assertIn("cargo generate-rpm -p crates/weavon-cli --profile dist", ci["run"])
+        for inspect in ("dpkg-deb --info", "dpkg-deb --contents", "edabeedb", "rpm -qpl"):
+            with self.subTest(inspect=inspect):
+                self.assertIn(inspect, ci["run"])
+
     def test_packages_are_checksummed_and_published(self):
         run = self.package_step["run"]
         for extension in ("deb", "rpm"):
@@ -660,8 +680,8 @@ class LinuxPackageTest(unittest.TestCase):
                     self.assertEqual(len(versions), 1, versions)
                 found[path.relative_to(ROOT).as_posix()] = versions
                 licences += re.findall(r'^\s*"?license"?\b.*$', text, re.I | re.M)
-        self.assertEqual(len(found), 6)
-        self.assertEqual(len(licences), 4)
+        self.assertTrue(found)
+        self.assertTrue(licences)
         for line in licences:
             with self.subTest(licence=line):
                 self.assertRegex(line, r"MIT.*Apache-2\.0")

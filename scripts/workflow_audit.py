@@ -79,6 +79,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (CI, "platform", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check on Linux",
     (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (CI, "dist-check", "Build and inspect the Debian and RPM packages"): "package: builds the .deb and .rpm files of the release step from the dist binary; the notices file stands in for THIRD_PARTY_LICENSES.html",
     (CI, "bindings", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Fetch the annotated release tag"): "setup: restores the annotated tag that actions/checkout replaces",

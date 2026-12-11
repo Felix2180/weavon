@@ -29,18 +29,17 @@ pkg-fmt = "tgz"
 pkg-url = "{ repo }/releases/download/v{ version }/weavon-v{ version }-{ target }.zip"
 pkg-fmt = "zip"
 
-# `cargo deb` and `cargo generate-rpm` package the release binary of
-# `.github/workflows/release.yml`. The tools change `target/release/` to
-# `target/<target>/dist/`.
-# The source paths of `cargo deb` start at this folder, and those of
-# `cargo generate-rpm -p` at the workspace root.
+# `cargo deb` and `cargo generate-rpm` replace `target/release/` with the
+# output folder of `--target` and `--profile`.
+# The source paths of `cargo deb` start at this folder. Those of
+# `cargo generate-rpm -p` start at the current folder, then at this folder.
 [package.metadata.deb]
 name = "weavon"
 maintainer = "The Weavon contributors"
 copyright = "The Weavon contributors"
 extended-description = """\
 Weavon converts documents between Markdown, HTML, LaTeX, DOCX, ODT, EPUB, PDF \
-and many other formats. Started with the name pandoc, it runs in Pandoc 3.14 mode."""
+and many other formats. When it runs as `pandoc`, it works in Pandoc 3.14 mode."""
 depends = "$auto"
 section = "text"
 priority = "optional"
