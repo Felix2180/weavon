@@ -5,4 +5,4 @@
 - A standalone document with a long body needs much less memory. The template lays out the body in parts, and the Markdown, plain and reStructuredText writers add each top-level block when it is ready.
 - Standalone HTML and LaTeX output is faster and needs much less memory. The template and the body are laid out in one pass.
 - The program frees the layout memory of a long document while it writes, so man and ms output also needs less memory.
-- The man, ms, Textile, Muse, Haddock and Vimdoc writers are faster. They keep a word that needs no escape without a copy.
+- The man, ms, reStructuredText, Org, Djot, Typst, Textile, Muse, Haddock and Vimdoc writers are faster. They copy a word only when its text changes.
