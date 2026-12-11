@@ -45,7 +45,7 @@ The script finds dates in these forms:
 - `14 March 2027`
 - `March 14, 2027`
 
-Each date is one event. The summary of the event is the line of the date. A date with a time is an event of 60 minutes. Change the length with `--minutes N`. A date with no time is an all-day event. The script skips a date that does not exist, such as `2027-02-30`.
+Each date is one event. The summary of the event is the line of the date. A date with a time is an event of one hour. Change the length with `--minutes N`. A date with no time is an all-day event. The script skips a date that does not exist, such as `2027-02-30`.
 
 The event id is the SHA-1 of the date and the summary. When you import a new file, a calendar program updates the events of an earlier import. Set `SOURCE_DATE_EPOCH` to fix the `DTSTAMP` time of each event for a reproducible file.
 

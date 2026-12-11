@@ -22,6 +22,6 @@ Each page has a test with the same name, with each hyphen as an underscore. For 
 python3 tools/recipes/run_recipes.py --weavon target/debug/weavon
 ```
 
-The script prints one line for each recipe, for example `hot-folder: pass (9 tests)`, and exits with code 1 when a recipe fails. A test that skips counts as a failure. The workflow `.github/workflows/recipes.yml` runs the same script through `python3 -B scripts/gate.py --profile recipes` on each release tag and on each pull request that changes a recipe.
+The script prints one line for each recipe with `pass` or `fail` and the count of tests, and exits with code 1 when a recipe fails. A test that skips counts as a failure. The workflow `.github/workflows/recipes.yml` runs the same script through `python3 -B scripts/gate.py --profile recipes` on each release tag and on each pull request that changes a recipe.
 
 Without a `weavon` program, `python3 -m unittest discover -s tools/recipes/tests` runs only the tests that need no program and skips the others.
