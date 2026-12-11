@@ -55,6 +55,18 @@ pub trait StartGuard: Send + Sync {
     ///
     /// A program that the guard refuses gives the refusal with the reason.
     fn program(&self, request: &ProcessRequest<'_>) -> std::result::Result<Text, StartRefusal>;
+
+    /// Checks `contents`, the bytes of the file `path` that the caller read
+    /// and runs itself, for example a WebAssembly module. The default checks
+    /// the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// A file that the guard refuses gives the refusal with the reason.
+    fn contents(&self, path: &str, contents: &[u8]) -> std::result::Result<(), StartRefusal> {
+        let _ = contents;
+        self.program(&plain_request(path)).map(drop)
+    }
 }
 
 /// The host of a [`Context`]. Each start of a program goes through its
@@ -79,6 +91,13 @@ impl GuardedHost {
 
     pub(super) fn check_file(&self, path: &str) -> io::Result<()> {
         self.checked(&plain_request(path)).map(drop)
+    }
+
+    pub(super) fn check_contents(&self, path: &str, contents: &[u8]) -> io::Result<()> {
+        match &self.guard {
+            Some(guard) => guard.contents(path, contents).map_err(io::Error::from),
+            None => Ok(()),
+        }
     }
 
     fn check_fetch(&self, url: &str) -> Result<()> {

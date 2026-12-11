@@ -471,10 +471,10 @@ mod wasm {
     ) -> Result<ProcessOutput> {
         let label = found.label.as_str();
         let limits = WasmFilterLimits::default();
-        context
-            .check_program(&found.program)
-            .map_err(|error| failure(label, error.to_string()))?;
         let bytes = context.read_file_limited(&found.file, limits.max_module_bytes)?;
+        context
+            .check_contents(&found.program, &bytes)
+            .map_err(|error| failure(label, error.to_string()))?;
         let wasi_args: Vec<Text> = std::iter::once(Text::from(label))
             .chain(args.iter().cloned())
             .collect();
@@ -801,6 +801,50 @@ mod tests {
             assert!(error.to_string().contains("changed"), "{program}: {error}");
             assert!(started.lock().unwrap().is_empty(), "{program}");
         }
+    }
+
+    struct ChangedModule;
+
+    impl weavon::Host for ChangedModule {
+        fn read_file_limited(&mut self, _path: &str, _max: usize) -> std::io::Result<Vec<u8>> {
+            Ok(b"\0asm changed".to_vec())
+        }
+    }
+
+    struct CheckedModule;
+
+    impl weavon::StartGuard for CheckedModule {
+        fn program(
+            &self,
+            request: &weavon::ProcessRequest<'_>,
+        ) -> std::result::Result<Text, weavon::StartRefusal> {
+            Ok(request.program.into())
+        }
+
+        fn contents(
+            &self,
+            path: &str,
+            contents: &[u8],
+        ) -> std::result::Result<(), weavon::StartRefusal> {
+            if contents == b"\0asm checked" {
+                Ok(())
+            } else {
+                Err(weavon::StartRefusal::Refused(format!("{path} changed")))
+            }
+        }
+    }
+
+    #[test]
+    fn a_webassembly_filter_runs_only_the_bytes_that_the_guard_checked() {
+        let mut context = Context::new(Box::new(ChangedModule));
+        context.set_start_guard(std::sync::Arc::new(CheckedModule));
+        let found = Found {
+            label: "f.wasm".to_owned(),
+            program: "./f.wasm".to_owned(),
+            file: "f.wasm".to_owned(),
+        };
+        let error = wasm::run(&found, &[], b"", &[], &mut context).unwrap_err();
+        assert!(error.to_string().contains("./f.wasm changed"), "{error}");
     }
 
     #[test]

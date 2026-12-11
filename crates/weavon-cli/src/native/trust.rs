@@ -483,8 +483,14 @@ impl TrustedScripts {
     /// Refuses a program in the project folder that `weavon trust` did not
     /// record, and a recorded program that fails the rule or its hash. The
     /// rule runs before the hash, so that the start follows the hash
-    /// directly.
-    fn check_program(&self, file: &str, host: &mut dyn Host) -> Result<(), StartRefusal> {
+    /// directly. The hash is of `contents`, the bytes that the caller runs,
+    /// or else of the file.
+    fn check_program(
+        &self,
+        file: &str,
+        contents: Option<&[u8]>,
+        host: &mut dyn Host,
+    ) -> Result<(), StartRefusal> {
         let canonical = host
             .canonical_path(file)
             .map_err(|error| match error.kind() {
@@ -495,9 +501,12 @@ impl TrustedScripts {
         match self.programs.get(canonical.as_str()) {
             Some(digest) => {
                 rule::check(file, host).map_err(|refusal| refused(refusal.to_string()))?;
-                let same = host
-                    .read_regular_file(file, Some(MAX_SCRIPT_BYTES))
-                    .is_ok_and(|bytes| Sha256::of(&bytes) == *digest);
+                let same = match contents {
+                    Some(contents) => Sha256::of(contents) == *digest,
+                    None => host
+                        .read_regular_file(file, Some(MAX_SCRIPT_BYTES))
+                        .is_ok_and(|bytes| Sha256::of(&bytes) == *digest),
+                };
                 if same {
                     Ok(())
                 } else {
@@ -521,8 +530,23 @@ impl weavon::StartGuard for TrustedScripts {
     ) -> Result<weavon::ast::Text, StartRefusal> {
         let host = &mut weavon::NativeHost;
         let file = start_file(request, host)?;
-        self.check_program(&file, host)?;
+        self.check_program(&file, None, host)?;
         Ok(file.into())
+    }
+
+    fn contents(&self, path: &str, contents: &[u8]) -> Result<(), StartRefusal> {
+        let host = &mut weavon::NativeHost;
+        let request = weavon::ProcessRequest {
+            program: path,
+            arguments: &[],
+            input: &[],
+            working_directory: None,
+            environment: &[],
+            max_stdout_bytes: None,
+            max_stderr_bytes: None,
+        };
+        let file = start_file(&request, host)?;
+        self.check_program(&file, Some(contents), host)
     }
 }
 
@@ -1082,10 +1106,11 @@ mod tests {
         }
     }
 
+    /// A project folder with the program `prog`, which holds `x`, and the
+    /// trust of its hash.
     #[cfg(unix)]
-    #[test]
-    fn the_rule_check_of_a_program_comes_before_its_hash() {
-        let folder = std::env::temp_dir().join(format!("weavon-order-{}", std::process::id()));
+    fn recorded_program(name: &str) -> (std::path::PathBuf, String, TrustedScripts) {
+        let folder = std::env::temp_dir().join(format!("weavon-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the folder is made");
         let file = folder.join("prog");
         std::fs::write(&file, b"x").expect("the program is written");
@@ -1104,10 +1129,32 @@ mod tests {
                 identity: [0; 32],
             },
         };
+        (folder, file, trusted)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rule_check_of_a_program_comes_before_its_hash() {
+        let (folder, file, trusted) = recorded_program("order");
         let mut host = Order(Vec::new());
-        let result = trusted.check_program(&file, &mut host);
+        let result = trusted.check_program(&file, None, &mut host);
         std::fs::remove_dir_all(&folder).expect("the folder is removed");
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(host.0.last(), Some(&"hash"), "{:?}", host.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_guard_checks_the_bytes_that_the_caller_runs_and_not_the_file() {
+        use weavon::StartGuard as _;
+        let (folder, file, trusted) = recorded_program("contents");
+        let same = trusted.contents(&file, b"x");
+        let changed = trusted.contents(&file, b"y");
+        std::fs::remove_dir_all(&folder).expect("the folder is removed");
+        assert_eq!(same, Ok(()));
+        assert!(
+            matches!(&changed, Err(StartRefusal::Refused(message)) if message.contains("changed after 'weavon trust'")),
+            "{changed:?}"
+        );
     }
 }

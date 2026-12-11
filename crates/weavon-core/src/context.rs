@@ -1436,6 +1436,17 @@ impl Context {
         self.inner.host.check_file(path)
     }
 
+    /// Checks `contents`, the bytes of the file `path` that the program
+    /// read and runs itself, with the start guard. A WebAssembly module runs
+    /// so.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that the guard refuses give the refusal.
+    pub fn check_contents(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.inner.host.check_contents(path, contents)
+    }
+
     /// Returns the guard that [`Context::set_start_guard`] set, for a start
     /// with a host outside the context.
     pub fn start_guard(&self) -> Option<std::sync::Arc<dyn StartGuard>> {
