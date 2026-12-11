@@ -523,10 +523,21 @@ fn run_scoped_op(
                 Some((Value::String(name), rest)) => (name.text(), rest),
                 _ => (weavon_ast::Text::default(), &arguments[..0]),
             };
+            let guard = context
+                .try_borrow()
+                .map_err(|_| PeekError::throw(BUSY.into()))?
+                .start_guard();
             let mut os = os
                 .try_borrow_mut()
                 .map_err(|_| PeekError::throw(BUSY.into()))?;
-            system::call(&cx, &mut weavon_core::NativeHost, &mut os, &name, rest)
+            system::call(
+                &cx,
+                &mut weavon_core::NativeHost,
+                &mut os,
+                guard.as_deref(),
+                &name,
+                rest,
+            )
         })(),
         ScopedOp::Warn | ScopedOp::Vfs => Ok(Vec::new()),
     };

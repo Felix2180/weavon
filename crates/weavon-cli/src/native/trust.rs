@@ -362,7 +362,11 @@ fn start_file(
         let cwd = host
             .working_directory()
             .map_err(|error| StartRefusal::Refused(format!("cannot check {program}: {error}")))?;
-        let file = PathStyle::HOST.absolute(program, cwd.as_str());
+        let folder = match request.working_directory {
+            Some(folder) => PathStyle::HOST.absolute(folder, cwd.as_str()),
+            None => cwd.as_str().to_owned(),
+        };
+        let file = PathStyle::HOST.absolute(program, &folder);
         let exe = format!("{file}.exe");
         return Ok(
             if cfg!(windows) && !host.file_exists(&file) && host.file_exists(&exe) {
@@ -503,7 +507,7 @@ impl TrustedScripts {
                 }
             }
             None if in_project(file, &self.project, host) => Err(refused(format!(
-                "{file} is not a program that 'weavon trust' recorded. Run 'weavon trust' to record it."
+                "{file} is in the folder of a trusted weavon.yaml, and 'weavon trust' did not record it. 'weavon trust' records each filter, interpreter and PDF engine of weavon.yaml."
             ))),
             None => Ok(()),
         }

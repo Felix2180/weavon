@@ -13,8 +13,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
-use weavon_ast::SortCold as _;
-use weavon_core::ProcessOutput;
+use weavon_ast::{SortCold as _, Text};
+use weavon_core::{ProcessOutput, ProcessRequest, StartGuard};
 
 /// Names and values of environment variables, kept sorted by name.
 pub(crate) type Variables = Vec<(String, String)>;
@@ -177,16 +177,43 @@ impl Os {
     }
 
     /// Runs a program with arguments, writes `input` to its standard input,
-    /// and waits for its end. The system search path finds `program`.
+    /// and waits for its end. The system search path finds `program`. With
+    /// `guard`, the guard gives the file from the `PATH` of the child, or
+    /// refuses the start.
     pub(crate) fn run_process(
         &self,
+        guard: Option<&dyn StartGuard>,
         program: &str,
         arguments: &[String],
         input: &[u8],
         options: &ProcessOptions,
         errors: ErrorStream,
     ) -> io::Result<ProcessOutput> {
-        let mut command = Command::new(program);
+        let variables = options.environment.as_ref().or(self.replaced.as_ref());
+        let file = match guard {
+            Some(guard) => {
+                let path = variables.map(|variables| {
+                    let value = variables
+                        .iter()
+                        .find(|(name, _)| is_path(name))
+                        .map(|(_, value)| Text::from(value.as_str()));
+                    (Text::from("PATH"), value)
+                });
+                let arguments: Vec<Text> = arguments.iter().map(|a| a.as_str().into()).collect();
+                let request = ProcessRequest {
+                    program,
+                    arguments: &arguments,
+                    input,
+                    working_directory: options.cwd.as_deref(),
+                    environment: path.as_slice(),
+                    max_stdout_bytes: None,
+                    max_stderr_bytes: None,
+                };
+                guard.program(&request)?.into_string()
+            }
+            None => program.to_owned(),
+        };
+        let mut command = Command::new(file);
         command
             .args(arguments)
             .stdin(Stdio::piped())
@@ -198,12 +225,21 @@ impl Os {
         if let Some(directory) = &options.cwd {
             command.current_dir(directory);
         }
-        if let Some(variables) = options.environment.as_ref().or(self.replaced.as_ref()) {
+        if let Some(variables) = variables {
             command
                 .env_clear()
                 .envs(variables.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         }
         finish(command, input)
+    }
+}
+
+/// `true` for the name of the variable `PATH`, in any letter case on Windows.
+fn is_path(name: &str) -> bool {
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case("PATH")
+    } else {
+        name == "PATH"
     }
 }
 
