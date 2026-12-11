@@ -68,20 +68,6 @@ pub(super) fn scan_stream_untagged_images(
         .ok()
         .and_then(|o| o.as_dict().cloned());
 
-    let extract_mcid = |doc: &mut Document<'_>, obj: &Object| -> Option<i64> {
-        match obj {
-            Object::Dict(d) => doc.lookup(d, "MCID").ok().and_then(|v| v.as_i64()),
-            Object::Name(name) => props_dict
-                .as_ref()
-                .and_then(|p| p.get(name.as_ref()))
-                .and_then(|entry| doc.resolve(entry).ok())
-                .and_then(|o| o.as_dict().cloned())
-                .and_then(|d| doc.lookup(&d, "MCID").ok())
-                .and_then(|v| v.as_i64()),
-            _ => None,
-        }
-    };
-
     loop {
         let token = match parser.lexer.next() {
             Ok(Some(tok)) => tok,
@@ -113,32 +99,11 @@ pub(super) fn scan_stream_untagged_images(
             }
             b"BDC" => {
                 let tag = operands.first().and_then(Object::as_name).unwrap_or("");
-                let mcid = operands.get(1).and_then(|o| extract_mcid(doc, o));
-                let mcid_in_fig = mcid.is_some_and(|m| match stream_scope {
-                    StreamScope::Page => {
-                        figure_mcids.contains(&FigureMcid {
-                            pg: page_obj_id,
-                            stm: None,
-                            mcid: m,
-                        }) || figure_mcids.contains(&FigureMcid {
-                            pg: None,
-                            stm: None,
-                            mcid: m,
-                        })
-                    }
-                    StreamScope::Form(Some(stm_id)) => {
-                        figure_mcids.contains(&FigureMcid {
-                            pg: page_obj_id,
-                            stm: Some(stm_id),
-                            mcid: m,
-                        }) || figure_mcids.contains(&FigureMcid {
-                            pg: None,
-                            stm: Some(stm_id),
-                            mcid: m,
-                        })
-                    }
-                    StreamScope::Form(None) => false,
-                });
+                let mcid = operands
+                    .get(1)
+                    .and_then(|o| marked_content_id(doc, props_dict.as_ref(), o));
+                let mcid_in_fig = mcid
+                    .is_some_and(|m| is_figure_mcid(figure_mcids, stream_scope, page_obj_id, m));
                 mc_stack.push(McFrame {
                     is_artifact: tag == "Artifact",
                     is_figure: mcid_in_fig,
@@ -241,6 +206,56 @@ pub(super) fn scan_stream_untagged_images(
             _ => {}
         }
         operands.clear();
+    }
+}
+
+fn marked_content_id(
+    doc: &mut Document<'_>,
+    props_dict: Option<&Dict>,
+    obj: &Object,
+) -> Option<i64> {
+    match obj {
+        Object::Dict(d) => doc.lookup(d, "MCID").ok().and_then(|v| v.as_i64()),
+        Object::Name(name) => props_dict
+            .and_then(|p| p.get(name.as_ref()))
+            .and_then(|entry| doc.resolve(entry).ok())
+            .and_then(|o| o.as_dict().cloned())
+            .and_then(|d| doc.lookup(&d, "MCID").ok())
+            .and_then(|v| v.as_i64()),
+        _ => None,
+    }
+}
+
+fn is_figure_mcid(
+    figure_mcids: &HashSet<FigureMcid>,
+    stream_scope: StreamScope,
+    page_obj_id: Option<u32>,
+    mcid: i64,
+) -> bool {
+    match stream_scope {
+        StreamScope::Page => {
+            figure_mcids.contains(&FigureMcid {
+                pg: page_obj_id,
+                stm: None,
+                mcid,
+            }) || figure_mcids.contains(&FigureMcid {
+                pg: None,
+                stm: None,
+                mcid,
+            })
+        }
+        StreamScope::Form(Some(stm_id)) => {
+            figure_mcids.contains(&FigureMcid {
+                pg: page_obj_id,
+                stm: Some(stm_id),
+                mcid,
+            }) || figure_mcids.contains(&FigureMcid {
+                pg: None,
+                stm: Some(stm_id),
+                mcid,
+            })
+        }
+        StreamScope::Form(None) => false,
     }
 }
 
