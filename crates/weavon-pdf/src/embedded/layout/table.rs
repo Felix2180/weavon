@@ -135,85 +135,7 @@ impl<'d> Layout<'d, '_> {
                 left += width;
             }
 
-            let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
-            for (header, cells, spanned_gaps) in &flows {
-                let row_elem = self.tags.create("TR", self.tags.top());
-                let mut cell_layouts = Vec::new();
-                for cell in cells {
-                    let cell_end = cell.col + cell.col_span;
-                    if cell_end <= band.start || cell.col >= band.end {
-                        continue;
-                    }
-                    let clipped_start = cell.col.max(band.start);
-                    let clipped_end = cell_end.min(band.end);
-                    let local_col = clipped_start - band.start;
-                    let local_span = clipped_end - clipped_start;
-                    let width: f64 = widths
-                        .get(local_col..local_col + local_span)
-                        .unwrap_or(&[])
-                        .iter()
-                        .sum();
-                    let elem = self
-                        .tags
-                        .create(if *header { "TH" } else { "TD" }, row_elem);
-                    let mut attributes = String::from("/O /Table");
-                    if *header {
-                        attributes.push_str(" /Scope /Column");
-                    }
-                    if local_span > 1 {
-                        {
-                            attributes.push_str(" /ColSpan ");
-                            push_u64(&mut attributes, local_span as u64);
-                        }
-                    }
-                    if cell.row_span > 1 {
-                        {
-                            attributes.push_str(" /RowSpan ");
-                            push_u64(&mut attributes, cell.row_span as u64);
-                        }
-                    }
-                    if *header || local_span > 1 || cell.row_span > 1 {
-                        self.tags.set_attributes(elem, attributes);
-                    }
-                    let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
-                    let cell_lines = self.wrap_table_cell(
-                        &cell.pieces,
-                        (width - 2.0 * pad).max(1.0),
-                        size,
-                        cell.align,
-                        cell_dir,
-                    );
-                    cell_layouts.push(CellLayout {
-                        col: local_col,
-                        span: local_span,
-                        row_span: cell.row_span,
-                        align: cell.align,
-                        lines: cell_lines,
-                        elem,
-                    });
-                }
-                let local_gaps: Vec<SpannedGap> = spanned_gaps
-                    .iter()
-                    .filter_map(|g| {
-                        let g_end = g.col + g.col_span;
-                        if g_end <= band.start || g.col >= band.end {
-                            return None;
-                        }
-                        let cs = g.col.max(band.start);
-                        let ce = g_end.min(band.end);
-                        Some(SpannedGap {
-                            col: cs - band.start,
-                            col_span: ce - cs,
-                            is_bottom: g.is_bottom,
-                        })
-                    })
-                    .collect();
-                layouts.push(RowLayout {
-                    header: *header,
-                    cells: cell_layouts,
-                    spanned_gaps: local_gaps,
-                });
-            }
+            let layouts = self.band_row_layouts(&flows, band, &widths, pad, size);
 
             let head_height: f64 = layouts
                 .get(..head_count)
@@ -254,6 +176,96 @@ impl<'d> Layout<'d, '_> {
         let gap = self.para_gap();
         self.gap(gap);
         Ok(())
+    }
+
+    fn band_row_layouts(
+        &mut self,
+        flows: &[(bool, Vec<CellFlow>, Vec<SpannedGap>)],
+        band: &Range<usize>,
+        widths: &[f64],
+        pad: f64,
+        size: f64,
+    ) -> Vec<RowLayout> {
+        let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
+        for (header, cells, spanned_gaps) in flows {
+            let row_elem = self.tags.create("TR", self.tags.top());
+            let mut cell_layouts = Vec::new();
+            for cell in cells {
+                let cell_end = cell.col + cell.col_span;
+                if cell_end <= band.start || cell.col >= band.end {
+                    continue;
+                }
+                let clipped_start = cell.col.max(band.start);
+                let clipped_end = cell_end.min(band.end);
+                let local_col = clipped_start - band.start;
+                let local_span = clipped_end - clipped_start;
+                let width: f64 = widths
+                    .get(local_col..local_col + local_span)
+                    .unwrap_or(&[])
+                    .iter()
+                    .sum();
+                let elem = self
+                    .tags
+                    .create(if *header { "TH" } else { "TD" }, row_elem);
+                let mut attributes = String::from("/O /Table");
+                if *header {
+                    attributes.push_str(" /Scope /Column");
+                }
+                if local_span > 1 {
+                    {
+                        attributes.push_str(" /ColSpan ");
+                        push_u64(&mut attributes, local_span as u64);
+                    }
+                }
+                if cell.row_span > 1 {
+                    {
+                        attributes.push_str(" /RowSpan ");
+                        push_u64(&mut attributes, cell.row_span as u64);
+                    }
+                }
+                if *header || local_span > 1 || cell.row_span > 1 {
+                    self.tags.set_attributes(elem, attributes);
+                }
+                let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
+                let cell_lines = self.wrap_table_cell(
+                    &cell.pieces,
+                    (width - 2.0 * pad).max(1.0),
+                    size,
+                    cell.align,
+                    cell_dir,
+                );
+                cell_layouts.push(CellLayout {
+                    col: local_col,
+                    span: local_span,
+                    row_span: cell.row_span,
+                    align: cell.align,
+                    lines: cell_lines,
+                    elem,
+                });
+            }
+            let local_gaps: Vec<SpannedGap> = spanned_gaps
+                .iter()
+                .filter_map(|g| {
+                    let g_end = g.col + g.col_span;
+                    if g_end <= band.start || g.col >= band.end {
+                        return None;
+                    }
+                    let cs = g.col.max(band.start);
+                    let ce = g_end.min(band.end);
+                    Some(SpannedGap {
+                        col: cs - band.start,
+                        col_span: ce - cs,
+                        is_bottom: g.is_bottom,
+                    })
+                })
+                .collect();
+            layouts.push(RowLayout {
+                header: *header,
+                cells: cell_layouts,
+                spanned_gaps: local_gaps,
+            });
+        }
+        layouts
     }
 
     pub(super) fn build_table_flows(
