@@ -9,15 +9,10 @@ use crate::syntax::{
 };
 use crate::token::TokenType;
 
-/// What the fast path of [`Tokenizer::try_rules_indexed`] gives for one
-/// plain leaf rule.
-enum Candidate {
-    /// The rule fails at this position: try the next candidate.
-    Skip,
-    /// The rule matched, with its token (`None` for an empty match).
+enum LeafAttempt {
+    Failed,
     Matched(Option<Piece>),
-    /// The fast path does not apply: try the rule in full.
-    Try,
+    NeedsFullAttempt,
 }
 
 impl<'s, 'l> Tokenizer<'s, 'l> {
@@ -209,9 +204,9 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 let rule = &context.rules[i];
                 if (index.plain_leaf_mask >> i) & 1 != 0 {
                     match self.try_plain_leaf(rule, next_byte, limit)? {
-                        Candidate::Skip => continue,
-                        Candidate::Matched(token) => return Ok(Some(token)),
-                        Candidate::Try => {}
+                        LeafAttempt::Failed => continue,
+                        LeafAttempt::Matched(token) => return Ok(Some(token)),
+                        LeafAttempt::NeedsFullAttempt => {}
                     }
                 }
                 if let Some(result) = self.try_rule_with(rule, true)? {
@@ -244,9 +239,6 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         Ok(None)
     }
 
-    /// The rules of a keyword group at the next character: one lookup of
-    /// the word there instead of one attempt for each rule. Gives the token
-    /// of the rule whose list holds the word.
     #[inline(always)]
     fn try_keyword_group(&mut self, group: &KeywordGroup, next: usize) -> Attempt<Option<Piece>> {
         let prev_ok = match u8::try_from(self.cursor.prev_char) {
@@ -300,15 +292,13 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
         Ok(None)
     }
 
-    /// Tries a plain leaf rule without the saved line state and the checks
-    /// of [`Tokenizer::try_rule_with`].
     #[inline(always)]
     fn try_plain_leaf(
         &mut self,
         rule: &'s Rule,
         next_byte: Option<u8>,
         limit: usize,
-    ) -> Result<Candidate, String> {
+    ) -> Result<LeafAttempt, String> {
         match &rule.matcher {
             Matcher::IncludeRules(target) => {
                 self.attempts += 1;
@@ -333,7 +323,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                         {
                             self.charge(sub.rules.len());
                             self.attempts += sub.rules.len();
-                            return Ok(Candidate::Skip);
+                            return Ok(LeafAttempt::Failed);
                         }
                         if !sub_index.has_includes {
                             self.rule_depth += 1;
@@ -343,9 +333,9 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                                 if !self.captures.is_empty() {
                                     self.captures.clear();
                                 }
-                                return Ok(Candidate::Matched(token));
+                                return Ok(LeafAttempt::Matched(token));
                             }
-                            return Ok(Candidate::Skip);
+                            return Ok(LeafAttempt::Failed);
                         }
                     }
                 }
@@ -354,9 +344,9 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 let res = self.include_rules(include_attr, target);
                 self.rule_depth -= 1;
                 if let Some(result) = res? {
-                    return Ok(Candidate::Matched(result));
+                    return Ok(LeafAttempt::Matched(result));
                 }
-                return Ok(Candidate::Skip);
+                return Ok(LeafAttempt::Failed);
             }
             Matcher::AnyChar(_) | Matcher::DetectChar(_) if next_byte.is_some_and(|b| b < 128) => {
                 self.attempts += 1;
@@ -368,7 +358,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     self.captures.clear();
                 }
                 let span = self.take_ascii(1);
-                return Ok(Candidate::Matched(
+                return Ok(LeafAttempt::Matched(
                     span.map(|(s, e)| (rule.attribute, s, e)),
                 ));
             }
@@ -384,7 +374,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     self.captures.clear();
                 }
                 let span = self.take_ascii(2);
-                return Ok(Candidate::Matched(
+                return Ok(LeafAttempt::Matched(
                     span.map(|(s, e)| (rule.attribute, s, e)),
                 ));
             }
@@ -403,11 +393,11 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     } else {
                         self.take_bytes(s.len())
                     };
-                    return Ok(Candidate::Matched(span.and_then(|(st, en)| {
+                    return Ok(LeafAttempt::Matched(span.and_then(|(st, en)| {
                         (st != en).then_some((rule.attribute, st, en))
                     })));
                 }
-                return Ok(Candidate::Skip);
+                return Ok(LeafAttempt::Failed);
             }
             Matcher::RegExpr(re) if !re.source.starts_with("\\b") && self.regex_budget > 0 => {
                 #[cfg(any(test, feature = "test-hooks"))]
@@ -426,7 +416,7 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                     }
                     let rest = self.rest();
                     if !compiled.prefix_allows(rest) {
-                        return Ok(Candidate::Skip);
+                        return Ok(LeafAttempt::Failed);
                     }
                     let budget = self.regex_budget;
                     if let Some(res) = fast.run_direct_no_captures(rest, budget) {
@@ -451,17 +441,17 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                                 self.captures.clear();
                             }
                             let span = self.take_bytes(len);
-                            return Ok(Candidate::Matched(span.and_then(|(st, en)| {
+                            return Ok(LeafAttempt::Matched(span.and_then(|(st, en)| {
                                 (st != en).then_some((rule.attribute, st, en))
                             })));
                         }
-                        return Ok(Candidate::Skip);
+                        return Ok(LeafAttempt::Failed);
                     }
                 }
             }
             _ => {}
         }
-        Ok(Candidate::Try)
+        Ok(LeafAttempt::NeedsFullAttempt)
     }
 
     /// The attempts of `n` rules that the index leaves out, with the checks
