@@ -19,6 +19,7 @@ use serde_json::json;
 
 const MIB: u64 = 1 << 20;
 const INPUT: u64 = 64 * MIB;
+const IDLE_PROCESS: u64 = 24 * MIB;
 
 fn peak_of_children() -> u64 {
     let usage = getrusage(UsageWho::RUSAGE_CHILDREN).expect("usage of the children");
@@ -30,25 +31,10 @@ fn peak_of_children() -> u64 {
     }
 }
 
-/// The parent keeps at most three copies of a tool call: the message, the
-/// decoded strings of the message and the arguments of the call. A string
-/// with an escape is decoded into a copy. The test permits the memory of an
-/// idle process in addition.
+/// On Linux a child gets the peak memory of this test at its start as its own
+/// peak, so the test starts the child before it makes the call.
 #[test]
-fn the_parent_keeps_at_most_three_copies_of_a_tool_call() {
-    let call = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "convert",
-            "arguments": {
-                "input": "\n".to_owned() + &"a".repeat(usize::try_from(INPUT).unwrap()),
-                "to": "html",
-            },
-        },
-    })
-    .to_string();
+fn the_parent_keeps_at_most_two_copies_of_a_call_above_the_memory_limit() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .args(["mcp", "--max-memory", "16"])
         .env_remove("WEAVON_COMPAT")
@@ -59,6 +45,19 @@ fn the_parent_keeps_at_most_three_copies_of_a_tool_call() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let writer = std::thread::spawn(move || {
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "convert",
+                "arguments": {
+                    "input": "\n".to_owned() + &"a".repeat(usize::try_from(INPUT).unwrap()),
+                    "to": "html",
+                },
+            },
+        })
+        .to_string();
         stdin.write_all(call.as_bytes()).unwrap();
         stdin.write_all(b"\n").unwrap();
     });
@@ -72,7 +71,7 @@ fn the_parent_keeps_at_most_three_copies_of_a_tool_call() {
     let peak = peak_of_children();
     println!("peak of the parent: {} MiB", peak / MIB);
     assert!(
-        peak < 3 * INPUT + 24 * MIB,
+        peak < 2 * INPUT + IDLE_PROCESS,
         "peak {} MiB for a call of {} MiB",
         peak / MIB,
         INPUT / MIB
