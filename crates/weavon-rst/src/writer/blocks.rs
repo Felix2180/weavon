@@ -1,6 +1,6 @@
 use crate::CrateResult as Result;
 use weavon_ast::{
-    Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
+    Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Target,
 };
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
@@ -298,10 +298,7 @@ impl Writer<'_> {
         blocks: &[Block],
         depth: usize,
     ) -> Result<Doc> {
-        if let [Block::Plain(ils) | Block::Para(ils)] = blocks
-            && let [Inline::Image(b)] = ils.as_slice()
-        {
-            let (a, alt, target) = &**b;
+        if let Some((a, alt, target)) = figure_image(blocks) {
             let alt = self.inlines(alt, depth)?;
             let title = if !alt.is_empty() {
                 Some(alt)
@@ -355,6 +352,7 @@ pub(super) fn leads_with_blank(block: &Block) -> bool {
         | Block::Div(..) => true,
         Block::CodeBlock(b) => code_language(&b.0).is_some(),
         Block::RawBlock(b) => !is_rst(&b.0),
+        Block::Figure(b) => figure_image(&b.2).is_none(),
         _ => false,
     }
 }
@@ -364,6 +362,18 @@ pub(super) fn ends_with_blank(block: &Block) -> bool {
         Block::Plain(_) => false,
         Block::RawBlock(b) => !is_rst(&b.0),
         _ => true,
+    }
+}
+
+/// The image of a figure that holds only an image. Such a figure is a
+/// figure directive; any other figure is a container.
+fn figure_image(blocks: &[Block]) -> Option<&(Attr, Vec<Inline>, Target)> {
+    if let [Block::Plain(ils) | Block::Para(ils)] = blocks
+        && let [Inline::Image(b)] = ils.as_slice()
+    {
+        Some(b)
+    } else {
+        None
     }
 }
 
