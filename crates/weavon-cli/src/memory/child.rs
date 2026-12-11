@@ -97,13 +97,10 @@ pub(crate) fn record_output(path: &Path) {
     let Ok(path) = std::path::absolute(path) else {
         return;
     };
-    let mut made: Vec<&Path> = path
+    let made: Vec<&Path> = path
         .ancestors()
         .filter(|path| fs::symlink_metadata(path).is_err())
         .collect();
-    if made.is_empty() {
-        made.push(&path);
-    }
     let mut text = String::new();
     for path in made.into_iter().rev() {
         text.push_str(&path.to_string_lossy());
