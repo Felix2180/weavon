@@ -601,19 +601,19 @@
       "reason": "upstream Pandoc format/protocol version note in Rust comment"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/figure.rs",
       "text": "/// Checks whether a `Block::Figure` qualifies for a 100% lossless Pandoc 2",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/figure.rs",
       "text": "/// Encodes a `Block::Figure` as Pandoc 1.22 JSON (either a lossless implicit",
       "class": "not-a-fact",
       "reason": "upstream Pandoc format/protocol version note in Rust comment"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/task.rs",
       "text": "/// The largest part of a long string in one step: 8 KiB of text gives at",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -625,7 +625,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/task.rs",
       "text": "/// most 48 KiB of JSON text, also when each byte needs `\\u00XX`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
