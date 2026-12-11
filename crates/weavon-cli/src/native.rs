@@ -181,6 +181,29 @@ impl NativeSettings {
             FilterApiVersion::V1_23
         }
     }
+
+    /// Returns `false` when a trusted project file is in use and does not
+    /// name `setting` as a filter, a custom script or a PDF engine. Only the
+    /// command line names such a step, so it runs with no start guard, as it
+    /// does with no trusted file.
+    pub fn guards(&self, setting: &str) -> bool {
+        self.trusted
+            .as_ref()
+            .is_none_or(|trusted| trusted.names(setting))
+    }
+}
+
+/// Runs `step`, with no start guard when `guarded` is `false`.
+pub fn run_step<T>(
+    guarded: bool,
+    context: &mut weavon::Context,
+    step: impl FnOnce(&mut weavon::Context) -> T,
+) -> T {
+    if guarded {
+        step(context)
+    } else {
+        context.without_start_guard(step)
+    }
 }
 
 /// The native options of a conversion. Compat mode does not know them.

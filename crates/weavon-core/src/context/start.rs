@@ -423,6 +423,27 @@ mod tests {
     }
 
     #[test]
+    fn a_step_without_the_guard_starts_each_program_and_then_the_guard_comes_back() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut context = Context::new(Box::new(Recorder(Arc::clone(&seen))));
+        context.set_start_guard(Arc::new(OnlyTools));
+        context.without_start_guard(|context| {
+            assert!(context.start_guard().is_none());
+            assert!(starts(context, "./mine").iter().all(io::Result::is_ok));
+        });
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            context.without_start_guard(|_| panic!("the step stops"))
+        }));
+        assert!(stopped.is_err());
+        assert!(
+            starts(&mut context, "./mine")
+                .iter()
+                .all(io::Result::is_err)
+        );
+        assert_eq!(*seen.lock().unwrap(), vec!["./mine"; 4]);
+    }
+
+    #[test]
     fn a_fetch_of_a_context_checks_its_curl_with_the_guard() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut context = Context::new(Box::new(Recorder(Arc::clone(&seen))));

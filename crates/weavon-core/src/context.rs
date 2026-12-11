@@ -1404,6 +1404,27 @@ impl Context {
         self.inner.host.guard = Some(guard);
     }
 
+    /// Runs `body` with no start guard, and then puts the guard back, also
+    /// when `body` panics. A step that the user names runs so, and not a
+    /// step that a trusted project file names.
+    pub fn without_start_guard<T>(&mut self, body: impl FnOnce(&mut Context) -> T) -> T {
+        struct Restore<'a> {
+            context: &'a mut Context,
+            guard: Option<Arc<dyn StartGuard>>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.context.inner.host.guard = self.guard.take();
+            }
+        }
+        let guard = self.inner.host.guard.take();
+        let restore = Restore {
+            context: self,
+            guard,
+        };
+        body(restore.context)
+    }
+
     /// Checks the file `path` with the start guard, before a program that
     /// the guard does not see runs it: the script of an interpreter or of
     /// the shell, or a WebAssembly module.

@@ -1671,29 +1671,35 @@ fn convert_with_cache(
     });
     for filter in &settings.filters {
         doc = match filter {
-            Filter::Json(path) => crate::filter::run(
-                path,
-                &doc,
-                std::slice::from_ref(&to_spec.name),
-                data_dir,
-                &reader_options,
-                settings.native.effective_filter_api(),
-                context,
-            )?,
+            Filter::Json(path) => {
+                crate::native::run_step(settings.native.guards(path), context, |context| {
+                    crate::filter::run(
+                        path,
+                        &doc,
+                        std::slice::from_ref(&to_spec.name),
+                        data_dir,
+                        &reader_options,
+                        settings.native.effective_filter_api(),
+                        context,
+                    )
+                })?
+            }
             Filter::Lua(path) => {
                 let options = crate::lua::Options {
                     reader: &reader_options,
                     writer: lua_writer_options.as_ref().unwrap_or(&writer_options),
                 };
-                crate::lua::run(
-                    path,
-                    &mut doc,
-                    &to_spec.name,
-                    settings,
-                    data_dir,
-                    options,
-                    context,
-                )?;
+                crate::native::run_step(settings.native.guards(path), context, |context| {
+                    crate::lua::run(
+                        path,
+                        &mut doc,
+                        &to_spec.name,
+                        settings,
+                        data_dir,
+                        options,
+                        context,
+                    )
+                })?;
                 doc
             }
             Filter::Citeproc => {
@@ -2149,25 +2155,31 @@ fn write_external_pdf_output(
         .iter()
         .map(|s| s.as_str().into())
         .collect();
-    let result = weavon_pdf::make_pdf(
-        plan,
-        doc,
-        writer_options,
-        context,
-        &mut weavon::NativeHost,
-        weavon_pdf::PdfOptions {
-            engine_arguments: &engine_arguments,
-            variables,
-            stderr: Some(&mut crate::stderr::Child),
-        },
-        |doc, options, context| {
-            let output = writer.write(doc, options, context);
-            for message in template_messages.drain(..) {
-                context.report(message);
-            }
-            output
-        },
-    );
+    let guarded = settings
+        .pdf_engine
+        .as_deref()
+        .is_none_or(|engine| settings.native.guards(engine));
+    let result = crate::native::run_step(guarded, context, |context| {
+        weavon_pdf::make_pdf(
+            plan,
+            doc,
+            writer_options,
+            context,
+            &mut weavon::NativeHost,
+            weavon_pdf::PdfOptions {
+                engine_arguments: &engine_arguments,
+                variables,
+                stderr: Some(&mut crate::stderr::Child),
+            },
+            |doc, options, context| {
+                let output = writer.write(doc, options, context);
+                for message in template_messages.drain(..) {
+                    context.report(message);
+                }
+                output
+            },
+        )
+    });
     for message in template_messages.drain(..) {
         context.report(message);
     }

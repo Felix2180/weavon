@@ -444,6 +444,7 @@ fn read_started_programs(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedScripts {
     lua: BTreeMap<String, LuaScript>,
+    named: BTreeSet<String>,
     project: String,
     programs: BTreeMap<String, Sha256>,
     guard: LuaGuard,
@@ -462,6 +463,12 @@ impl TrustedScripts {
     /// Returns the checked script for the path that a setting gives.
     pub fn lua_script(&self, setting: &str) -> Option<&LuaScript> {
         self.lua.get(setting)
+    }
+
+    /// Returns `true` when the project file names `setting` as a filter,
+    /// a custom script or a PDF engine.
+    pub fn names(&self, setting: &str) -> bool {
+        self.named.contains(setting)
     }
 
     /// Returns the guard of the code loaders.
@@ -674,6 +681,14 @@ pub fn check(
         )));
     }
     let project = style.parent(&canonical).0.to_owned();
+    let named = config
+        .clone()
+        .split()
+        .1
+        .local_scripts()
+        .iter()
+        .map(|script| script.path.to_owned())
+        .collect();
     let scripts = read_scripts(config, folders, &project, host).map_err(Refusal::Changed)?;
     let mut lua = BTreeMap::new();
     let mut roots = vec![
@@ -726,6 +741,7 @@ pub fn check(
     let identity = weavon::shared::sha256(record.to_text().as_bytes());
     Ok(Arc::new(TrustedScripts {
         lua,
+        named,
         project,
         programs,
         guard: LuaGuard {
@@ -1075,6 +1091,7 @@ mod tests {
             .expect("the path is canonical");
         let trusted = TrustedScripts {
             lua: BTreeMap::new(),
+            named: BTreeSet::new(),
             project: folder.to_str().expect("the path is text").to_owned(),
             programs: BTreeMap::from([(canonical.as_str().to_owned(), Sha256::of(b"x"))]),
             guard: LuaGuard {
