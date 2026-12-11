@@ -6755,6 +6755,42 @@
       "text": "self.assertIn(\"Pandoc 3.14 rejects 15 documents\", text)",
       "class": "record",
       "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
+    },
+    {
+      "path": "crates/weavon-cli/src/memory/rts.rs",
+      "text": "/// `k`, `m`, `g` and `t` (either case) and `w`, a word of 8 bytes. Each other",
+      "class": "not-a-fact",
+      "reason": "the size of a word in the -M units of the GHC run time system"
+    },
+    {
+      "path": "crates/weavon-cli/tests/mcp_limits.rs",
+      "text": "    // The frame of 1 MiB of escaped control characters and its conversion",
+      "class": "not-a-fact",
+      "reason": "test input size"
+    },
+    {
+      "path": "crates/weavon-cli/tests/server_memory.rs",
+      "text": "/// memory stop. The PDF writer takes more than the timeout of one second.",
+      "class": "not-a-fact",
+      "reason": "the --timeout value that the test passes"
+    },
+    {
+      "path": "crates/weavon-server/src/worker.rs",
+      "text": "/// server, each of at most 64 KiB.",
+      "class": "not-a-fact",
+      "reason": "stack size constant of the threads of a worker"
+    },
+    {
+      "path": "crates/weavon-server/tests/loopback/connections.rs",
+      "text": "/// A wait of 5 ms before each accept gives 400 requests at least 2 s.",
+      "class": "not-a-fact",
+      "reason": "the poll wait that the test excludes"
+    },
+    {
+      "path": "docs/SERVER.md",
+      "text": "The parent process of `weavon mcp` does not convert, and its memory for one message has a bound. It refuses a message above the message limit before it decodes the message. For a message that it accepts, it keeps at most 3 copies: the message, the decoded strings of the message, and the arguments of the tool call for the child. With the default input limit of 64 MiB, the message limit is 385 MiB, so one message uses at most 3 times 385 MiB in the parent. The reply of the child uses at most 2 times the response limit: the reply and the JSON-RPC response.",
+      "class": "not-a-fact",
+      "reason": "the default --max-input of weavon mcp and the message limit that the code derives from it (FRAME_BYTES_PER_INPUT_BYTE, FRAME_ROOM)"
     }
   ],
   "classes": [
