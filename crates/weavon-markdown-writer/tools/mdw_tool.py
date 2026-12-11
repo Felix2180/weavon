@@ -3,6 +3,7 @@
 
 Subcommands:
   diff   Generate random document trees and compare the oracle with Weavon.
+  trees  Record random trees with the oracle output for tests/random_trees.jsonl.
   corpus Classify the corpus documents whose writer output differs.
   cases  Write the conformance case files in conformance/cases/markdown-writer/.
 
@@ -1070,7 +1071,7 @@ def cmd_diff(args):
             ev.close()
         return 0
 
-    ids_all = list(range(args.count))
+    ids_all = list(range(args.start, args.start + args.count))
     chunks = [ids_all[i::args.jobs] for i in range(max(1, args.jobs))]
 
     def worker_fn(chunk):
@@ -1138,6 +1139,28 @@ def cmd_diff(args):
     missing = [t for t in expected_types if t not in seen]
     print("node types not generated: " + (" ".join(missing) if missing else "none"))
     return 1 if any(bad.values()) or any(rt_bad.values()) or missing else 0
+
+
+def cmd_trees(args):
+    oracle = os.environ.get("WEAVON_ORACLE_PANDOC", "pandoc")
+    formats = args.formats.split(",")
+    ev = Evaluator(oracle)
+    try:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            for ident in range(args.start, args.start + args.count):
+                tree = make_tree(args.seed, ident)
+                expected = {}
+                for f in formats:
+                    code, out, err = ev.run_oracle(tree, f, {})
+                    if code != 0:
+                        sys.exit("oracle failed on tree %d, %s: %s" % (ident, f, err))
+                    expected[f] = {"out": out, "err": err}
+                row = {"seed": args.seed, "id": ident, "doc": tree, "expected": expected}
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    finally:
+        ev.close()
+    print("%d trees, %d formats" % (args.count, len(formats)))
+    return 0
 
 
 # ---------------------------------------------------------------- reduce
@@ -2633,6 +2656,7 @@ def main():
     d = sub.add_parser("diff", help="compare the oracle with Weavon on random trees")
     d.add_argument("--seed", default="1")
     d.add_argument("--count", type=int, default=100)
+    d.add_argument("--start", type=int, default=0, help="the first tree number")
     d.add_argument("--formats", default=ALL_VARIANTS)
     d.add_argument("--ext-changes", action="store_true")
     d.add_argument("--vary-options", action="store_true", help="vary wrap, columns, standalone, toc, and other options")
@@ -2647,6 +2671,12 @@ def main():
     d.add_argument("--no-math", action="store_true", help="generate no Math nodes")
     d.add_argument("--small", action="store_true", help="trees of depth 2 with at most 6 nodes")
     d.add_argument("--signatures", action="store_true", help="count the first differing line pairs")
+    t = sub.add_parser("trees", help="record random trees with the oracle output of each format")
+    t.add_argument("--seed", default="1")
+    t.add_argument("--start", type=int, default=0, help="the first tree number")
+    t.add_argument("--count", type=int, default=250)
+    t.add_argument("--formats", default="markdown,gfm,commonmark,markua")
+    t.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "tests" / "random_trees.jsonl"))
     r = sub.add_parser("reduce", help="reduce each differing random tree and count the reduced shapes")
     r.add_argument("--seed", default="7")
     r.add_argument("--count", type=int, default=200)
@@ -2671,7 +2701,7 @@ def main():
     c.add_argument("--jobs", type=int, default=2)
     c.add_argument("--trees", required=True, help="a folder for the oracle trees")
     a = ap.parse_args()
-    commands = {"diff": cmd_diff, "reduce": cmd_reduce, "cases": cmd_cases, "corpus": cmd_corpus}
+    commands = {"diff": cmd_diff, "trees": cmd_trees, "reduce": cmd_reduce, "cases": cmd_cases, "corpus": cmd_corpus}
     sys.exit(commands[a.cmd](a))
 
 
