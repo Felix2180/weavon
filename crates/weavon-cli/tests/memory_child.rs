@@ -212,7 +212,11 @@ fn a_memory_stop_keeps_the_files_that_were_there_before() {
         format!("![dot](data:image/png;base64,{png})\n"),
     )
     .unwrap();
-    let first = weavon(&dir, &["small.md", "--extract-media=media", "-t", "html"], b"");
+    let first = weavon(
+        &dir,
+        &["small.md", "--extract-media=media", "-t", "html"],
+        b"",
+    );
     assert!(first.status.success(), "{first:?}");
     let media: Vec<PathBuf> = std::fs::read_dir(dir.join("media"))
         .unwrap()

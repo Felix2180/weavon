@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 
-use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
+use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit, STOP_MARK};
 
 use super::OnStop;
 
@@ -70,7 +70,7 @@ fn child_args(args: &[String]) -> Option<(bool, Vec<String>)> {
 pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32>> {
     match ROLE.get() {
         Some(Role::Parent { args }) => run_child(args, &report).map(Some),
-        Some(Role::Child { .. }) => super::start_watch(limit, OnStop::Exit).map(|()| None),
+        Some(Role::Child { .. }) => super::start_watch(limit, OnStop::Mark).map(|()| None),
         None => {
             super::start_watch(limit, OnStop::Report(report.into_bytes().into())).map(|()| None)
         }
@@ -146,9 +146,9 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped())
         .spawn()?;
-    let held = child.stderr.take().map(forward).unwrap_or_default();
+    let stderr = child.stderr.take().map(forward).unwrap_or_default();
     let status = child.wait();
-    let code = status.map(|status| exit_code(status, &held, report));
+    let code = status.map(|status| exit_code(status, &stderr, report));
     if matches!(code, Ok(MEMORY_EXIT_CODE)) {
         remove_recorded(&record);
     }
@@ -156,30 +156,59 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
     code
 }
 
-fn forward(stderr: ChildStderr) -> Vec<u8> {
+/// The standard error of a child that its parent did not forward.
+#[derive(Default)]
+struct Held {
+    /// The lines from the first allocation failure message on.
+    lines: Vec<u8>,
+    /// The watcher wrote [`STOP_MARK`].
+    marked: bool,
+}
+
+fn forward(stderr: ChildStderr) -> Held {
     let mut reader = BufReader::new(stderr);
     let mut out = io::stderr().lock();
     let mut line = Vec::new();
-    let mut held = Vec::new();
+    let mut held = Held::default();
     while matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
-        if held.is_empty() && !line.starts_with(ALLOCATION_FAILURE.as_bytes()) {
+        if line
+            .windows(STOP_MARK.len())
+            .any(|window| window == STOP_MARK)
+        {
+            held.marked = true;
+        } else if held.lines.is_empty() && !line.starts_with(ALLOCATION_FAILURE.as_bytes()) {
             let _ = out.write_all(&line);
-        } else if held.len() < HELD_STDERR_BYTES {
-            held.extend_from_slice(&line);
+        } else if held.lines.len() < HELD_STDERR_BYTES {
+            held.lines.extend_from_slice(&line);
         }
         line.clear();
     }
     held
 }
 
-fn exit_code(status: ExitStatus, held: &[u8], report: &str) -> i32 {
+fn exit_code(status: ExitStatus, held: &Held, report: &str) -> i32 {
     let mut out = io::stderr();
-    if status.code() == Some(MEMORY_EXIT_CODE) || (!held.is_empty() && !status.success()) {
+    let watcher_stop = status.code() == Some(MEMORY_EXIT_CODE) && held.marked;
+    if watcher_stop || (!held.lines.is_empty() && aborted(status)) {
         let _ = out.write_all(report.as_bytes());
         return MEMORY_EXIT_CODE;
     }
-    let _ = out.write_all(held);
+    let _ = out.write_all(&held.lines);
     status.code().unwrap_or_else(|| signal_exit_code(status))
+}
+
+/// Returns `true` for the end of a process that the allocator refused, which
+/// the standard library ends with an abort.
+#[cfg(unix)]
+fn aborted(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    const SIGABRT: i32 = 6;
+    status.signal() == Some(SIGABRT)
+}
+
+#[cfg(not(unix))]
+fn aborted(status: ExitStatus) -> bool {
+    !status.success()
 }
 
 /// Returns the exit code that a shell gives a process that a signal ended.

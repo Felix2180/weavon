@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
+use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit, STOP_MARK};
 
 /// The first argument of a child process.
 pub const WORKER_ARGUMENT: &str = "__weavon-worker";
@@ -318,8 +318,9 @@ impl Child {
             }
             None => {
                 let (status, stderr) = self.end(EXIT_TIME);
-                let code = status.as_ref().ok().and_then(ExitStatus::code);
-                if is_memory_stop(code, &stderr) {
+                let ended = status.as_ref().ok();
+                let code = ended.and_then(ExitStatus::code);
+                if is_memory_stop(code, ended.is_some_and(aborted), &stderr) {
                     Outcome::MemoryStop
                 } else {
                     Outcome::Failed(failure(status, &stderr))
@@ -377,11 +378,25 @@ fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, bool, Vec<u8>)> {
     Some((number, peak, last, frame))
 }
 
-fn is_memory_stop(code: Option<i32>, stderr: &[u8]) -> bool {
-    code == Some(MEMORY_EXIT_CODE)
-        || stderr
-            .windows(ALLOCATION_FAILURE.len())
-            .any(|window| window == ALLOCATION_FAILURE.as_bytes())
+/// Returns `true` for a child that its watcher stopped with
+/// [`STOP_MARK`] and [`MEMORY_EXIT_CODE`], or that ended with an abort after
+/// the allocator refused an allocation.
+fn is_memory_stop(code: Option<i32>, aborted: bool, stderr: &[u8]) -> bool {
+    let holds = |part: &[u8]| stderr.windows(part.len()).any(|window| window == part);
+    (code == Some(MEMORY_EXIT_CODE) && holds(STOP_MARK))
+        || (aborted && holds(ALLOCATION_FAILURE.as_bytes()))
+}
+
+#[cfg(unix)]
+fn aborted(status: &ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    const SIGABRT: i32 = 6;
+    status.signal() == Some(SIGABRT)
+}
+
+#[cfg(not(unix))]
+fn aborted(status: &ExitStatus) -> bool {
+    !status.success()
 }
 
 fn failure(status: io::Result<ExitStatus>, stderr: &[u8]) -> String {
@@ -576,6 +591,7 @@ mod tests {
             let _job = read_frame(&mut channel, MAX_SETTINGS);
             drop(channel);
             thread::sleep(Duration::from_millis(200));
+            let _ = io::stderr().write_all(STOP_MARK);
             process::exit(MEMORY_EXIT_CODE);
         }
     }
@@ -617,15 +633,44 @@ mod tests {
         assert!(!exists, "the process {id} still exists");
     }
 
+    const EXIT_251_CHILD: &str = "a_child_that_exits_with_251_writes_no_mark";
+
     #[test]
-    fn the_exit_code_and_the_allocation_message_are_memory_stops() {
-        assert!(is_memory_stop(Some(MEMORY_EXIT_CODE), b""));
-        assert!(is_memory_stop(
-            None,
-            b"memory allocation of 536870912 bytes failed\n"
-        ));
-        assert!(!is_memory_stop(Some(62), b"thread panicked"));
-        assert!(!is_memory_stop(Some(0), b""));
+    fn a_child_that_exits_with_251_writes_no_mark() {
+        if std::env::args().any(|argument| argument == WORKER_ARGUMENT) {
+            let mut channel = BufReader::new(connect().unwrap());
+            let _settings = read_frame(&mut channel, MAX_SETTINGS);
+            let _job = read_frame(&mut channel, MAX_SETTINGS);
+            let _ = io::stderr().write_all(b"a filter ends the program\n");
+            process::exit(MEMORY_EXIT_CODE);
+        }
+    }
+
+    #[test]
+    fn an_exit_with_251_and_no_mark_of_the_watcher_is_a_failure() {
+        let program = std::env::current_exe().unwrap();
+        let limit = MemoryLimit::from_bytes(1 << 30);
+        let mut child = Child::start(&program, limit, EXIT_251_CHILD, b"").unwrap();
+        match child.run(&[b"job"], None, &|| false) {
+            Outcome::Failed(message) => assert_eq!(
+                message,
+                "the conversion process ended with code 251: a filter ends the program"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_mark_of_the_watcher_and_an_abort_after_the_allocation_message_are_memory_stops() {
+        let mut marked = b"text\n".to_vec();
+        marked.extend_from_slice(STOP_MARK);
+        let refused = b"memory allocation of 536870912 bytes failed\n";
+        assert!(is_memory_stop(Some(MEMORY_EXIT_CODE), false, &marked));
+        assert!(is_memory_stop(None, true, refused));
+        assert!(!is_memory_stop(Some(MEMORY_EXIT_CODE), false, b"text\n"));
+        assert!(!is_memory_stop(Some(1), false, refused));
+        assert!(!is_memory_stop(Some(62), false, b"thread panicked"));
+        assert!(!is_memory_stop(Some(0), false, b""));
     }
 
     #[test]

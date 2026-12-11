@@ -52,13 +52,13 @@ fn probe() {
             }
         }
         "burst" => {
-            let watcher = Watcher::start(limit, OnStop::Exit).unwrap();
+            let watcher = Watcher::start(limit, OnStop::Mark).unwrap();
             watcher.arm();
             let bytes = Vec::<u8>::with_capacity(512 << 20);
             std::hint::black_box(&bytes);
         }
         "race" => {
-            let watcher = Watcher::start(limit, OnStop::Exit).unwrap();
+            let watcher = Watcher::start(limit, OnStop::Mark).unwrap();
             watcher.arm();
             let refused = || {
                 let mut bytes = Vec::<u8>::new();

@@ -12,7 +12,7 @@ use std::thread::{self, Thread};
 use std::time::Duration;
 
 use cap::Cap;
-use weavon::memory::{LimitOptions, MEMORY_EXIT_CODE, MemoryLimit};
+use weavon::memory::{LimitOptions, MEMORY_EXIT_CODE, MemoryLimit, STOP_MARK};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -36,11 +36,11 @@ pub fn live_bytes() -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// What the watcher does before it stops the process.
+/// What the watcher writes to standard error before it stops the process.
 pub enum OnStop {
-    /// Nothing. The exit code tells the parent.
-    Exit,
-    /// Writes these bytes to standard error.
+    /// [`STOP_MARK`], for the parent process.
+    Mark,
+    /// These bytes, for the user.
     Report(Box<[u8]>),
 }
 
@@ -135,9 +135,11 @@ fn watch(state: &State, on_stop: &OnStop) {
                 .compare_exchange(WATCHING, STOPPED, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
-            if let OnStop::Report(bytes) = on_stop {
-                let _ = io::stderr().write_all(bytes);
-            }
+            let bytes: &[u8] = match on_stop {
+                OnStop::Mark => STOP_MARK,
+                OnStop::Report(bytes) => bytes,
+            };
+            let _ = io::stderr().write_all(bytes);
             std::process::exit(MEMORY_EXIT_CODE);
         }
         thread::sleep(PERIOD);
@@ -202,7 +204,7 @@ pub(crate) fn serve_child(arguments: &[String]) -> i32 {
         );
         return 2;
     };
-    let served = Watcher::start(MemoryLimit::from_bytes(limit), OnStop::Exit)
+    let served = Watcher::start(MemoryLimit::from_bytes(limit), OnStop::Mark)
         .and_then(|watcher| weavon_server::worker::serve_child(kind, &watcher));
     match served {
         Ok(()) => 0,

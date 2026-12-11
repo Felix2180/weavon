@@ -12,6 +12,12 @@ pub const MEMORY_EXIT_CODE: i32 = 251;
 /// refuses an allocation.
 pub const ALLOCATION_FAILURE: &str = "memory allocation of";
 
+/// The bytes that the memory watcher of a child process writes to standard
+/// error just before it ends the process with [`MEMORY_EXIT_CODE`]. A parent
+/// reads that exit code as a memory stop only after these bytes, so a filter
+/// that exits with the same code keeps its code.
+pub const STOP_MARK: &[u8] = b"\0weavon memory stop\0\n";
+
 /// The largest live heap of one conversion process, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryLimit(NonZeroU64);
