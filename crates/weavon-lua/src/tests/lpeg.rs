@@ -638,7 +638,7 @@ fn the_compilation_of_a_long_sequence_counts_its_work() {
 }
 
 #[test]
-#[ignore = "a time measurement"]
+#[ignore = "a time measurement, which the ignored-tests check of scripts/gate.py runs"]
 fn a_match_time_capture_drops_its_values_in_linear_time() {
     let runtime = state(Mode::Full);
     let seconds = |size: usize| -> f64 {
