@@ -770,6 +770,41 @@ fn an_rst_body_in_a_template_ends_as_its_last_part_ends() {
 }
 
 #[test]
+fn a_titled_rst_document_has_two_blank_lines_before_a_block_quote() {
+    let work = Work::new("rst-title-block-quote");
+    for (input, quote) in [
+        ("> text\n", "   text\n"),
+        ("> - a\n> - b\n", "   - a\n   - b\n"),
+        ("> 1. a\n> 2. b\n", "   1. a\n   2. b\n"),
+        ("> term\n> :   def\n", "   term\n      def\n"),
+        (
+            "> | a | b |\n> |---|---|\n> | 1 | 2 |\n",
+            "   = =\n   a b\n   = =\n   1 2\n   = =\n",
+        ),
+        (
+            "> ::: note\n> text\n> :::\n",
+            "   .. note::\n\n      text\n",
+        ),
+        (
+            "> ```python\n> x = 1\n> ```\n",
+            "   .. code:: python\n\n      x = 1\n",
+        ),
+        ("> ***\n", "   --------------\n"),
+        ("> > - a\n", "      - a\n"),
+        ("> > text\n", "      text\n"),
+    ] {
+        let run = run_stdin(
+            &work,
+            &["-f", "markdown", "-t", "rst", "-s", "-M", "title=T"],
+            input,
+            |_| {},
+        );
+        assert_eq!(run.code, 0, "{input:?}: {}", run.stderr);
+        assert_eq!(run.stdout, format!("=\nT\n=\n\n\n{quote}"), "{input:?}");
+    }
+}
+
+#[test]
 fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
     let work = Work::new("rst-block-joins");
     for (input, expected) in [
