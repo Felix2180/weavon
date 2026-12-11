@@ -252,7 +252,6 @@ impl<'a> Tokenizer<'a, '_> {
         Ok(())
     }
 
-    /// Pushes a one-byte token at `pos` and returns the next position.
     #[inline(always)]
     fn one_byte(&self, out: &mut Vec<Tok>, tag: KindTag, payload: u32, pos: usize) -> usize {
         out.push(Tok::from_raw(
@@ -266,7 +265,6 @@ impl<'a> Tokenizer<'a, '_> {
         pos + 1
     }
 
-    /// Pushes the ASCII letters and digits at `pos` as `Letters`, a `TextRun`, or `Letters` and `Space`.
     #[inline(always)]
     fn alnum_run(&mut self, out: &mut Vec<Tok>, mut pos: usize) -> usize {
         let bytes = self.bytes;
@@ -345,7 +343,6 @@ impl<'a> Tokenizer<'a, '_> {
         pos
     }
 
-    /// Pushes the spaces and tabs at `pos` as one `Space` token.
     #[inline(always)]
     fn space_run(&self, out: &mut Vec<Tok>, mut pos: usize) -> usize {
         let bytes = self.bytes;
@@ -369,9 +366,6 @@ impl<'a> Tokenizer<'a, '_> {
         pos
     }
 
-    /// Pushes the control word or control symbol at `pos`. Common ASCII forms
-    /// take a fast path when no special catcode or `\endinput` stop mode is
-    /// active, and all other forms go to `control_sequence`.
     #[inline(always)]
     pub(super) fn backslash(
         &mut self,
@@ -434,7 +428,6 @@ impl<'a> Tokenizer<'a, '_> {
         self.pos
     }
 
-    /// Pushes the line end at `pos` as a `Newline`, or the blank lines from `pos` as one `Par`.
     #[inline(always)]
     pub(super) fn newline(
         &self,
@@ -490,7 +483,6 @@ impl<'a> Tokenizer<'a, '_> {
         end
     }
 
-    /// Pushes the `#` at `pos`, with its digit if one follows, as a `Param`.
     #[inline(always)]
     fn hash(&self, out: &mut Vec<Tok>, pos: usize) -> usize {
         let (param, n) = match self.bytes.get(pos + 1).copied() {
@@ -508,7 +500,6 @@ impl<'a> Tokenizer<'a, '_> {
         pos + n as usize
     }
 
-    /// Pushes the comment from the `%` at `pos` to the line end.
     #[inline(always)]
     fn percent_comment(&self, out: &mut Vec<Tok>, pos: usize) -> usize {
         let bytes = self.bytes;
@@ -529,8 +520,6 @@ impl<'a> Tokenizer<'a, '_> {
         end
     }
 
-    /// Pushes the non-ASCII character at `pos` as letters or as `Other`.
-    /// Returns `None` when no character starts at `pos`.
     #[inline(always)]
     fn non_ascii(&mut self, out: &mut Vec<Tok>, pos: usize) -> Option<usize> {
         let ch = self.input[pos..].chars().next()?;

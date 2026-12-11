@@ -204,8 +204,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
-    /// Reads plain tokens with [`FastRun`] into `out`, then moves the parser
-    /// past them.
     #[inline(always)]
     fn fast_run(
         &mut self,
@@ -280,8 +278,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    /// Reads the control word that stopped the fast run when it cannot expand,
-    /// without the general `peek_kind` path.
     #[inline(always)]
     fn word_after_fast_run(
         &mut self,
@@ -312,8 +308,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(LoopStep::Fallback)
     }
 
-    /// Closes the innermost open quote after `closer_tokens` quote tokens and
-    /// pushes the `Quoted` to its parent. Returns `false` when no quote is open.
     #[inline(always)]
     fn close_open_quote(
         &mut self,
@@ -429,7 +423,6 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 }
 
-/// What a parse loop does after one fast step.
 #[derive(Clone, Copy)]
 enum LoopStep {
     Continue,

@@ -112,7 +112,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
-    /// Reads the block that starts with the control word at the current position.
     #[inline(always)]
     fn block_word(&mut self, blocks: &mut Vec<Block>, end: End) -> R<LoopStep> {
         let word = self

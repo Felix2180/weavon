@@ -222,8 +222,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(LoopStep::Fallback)
     }
 
-    /// Reads an `\item` with a plain body: one paragraph, or a paragraph and
-    /// the blocks after it.
     #[inline(always)]
     fn fast_item(&mut self, name: &str, items: &mut Vec<Vec<Block>>) -> R<LoopStep> {
         let mut look = self.position + 1;
@@ -305,7 +303,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(LoopStep::Continue)
     }
 
-    /// Defines a `\def` macro without parameters whose body has no text run.
     #[inline(always)]
     fn fast_def(&mut self) -> LoopStep {
         let mut scan = self.position + 1;
@@ -368,8 +365,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         LoopStep::Fallback
     }
 
-    /// Skips an unknown control word `w` without arguments and reports it as
-    /// skipped content.
     #[inline(always)]
     fn fast_list_word(&mut self, tok: Tok, w: &str) -> LoopStep {
         let start = tok.span.byte_start();

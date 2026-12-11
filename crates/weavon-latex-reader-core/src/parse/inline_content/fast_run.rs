@@ -1,7 +1,5 @@
 use super::*;
 
-/// The plain-text fast loop of `inlines_into_loop`. It holds the parser fields
-/// that the loop reads, borrowed apart from the parser, and the loop state.
 pub(super) struct FastRun<'r> {
     pub(super) tokens: &'r [Tok],
     pub(super) input: &'r str,
@@ -28,13 +26,10 @@ pub(super) struct FastRun<'r> {
     pub(super) records_info: bool,
     pub(super) pos: usize,
     pub(super) extra_bumps: usize,
-    /// The kind of the last inline of `out`: 0 none, 1 a non-empty `Str`,
-    /// 2 `Space`, 3 `SoftBreak`, 4 `LineBreak`, 5 any other.
     pub(super) last_kind: u8,
 }
 
 impl FastRun<'_> {
-    /// Reads tokens into `out` until a token needs the general path.
     #[inline(always)]
     pub(super) fn run(&mut self, out: &mut Inlines) {
         let tokens = self.tokens;
@@ -141,8 +136,6 @@ impl FastRun<'_> {
         }
     }
 
-    /// Skips an unknown control word with its arguments, or writes a simple
-    /// inline command. Returns `false` when the word needs the general path.
     #[inline(always)]
     fn word_token(&mut self, tok: Tok, out: &mut Inlines) -> bool {
         let tokens = self.tokens;
@@ -187,9 +180,6 @@ impl FastRun<'_> {
         false
     }
 
-    /// Skips an unknown control word, its star, its options and its groups,
-    /// and reports them as skipped content. Returns `false` when the command
-    /// needs the general path.
     #[inline(always)]
     fn skip_unknown_command(&mut self, word_start: usize, word_len: usize, b0: u8) -> bool {
         let tokens = self.tokens;
@@ -309,8 +299,6 @@ impl FastRun<'_> {
         false
     }
 
-    /// Reports the source from `word_start` to `suffix_end` as skipped content
-    /// at the position of the token that starts at `next_start`.
     #[inline(always)]
     fn report_skipped(&mut self, word_start: usize, suffix_end: usize, next_start: usize) {
         if self.records_info {
@@ -331,7 +319,6 @@ impl FastRun<'_> {
         }
     }
 
-    /// Writes a group of one plain character, `{x}`, as a span.
     #[inline(always)]
     fn one_char_group(&mut self, out: &mut Inlines) {
         let mid = self.tokens[self.pos + 1];
@@ -374,7 +361,6 @@ impl FastRun<'_> {
         }
     }
 
-    /// Writes the character of an escaped symbol token, which takes `len` tokens.
     #[inline(always)]
     fn symbol_char(&mut self, tok: Tok, out: &mut Inlines, len: usize) {
         self.pos += len;
@@ -391,7 +377,6 @@ impl FastRun<'_> {
         }
     }
 
-    /// Writes the words of a `TextRun` token with a `Space` between them.
     #[inline(always)]
     fn text_run_token(&mut self, tok: Tok, out: &mut Inlines) {
         let start_byte = tok.span.byte_start();
@@ -427,8 +412,6 @@ impl FastRun<'_> {
         self.pos += 1;
     }
 
-    /// Writes a `Letters` token, with the `Space` after it or with the plain
-    /// text tokens that follow it.
     #[inline(always)]
     fn letters_token(&mut self, tok: Tok, out: &mut Inlines) {
         let start_byte = tok.span.byte_start();
@@ -447,7 +430,6 @@ impl FastRun<'_> {
         self.coalesced_text(out, start_byte, tok_end);
     }
 
-    /// Writes a plain `Other` token, with the plain text tokens that follow it.
     #[inline(always)]
     fn other_token(&mut self, tok: Tok, out: &mut Inlines) {
         let start_byte = tok.span.byte_start();
@@ -465,8 +447,6 @@ impl FastRun<'_> {
         self.coalesced_text(out, start_byte, tok_end);
     }
 
-    /// Writes the source from `start_byte` to the end of the plain text tokens
-    /// after the token that ends at `tok_end`.
     #[inline(always)]
     fn coalesced_text(&mut self, out: &mut Inlines, start_byte: usize, tok_end: usize) {
         let (next_pos, end_byte) = coalesce_plain_text(
@@ -483,8 +463,6 @@ impl FastRun<'_> {
     }
 }
 
-/// Appends `text` to the `Str` that ends `out` when `last_kind` is 1, or else
-/// pushes a new `Str`.
 #[inline(always)]
 fn push_text(out: &mut Inlines, last_kind: u8, text: &str) {
     if last_kind == 1 {
