@@ -511,7 +511,7 @@ fn a_reused_state_has_each_function_of_the_run() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_turns_the_lua_warnings_on_in_one_document() {
     if !super::host::in_child() {
         return;

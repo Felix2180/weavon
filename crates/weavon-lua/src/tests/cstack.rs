@@ -3,7 +3,7 @@ use crate::Mode;
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_nests_c_calls_of_lua_on_a_small_stack() {
     const SCRIPT: &str = r#"
         local function outcome(ok, message)
@@ -98,7 +98,7 @@ fn nested_c_calls_of_lua_stop_before_the_stack_of_the_thread_ends() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_calls_host_functions_at_the_end_of_a_small_stack() {
     const SCRIPT: &str = r#"
         local shapes = {

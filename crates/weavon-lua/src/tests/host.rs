@@ -429,7 +429,7 @@ fn run_native_filter(source: &str) {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_reads_an_environment_that_is_not_utf8() {
     if in_child() {
         run_native_filter(
@@ -457,7 +457,7 @@ fn an_environment_that_is_not_utf8_gives_the_text_of_pandoc() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_calls_pandoc_from_a_finalizer_at_the_end_of_a_filter() {
     if in_child() {
         run_native_filter(
@@ -482,7 +482,7 @@ fn a_finalizer_at_the_end_of_a_filter_can_call_pandoc() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_runs_pipe_and_warn() {
     if in_child() {
         run_native_filter(

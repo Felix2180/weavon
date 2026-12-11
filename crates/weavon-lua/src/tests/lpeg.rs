@@ -287,7 +287,7 @@ fn a_pattern_of_many_nested_captures_compiles_on_the_stack_of_a_library_caller()
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_handles_the_error_of_a_deep_pattern_with_nested_calls() {
     const SCRIPT: &str = r#"
         local function nested(n)
@@ -331,7 +331,7 @@ fn the_error_of_a_deep_pattern_leaves_the_stack_to_the_message_handler() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_collects_garbage_during_a_deep_pattern_walk() {
     const SCRIPT: &str = r#"
         local depth, nested = 0
@@ -430,7 +430,7 @@ fn a_walk_of_a_pattern_tree_counts_against_the_instruction_limit() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "runs only as the child of the test below"]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_matches_nested_captures_in_new_coroutines() {
     const SCRIPT: &str = r#"
         local p = lpeg.P'a'
