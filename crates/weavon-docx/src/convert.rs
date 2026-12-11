@@ -28,11 +28,11 @@ use self::document::{
 use self::fields::is_caption_label;
 use self::formatting::{flatten_code_inlines, push_text_tokens, trim_para_edges_in_place};
 use self::parts::{
-    CommentsPart, NoteKind, NotesPart, PartRels, choose_alternate_content, is_vml_rule,
+    CommentsPart, NoteKind, NotesPart, PartRels, PartScope, choose_alternate_content, is_vml_rule,
     load_comments_part, load_notes_part, load_optional_part, load_optional_part_bytes,
     load_part_rels, main_child_part, parse_relationships,
 };
-use self::runs::{RawInline, RunAtom, make_change_span, parse_change_info};
+use self::runs::{RawInline, RunAtom, RunMode, make_change_span, parse_change_info};
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::{omml_fast_runs_to_tex, omml_to_tex};
@@ -1573,8 +1573,12 @@ impl<'a, 'b> Converter<'a, 'b> {
         let atom_start = self.run_atoms.len();
         let text_start = self.run_text_buf.len();
         let mut raw_inlines = std::mem::take(&mut self.raw_scratch);
-        let mut extra_blocks = Vec::new();
-        let mut caption_blocks = Vec::new();
+        let mut extra = ParaExtra::default();
+        let scope = PartScope {
+            ns,
+            path: part_path,
+            rels,
+        };
 
         let prev_in_code_para = self.in_code_para;
         self.in_code_para = is_code_para;
@@ -1599,14 +1603,10 @@ impl<'a, 'b> Converter<'a, 'b> {
                 }
                 self.parse_inline_element(
                     child,
-                    ns,
-                    part_path,
-                    rels,
-                    false,
-                    false,
+                    scope,
+                    RunMode::default(),
                     &mut raw_inlines,
-                    &mut extra_blocks,
-                    &mut caption_blocks,
+                    &mut extra,
                 )?;
             }
             Ok(())
@@ -1662,13 +1662,10 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
         }
 
-        let extra = if extra_blocks.is_empty() && caption_blocks.is_empty() {
+        let extra = if extra.extra_blocks.is_empty() && extra.caption_blocks.is_empty() {
             None
         } else {
-            Some(Box::new(ParaExtra {
-                extra_blocks,
-                caption_blocks,
-            }))
+            Some(Box::new(extra))
         };
         let vml_rule = p_pr_el.is_none() && is_vml_rule(el, ns);
         Ok(ParsedPara {

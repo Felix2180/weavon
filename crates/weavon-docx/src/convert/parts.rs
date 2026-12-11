@@ -14,7 +14,7 @@ use super::blocks::is_caption_style;
 use super::document::trim_all_block_edges;
 use super::formatting::tokenize_plain_inlines;
 use super::runs::RunAtom;
-use super::{BodyItem, Converter, PartSource, map_read_error, optional_part};
+use super::{BodyItem, Converter, ParaExtra, PartSource, map_read_error, optional_part};
 use crate::ns::DocxNs;
 use crate::xml::{
     CompactDoc, ElemId, ElemRef, FULL_PARSE_COST_PER_BYTE, KnownTag, MAX_INDEX, decode_owned_utf8,
@@ -651,6 +651,23 @@ pub(super) enum PartRels<'a> {
     Lazy(&'a OnceCell<RelsIndex>),
 }
 
+/// The part that an element comes from: its namespaces, its path and its
+/// relationships.
+#[derive(Clone, Copy)]
+pub(super) struct PartScope<'p> {
+    pub(super) ns: &'p DocxNs,
+    pub(super) path: &'p str,
+    pub(super) rels: PartRels<'p>,
+}
+
+/// The size and the text of an image.
+pub(super) struct ImageMeta<'a> {
+    pub(super) width: Option<Text>,
+    pub(super) height: Option<Text>,
+    pub(super) descr: &'a str,
+    pub(super) title: &'a str,
+}
+
 impl<'a> PartRels<'a> {
     pub(super) fn get(
         self,
@@ -1238,17 +1255,14 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_drawing(
         &mut self,
         drawing: ElemRef<'_>,
-        ns: &DocxNs,
-        part_path: &str,
-        rels: PartRels<'_>,
+        scope: PartScope<'_>,
         atoms: &mut Vec<RunAtom>,
-        extra_blocks: &mut Vec<Block>,
-        caption_blocks: &mut Vec<Block>,
+        extra: &mut ParaExtra,
     ) -> Result<()> {
+        let ns = scope.ns;
         for container in drawing.elements() {
             if !ns.is_wp(container, "inline") && !ns.is_wp(container, "anchor") {
                 continue;
@@ -1280,11 +1294,22 @@ impl<'a, 'b> Converter<'a, 'b> {
 
             let blip_rid = find_blip_rid(container, ns);
             if let Some(rid) = blip_rid
-                && let Some(img) =
-                    self.load_image(rid, part_path, rels, width, height, descr, title)?
+                && let Some(img) = self.load_image(
+                    rid,
+                    scope,
+                    ImageMeta {
+                        width,
+                        height,
+                        descr,
+                        title,
+                    },
+                )?
             {
                 let wrapped = if let Some(lrid) = link_rid
-                    && let Some(rel) = rels.get(lrid, part_path, self.archive, self.context)?
+                    && let Some(rel) =
+                        scope
+                            .rels
+                            .get(lrid, scope.path, self.archive, self.context)?
                 {
                     if rel.target.starts_with('#') {
                         self.has_hash_links = true;
@@ -1302,56 +1327,39 @@ impl<'a, 'b> Converter<'a, 'b> {
             }
 
             if let Some(txbx) = find_txbx_content(container, ns) {
-                let items = self.parse_body_children(txbx, ns, part_path, rels)?;
-                let is_cap = items.iter().any(|it| {
-                    matches!(it, BodyItem::Para(p) if is_caption_style(&p.style_names) || p.has_seq_any)
-                });
-                let blocks = self.build_blocks(items, false, true)?;
-                if is_cap {
-                    caption_blocks.extend(blocks);
-                } else {
-                    extra_blocks.extend(blocks);
-                }
+                self.push_text_box(txbx, scope, extra)?;
             }
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn parse_vml_pict(
         &mut self,
         pict: ElemRef<'_>,
-        ns: &DocxNs,
-        part_path: &str,
-        rels: PartRels<'_>,
+        scope: PartScope<'_>,
         atoms: &mut Vec<RunAtom>,
-        extra_blocks: &mut Vec<Block>,
-        caption_blocks: &mut Vec<Block>,
+        extra: &mut ParaExtra,
     ) -> Result<()> {
+        let ns = scope.ns;
         let mut stack = vec![pict];
         while let Some(el) = stack.pop() {
             if ns.is_v(el, "imagedata") {
                 if let Some(rid) = ns.r_attr(el, "id") {
                     let title = el.attr_local("title").unwrap_or("");
-                    if let Some(img) =
-                        self.load_image(rid, part_path, rels, None, None, "", title)?
-                    {
+                    let meta = ImageMeta {
+                        width: None,
+                        height: None,
+                        descr: "",
+                        title,
+                    };
+                    if let Some(img) = self.load_image(rid, scope, meta)? {
                         atoms.push(RunAtom::Inline(Box::new(img)));
                     }
                 }
                 continue;
             }
             if ns.is_w(el, "txbxContent") {
-                let items = self.parse_body_children(el, ns, part_path, rels)?;
-                let is_cap = items.iter().any(|it| {
-                    matches!(it, BodyItem::Para(p) if is_caption_style(&p.style_names) || p.has_seq_any)
-                });
-                let blocks = self.build_blocks(items, false, true)?;
-                if is_cap {
-                    caption_blocks.extend(blocks);
-                } else {
-                    extra_blocks.extend(blocks);
-                }
+                self.push_text_box(el, scope, extra)?;
                 continue;
             }
             let start = stack.len();
@@ -1361,18 +1369,41 @@ impl<'a, 'b> Converter<'a, 'b> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Adds the blocks of a text box to the caption blocks when a paragraph
+    /// of it is a caption, else to the extra blocks.
+    fn push_text_box(
+        &mut self,
+        content: ElemRef<'_>,
+        scope: PartScope<'_>,
+        extra: &mut ParaExtra,
+    ) -> Result<()> {
+        let items = self.parse_body_children(content, scope.ns, scope.path, scope.rels)?;
+        let is_cap = items.iter().any(|it| {
+            matches!(it, BodyItem::Para(p) if is_caption_style(&p.style_names) || p.has_seq_any)
+        });
+        let blocks = self.build_blocks(items, false, true)?;
+        if is_cap {
+            extra.caption_blocks.extend(blocks);
+        } else {
+            extra.extra_blocks.extend(blocks);
+        }
+        Ok(())
+    }
+
     fn load_image(
         &mut self,
         rid: &str,
-        part_path: &str,
-        rels: PartRels<'_>,
-        width: Option<Text>,
-        height: Option<Text>,
-        descr: &str,
-        title: &str,
+        scope: PartScope<'_>,
+        meta: ImageMeta<'_>,
     ) -> Result<Option<Inline>> {
-        let Some(rel) = rels.get(rid, part_path, self.archive, self.context)? else {
+        let ImageMeta {
+            width,
+            height,
+            descr,
+            title,
+        } = meta;
+        let part_path = scope.path;
+        let Some(rel) = scope.rels.get(rid, part_path, self.archive, self.context)? else {
             return Ok(None);
         };
         let mut kvs = Vec::new();
