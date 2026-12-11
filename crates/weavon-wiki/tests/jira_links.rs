@@ -82,6 +82,7 @@ fn jira_writer_keeps_the_bar_of_a_link_that_holds_raw_jira_like_pandoc() -> Test
         (vec![span(vec![raw("jira")])], "[|u]\n"),
         (vec![Inline::Str("".into()), raw("jira")], "[|u]\n"),
         (vec![raw("html")], "[u]\n"),
+        (vec![raw("JIRA")], "[u]\n"),
         (vec![span(vec![])], "[u]\n"),
     ];
     for (inlines, expected) in cases {

@@ -1,4 +1,5 @@
 use crate::CrateResult as Result;
+use weavon_ast::walk::query_inlines;
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
 use weavon_core::{Extension, LogMessage, WrapOption};
@@ -377,7 +378,7 @@ impl Writer<'_> {
             Wiki::Jira if attr.has_class("attachment") => weavon_data::concat3("[^", url, "]"),
             Wiki::Jira
                 if matching
-                    || body.is_empty()
+                    || body.is_empty() && !holds_raw(items, self.wiki.name())
                     || url.strip_prefix("mailto:") == Some(body.as_str()) =>
             {
                 weavon_data::concat3("[", url, "]")
@@ -663,4 +664,14 @@ fn escape_jira(text: &str, isolated: bool) -> String {
         previous = Some(ch);
     }
     out
+}
+
+fn holds_raw(items: &[Inline], format: &str) -> bool {
+    let mut found = false;
+    for item in items {
+        query_inlines(item, |inline| {
+            found |= matches!(inline, Inline::RawInline(raw) if raw.0.0 == format);
+        });
+    }
+    found
 }
