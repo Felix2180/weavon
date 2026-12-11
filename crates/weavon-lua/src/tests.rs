@@ -441,6 +441,24 @@ fn a_filter_in_restricted_mode_runs_and_has_no_system_access() {
     );
 }
 
+/// The instruction limit of a filter counts the work of the filter. The
+/// setup of its state with the `pandoc` module does not count.
+#[test]
+fn the_instruction_limit_counts_only_the_work_of_the_filter() {
+    let filter = LuaFilter {
+        path: "count.lua",
+        source: b"function Pandoc(d) local s = 0 for i = 1, 3000 do s = s + i end return d end",
+    };
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        let mut environment = environment();
+        environment.mode = mode;
+        environment.limits.max_instructions = Some(20_000);
+        let mut doc = Pandoc::default();
+        let result = apply_filter(&mut doc, &filter, &environment, &mut Context::pure());
+        assert!(result.is_ok(), "{mode:?}: {result:?}");
+    }
+}
+
 /// A binary chunk of `string.dump`, made in full mode.
 fn binary_chunk(code: &str) -> Vec<u8> {
     let runtime = state(Mode::Full);
