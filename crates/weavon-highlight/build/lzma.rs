@@ -1,5 +1,5 @@
 //! Clean-room LZMA1 encoder (fixed lc=2, lp=0, pb=0).
-//! Decoded by `lzma_decompress_prefix` in `src/registry.rs`.
+//! Decoded by `lzma_decompress_prefix` in `src/registry/lzma.rs`.
 
 use std::io;
 
