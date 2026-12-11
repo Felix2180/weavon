@@ -26,3 +26,5 @@
   `Lua warning` text off.
 - With `--sandbox`, `os.clock` gives 0.0 when the host has no processor
   clock, and `os.tmpname` takes its folder only from the host.
+- A finalizer that runs at the end of a Lua filter, reader or writer can
+  call the functions of `pandoc`, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.

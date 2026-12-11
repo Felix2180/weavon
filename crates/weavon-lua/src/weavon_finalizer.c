@@ -1,6 +1,7 @@
 /*
 ** The finalizer rule of restricted and sandboxed mode, the check of a call
-** from the garbage collector, and the protected call of a walk of LPeg.
+** from the garbage collector, the protected call of a walk of LPeg, and the
+** finalizers of the close of a state.
 ** `build.rs` includes this file at the end of the one C file of Lua, so it
 ** reads the state of Lua directly.
 **
@@ -106,4 +107,19 @@ int weavon_protected_call (lua_State *L, void (*f) (lua_State *L, void *ud),
   status = luaD_pcall(L, f, ud, savestack(L, L->top.p), 0);
   g->gcstp = oldgcstp;
   return status;
+}
+
+
+/*
+** Calls each finalizer that 'lua_close' calls, as 'luaC_freeallobjects'
+** does. The host calls it while it still owns the state, so a finalizer
+** can call a function of the host. After it, no object gets a finalizer,
+** and 'lua_close' has no finalizer to call.
+*/
+void weavon_close_finalizers (lua_State *L) {
+  global_State *g = G(L);
+  g->gcstp = GCSTPCLS;
+  luaC_changemode(L, KGC_INC);
+  separatetobefnz(g, 1);
+  callallpendingfinalizers(L);
 }

@@ -32,6 +32,7 @@ mod ffi {
         pub(super) fn weavon_refuse_finalizers(state: *mut mlua::ffi::lua_State)
         -> std::ffi::c_int;
         pub(super) fn weavon_track_files(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_close_finalizers(state: *mut mlua::ffi::lua_State);
     }
 
     unsafe extern "C" {
@@ -233,6 +234,21 @@ pub(crate) fn refuse_finalizers(
 /// opens from now on.
 pub(crate) fn track_files(lua: &Lua) -> mlua::Result<Table> {
     bridge_fn(lua, ffi::weavon_track_files)?.call(())
+}
+
+/// Calls each finalizer that the close of `lua` calls. The owner of `lua`
+/// calls it before it drops the last handle, because a finalizer can call
+/// a function of the host, and the function needs the handle.
+#[allow(
+    unsafe_code,
+    reason = "calls the C function `weavon_close_finalizers` in `exec_raw`"
+)]
+pub(crate) fn close_finalizers(lua: &Lua) {
+    // SAFETY: `weavon_close_finalizers` runs in the protected call of
+    // `exec_raw` and changes no stack slot of the caller. It runs each
+    // finalizer in a protected call of its own, as `lua_close` does, so no
+    // error leaves it.
+    let _ = unsafe { lua.exec_raw::<()>((), |state| ffi::weavon_close_finalizers(state)) };
 }
 
 /// The hook function, the event mask and the count of a thread.

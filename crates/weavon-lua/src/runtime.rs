@@ -327,6 +327,7 @@ pub struct LuaRuntime {
 
 impl Drop for LuaRuntime {
     fn drop(&mut self) {
+        crate::bridge::close_finalizers(&self.lua);
         self.restore_ctype();
     }
 }

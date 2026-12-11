@@ -458,6 +458,33 @@ fn an_environment_that_is_not_utf8_gives_the_text_of_pandoc() {
 #[cfg(unix)]
 #[test]
 #[ignore = "runs only as the child of the test below"]
+fn child_calls_pandoc_from_a_finalizer_at_the_end_of_a_filter() {
+    if in_child() {
+        run_native_filter(
+            "KEEP = setmetatable({}, {__gc = function() \
+               io.stderr:write('gc ', pandoc.utils.stringify(pandoc.Str 'a'), '\\n') \
+             end})",
+        );
+        eprintln!("closed");
+    }
+}
+
+/// A finalizer that runs at the end of a filter can call the functions of
+/// `pandoc`, as in Pandoc.
+#[cfg(unix)]
+#[test]
+fn a_finalizer_at_the_end_of_a_filter_can_call_pandoc() {
+    let output = run_child_test(
+        "tests::host::child_calls_pandoc_from_a_finalizer_at_the_end_of_a_filter",
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("gc a\nclosed\n"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
 fn child_runs_pipe_and_warn() {
     if in_child() {
         run_native_filter(
