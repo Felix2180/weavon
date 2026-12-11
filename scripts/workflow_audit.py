@@ -89,6 +89,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (RELEASE, "build", "Generate dependency notices"): "build: writes THIRD_PARTY_LICENSES.html; cargo-deny in the release gate checks the licences",
     (RELEASE, "build", "Package the binary and licences"): "package: archives and checksums",
     (RELEASE, "build", "Package the C ABI shared library"): "package: archives and checksums",
+    (RELEASE, "build", "Package the Debian and RPM packages"): "package: .deb and .rpm files and checksums",
     (RELEASE, "release", "Combine the checksums"): "package: joins the checksum files of the archives",
     (RELEASE, "release", "Publish the GitHub Release"): "publish: uploads the archives and the checked notes",
     (PUBLISH, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
