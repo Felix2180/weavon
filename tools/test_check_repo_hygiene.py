@@ -737,6 +737,17 @@ class RustCountTests(unittest.TestCase):
         self.assertEqual(counts["file-lines"], {"weavon-demo": 1, "weavon-other": 0})
         self.assertEqual(counts["ignore-reason"], {})
 
+    def test_tighten_with_a_crate_changes_only_that_crate(self) -> None:
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        write(self.root, "crates/weavon-other/src/big.rs", "fn f() {}\n" * 1001)
+        path = self.write_baseline(
+            {"checks": {}, "counts": {"file-lines": {"weavon-demo": 4, "weavon-other": 3, "weavon-gone": 2}}}
+        )
+        code, _, _ = run_main("--root", str(self.root), "--rule", "file-lines", "--crate", "weavon-demo", "--tighten")
+        self.assertEqual(code, 0)
+        counts = json.loads(path.read_text(encoding="utf-8"))["counts"]
+        self.assertEqual(counts["file-lines"], {"weavon-demo": 1, "weavon-other": 3, "weavon-gone": 2})
+
     def test_tighten_lowers_the_older_exact_groups(self) -> None:
         write(self.root, "site/page.html", "<p>Pandoc 3.13</p>\n")
         path = self.write_baseline(
