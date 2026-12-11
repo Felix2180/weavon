@@ -252,7 +252,6 @@ fn trim_inline_end(text: &str) -> &str {
 
 const MISSING: usize = usize::MAX;
 
-/// The position and the pending output of one `Parser::scan` run.
 struct ScanState<'a> {
     text: &'a str,
     end: usize,
@@ -335,9 +334,8 @@ impl ScanState<'_> {
         self.boundary = false;
     }
 
-    /// Updates the bounds of the reference name at the end of the word.
     #[inline(always)]
-    fn word_end(&mut self) {
+    fn update_name_bounds(&mut self) {
         if self.word.is_empty() {
             self.name_start = 0;
             self.non_name_end = 0;
@@ -469,14 +467,12 @@ impl Parser<'_> {
             s.prev = weavon_core::shared::str_to(text, s.cursor)
                 .chars()
                 .next_back();
-            s.word_end();
+            s.update_name_bounds();
         }
         flush(&mut s.word, &mut s.out);
         s.out
     }
 
-    /// Reads a role, an inline target, a footnote reference or an inline
-    /// markup span that starts at `c`.
     #[inline(always)]
     fn markup(
         &mut self,
@@ -623,8 +619,6 @@ impl Parser<'_> {
         parsed
     }
 
-    /// Reads a reference such as `name_` or `name__` at the end of the
-    /// current word.
     #[inline(always)]
     fn simple_reference(
         &mut self,

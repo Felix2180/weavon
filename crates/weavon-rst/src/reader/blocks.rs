@@ -200,6 +200,12 @@ fn option_list(text: &str) -> Option<(&str, &str)> {
     Some((name, description.trim_start()))
 }
 
+struct Paragraph {
+    inlines: Vec<Inline>,
+    literal: Option<String>,
+    end: usize,
+}
+
 fn marker_matches(first: &Marker, next: &Marker) -> bool {
     if let (Some(a), Some(b)) = (&first.attrs, &next.attrs)
         && next.roman
@@ -308,7 +314,11 @@ impl Parser<'_> {
                 i = end;
                 b
             } else {
-                let (inlines, literal, end) = self.paragraph_block(input, i, &mut paragraph_source);
+                let Paragraph {
+                    inlines,
+                    literal,
+                    end,
+                } = self.paragraph_block(input, i, &mut paragraph_source);
                 i = end;
                 if let Some(code) = literal {
                     if !inlines.is_empty() {
@@ -470,14 +480,13 @@ impl Parser<'_> {
         Ok((Block::DefinitionList(items), i))
     }
 
-    /// Reads a paragraph and the literal block that a trailing `::` starts.
     #[inline(always)]
     fn paragraph_block(
         &mut self,
         input: &[Line<'_>],
         start: usize,
         paragraph_source: &mut Option<(String, Vec<usize>)>,
-    ) -> (Vec<Inline>, Option<String>, usize) {
+    ) -> Paragraph {
         let line = input[start];
         let mut i = paragraph_end(input, start);
         let mut para = joined(input.get(start..i).unwrap_or_default());
@@ -533,7 +542,11 @@ impl Parser<'_> {
         } else {
             self.inlines(&para, &line.pos())
         };
-        (inlines, literal, i)
+        Paragraph {
+            inlines,
+            literal,
+            end: i,
+        }
     }
 
     fn list(

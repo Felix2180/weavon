@@ -255,10 +255,18 @@ fn is_note(label: &str) -> bool {
         || (!label.is_empty() && label.bytes().all(|c| c.is_ascii_digit()))
 }
 
-/// Reads the argument lines and the field list at the start of a directive
-/// body. Returns the argument, the fields and the index of the first
-/// content line.
-fn directive_fields(arg: &str, body: &[Line<'_>], code: bool) -> (String, Options, usize) {
+enum TargetEnd {
+    Line,
+    Block,
+}
+
+struct DirectiveHead {
+    arg: String,
+    fields: Options,
+    content_start: usize,
+}
+
+fn directive_head(arg: &str, body: &[Line<'_>], code: bool) -> DirectiveHead {
     let mut arg = arg.trim().to_owned();
     let mut fields = Vec::new();
     let mut start = 0;
@@ -298,7 +306,11 @@ fn directive_fields(arg: &str, body: &[Line<'_>], code: bool) -> (String, Option
         }
         fields.push((key.to_ascii_lowercase(), value));
     }
-    (arg, fields, start)
+    DirectiveHead {
+        arg,
+        fields,
+        content_start: start,
+    }
 }
 
 fn math(arg: &str, fields: &Options, body: &[Line<'_>]) -> Block {
@@ -375,8 +387,11 @@ impl Parser<'_> {
             return Ok((Vec::new(), i + 1));
         }
         if let Some((name, value)) = target_line(text) {
-            let internal = self.target_definition(name, value, &body, targets);
-            return Ok((Vec::new(), if internal { i + 1 } else { end }));
+            let end = match self.target_definition(name, value, &body, targets) {
+                TargetEnd::Line => i + 1,
+                TargetEnd::Block => end,
+            };
+            return Ok((Vec::new(), end));
         }
         if let Some((label, value)) = text.strip_prefix('[').and_then(|s| s.split_once(']'))
             && (value.is_empty() || value.starts_with(' '))
@@ -405,8 +420,14 @@ impl Parser<'_> {
             return Ok((Vec::new(), end));
         }
         let code = matches!(kind, "code" | "code-block" | "sourcecode" | "raw");
-        let (arg, fields, start) = directive_fields(arg, &body, code);
-        let body = body.get(skip_blanks(&body, start)..).unwrap_or_default();
+        let DirectiveHead {
+            arg,
+            fields,
+            content_start,
+        } = directive_head(arg, &body, code);
+        let body = body
+            .get(skip_blanks(&body, content_start)..)
+            .unwrap_or_default();
         let adjusted;
         let body = if code {
             body
@@ -459,15 +480,13 @@ impl Parser<'_> {
         }
     }
 
-    /// Records a hyperlink target. Returns `true` for an internal target,
-    /// which names the next block.
     fn target_definition(
         &mut self,
         name: &str,
         value: &str,
         body: &[Line<'_>],
         targets: &mut Vec<Text>,
-    ) -> bool {
+    ) -> TargetEnd {
         let name = name.replace("\\", "");
         let value = value.trim();
         let continuation = if skip_blanks(body, 0) == 0 {
@@ -485,7 +504,7 @@ impl Parser<'_> {
                 key(&name),
                 TargetDef::Url(crate::concat_slices(&["#", &name])),
             );
-            return true;
+            return TargetEnd::Line;
         } else {
             for alias in targets.drain(..) {
                 self.targets
@@ -493,7 +512,7 @@ impl Parser<'_> {
             }
             self.targets.insert(key(&name), target(&value));
         }
-        false
+        TargetEnd::Block
     }
 
     fn note_definition<'a>(
@@ -694,8 +713,6 @@ impl Parser<'_> {
         })
     }
 
-    /// Reads an admonition, a container, a topic, a sidebar or an unknown
-    /// directive as a `Div`.
     fn generic_directive(&mut self, d: &Directive<'_>, depth: usize) -> Result<Block> {
         let Directive {
             line,
