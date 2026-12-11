@@ -28,3 +28,5 @@
   clock, and `os.tmpname` takes its folder only from the host.
 - A finalizer that runs at the end of a Lua filter, reader or writer can
   call the functions of `pandoc`, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+- An `init.lua` file in the data folder that holds a NUL byte, for example
+  a compiled Lua chunk, now runs, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
