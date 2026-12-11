@@ -458,8 +458,67 @@ fn ligature_at(
 /// order; the result is in visual order.
 pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
     let chars = nfc_clusters(run);
-    let clusters = grapheme_clusters(run);
     let faces: Vec<Face<'_>> = stack.faces.iter().map(|f| f.face()).collect();
+    let Itemized {
+        mut items,
+        char_to_item,
+        missing_chars,
+        complex_scripts,
+        has_joining,
+    } = itemize(run, &chars, &faces, stack, dir);
+
+    // The `GSUB` lookups of each face, read once for the run. A font uses
+    // `GSUB` for Arabic only when it has the positional features.
+    let arabic: Vec<ArabicLookups> = if has_joining {
+        faces.iter().map(ArabicLookups::new).collect()
+    } else {
+        Vec::new()
+    };
+    if has_joining {
+        apply_arabic_joining(&chars, &char_to_item, &faces, &arabic, &mut items);
+    }
+    let items = merge_ligatures(items, &faces, &arabic);
+    let mut glyphs = position_glyphs(&items, &faces);
+    if dir == Direction::Rtl {
+        glyphs.reverse();
+        // The kerning of a logical pair now sits on its right glyph; move it
+        // to the left glyph of the visual pair.
+        let kerns: Vec<i16> = glyphs.iter().map(|g| g.kern).collect();
+        for (j, g) in glyphs.iter_mut().enumerate() {
+            g.kern = kerns.get(j + 1).copied().unwrap_or(0);
+        }
+    }
+    ShapedRun {
+        direction: dir,
+        glyphs,
+        missing_chars,
+        complex_scripts,
+    }
+}
+
+/// The items of a run in logical order, before the Arabic forms.
+struct Itemized {
+    items: Vec<Item>,
+    /// The item of each character of the run, or `None` for a character
+    /// that has no glyph.
+    char_to_item: Vec<Option<usize>>,
+    missing_chars: Vec<char>,
+    complex_scripts: Vec<&'static str>,
+    /// `true` when the run has a right-joining or dual-joining character.
+    has_joining: bool,
+}
+
+/// Maps each character of `chars` to a glyph of `faces`. A grapheme cluster
+/// of `run` with more than one visible character uses one face for all of
+/// them.
+fn itemize(
+    run: &str,
+    chars: &[(Range<usize>, char)],
+    faces: &[Face<'_>],
+    stack: &FontStack,
+    dir: Direction,
+) -> Itemized {
+    let clusters = grapheme_clusters(run);
     let mut missing_chars = Vec::new();
     let mut complex_scripts = Vec::new();
     let mut items: Vec<Item> = Vec::with_capacity(chars.len());
@@ -568,57 +627,69 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
             char_to_item.push(Some(idx));
         }
     }
+    Itemized {
+        items,
+        char_to_item,
+        missing_chars,
+        complex_scripts,
+        has_joining,
+    }
+}
 
-    // The `GSUB` lookups of each face, read once for the run. A font uses
-    // `GSUB` for Arabic only when it has the positional features.
-    let arabic: Vec<ArabicLookups> = if has_joining {
-        faces.iter().map(ArabicLookups::new).collect()
-    } else {
-        Vec::new()
-    };
-    let gsub_of = |face: usize| arabic.get(face).filter(|lookups| lookups.uses_gsub());
+/// Returns the `GSUB` lookups of the face at index `face` when that face
+/// uses `GSUB` for Arabic.
+#[inline]
+fn arabic_gsub(arabic: &[ArabicLookups], face: usize) -> Option<&ArabicLookups> {
+    arabic.get(face).filter(|lookups| lookups.uses_gsub())
+}
 
-    if has_joining {
-        let types: Vec<Joining> = chars
-            .iter()
-            .enumerate()
-            .map(|(k, &(_, c))| {
-                let t = joining(c);
-                if !matches!(t, Joining::R | Joining::D) {
-                    return t;
-                }
-                let Some(item_idx) = char_to_item.get(k).copied().flatten() else {
-                    return Joining::U;
-                };
-                let item = &items[item_idx];
-                if item.glyph.0 == 0 {
-                    return Joining::U;
-                }
-                if gsub_of(item.face).is_none() {
-                    let has_pf = faces
-                        .get(item.face)
-                        .is_some_and(|face| has_presentation_joining(face, item.ch));
-                    if !has_pf {
-                        return Joining::U;
-                    }
-                }
-                t
-            })
-            .collect();
-        let forms = arabic_forms_from_types(&types);
-        for (k, form) in forms.into_iter().enumerate() {
-            if let Some(item_idx) = char_to_item.get(k).copied().flatten() {
-                items[item_idx].form = form;
+/// Gives each Arabic item its joining form and the glyph of that form.
+fn apply_arabic_joining(
+    chars: &[(Range<usize>, char)],
+    char_to_item: &[Option<usize>],
+    faces: &[Face<'_>],
+    arabic: &[ArabicLookups],
+    items: &mut [Item],
+) {
+    let types: Vec<Joining> = chars
+        .iter()
+        .enumerate()
+        .map(|(k, &(_, c))| {
+            let t = joining(c);
+            if !matches!(t, Joining::R | Joining::D) {
+                return t;
             }
+            let Some(item_idx) = char_to_item.get(k).copied().flatten() else {
+                return Joining::U;
+            };
+            let item = &items[item_idx];
+            if item.glyph.0 == 0 {
+                return Joining::U;
+            }
+            if arabic_gsub(arabic, item.face).is_none() {
+                let has_pf = faces
+                    .get(item.face)
+                    .is_some_and(|face| has_presentation_joining(face, item.ch));
+                if !has_pf {
+                    return Joining::U;
+                }
+            }
+            t
+        })
+        .collect();
+    let forms = arabic_forms_from_types(&types);
+    for (k, form) in forms.into_iter().enumerate() {
+        if let Some(item_idx) = char_to_item.get(k).copied().flatten() {
+            items[item_idx].form = form;
         }
     }
 
     // Positional forms.
-    for item in &mut items {
+    for item in items.iter_mut() {
         let (Some(form), Some(face)) = (item.form, faces.get(item.face)) else {
             continue;
         };
-        if let Some(lookups) = gsub_of(item.face) {
+        if let Some(lookups) = arabic_gsub(arabic, item.face) {
             let gsub = face.opt_table(face.idx.gsub);
             if let Some(g) = otl::single_subst(gsub, lookups.form(form), item.glyph.0) {
                 item.glyph = GlyphId(g);
@@ -627,8 +698,11 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
             item.glyph = g;
         }
     }
+}
 
-    // Arabic ligatures (lam-alef), in one forward pass.
+/// Replaces each Arabic ligature (lam-alef) with its glyph, in one forward
+/// pass.
+fn merge_ligatures(items: Vec<Item>, faces: &[Face<'_>], arabic: &[ArabicLookups]) -> Vec<Item> {
     let mut merged: Vec<Item> = Vec::with_capacity(items.len());
     let mut rest = items.into_iter();
     let mut window: Vec<Item> = Vec::with_capacity(8);
@@ -641,7 +715,8 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
         let Some(item) = window.first() else { break };
         let merge = match (faces.get(item.face), item.form) {
             (Some(face), Some(form)) => {
-                ligature_at(face, gsub_of(item.face), &window, form).filter(|(_, n)| *n >= 2)
+                ligature_at(face, arabic_gsub(arabic, item.face), &window, form)
+                    .filter(|(_, n)| *n >= 2)
             }
             _ => None,
         };
@@ -658,9 +733,12 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
         }
         merged.push(first);
     }
-    let items = merged;
+    merged
+}
 
-    // Advances and kerning (logical order).
+/// Returns the glyph of each item with its advance and kerning, in logical
+/// order.
+fn position_glyphs(items: &[Item], faces: &[Face<'_>]) -> Vec<ShapedGlyph> {
     let kern_lookups: Vec<Vec<u16>> = faces
         .iter()
         .map(|f| {
@@ -693,19 +771,5 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
             mirrored: item.mirrored,
         });
     }
-    if dir == Direction::Rtl {
-        glyphs.reverse();
-        // The kerning of a logical pair now sits on its right glyph; move it
-        // to the left glyph of the visual pair.
-        let kerns: Vec<i16> = glyphs.iter().map(|g| g.kern).collect();
-        for (j, g) in glyphs.iter_mut().enumerate() {
-            g.kern = kerns.get(j + 1).copied().unwrap_or(0);
-        }
-    }
-    ShapedRun {
-        direction: dir,
-        glyphs,
-        missing_chars,
-        complex_scripts,
-    }
+    glyphs
 }
