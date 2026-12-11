@@ -260,6 +260,16 @@ impl Renderer<'_> {
         hcat(blocks.iter().map(|block| self.block(block)))
     }
 
+    /// Writes a quote without its trailing blank line.
+    fn quote(&mut self, blocks: &[Block]) -> Doc {
+        // A last quote is chomped already, so `chomp` need not walk into it again.
+        let body = match blocks.split_last() {
+            Some((Block::BlockQuote(inner), rest)) => self.blocks(rest) + self.quote(inner),
+            _ => chomp(self.blocks(blocks)),
+        };
+        prefixed("│ ", body)
+    }
+
     fn block(&mut self, block: &Block) -> Doc {
         match block {
             Block::Plain(items) => self.inlines(items) + blankline(),
@@ -288,7 +298,7 @@ impl Renderer<'_> {
                 let (attr, code) = &**b;
                 self.code_block(attr, code)
             }
-            Block::BlockQuote(blocks) => prefixed("│ ", chomp(self.blocks(blocks))) + blankline(),
+            Block::BlockQuote(blocks) => self.quote(blocks) + blankline(),
             Block::HorizontalRule => text("────────────────────") + blankline(),
             Block::BulletList(items) => self.list(None, items),
             Block::OrderedList(b) => {
