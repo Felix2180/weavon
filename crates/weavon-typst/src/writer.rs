@@ -598,8 +598,7 @@ impl Renderer<'_> {
         } else {
             quoted(url)
         };
-        // A link whose text is its own target has no body, as in Pandoc. Native mode keeps the
-        // body of a link to a label, because Typst needs a body for such a link.
+        // Typst needs a body for a link to a label, so native mode keeps the body.
         Ok(
             if matches!(inlines, [Inline::Str(text)] if text == url)
                 && (!self.native || !url.starts_with('#'))
