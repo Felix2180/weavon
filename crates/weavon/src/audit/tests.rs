@@ -586,7 +586,8 @@ fn sample_report() -> LossReport {
 #[test]
 fn the_json_form_has_the_documented_keys() {
     let json: serde_json::Value =
-        serde_json::from_str(&sample_report().render(DiagnosticFormat::Json, "1.0.0")).unwrap();
+        serde_json::from_str(&sample_report().render(DiagnosticFormat::Json, false, "1.0.0"))
+            .unwrap();
     assert_eq!(json["version"], 1);
     assert_eq!(json["source_format"], "markdown");
     assert_eq!(json["target_format"], "plain");
@@ -613,7 +614,7 @@ fn the_json_and_sarif_forms_escape_each_control_character() {
     let mut report = sample_report();
     report.events[0].message = message.to_owned();
     for format in [DiagnosticFormat::Json, DiagnosticFormat::Sarif] {
-        let text = report.render(format, "1.0.0");
+        let text = report.render(format, false, "1.0.0");
         assert!(
             !text.chars().any(|c| c.is_control() && c != '\n'),
             "{format:?}"
@@ -633,7 +634,8 @@ fn the_json_and_sarif_forms_escape_each_control_character() {
 #[test]
 fn the_sarif_form_is_sarif_2_1_0() {
     let json: serde_json::Value =
-        serde_json::from_str(&sample_report().render(DiagnosticFormat::Sarif, "1.0.0")).unwrap();
+        serde_json::from_str(&sample_report().render(DiagnosticFormat::Sarif, false, "1.0.0"))
+            .unwrap();
     assert_eq!(json["version"], "2.1.0");
     assert_eq!(json["$schema"], weavon_core::diagnostics::SARIF_SCHEMA);
     let run = &json["runs"][0];
@@ -653,7 +655,7 @@ fn the_sarif_form_is_sarif_2_1_0() {
 
 #[test]
 fn the_text_form_has_one_line_per_event_and_a_summary() {
-    let text = sample_report().render(DiagnosticFormat::Human, "1.0.0");
+    let text = sample_report().render(DiagnosticFormat::Human, false, "1.0.0");
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("doc.md:1:3: dropped[raw-inline-dropped]: "));
     assert!(lines[2].starts_with("doc.md:1:16: degraded[math-degraded]: "));
@@ -664,7 +666,7 @@ fn the_text_form_has_one_line_per_event_and_a_summary() {
     );
     assert!(text.contains("Fidelity: 76/100 (dropped)"));
     assert!(!text.contains('\u{1b}'));
-    let colored = sample_report().render_human(true).into_string();
+    let colored = sample_report().render(DiagnosticFormat::Human, true, "1.0.0");
     assert!(colored.contains('\u{1b}'));
 }
 
@@ -748,8 +750,11 @@ fn display_math_in_plain_is_not_double_counted_and_missing_html_image_is_not_dro
     let html_events = audit("![Alt](missing.png)\n", "html");
     assert_eq!(codes(&html_events), ["media-missing"]);
     assert_eq!(html_events[0].severity, LossSeverity::Degraded);
-    let human =
-        LossReport::new("markdown", "html", html_events).render(DiagnosticFormat::Human, "0.3.0");
+    let human = LossReport::new("markdown", "html", html_events).render(
+        DiagnosticFormat::Human,
+        false,
+        "0.3.0",
+    );
     assert!(
         !human.contains("~:"),
         "must not contain stray tilde: {human}"

@@ -19,7 +19,7 @@ use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
     Context, Diagnostic, DiagnosticFormat, Error, Extension, LogMessage, ReaderOptions, Result,
-    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_human, render_json, render_sarif,
+    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_json, render_sarif, render_terminal,
 };
 
 use crate::native::NativeSettings;
@@ -343,7 +343,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
                 *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(error.to_string());
             }
-            let text = render_human(
+            let text = render_terminal(
                 &shown,
                 context.source_map(),
                 std::io::stderr().is_terminal(),
@@ -360,7 +360,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         {
             *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
         }
-        let text = render_human(
+        let text = render_terminal(
             diagnostics,
             context.source_map(),
             std::io::stderr().is_terminal(),

@@ -12,8 +12,8 @@
   `weavon doctor` show each control character of a file name as one visible
   character.
 
-### Changed
+### Added
 
-- `weavon::render_human` returns a `TerminalText`. `LossReport::render` has
-  no `color` argument. `LossReport::render_human` gives the text form with
-  colors.
+- `weavon::render_terminal` and `LossReport::render_terminal` give the text
+  form as a `TerminalText`, which holds no control character other than its
+  color codes.

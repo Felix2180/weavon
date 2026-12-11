@@ -1486,8 +1486,7 @@ fn the_context_keeps_spans_and_diagnostics() {
     );
     context.emit_diagnostic(crate::Diagnostic::warning("w", "m").with_span(span));
     assert_eq!(context.diagnostics().len(), 1);
-    let text =
-        crate::render_human(context.diagnostics(), context.source_map(), false).into_string();
+    let text = crate::render_human(context.diagnostics(), context.source_map(), false);
     assert!(text.contains(" --> a.md:1:1"), "{text}");
     context.clear_diagnostics();
     assert!(context.diagnostics().is_empty());

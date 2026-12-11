@@ -353,7 +353,17 @@ impl std::fmt::Write for TerminalText {
 /// let text: String = render_human(&[warning], &SourceMap::new(), false);
 /// assert_eq!(text, "warning[w]: a\u{241b}[2Jb\n");
 /// ```
-pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool) -> TerminalText {
+pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool) -> String {
+    render_terminal(diagnostics, sources, color).into_string()
+}
+
+/// Writes diagnostics as [`render_human`] does, as [`TerminalText`] for a
+/// sink that writes only such text to a terminal.
+pub fn render_terminal(
+    diagnostics: &[Diagnostic],
+    sources: &SourceMap,
+    color: bool,
+) -> TerminalText {
     let mut out = TerminalText::new(color);
     for (index, diagnostic) in diagnostics.iter().enumerate() {
         if index > 0 {
@@ -954,7 +964,7 @@ warning[broken-anchor]: no heading has the id 'nosuch'
 
 error[io]: cannot read \"a\\b\"\n\u{2401}
 ";
-        assert_eq!(render_human(&diagnostics, &map, false).as_str(), expected);
+        assert_eq!(render_human(&diagnostics, &map, false), expected);
     }
 
     #[test]
@@ -1000,7 +1010,7 @@ error[io]: cannot read \"a\\b\"\n\u{2401}
         ];
         for color in [false, true] {
             let text = colors.iter().fold(
-                render_human(std::slice::from_ref(&diagnostic), &map, color).into_string(),
+                render_human(std::slice::from_ref(&diagnostic), &map, color),
                 |text, code| text.replace(code, ""),
             );
             let raw: Vec<char> = text
@@ -1033,13 +1043,13 @@ error: m
 1 | ab    cd
   |       ^~
 ";
-        assert_eq!(render_human(&[diagnostic], &map, false).as_str(), expected);
+        assert_eq!(render_human(&[diagnostic], &map, false), expected);
     }
 
     #[test]
     fn human_text_with_color_has_ansi_codes() {
         let (map, diagnostics) = sample();
-        let text = render_human(&diagnostics[..1], &map, true).into_string();
+        let text = render_human(&diagnostics[..1], &map, true);
         assert!(text.starts_with("\x1b[1;33mwarning[broken-anchor]\x1b[0m"));
         assert!(text.contains("\x1b[1;34m-->\x1b[0m"));
         assert!(text.contains("\x1b[1;33m^~~~~~~\x1b[0m"));
@@ -1182,7 +1192,7 @@ error: m
             let end = start + needle.len();
             let diag = Diagnostic::warning("broken-anchor", "missing anchor")
                 .with_span(ByteSpan::new(file, start as u32, end as u32));
-            let rendered = render_human(&[diag], &map, false).into_string();
+            let rendered = render_human(&[diag], &map, false);
             let lines: Vec<&str> = rendered.lines().collect();
             let Some(caret_line) = lines.iter().find(|l| l.contains('^')) else {
                 unreachable!("caret line present");

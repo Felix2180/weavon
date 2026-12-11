@@ -1283,7 +1283,7 @@ fn lint(document: Document<'_>, format: DiagnosticFormat) -> Result<Vec<u8>, Fai
     drop_deep(loaded.document);
     let sources = context.source_map();
     let text = match format {
-        DiagnosticFormat::Human => render_human(&findings, sources, false).into_string(),
+        DiagnosticFormat::Human => render_human(&findings, sources, false),
         DiagnosticFormat::Json => render_json(&findings, sources),
         DiagnosticFormat::Sarif => render_sarif(&findings, sources, WEAVON_VERSION),
     };

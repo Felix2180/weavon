@@ -89,7 +89,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     }
     let input = input.unwrap_or_else(|| "-".to_owned());
     let report = audit(settings, input)?;
-    let text = report.render(format, WEAVON_VERSION);
+    let text = report.render(format, false, WEAVON_VERSION);
     write_output(None, text.as_bytes())?;
     Ok(i32::from(fail_on.fails(&report)))
 }

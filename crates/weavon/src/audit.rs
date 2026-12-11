@@ -394,8 +394,8 @@ impl LossReport {
         }
     }
 
-    /// Writes the report in one of the three forms. The text form has no
-    /// color.
+    /// Writes the report in one of the three forms. `color` adds terminal
+    /// colors to the text form.
     ///
     /// ```
     /// use weavon::DiagnosticFormat;
@@ -403,18 +403,19 @@ impl LossReport {
     ///
     /// let report = LossReport::new("a\u{1b}[2J", "plain", Vec::new());
     /// let text: String = report.render(DiagnosticFormat::Human, true, "1.0.0");
-    /// assert!(text.starts_with("Loss report a\u{241b}[2J -> plain: 0 event(s)"));
+    /// assert!(text.starts_with("\u{1b}[1mLoss report\u{1b}[0m a\u{241b}[2J -> plain"));
     /// ```
-    pub fn render(&self, format: DiagnosticFormat, tool_version: &str) -> String {
+    pub fn render(&self, format: DiagnosticFormat, color: bool, tool_version: &str) -> String {
         match format {
-            DiagnosticFormat::Human => self.render_human(false).into_string(),
+            DiagnosticFormat::Human => self.render_terminal(color).into_string(),
             DiagnosticFormat::Json => render::json(self),
             DiagnosticFormat::Sarif => render::sarif(self, tool_version),
         }
     }
 
-    /// Writes the text form for a terminal. `color` adds terminal colors.
-    pub fn render_human(&self, color: bool) -> TerminalText {
+    /// Writes the text form as [`TerminalText`] for a sink that writes only
+    /// such text to a terminal. `color` adds terminal colors.
+    pub fn render_terminal(&self, color: bool) -> TerminalText {
         render::human(self, color)
     }
 }

@@ -531,7 +531,7 @@ pub(crate) fn run_with(
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
-                    let text = weavon::render_human(
+                    let text = weavon::render_terminal(
                         &missing,
                         context.source_map(),
                         std::io::stderr().is_terminal(),
@@ -648,15 +648,15 @@ fn emit_loss_report(
 ) -> Result<()> {
     match &native.loss_report_file {
         Some(path) => {
-            let text = report.render(format, weavon::WEAVON_VERSION);
+            let text = report.render(format, false, weavon::WEAVON_VERSION);
             create_parent_dirs(path)?;
             std::fs::write(path, text).map_err(|error| write_error(path, "withFile", &error))
         }
         None => {
             let _ = if format == weavon::DiagnosticFormat::Human {
-                crate::stderr::styled(&report.render_human(std::io::stderr().is_terminal()))
+                crate::stderr::styled(&report.render_terminal(std::io::stderr().is_terminal()))
             } else {
-                crate::stderr::text(&report.render(format, weavon::WEAVON_VERSION))
+                crate::stderr::text(&report.render(format, false, weavon::WEAVON_VERSION))
             };
             Ok(())
         }
