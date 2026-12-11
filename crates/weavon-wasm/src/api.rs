@@ -472,19 +472,48 @@ fn exclusive_option<T>(
     }
 }
 
-fn convert_request_with_context(
-    request: ConvertRequest,
-) -> Result<(ConvertedOutput, Context), Failure> {
-    let compat_raw =
-        exclusive_option(request.compat, "compat", request.compat_mode, "compat_mode")?;
-    let mode = compat_mode(compat_raw.as_deref())?;
+/// The options of a convert request after the checks of
+/// [`parse_request_options`].
+struct RequestOptions {
+    mode: CompatMode,
+    math: HtmlMathMethod,
+    toc: bool,
+    toc_depth: Option<i64>,
+    columns: Option<i64>,
+    tab_stop: Option<i64>,
+    dpi: Option<i64>,
+    slide_level: Option<i64>,
+    wrap: Option<WrapOption>,
+    email_obfuscation: Option<ObfuscationMethod>,
+    top_level_division: Option<TopLevelDivision>,
+    reference_location: Option<ReferenceLocation>,
+    track_changes: Option<TrackChanges>,
+    cite_method: Option<CiteMethod>,
+    figure_caption_position: Option<CaptionPosition>,
+    table_caption_position: Option<CaptionPosition>,
+    id_prefix: Option<Text>,
+    highlight_method: HighlightMethod,
+    highlight_style: Option<Text>,
+    listings: bool,
+}
+
+/// Checks the option fields of a convert request. The first field that is
+/// not valid gives the error.
+fn parse_request_options(request: &ConvertRequest) -> Result<RequestOptions, Failure> {
+    let compat_raw = exclusive_option(
+        request.compat.as_deref(),
+        "compat",
+        request.compat_mode.as_deref(),
+        "compat_mode",
+    )?;
+    let mode = compat_mode(compat_raw)?;
     let math_raw = exclusive_option(
-        request.math,
+        request.math.as_deref(),
         "math",
-        request.html_math_method,
+        request.html_math_method.as_deref(),
         "html_math_method",
     )?;
-    let math = math_method(math_raw.as_deref(), mode)?;
+    let math = math_method(math_raw, mode)?;
     if !mode.is_native() && (request.main_content || request.clean || request.base_url.is_some()) {
         return Err(invalid(
             "main_content, clean and base_url need native mode. Remove compat or set it to \"native\".",
@@ -527,27 +556,164 @@ fn convert_request_with_context(
         request.table_caption_position.as_deref(),
     )?;
     let id_prefix = exclusive_option(
-        request.id_prefix,
+        request.id_prefix.as_deref(),
         "id_prefix",
-        request.identifier_prefix,
+        request.identifier_prefix.as_deref(),
         "identifier_prefix",
-    )?;
+    )?
+    .map(Text::from);
     let highlight_raw = exclusive_option(
-        request.highlight_style,
+        request.highlight_style.as_deref(),
         "highlight_style",
-        request.syntax_highlighting,
+        request.syntax_highlighting.as_deref(),
         "syntax_highlighting",
     )?;
     let (highlight_method, highlight_style, listings) =
-        highlight_options(highlight_raw.as_deref(), request.listings)?;
+        highlight_options(highlight_raw, request.listings)?;
+    Ok(RequestOptions {
+        mode,
+        math,
+        toc,
+        toc_depth,
+        columns,
+        tab_stop,
+        dpi,
+        slide_level,
+        wrap,
+        email_obfuscation,
+        top_level_division,
+        reference_location,
+        track_changes,
+        cite_method,
+        figure_caption_position,
+        table_caption_position,
+        id_prefix,
+        highlight_method,
+        highlight_style,
+        listings,
+    })
+}
 
+/// Returns the reader options of a convert request.
+fn reader_options(
+    request: &ConvertRequest,
+    options: &RequestOptions,
+    from_spec: &weavon_core::FormatSpec,
+    standalone: bool,
+) -> Result<ReaderOptions, Failure> {
+    let mode = options.mode;
+    let mut reader_options = ReaderOptions::default();
+    reader_options.extensions = from_spec.extensions_with_mode(mode)?;
+    reader_options.standalone = standalone;
+    reader_options.native_features = mode.is_native();
+    reader_options.preserve_yaml_types &= mode.is_native();
+    if let Some(cols) = options.columns {
+        reader_options.columns = cols;
+    }
+    if let Some(stop) = options.tab_stop {
+        reader_options.tab_stop = stop;
+    }
+    reader_options.strip_comments = request.strip_comments;
+    if let Some(ext) = &request.default_image_extension {
+        reader_options.default_image_extension = ext.as_str().into();
+    }
+    if let Some(changes) = options.track_changes {
+        reader_options.track_changes = changes;
+    }
+    if let Some(classes) = &request.indented_code_classes {
+        reader_options.indented_code_classes =
+            classes.iter().map(|class| class.as_str().into()).collect();
+    }
+    Ok(reader_options)
+}
+
+/// Returns the writer options of a convert request, without the template
+/// and the template variables.
+fn writer_options(
+    request: &ConvertRequest,
+    options: RequestOptions,
+    to_spec: &weavon_core::FormatSpec,
+    pdf: bool,
+) -> Result<WriterOptions, Failure> {
+    let mode = options.mode;
+    let mut writer_options = WriterOptions::default();
+    if !pdf {
+        writer_options.extensions = to_spec.extensions_with_mode(mode)?;
+    }
+    writer_options.native_features = mode.is_native();
+    writer_options.html_math_method = options.math;
+    writer_options.table_of_contents = options.toc;
+    if let Some(depth) = options.toc_depth {
+        writer_options.toc_depth = depth;
+    }
+    let number_sections = request
+        .number_sections
+        .unwrap_or(request.number_offset.is_some());
+    writer_options.number_sections = number_sections;
+    if let Some(offset) = &request.number_offset {
+        writer_options.number_offset = offset.clone();
+    }
+    if let Some(wrap) = options.wrap {
+        writer_options.wrap_text = wrap;
+    }
+    if let Some(cols) = options.columns {
+        writer_options.columns = cols;
+    }
+    if let Some(stop) = options.tab_stop {
+        writer_options.tab_stop = stop;
+    }
+    writer_options.prefer_ascii = request.ascii;
+    writer_options.highlight_method = options.highlight_method;
+    writer_options.highlight_style = options.highlight_style;
+    writer_options.listings = options.listings;
+    if let Some(dpi) = options.dpi {
+        writer_options.dpi = dpi;
+    }
+    writer_options.section_divs = request.section_divs;
+    if let Some(obfuscation) = options.email_obfuscation {
+        writer_options.email_obfuscation = obfuscation;
+    }
+    if let Some(prefix) = options.id_prefix {
+        writer_options.identifier_prefix = prefix;
+    }
+    if let Some(division) = options.top_level_division {
+        writer_options.top_level_division = division;
+    }
+    writer_options.reference_links = request.reference_links;
+    if let Some(location) = options.reference_location {
+        writer_options.reference_location = location;
+    }
+    writer_options.setext_headers = request.setext_headers;
+    writer_options.html_q_tags = request.html_q_tags;
+    writer_options.incremental = request.incremental;
+    writer_options.slide_level = options.slide_level;
+    writer_options.list_of_figures = request.list_of_figures;
+    writer_options.list_of_tables = request.list_of_tables;
+    if let Some(method) = options.cite_method {
+        writer_options.cite_method = method;
+    }
+    writer_options.list_tables = request.list_tables;
+    if let Some(pos) = options.figure_caption_position {
+        writer_options.figure_caption_position = pos;
+    }
+    if let Some(pos) = options.table_caption_position {
+        writer_options.table_caption_position = pos;
+    }
+    Ok(writer_options)
+}
+
+fn convert_request_with_context(
+    mut request: ConvertRequest,
+) -> Result<(ConvertedOutput, Context), Failure> {
+    let options = parse_request_options(&request)?;
+    let mode = options.mode;
     let metadata_overrides = convert_metadata_map(&request.metadata)?;
     let variable_overrides = convert_variables_map(&request.variables)?;
 
     let standalone = request.standalone || request.title_prefix.is_some();
     let pdf = formats::format_spec_with_mode(&request.to, CompatMode::Native).name == "pdf";
     check_pdf_request(pdf, mode, request.pdf_engine.as_deref())?;
-    let input = input_bytes(request.input, request.input_base64.as_deref())?;
+    let input = input_bytes(request.input.take(), request.input_base64.as_deref())?;
     let budget = MAX_INPUT_BYTES - input.len();
     let mut context = sandboxed_context(mode, request.source_date_epoch);
     add_media(&request.media, budget, &mut context)?;
@@ -560,98 +726,15 @@ fn convert_request_with_context(
     let from_spec = formats::format_spec_with_mode(&from_text, mode);
     let to_spec = formats::format_spec_with_mode(&request.to, mode);
 
-    let mut reader_options = ReaderOptions::default();
-    reader_options.extensions = from_spec.extensions_with_mode(mode)?;
-    reader_options.standalone = standalone;
-    reader_options.native_features = mode.is_native();
-    reader_options.preserve_yaml_types &= mode.is_native();
-    if let Some(cols) = columns {
-        reader_options.columns = cols;
-    }
-    if let Some(stop) = tab_stop {
-        reader_options.tab_stop = stop;
-    }
-    reader_options.strip_comments = request.strip_comments;
-    if let Some(ext) = request.default_image_extension {
-        reader_options.default_image_extension = ext.into();
-    }
-    if let Some(changes) = track_changes {
-        reader_options.track_changes = changes;
-    }
-    if let Some(classes) = request.indented_code_classes {
-        reader_options.indented_code_classes = classes.into_iter().map(Into::into).collect();
-    }
-
-    let mut writer_options = WriterOptions::default();
-    if !pdf {
-        writer_options.extensions = to_spec.extensions_with_mode(mode)?;
-    }
-    writer_options.native_features = mode.is_native();
-    writer_options.html_math_method = math;
-    writer_options.table_of_contents = toc;
-    if let Some(depth) = toc_depth {
-        writer_options.toc_depth = depth;
-    }
-    let number_sections = request
-        .number_sections
-        .unwrap_or(request.number_offset.is_some());
-    writer_options.number_sections = number_sections;
-    if let Some(offset) = request.number_offset {
-        writer_options.number_offset = offset;
-    }
-    if let Some(wrap) = wrap {
-        writer_options.wrap_text = wrap;
-    }
-    if let Some(cols) = columns {
-        writer_options.columns = cols;
-    }
-    if let Some(stop) = tab_stop {
-        writer_options.tab_stop = stop;
-    }
-    writer_options.prefer_ascii = request.ascii;
-    writer_options.highlight_method = highlight_method;
-    writer_options.highlight_style = highlight_style;
-    writer_options.listings = listings;
-    if let Some(dpi) = dpi {
-        writer_options.dpi = dpi;
-    }
-    writer_options.section_divs = request.section_divs;
-    if let Some(obfuscation) = email_obfuscation {
-        writer_options.email_obfuscation = obfuscation;
-    }
-    if let Some(prefix) = id_prefix {
-        writer_options.identifier_prefix = prefix.into();
-    }
-    if let Some(division) = top_level_division {
-        writer_options.top_level_division = division;
-    }
-    writer_options.reference_links = request.reference_links;
-    if let Some(location) = reference_location {
-        writer_options.reference_location = location;
-    }
-    writer_options.setext_headers = request.setext_headers;
-    writer_options.html_q_tags = request.html_q_tags;
-    writer_options.incremental = request.incremental;
-    writer_options.slide_level = slide_level;
-    writer_options.list_of_figures = request.list_of_figures;
-    writer_options.list_of_tables = request.list_of_tables;
-    if let Some(method) = cite_method {
-        writer_options.cite_method = method;
-    }
-    writer_options.list_tables = request.list_tables;
-    if let Some(pos) = figure_caption_position {
-        writer_options.figure_caption_position = pos;
-    }
-    if let Some(pos) = table_caption_position {
-        writer_options.table_caption_position = pos;
-    }
+    let reader_options = reader_options(&request, &options, &from_spec, standalone)?;
+    let mut writer_options = writer_options(&request, options, &to_spec, pdf)?;
     for (key, value) in variable_overrides {
         writer_options.variables.insert(key, value);
     }
-    if let Some(title_prefix) = request.title_prefix {
+    if let Some(title_prefix) = &request.title_prefix {
         writer_options
             .variables
-            .insert("title-prefix", Val::text(title_prefix));
+            .insert("title-prefix", Val::text(title_prefix.as_str()));
     }
     if !pdf && standalone {
         let renders = formats::writer_with_mode(&to_spec.name, mode)
