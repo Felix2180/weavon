@@ -868,9 +868,6 @@ fn is_markdown_reader(reader: &str) -> bool {
 }
 
 fn apply_default_image_extension(doc: &mut Pandoc, extension: &str) {
-    if extension.is_empty() {
-        return;
-    }
     walk_inlines_mut(doc, |inline| {
         if let Inline::Image(b) = inline
             && !b.2.url.starts_with("data:")
