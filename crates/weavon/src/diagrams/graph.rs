@@ -340,7 +340,75 @@ pub(crate) fn compute_layout(
             bounds: (0.0, 0.0, 0.0, 0.0),
         });
     }
-    // 1. Mark the back edges with an iterative depth-first search.
+    let reversed = mark_back_edges(count, edges);
+    let oriented: Vec<(usize, usize)> = edges
+        .iter()
+        .zip(&reversed)
+        .map(|(&(from, to), &backward)| if backward { (to, from) } else { (from, to) })
+        .collect();
+    let rank = rank_nodes(count, &oriented);
+    let ranks = insert_virtual_points(direction, sizes, &oriented, groups, &rank, limits)?;
+    let place = order_layers(&ranks.layers, &ranks.chains);
+    let grid = assign_coordinates(direction, has_labels, &ranks.layers, &place);
+    let node_center: Vec<(f64, f64)> = ranks
+        .position
+        .iter()
+        .map(|&(layer_index, slot)| {
+            grid.to_xy(
+                grid.centers
+                    .get(layer_index)
+                    .and_then(|l| l.get(slot))
+                    .copied()
+                    .unwrap_or((0.0, 0.0)),
+            )
+        })
+        .collect();
+    let mut group_order: Vec<usize> = (0..groups.len()).collect();
+    group_order.sort_cold_by_key(|&index| groups.get(index).map_or(0, |g| g.depth));
+    let group_boxes = group_boxes(groups, &group_order, &node_center, sizes);
+
+    let edge_middle: Vec<Vec<(f64, f64)>> = ranks
+        .chains
+        .iter()
+        .zip(&reversed)
+        .map(|(chain, &backward)| {
+            let mut middle: Vec<(f64, f64)> = chain
+                .iter()
+                .skip(1)
+                .take(chain.len().saturating_sub(2))
+                .filter_map(|&(layer, slot)| grid.centers.get(layer)?.get(slot).copied())
+                .map(|point| grid.to_xy(point))
+                .collect();
+            if backward {
+                middle.reverse();
+            }
+            middle
+        })
+        .collect();
+
+    let mut overall: Option<(f64, f64, f64, f64)> = None;
+    for (&(x, y), &(w, h)) in node_center.iter().zip(sizes) {
+        overall = Some(merge(
+            overall,
+            (x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0),
+        ));
+    }
+    for gb in group_boxes.iter().flatten() {
+        overall = Some(merge(overall, *gb));
+    }
+
+    Ok(BoxLayout {
+        node_center,
+        edge_middle,
+        group_boxes,
+        group_order,
+        bounds: overall.unwrap_or((0.0, 0.0, 0.0, 0.0)),
+    })
+}
+
+/// Marks the back edges with an iterative depth-first search, so that the
+/// graph without them has no cycle.
+fn mark_back_edges(count: usize, edges: &[(usize, usize)]) -> Vec<bool> {
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); count];
     for (index, &(from, to)) in edges.iter().enumerate() {
         if from != to
@@ -383,19 +451,15 @@ pub(crate) fn compute_layout(
             }
         }
     }
-    let ends = |index: usize| {
-        let (from, to) = edges.get(index).copied().unwrap_or((0, 0));
-        if reversed.get(index).copied().unwrap_or(false) {
-            (to, from)
-        } else {
-            (from, to)
-        }
-    };
-    // 2. The longest path rank in topological order (Kahn, by node index).
+    reversed
+}
+
+/// Returns the longest path rank of each node in topological order (Kahn,
+/// by node index). `oriented` holds each edge with a back edge reversed.
+fn rank_nodes(count: usize, oriented: &[(usize, usize)]) -> Vec<usize> {
     let mut indegree = vec![0usize; count];
     let mut forward: Vec<Vec<usize>> = vec![Vec::new(); count];
-    for index in 0..edges.len() {
-        let (from, to) = ends(index);
+    for &(from, to) in oriented {
         if from != to {
             if let Some(list) = forward.get_mut(from) {
                 list.push(to);
@@ -426,13 +490,35 @@ pub(crate) fn compute_layout(
             }
         }
     }
+    rank
+}
+
+/// The ranks of a layout.
+struct Ranks {
+    /// The items of each rank.
+    layers: Vec<Vec<Item>>,
+    /// The rank and the slot of each node.
+    position: Vec<(usize, usize)>,
+    /// The rank and the slot of each point of each edge, from its first end
+    /// to its last end.
+    chains: Vec<Vec<(usize, usize)>>,
+}
+
+/// Puts each node in its rank and adds a virtual point to each rank that a
+/// long edge crosses.
+fn insert_virtual_points(
+    direction: Direction,
+    sizes: &[(f64, f64)],
+    oriented: &[(usize, usize)],
+    groups: &[Group],
+    rank: &[usize],
+    limits: Limits,
+) -> crate::StrResult<Ranks> {
+    let count = sizes.len();
     let rank_of = |node: usize| rank.get(node).copied().unwrap_or(0);
-    // 3. Ranks with virtual points for long edges.
-    let virtual_points: usize = (0..edges.len())
-        .map(|index| {
-            let (from, to) = ends(index);
-            rank_of(to).saturating_sub(rank_of(from) + 1)
-        })
+    let virtual_points: usize = oriented
+        .iter()
+        .map(|&(from, to)| rank_of(to).saturating_sub(rank_of(from) + 1))
         .sum();
     let max_virtual = limits.max_edges.saturating_mul(VIRTUAL_POINTS_PER_EDGE);
     if virtual_points > max_virtual {
@@ -455,7 +541,7 @@ pub(crate) fn compute_layout(
     let rank_count = rank.iter().copied().max().map_or(0, |max| max + 1);
     let mut layers: Vec<Vec<Item>> = vec![Vec::new(); rank_count];
     for (node, ((&(width, height), &rank), &group)) in
-        sizes.iter().zip(&rank).zip(&group_of).enumerate()
+        sizes.iter().zip(rank).zip(&group_of).enumerate()
     {
         let (along, across) = if horizontal {
             (height, width)
@@ -471,7 +557,7 @@ pub(crate) fn compute_layout(
             });
         }
     }
-    let mut chains: Vec<Vec<(usize, usize)>> = Vec::with_capacity(edges.len());
+    let mut chains: Vec<Vec<(usize, usize)>> = Vec::with_capacity(oriented.len());
     let mut position: Vec<(usize, usize)> = vec![(0, 0); count];
     for (layer_index, layer) in layers.iter().enumerate() {
         for (slot, item) in layer.iter().enumerate() {
@@ -482,8 +568,7 @@ pub(crate) fn compute_layout(
             }
         }
     }
-    for index in 0..edges.len() {
-        let (from, to) = ends(index);
+    for &(from, to) in oriented {
         let mut chain = vec![position.get(from).copied().unwrap_or((0, 0))];
         let shared = match (
             group_of.get(from).copied().flatten(),
@@ -509,13 +594,22 @@ pub(crate) fn compute_layout(
         chain.push(position.get(to).copied().unwrap_or((0, 0)));
         chains.push(chain);
     }
-    // 4. Barycenter ordering.
+    Ok(Ranks {
+        layers,
+        position,
+        chains,
+    })
+}
+
+/// Orders the items of each rank by the barycenter of their neighbours and
+/// returns the place of each item.
+fn order_layers(layers: &[Vec<Item>], chains: &[Vec<(usize, usize)>]) -> Vec<Vec<f64>> {
     let mut neighbours_up: Vec<Vec<Vec<usize>>> = layers
         .iter()
         .map(|layer| vec![Vec::new(); layer.len()])
         .collect();
     let mut neighbours_down = neighbours_up.clone();
-    for chain in &chains {
+    for chain in chains {
         for pair in chain.windows(2) {
             let &[(upper_layer, upper), (lower_layer, lower)] = pair else {
                 continue;
@@ -540,36 +634,6 @@ pub(crate) fn compute_layout(
         .iter()
         .map(|layer| (0..layer.len()).map(|slot| slot as f64).collect())
         .collect();
-    let reorder = |layer_index: usize,
-                   neighbours: &[Vec<usize>],
-                   other: &[f64],
-                   place: &mut [f64],
-                   layers: &[Vec<Item>]| {
-        let Some(layer) = layers.get(layer_index) else {
-            return;
-        };
-        let mut keys: Vec<(f64, usize)> = neighbours
-            .iter()
-            .zip(place.iter())
-            .enumerate()
-            .map(|(slot, (list, &current))| {
-                let key = if list.is_empty() {
-                    current
-                } else {
-                    list.iter().filter_map(|&n| other.get(n)).sum::<f64>() / list.len() as f64
-                };
-                (key, slot)
-            })
-            .collect();
-        let p_of = |i: usize| place.get(i).copied().unwrap_or(0.0);
-        keys.sort_cold_by(|a, b| a.0.total_cmp(&b.0).then(p_of(a.1).total_cmp(&p_of(b.1))));
-        let sorted = group_together(keys.iter().map(|&(_, slot)| slot).collect(), layer);
-        for (new_place, slot) in sorted.into_iter().enumerate() {
-            if let Some(slot_val) = place.get_mut(slot) {
-                *slot_val = new_place as f64;
-            }
-        }
-    };
     for (layer, current) in layers.iter().zip(&mut place) {
         let order: Vec<usize> = (0..layer.len()).collect();
         for (new_place, slot) in group_together(order, layer).into_iter().enumerate() {
@@ -587,7 +651,7 @@ pub(crate) fn compute_layout(
                     neighbours_up.get(layer_index),
                 )
             {
-                reorder(layer_index, neigh, other, current, &layers);
+                reorder(layer_index, neigh, other, current, layers);
             }
         }
         for layer_index in (0..layers.len().saturating_sub(1)).rev() {
@@ -598,11 +662,76 @@ pub(crate) fn compute_layout(
                     neighbours_down.get(layer_index),
                 )
             {
-                reorder(layer_index, neigh, other, current, &layers);
+                reorder(layer_index, neigh, other, current, layers);
             }
         }
     }
-    // 5. Coordinates.
+    place
+}
+
+/// Orders one rank by the mean place of the neighbours of each item in the
+/// next rank, `other`.
+fn reorder(
+    layer_index: usize,
+    neighbours: &[Vec<usize>],
+    other: &[f64],
+    place: &mut [f64],
+    layers: &[Vec<Item>],
+) {
+    let Some(layer) = layers.get(layer_index) else {
+        return;
+    };
+    let mut keys: Vec<(f64, usize)> = neighbours
+        .iter()
+        .zip(place.iter())
+        .enumerate()
+        .map(|(slot, (list, &current))| {
+            let key = if list.is_empty() {
+                current
+            } else {
+                list.iter().filter_map(|&n| other.get(n)).sum::<f64>() / list.len() as f64
+            };
+            (key, slot)
+        })
+        .collect();
+    let p_of = |i: usize| place.get(i).copied().unwrap_or(0.0);
+    keys.sort_cold_by(|a, b| a.0.total_cmp(&b.0).then(p_of(a.1).total_cmp(&p_of(b.1))));
+    let sorted = group_together(keys.iter().map(|&(_, slot)| slot).collect(), layer);
+    for (new_place, slot) in sorted.into_iter().enumerate() {
+        if let Some(slot_val) = place.get_mut(slot) {
+            *slot_val = new_place as f64;
+        }
+    }
+}
+
+/// The center of each item along and across the ranks.
+struct Grid {
+    direction: Direction,
+    centers: Vec<Vec<(f64, f64)>>,
+    /// The size of all ranks together, across the ranks.
+    total_across: f64,
+}
+
+impl Grid {
+    /// Returns the `(x, y)` point of a point along and across the ranks.
+    fn to_xy(&self, (along, across): (f64, f64)) -> (f64, f64) {
+        let total_across = self.total_across;
+        match self.direction {
+            Direction::TopBottom => (along, across),
+            Direction::BottomTop => (along, total_across - across),
+            Direction::LeftRight => (across, along),
+            Direction::RightLeft => (total_across - across, along),
+        }
+    }
+}
+
+/// Gives each item its center along and across the ranks.
+fn assign_coordinates(
+    direction: Direction,
+    has_labels: bool,
+    layers: &[Vec<Item>],
+    place: &[Vec<f64>],
+) -> Grid {
     let rank_gap = if has_labels {
         RANK_GAP + 24.0
     } else {
@@ -611,7 +740,7 @@ pub(crate) fn compute_layout(
     let mut across_start = Vec::with_capacity(layers.len());
     let mut thickness = Vec::with_capacity(layers.len());
     let mut cursor = 0.0;
-    for layer in &layers {
+    for layer in layers {
         let size = layer.iter().map(|item| item.across).fold(0.0, f64::max);
         across_start.push(cursor);
         thickness.push(size);
@@ -620,7 +749,7 @@ pub(crate) fn compute_layout(
     let mut centers: Vec<Vec<(f64, f64)>> = Vec::with_capacity(layers.len());
     let mut extents = Vec::with_capacity(layers.len());
     for (((layer, layer_place), &start), &thick) in
-        layers.iter().zip(&place).zip(&across_start).zip(&thickness)
+        layers.iter().zip(place).zip(&across_start).zip(&thickness)
     {
         let mut slots: Vec<usize> = (0..layer.len()).collect();
         let p_of = |i: usize| layer_place.get(i).copied().unwrap_or(0.0);
@@ -655,28 +784,21 @@ pub(crate) fn compute_layout(
             point.0 += shift;
         }
     }
-    let total_across = cursor - rank_gap;
-    let to_xy = |(along, across): (f64, f64)| match direction {
-        Direction::TopBottom => (along, across),
-        Direction::BottomTop => (along, total_across - across),
-        Direction::LeftRight => (across, along),
-        Direction::RightLeft => (total_across - across, along),
-    };
-    let node_center: Vec<(f64, f64)> = position
-        .iter()
-        .map(|&(layer_index, slot)| {
-            to_xy(
-                centers
-                    .get(layer_index)
-                    .and_then(|l| l.get(slot))
-                    .copied()
-                    .unwrap_or((0.0, 0.0)),
-            )
-        })
-        .collect();
+    Grid {
+        direction,
+        centers,
+        total_across: cursor - rank_gap,
+    }
+}
 
-    let mut group_order: Vec<usize> = (0..groups.len()).collect();
-    group_order.sort_cold_by_key(|&index| groups.get(index).map_or(0, |g| g.depth));
+/// Returns the box of each group. `group_order` lists the groups from the
+/// outer to the inner.
+fn group_boxes(
+    groups: &[Group],
+    group_order: &[usize],
+    node_center: &[(f64, f64)],
+    sizes: &[(f64, f64)],
+) -> Vec<Option<(f64, f64, f64, f64)>> {
     let mut group_boxes: Vec<Option<(f64, f64, f64, f64)>> = vec![None; groups.len()];
     for &index in group_order.iter().rev() {
         let Some(group) = groups.get(index) else {
@@ -720,43 +842,7 @@ pub(crate) fn compute_layout(
             });
         }
     }
-
-    let edge_middle: Vec<Vec<(f64, f64)>> = chains
-        .iter()
-        .zip(&reversed)
-        .map(|(chain, &backward)| {
-            let mut middle: Vec<(f64, f64)> = chain
-                .iter()
-                .skip(1)
-                .take(chain.len().saturating_sub(2))
-                .filter_map(|&(layer, slot)| centers.get(layer)?.get(slot).copied())
-                .map(to_xy)
-                .collect();
-            if backward {
-                middle.reverse();
-            }
-            middle
-        })
-        .collect();
-
-    let mut overall: Option<(f64, f64, f64, f64)> = None;
-    for (&(x, y), &(w, h)) in node_center.iter().zip(sizes) {
-        overall = Some(merge(
-            overall,
-            (x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0),
-        ));
-    }
-    for gb in group_boxes.iter().flatten() {
-        overall = Some(merge(overall, *gb));
-    }
-
-    Ok(BoxLayout {
-        node_center,
-        edge_middle,
-        group_boxes,
-        group_order,
-        bounds: overall.unwrap_or((0.0, 0.0, 0.0, 0.0)),
-    })
+    group_boxes
 }
 
 /// Lays out the graph and returns the SVG text. `ids` starts the marker
