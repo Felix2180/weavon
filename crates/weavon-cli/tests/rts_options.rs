@@ -80,6 +80,27 @@ fn a_heap_limit_under_the_allocation_area_gives_the_warning_of_the_oracle() {
 }
 
 #[test]
+fn the_allocation_area_sets_the_size_of_the_heap_warning() {
+    let output = compat(
+        &["+RTS", "-A1m", "-M4m", "-RTS", "-t", "html"],
+        None,
+        b"# Hi\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let output = compat(
+        &["+RTS", "-M12m", "-A16m", "-RTS", "-t", "html"],
+        None,
+        b"# Hi\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "weavon: maximum heap size (-M) is smaller than minimum alloc area size (-A)\n"
+    );
+}
+
+#[test]
 fn the_heap_message_rounds_the_limit_down_to_a_page() {
     let input = "Some *emphasis* and a [link](https://example.com) here.\n\n".repeat(60_000);
     let output = compat(

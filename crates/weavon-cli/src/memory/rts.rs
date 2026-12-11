@@ -2,8 +2,10 @@
 //! `+RTS ... -RTS` on the command line and from the `GHCRTS` variable.
 //!
 //! Pandoc reads these options before its own options. Weavon reads them
-//! from the same places. `-M<size>` sets the memory limit of the conversion,
-//! and each other option has no effect. Native mode does not read them.
+//! from the same places and checks each option with the rules of the
+//! oracle in [`effect`]. `-M<size>` sets the memory limit of the
+//! conversion, and each other option has no effect. Native mode does not
+//! read them.
 
 use std::io::Write;
 
@@ -15,14 +17,42 @@ const OPTION_EXIT_CODE: i32 = 1;
 /// limit down to a multiple of this size.
 const MIN_HEAP: u64 = 4096;
 
-/// Under this heap limit Pandoc warns that the limit is smaller than its
-/// allocation area.
-const MIN_ALLOCATION_AREA: u64 = 8 << 20;
+/// The allocation area of Pandoc when `-A` does not set it. Under this size
+/// a heap limit gives a warning.
+const ALLOCATION_AREA: f64 = (8_u64 << 20) as f64;
 
-#[derive(Debug, PartialEq, Eq)]
+/// The largest value of a size option that the oracle reads as a signed
+/// number.
+const SIGNED_MAX: u64 = i64::MAX as u64;
+
+#[derive(Debug, PartialEq)]
 struct Options {
     args: Vec<String>,
     max_heap: Option<u64>,
+    /// The messages of options that do not stop the program.
+    warnings: String,
+    /// `--info` stops the program with exit 0 after the options.
+    info: bool,
+}
+
+/// What the oracle does with one run time system option.
+enum Effect {
+    /// The option has no effect in Weavon.
+    None,
+    /// `-M`: the heap limit in bytes.
+    MaxHeap(u64),
+    /// `-A`: the allocation area in bytes.
+    AllocationArea(f64),
+    /// `--info`.
+    Info,
+    /// A message, and the program goes on.
+    Warning(String),
+    /// The oracle reads the other options of the same source, then stops
+    /// with exit 1 and the usage text of its run time system. Weavon writes
+    /// the message without the usage text.
+    Error(String),
+    /// The oracle stops at once with exit 1.
+    Stop(String),
 }
 
 /// Returns `true` when no run time system option can apply before the
@@ -51,15 +81,15 @@ pub(crate) fn apply(program: &str, args: &mut Vec<String>) -> Option<i32> {
             return Some(OPTION_EXIT_CODE);
         }
     };
+    if !super::child::in_child() {
+        let _ = std::io::stderr().write_all(options.warnings.as_bytes());
+    }
+    if options.info {
+        return Some(0);
+    }
     args.truncate(1);
     args.extend(options.args);
     let bytes = options.max_heap?;
-    if bytes < MIN_ALLOCATION_AREA && !super::child::in_child() {
-        let _ = writeln!(
-            std::io::stderr(),
-            "{program}: maximum heap size (-M) is smaller than minimum alloc area size (-A)"
-        );
-    }
     let report = heap_message(program, bytes);
     match super::child::limit(MemoryLimit::from_bytes(bytes), report.clone()) {
         Ok(code) => code,
@@ -82,28 +112,62 @@ fn heap_message(program: &str, bytes: u64) -> String {
     )
 }
 
-/// A later `-M` replaces an earlier one, and the command line comes after
-/// `GHCRTS`.
-fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options, String> {
-    let heap_option = |option: &str, size: &str| {
-        heap_size(size).ok_or_else(|| {
-            format!(
-                "{program}: error in RTS option {option}: size outside allowed range ({MIN_HEAP} - {})\n",
-                u64::MAX
-            )
-        })
-    };
-    let mut max_heap = None;
-    let mut errors = String::new();
-    for option in ghcrts.unwrap_or_default().split_whitespace() {
-        match option {
-            "--RTS" => errors.push_str(&format!("{program}: unknown RTS option: --RTS\n")),
-            option if option.starts_with("-M") => {
-                max_heap = Some(heap_option(option, &option[2..])?);
+/// The options of one run of the program, in the order of the oracle:
+/// `GHCRTS` first, then the command line. A later option replaces an
+/// earlier one.
+struct Reading<'a> {
+    program: &'a str,
+    messages: String,
+    failed: bool,
+    max_heap: Option<u64>,
+    allocation_area: f64,
+    info: bool,
+}
+
+impl Reading<'_> {
+    fn take(&mut self, option: &str) -> Result<(), String> {
+        match effect(self.program, option) {
+            Effect::None => {}
+            Effect::MaxHeap(bytes) => self.max_heap = Some(bytes),
+            Effect::AllocationArea(bytes) => self.allocation_area = bytes,
+            Effect::Info => self.info = true,
+            Effect::Warning(message) => self.messages.push_str(&message),
+            Effect::Error(message) => {
+                self.messages.push_str(&message);
+                self.failed = true;
             }
-            option => errors.push_str(&rts_error(program, option)),
+            Effect::Stop(message) => {
+                self.messages.push_str(&message);
+                return Err(std::mem::take(&mut self.messages));
+            }
+        }
+        Ok(())
+    }
+
+    /// The oracle stops after the source of an error, so an error in
+    /// `GHCRTS` comes before each option of the command line.
+    fn end_of_source(&mut self) -> Result<(), String> {
+        if self.failed {
+            Err(std::mem::take(&mut self.messages))
+        } else {
+            Ok(())
         }
     }
+}
+
+fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options, String> {
+    let mut reading = Reading {
+        program,
+        messages: String::new(),
+        failed: false,
+        max_heap: None,
+        allocation_area: ALLOCATION_AREA,
+        info: false,
+    };
+    for option in ghcrts.unwrap_or_default().split_whitespace() {
+        reading.take(option)?;
+    }
+    reading.end_of_source()?;
     let mut rest = Vec::with_capacity(args.len());
     let mut in_rts = false;
     let mut words = args.iter();
@@ -122,46 +186,179 @@ fn read(program: &str, args: &[String], ghcrts: Option<&str>) -> Result<Options,
             }
             "+RTS" => in_rts = true,
             "-RTS" => in_rts = false,
-            option if in_rts => {
-                if let Some(size) = option.strip_prefix("-M") {
-                    max_heap = Some(heap_option(option, size)?);
-                } else {
-                    errors.push_str(&rts_error(program, option));
-                }
-            }
+            option if in_rts => reading.take(option)?,
             _ => rest.push(word.clone()),
         }
     }
-    if errors.is_empty() {
-        Ok(Options {
-            args: rest,
-            max_heap,
+    reading.end_of_source()?;
+    let mut warnings = reading.messages;
+    if reading
+        .max_heap
+        .is_some_and(|bytes| (bytes as f64) < reading.allocation_area)
+    {
+        warnings.push_str(&format!(
+            "{program}: maximum heap size (-M) is smaller than minimum alloc area size (-A)\n"
+        ));
+    }
+    Ok(Options {
+        args: rest,
+        max_heap: reading.max_heap,
+        warnings,
+        info: reading.info,
+    })
+}
+
+/// Returns what the oracle does with `option`, one word of `GHCRTS` or of
+/// a `+RTS` block. The rules come from runs of the oracle with each form.
+fn effect(program: &str, option: &str) -> Effect {
+    let error = |text: String| Effect::Error(format!("{program}: {text}\n"));
+    let Some(body) = option.strip_prefix('-') else {
+        return error(format!("unexpected RTS argument: {option}"));
+    };
+    if let Some(name) = body.strip_prefix('-') {
+        return long_effect(program, option, name);
+    }
+    let unknown = || error(format!("unknown RTS option: {option}"));
+    let mut chars = body.chars();
+    let Some(letter) = chars.next() else {
+        return unknown();
+    };
+    let value = chars.as_str();
+    let flag = &option[..option.len() - value.len()];
+    let built = |way: &str| {
+        error(format!(
+            "the flag {option} requires the program to be built with -{way}"
+        ))
+    };
+    let size = |text: &str, min: u64, max: u64| {
+        sized(text, min, max).ok_or_else(|| {
+            Effect::Stop(format!(
+                "{program}: error in RTS option {option}: size outside allowed range ({min} - {max})\n"
+            ))
         })
-    } else {
-        Err(errors)
+    };
+    let checked = |text: &str, min: u64, max: u64| {
+        size(text, min, max).map_or_else(|stop| stop, |_| Effect::None)
+    };
+    match letter {
+        'M' => heap_size(value).map_or_else(|| checked(value, MIN_HEAP, u64::MAX), Effect::MaxHeap),
+        'A' => match value.strip_prefix('L') {
+            Some(large) => checked(large, 8192, SIGNED_MAX),
+            None => size(value, 8192, SIGNED_MAX).map_or_else(|stop| stop, Effect::AllocationArea),
+        },
+        'n' => checked(value, 8192, SIGNED_MAX),
+        'k' => checked(
+            value.strip_prefix(['b', 'c', 'i']).unwrap_or(value),
+            8,
+            u64::MAX,
+        ),
+        'H' if !value.is_empty() => checked(value, MIN_HEAP, u64::MAX),
+        'O' => checked(value, MIN_HEAP, u64::MAX),
+        'G' => checked(value, 1, SIGNED_MAX),
+        'B' | 'T' | 'Z' | 'w' if !value.is_empty() => error(format!(
+            "flag {flag} given an argument when none was expected: {option}"
+        )),
+        'C' | 'V' | 'i' if !value.is_empty() && value.trim_start().parse::<f64>().is_err() => {
+            error(format!("bad value for {flag}"))
+        }
+        'e' if !value.is_empty() && c_integer(value).is_none() => {
+            error(format!("bad value for {flag}"))
+        }
+        'N' if !value.is_empty() && c_integer(value).is_none_or(|count| count < 1) => {
+            error(format!("bad value for {flag}"))
+        }
+        'm' if !(starts_with_number(value) && (0.0..=100.0).contains(&c_number(value))) => {
+            Effect::Stop(format!("{program}: bad RTS option: {option}\n"))
+        }
+        'B' | 'C' | 'F' | 'H' | 'I' | 'K' | 'N' | 'S' | 'T' | 'V' | 'Z' | 'c' | 'e' | 'i' | 'l'
+        | 'm' | 's' | 't' | 'w' => Effect::None,
+        'g' if value == "1" => Effect::None,
+        'h' if value.is_empty() => {
+            Effect::Warning(format!("{program}: -h is deprecated, use -hT instead.\n"))
+        }
+        'h' if value.starts_with('T') => Effect::None,
+        'L' | 'P' | 'R' | 'h' | 'p' => built("prof"),
+        'r' => built("ticky"),
+        'D' | 'v' => built("debug"),
+        'o' => match value.strip_prefix('l') {
+            Some("") => error("-ol expects filename".to_owned()),
+            Some(_) => Effect::None,
+            None => Effect::Stop(format!(
+                "{program}: Unknown output flag -o{}\n{program}: Internal error in the RTS options parser\n",
+                value.chars().next().unwrap_or('\0')
+            )),
+        },
+        'q' => match value.as_bytes().first() {
+            None => error(format!("incomplete RTS option: {option}")),
+            Some(b'n') if c_integer(&value[1..]).is_none_or(|count| count < 1) => {
+                error("-qn must be 1 or greater".to_owned())
+            }
+            Some(b'a' | b'b' | b'g' | b'i' | b'm' | b'n' | b'w') => Effect::None,
+            Some(_) => unknown(),
+        },
+        'x' => match value.as_bytes().first() {
+            None => error(format!("incomplete RTS option: {option}")),
+            Some(b'b') if value.len() == 1 => error("-xb: requires argument".to_owned()),
+            Some(b'b' | b'n') => Effect::None,
+            Some(b'c') => {
+                let mut message = format!(
+                    "{program}: the flag {option} requires the program to be built with -prof\n"
+                );
+                if value.len() > 1 {
+                    message.push_str(&format!(
+                        "{program}: flag -x given an argument when none was expected: {option}\n"
+                    ));
+                }
+                Effect::Error(message)
+            }
+            Some(b'q') => checked(&value[1..], MIN_HEAP, SIGNED_MAX),
+            Some(b'r') => checked(&value[1..], 1 << 20, u64::MAX),
+            Some(b't') => error("The -xt option has been removed (#16795)".to_owned()),
+            Some(_) => unknown(),
+        },
+        // The oracle writes only its usage text.
+        '?' => Effect::Error(String::new()),
+        _ => unknown(),
     }
 }
 
-/// Returns the error of an option of the run time system other than `-M`:
-/// a word that is not an option, and a profiling option `-R`. Weavon
-/// ignores each other option, so the error is empty.
-fn rts_error(program: &str, option: &str) -> String {
-    if !option.starts_with('-') {
-        format!("{program}: unexpected RTS argument: {option}\n")
-    } else if option.starts_with("-R") {
-        format!("{program}: the flag {option} requires the program to be built with -prof\n")
-    } else {
-        String::new()
+/// Returns what the oracle does with `--name`, a long option.
+fn long_effect(program: &str, option: &str, name: &str) -> Effect {
+    match name {
+        "info" => Effect::Info,
+        "copying-gc"
+        | "disable-delayed-os-memory-return"
+        | "generate-crash-dumps"
+        | "generate-stack-traces=no"
+        | "generate-stack-traces=yes"
+        | "install-signal-handlers=no"
+        | "install-signal-handlers=yes"
+        | "internal-counters"
+        | "machine-readable"
+        | "no-automatic-heap-samples"
+        | "nonmoving-gc"
+        | "null-eventlog-writer" => Effect::None,
+        _ if name.starts_with("long-gc-sync=") => Effect::None,
+        _ if name == "numa" || name.starts_with("numa=") => Effect::Stop(format!(
+            "{program}: {option}: This GHC build was compiled without NUMA support.\n{program}: Internal error in the RTS options parser\n"
+        )),
+        _ => match name.strip_prefix("eventlog-flush-interval=") {
+            Some(seconds) if seconds.trim_start().parse::<f64>().is_ok() => Effect::None,
+            Some(_) => Effect::Error(format!(
+                "{program}: bad value for --eventlog-flush-interval\n"
+            )),
+            None => Effect::Error(format!("{program}: unknown RTS option: {option}\n")),
+        },
     }
 }
 
-/// Reads the size of `-M<size>`: a number as the C function `strtod`
+/// Reads the size of a size option: a number as the C function `strtod`
 /// reads it, times the unit that the last character gives. The units are
 /// `k`, `m`, `g` and `t` (either case) and `w`, a word of 8 bytes. Each other
-/// last character leaves the number in bytes. Returns the bytes, rounded
-/// down to a page of [`MIN_HEAP`] bytes, or `None` for a size under
-/// [`MIN_HEAP`]. A size above `u64::MAX` gives `u64::MAX`.
-fn heap_size(text: &str) -> Option<u64> {
+/// last character leaves the number in bytes. Returns `None` for a size
+/// outside `min` to `max`. A size above `u64::MAX` is in range when `max`
+/// is `u64::MAX`.
+fn sized(text: &str, min: u64, max: u64) -> Option<f64> {
     let scale = match text.bytes().last().map(|byte| byte.to_ascii_lowercase()) {
         Some(b'k') => 1024.0,
         Some(b'm') => 1_048_576.0,
@@ -171,12 +368,42 @@ fn heap_size(text: &str) -> Option<u64> {
         _ => 1.0,
     };
     let bytes = c_number(text) * scale;
-    if bytes.is_nan() || bytes < MIN_HEAP as f64 {
+    let in_range = bytes >= min as f64 && (max == u64::MAX || bytes < max as f64);
+    in_range.then_some(bytes)
+}
+
+/// Reads the size of `-M<size>` with [`sized`]. Returns the bytes, rounded
+/// down to a page of [`MIN_HEAP`] bytes, or `None` for a size under
+/// [`MIN_HEAP`]. A size above `u64::MAX` gives `u64::MAX`.
+fn heap_size(text: &str) -> Option<u64> {
+    // The cast gives `u64::MAX` for a larger number.
+    let bytes = sized(text, MIN_HEAP, u64::MAX)? as u64;
+    Some(bytes - bytes % MIN_HEAP)
+}
+
+/// Reads the integer at the start of `text` as the C function `strtol`
+/// does. Returns `None` when no digit comes after the spaces and the sign.
+fn c_integer(text: &str) -> Option<i64> {
+    let text = text.trim_start();
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let count = digits.bytes().take_while(u8::is_ascii_digit).count();
+    if count == 0 {
         return None;
     }
-    // The cast gives `u64::MAX` for a larger number.
-    let bytes = bytes as u64;
-    Some(bytes - bytes % MIN_HEAP)
+    let value = digits[..count].parse::<i64>().unwrap_or(i64::MAX);
+    Some(if negative { -value } else { value })
+}
+
+/// Returns `true` when `strtod` reads a number at the start of `text`.
+fn starts_with_number(text: &str) -> bool {
+    let text = text.trim_start();
+    let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let body = body.strip_prefix('.').unwrap_or(body);
+    body.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// Reads the number at the start of `text` as `strtod` does: a decimal
@@ -297,7 +524,7 @@ mod tests {
                 "+RTS", "-RTS", "-f", "markdown", "in.md", "+RTS", "-s", "-RTS",
             ],
             &[
-                "+RTS", "-Z", "-A64m", "-K100m", "--foo", "-?", "-RTS", "-f", "markdown", "in.md",
+                "+RTS", "-Z", "-A64m", "-K100m", "-RTS", "-f", "markdown", "in.md",
             ],
             &["--RTS", "-f", "markdown", "in.md"],
         ] {
@@ -403,7 +630,7 @@ mod tests {
         );
         assert_eq!(
             read("pandoc", &args(&["+RTS", "-f", "markdown", "in.md"]), None),
-            Err("pandoc: unexpected RTS argument: markdown\npandoc: unexpected RTS argument: in.md\n".to_owned())
+            Err("pandoc: unknown RTS option: -f\npandoc: unexpected RTS argument: markdown\npandoc: unexpected RTS argument: in.md\n".to_owned())
         );
     }
 
