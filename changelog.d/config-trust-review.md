@@ -20,6 +20,10 @@
 - In a trusted project, the check of `require`, `dofile`, `loadfile`, and
   `package.loadlib` also applies to a file name that is a number and to a
   symbolic link.
+- In a trusted project, `init.lua` of the data folder gets the same check as
+  a file of `require`. When the data folder is the project folder or the
+  folder of a script, a changed or new `init.lua` stops the script with a
+  message that says to run `weavon trust`.
 - With `x_include`, the reader of an included document, such as a
   reStructuredText file, reads only files in the include root. This applies
   to each command that expands includes, for example `weavon build`.

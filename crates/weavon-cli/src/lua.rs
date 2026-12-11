@@ -361,22 +361,23 @@ pub fn run(
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let mut environment = environment(format, settings, data_dir, options, context);
-    environment.init = read_init(&environment, data_dir, context).map_err(|(path, error)| {
-        weavon::Error::Filter {
-            filter: label.as_str().into(),
-            message: format!(
+    environment.loader_guard = trusted.as_ref().map(|(_, guard)| guard.clone());
+    environment.init = read_init(&environment, data_dir, context).map_err(|failure| {
+        let message = match failure {
+            InitFailure::Read(path, error) => format!(
                 "PandocIOError {} {}",
                 weavon::ast::json::show_string(&path),
                 weavon::error::io_error(&path, "withBinaryFile", &error)
-            )
-            .into(),
+            ),
+            InitFailure::Refused(message) => message,
+        };
+        weavon::Error::Filter {
+            filter: label.as_str().into(),
+            message: message.into(),
         }
     })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let _api = crate::filter::scope_lua_api_version(settings.native.effective_filter_api());
-    if let Some((_, guard)) = &trusted {
-        environment.loader_guard = Some(guard.clone());
-    }
     with_sandbox_deadline(sandboxed, context, |context| match &trusted {
         Some((script, _)) => {
             let filter = weavon_lua::LuaFilter {
@@ -423,15 +424,25 @@ fn trusted_script(
     Some((script, guard))
 }
 
+/// Why `init.lua` of the data folder does not run.
+#[cfg(feature = "lua")]
+enum InitFailure {
+    /// The file cannot be read.
+    Read(String, std::io::Error),
+    /// The loader guard of a trusted script refuses the file.
+    Refused(String),
+}
+
 /// Reads `init.lua` of the first data folder that has it: the user data
 /// folder, then each folder of `PANDOC_DATA_DIRS`. Native `--sandbox` reads
-/// no data folder.
+/// no data folder. The loader guard of the state decides on the file as on
+/// each other Lua file that a loader opens.
 #[cfg(feature = "lua")]
 fn read_init(
     environment: &weavon_lua::FilterEnvironment,
     data_dir: &str,
     context: &Context,
-) -> std::result::Result<Option<std::sync::Arc<[u8]>>, (String, std::io::Error)> {
+) -> std::result::Result<Option<std::sync::Arc<[u8]>>, InitFailure> {
     if environment.mode == weavon_lua::Mode::Sandboxed {
         return Ok(None);
     }
@@ -442,9 +453,21 @@ fn read_init(
     let Some(path) = found else {
         return Ok(None);
     };
-    match NativeHost.read_regular_file(&path, Some(max_script_bytes(context))) {
-        Ok(bytes) => Ok(Some(bytes.into())),
-        Err(error) => Err((path, error)),
+    let decision = environment
+        .loader_guard
+        .as_ref()
+        .map_or(weavon_lua::LoadDecision::Outside, |guard| {
+            guard.lua_file(&path)
+        });
+    match decision {
+        weavon_lua::LoadDecision::Outside => NativeHost
+            .read_regular_file(&path, Some(max_script_bytes(context)))
+            .map(|bytes| Some(bytes.into()))
+            .map_err(|error| InitFailure::Read(path, error)),
+        weavon_lua::LoadDecision::Load(bytes) => Ok(Some(bytes.into())),
+        weavon_lua::LoadDecision::Refuse(message) => Err(InitFailure::Refused(format!(
+            "Couldn't load 'init.lua':\n{message}"
+        ))),
     }
 }
 
@@ -497,9 +520,14 @@ pub fn load_custom(
         source: &source,
     };
     let mut environment = environment("", settings, data_dir, options, context);
-    environment.init = read_init(&environment, data_dir, context)
-        .map_err(|(path, error)| weavon::error::io_error(&path, "withBinaryFile", &error))?;
     environment.loader_guard = trusted.map(|(_, guard)| guard);
+    environment.init =
+        read_init(&environment, data_dir, context).map_err(|failure| match failure {
+            InitFailure::Read(path, error) => {
+                weavon::error::io_error(&path, "withBinaryFile", &error)
+            }
+            InitFailure::Refused(message) => weavon::Error::Lua(message.into()),
+        })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let filter_api = settings.native.effective_filter_api();
     let _api = crate::filter::scope_lua_api_version(filter_api);

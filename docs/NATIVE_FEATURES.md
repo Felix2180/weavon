@@ -438,7 +438,7 @@ Check the change, then run `weavon trust` again. A record holds one path. A copy
 
 #### Lua code that a trusted script loads
 
-The converter runs the bytes of each Lua script that the trust check hashed. In the folder of the file and in the folder of each Lua script, `require`, `dofile`, `loadfile`, and `package.loadlib` load a Lua file only when the record holds it with an equal hash. They never load a native library from these folders. A Lua file outside these folders loads as usual. The check uses the file that the system opens. For example, in `link/../helper.lua`, the `..` goes to the parent of the target of `link`.
+The converter runs the bytes of each Lua script that the trust check hashed. In the folder of the file and in the folder of each Lua script, `require`, `dofile`, `loadfile`, and `package.loadlib` load a Lua file only when the record holds it with an equal hash. They never load a native library from these folders. The same check applies to `init.lua` of the data folder, which runs before the script. A Lua file outside these folders loads as usual. The check uses the file that the system opens. For example, in `link/../helper.lua`, the `..` goes to the parent of the target of `link`.
 
 The record cannot control each thing that a trusted script does. A script can still do these things:
 

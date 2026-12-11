@@ -53,6 +53,11 @@ impl LoaderGuard {
     pub fn identity(&self) -> [u8; 32] {
         self.identity
     }
+
+    /// Decides what a loader does with the Lua file `path`.
+    pub fn lua_file(&self, path: &str) -> LoadDecision {
+        (self.check)(path, LoadKind::Lua)
+    }
 }
 
 impl fmt::Debug for LoaderGuard {
