@@ -990,16 +990,97 @@ fn try_parse_lazy_borrowed(
     if limits.max_depth < 4 {
         return None;
     }
-
     let child_max_depth = limits.max_depth.saturating_sub(2);
-    let mut abstract_nums: HashMap<Text, Vec<(i64, LevelDef)>> = HashMap::new();
-    let mut raw_nums: Vec<(&str, NumIndexEntry)> = Vec::new();
-    let mut any_p_style = false;
-    let mut min_numeric: u32 = u32::MAX;
-    let mut max_numeric: u32 = 0;
-    let mut numeric_count: usize = 0;
+    let scan = scan_numbering_children(source, after_root, child_max_depth)?;
+    Some(scan.into_parts(source))
+}
 
-    pos = after_root;
+/// The top-level children of `w:numbering` that the lazy parser keeps.
+#[derive(Default)]
+struct NumberingScan<'s> {
+    abstract_nums: HashMap<Text, Vec<(i64, LevelDef)>>,
+    raw_nums: Vec<(&'s str, NumIndexEntry)>,
+    any_p_style: bool,
+    /// The lowest and the highest numeric `w:numId`, to choose the dense
+    /// index.
+    numeric: Option<(u32, u32)>,
+}
+
+impl<'s> NumberingScan<'s> {
+    fn push_num(&mut self, num_id: &'s str, entry: NumIndexEntry) {
+        if let Some(id) = parse_ascii_u32(num_id) {
+            let (min, max) = self.numeric.unwrap_or((u32::MAX, 0));
+            self.numeric = Some((min.min(id), max.max(id)));
+        }
+        self.raw_nums.push((num_id, entry));
+    }
+
+    /// Maps each paragraph style that a level names to the first numbering
+    /// instance and level that use it.
+    fn style_to_num(&self, source: &str) -> HashMap<Text, (Text, i64)> {
+        let mut style_to_num: HashMap<Text, (Text, i64)> = HashMap::new();
+        if !self.any_p_style {
+            return style_to_num;
+        }
+        for &(num_id, entry) in &self.raw_nums {
+            let abs_id = &source[entry.abs_start as usize..entry.abs_end as usize];
+            if let Some(levels) = self.abstract_nums.get(abs_id) {
+                for (ilvl, lvl) in levels {
+                    if let Some(ps) = &lvl.p_style {
+                        style_to_num
+                            .entry(ps.clone())
+                            .or_insert_with(|| (Text::from(num_id), *ilvl));
+                    }
+                }
+            }
+        }
+        style_to_num
+    }
+
+    fn into_parts(self, source: &str) -> LazyParts {
+        let style_to_num = self.style_to_num(source);
+        let dense_range = self
+            .numeric
+            .filter(|&(min, max)| ((max - min) as usize) < MAX_DENSE_NUM_IDS);
+        let (dense_base, mut dense_nums, mut sparse_nums) = match dense_range {
+            Some((min, max)) => (
+                min,
+                vec![NumIndexEntry::EMPTY; (max - min) as usize + 1],
+                HashMap::new(),
+            ),
+            None => (0, Vec::new(), HashMap::with_capacity(self.raw_nums.len())),
+        };
+        for (num_id, entry) in self.raw_nums {
+            if dense_range.is_some()
+                && let Some(id) = parse_ascii_u32(num_id)
+                && id >= dense_base
+                && let Some(slot) = dense_nums.get_mut((id - dense_base) as usize)
+            {
+                *slot = entry;
+                continue;
+            }
+            sparse_nums.insert(Text::from(num_id), entry);
+        }
+        LazyParts::Populated {
+            abstract_nums: self.abstract_nums,
+            dense_base,
+            dense_nums,
+            sparse_nums,
+            style_to_num,
+        }
+    }
+}
+
+/// Scans the children of `w:numbering` from `pos` up to its close tag and
+/// the end of the source.
+fn scan_numbering_children(
+    source: &str,
+    mut pos: usize,
+    child_max_depth: usize,
+) -> Option<NumberingScan<'_>> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut scan = NumberingScan::default();
     loop {
         pos = skip_ws(bytes, pos);
         if pos + 1 >= len || bytes[pos] != b'<' {
@@ -1008,10 +1089,7 @@ fn try_parse_lazy_borrowed(
         if bytes[pos + 1] == b'/' {
             pos = consume_close_tag(bytes, pos + 2, b"w:numbering")?;
             pos = skip_ws(bytes, pos);
-            if pos != len {
-                return None;
-            }
-            break;
+            return (pos == len).then_some(scan);
         }
 
         // Fast path for `<w:num w:numId="...">` (99%+ of top-level children in large numbering.xml).
@@ -1033,13 +1111,7 @@ fn try_parse_lazy_borrowed(
                 let (next_pos, entry_opt) = parse_num_body(bytes, p + 1, child_max_depth)?;
                 pos = next_pos;
                 if let Some(entry) = entry_opt {
-                    let num_id = &source[id_start..id_end];
-                    if let Some(id) = parse_ascii_u32(num_id) {
-                        min_numeric = min_numeric.min(id);
-                        max_numeric = max_numeric.max(id);
-                        numeric_count += 1;
-                    }
-                    raw_nums.push((num_id, entry));
+                    scan.push_num(&source[id_start..id_end], entry);
                 }
                 continue;
             }
@@ -1057,11 +1129,11 @@ fn try_parse_lazy_borrowed(
                     pos,
                     child_max_depth,
                     &mut levels,
-                    &mut any_p_style,
+                    &mut scan.any_p_style,
                 )?;
             }
             if let Some((s, e)) = abs_id_span {
-                abstract_nums.insert(Text::from(&source[s..e]), levels);
+                scan.abstract_nums.insert(Text::from(&source[s..e]), levels);
             }
         } else if tag_name == b"w:num" {
             let (after_open, empty, num_id_span) =
@@ -1072,17 +1144,8 @@ fn try_parse_lazy_borrowed(
             }
             let (next_pos, entry_opt) = parse_num_body(bytes, pos, child_max_depth)?;
             pos = next_pos;
-            let Some((ns_s, ns_e)) = num_id_span else {
-                continue;
-            };
-            if let Some(entry) = entry_opt {
-                let num_id = &source[ns_s..ns_e];
-                if let Some(id) = parse_ascii_u32(num_id) {
-                    min_numeric = min_numeric.min(id);
-                    max_numeric = max_numeric.max(id);
-                    numeric_count += 1;
-                }
-                raw_nums.push((num_id, entry));
+            if let (Some((ns_s, ns_e)), Some(entry)) = (num_id_span, entry_opt) {
+                scan.push_num(&source[ns_s..ns_e], entry);
             }
         } else {
             let (after_open, empty) = scan_tag_attrs(bytes, after_name, false, |_, _, _| true)?;
@@ -1092,57 +1155,6 @@ fn try_parse_lazy_borrowed(
             }
         }
     }
-
-    let mut style_to_num: HashMap<Text, (Text, i64)> = HashMap::new();
-    if any_p_style {
-        for &(num_id, entry) in &raw_nums {
-            let abs_id = &source[entry.abs_start as usize..entry.abs_end as usize];
-            if let Some(levels) = abstract_nums.get(abs_id) {
-                for (ilvl, lvl) in levels {
-                    if let Some(ps) = &lvl.p_style {
-                        style_to_num
-                            .entry(ps.clone())
-                            .or_insert_with(|| (Text::from(num_id), *ilvl));
-                    }
-                }
-            }
-        }
-    }
-
-    let use_dense = numeric_count > 0
-        && max_numeric
-            .checked_sub(min_numeric)
-            .is_some_and(|span| (span as usize) < MAX_DENSE_NUM_IDS);
-    let (dense_base, mut dense_nums, mut sparse_nums) = if use_dense {
-        let span = (max_numeric - min_numeric) as usize + 1;
-        (
-            min_numeric,
-            vec![NumIndexEntry::EMPTY; span],
-            HashMap::new(),
-        )
-    } else {
-        (0, Vec::new(), HashMap::with_capacity(raw_nums.len()))
-    };
-
-    for (num_id, entry) in raw_nums {
-        if use_dense
-            && let Some(id) = parse_ascii_u32(num_id)
-            && id >= dense_base
-            && let Some(slot) = dense_nums.get_mut((id - dense_base) as usize)
-        {
-            *slot = entry;
-            continue;
-        }
-        sparse_nums.insert(Text::from(num_id), entry);
-    }
-
-    Some(LazyParts::Populated {
-        abstract_nums,
-        dense_base,
-        dense_nums,
-        sparse_nums,
-        style_to_num,
-    })
 }
 
 /// Matches `<w:lvlOverride w:ilvl="N"><w:startOverride w:val="M" /></w:lvlOverride>`
