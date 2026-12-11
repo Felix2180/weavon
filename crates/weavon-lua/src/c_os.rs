@@ -1,5 +1,5 @@
 //! The functions of the C library that the Lua `os` library calls: the
-//! processor time from `clock` and the character locale from `setlocale`.
+//! processor time from `clock` and the locale from `setlocale`.
 //! The safe standard library of Rust has neither.
 
 use std::cell::OnceCell;
@@ -28,16 +28,12 @@ fn with_os<T>(call: impl FnOnce(&Function, &Function) -> Option<T>) -> Option<T>
     })
 }
 
-/// Returns the character locale of the process (`LC_CTYPE`).
-pub(crate) fn ctype_locale() -> Option<String> {
-    with_os(|_, setlocale| setlocale.call((mlua::Value::Nil, "ctype")).ok())
-}
-
-/// Sets the character locale of the process (`LC_CTYPE`) to `name`. The
-/// empty name takes the locale of the environment. Returns the new locale,
-/// or `None` when the C library has no locale `name`.
-pub(crate) fn set_ctype_locale(name: &str) -> Option<String> {
-    with_os(|_, setlocale| setlocale.call((name, "ctype")).ok())
+/// Calls `os.setlocale(name, category)` of Lua on the locale of the
+/// process. `None` reads the locale, and the empty name takes the locale of
+/// the environment. Returns the locale, or `None` when the C library has no
+/// locale `name`.
+pub(crate) fn setlocale(name: Option<&str>, category: &str) -> Option<String> {
+    with_os(|_, setlocale| setlocale.call((name, category)).ok())
 }
 
 /// Returns the processor time that the process used, from the C function

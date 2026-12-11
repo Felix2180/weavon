@@ -1482,15 +1482,17 @@ and the [local licence](../third_party/licences/typst-codex.txt).
        table. The file metatable of the sandbox is the one exception.
   - The pool of Lua states serves only full mode. Each document runs the
     script again. The reset after a document restores the default input
-    and output, closes the files of the document, restores `LC_CTYPE`,
-    gives a new random seed, restores the garbage collector settings, and
-    removes the registry keys of the document. The pool drops the state
-    in place of a reset when one of these events occurred:
+    and output, closes the files of the document, restores each category
+    of the locale, gives a new random seed, restores the garbage collector
+    settings, and removes the registry keys of the document. The pool drops
+    the state in place of a reset when one of these events occurred:
     - a call of a `debug` function other than `traceback`, or of
       `getinfo` with the option `f`, because these functions reach values
       that the reset cannot see;
     - a change of the hook of the program;
     - a call of `os.setlocale` with a locale;
+    - a locale that is not the locale of the start at the end of the
+      reset, for example after a finalizer;
     - an error of the document.
 - **Why.** A guard covers only the C objects that it names. One form of
   the LPeg fault needs no `debug` library, and other forms use a slot of a

@@ -295,7 +295,7 @@ fn use_environment_locale() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // A failure keeps the C locale, as a program without the call has.
-        let _ = crate::c_os::set_ctype_locale("");
+        let _ = crate::c_os::setlocale(Some(""), "ctype");
     });
 }
 
@@ -320,15 +320,15 @@ pub struct LuaRuntime {
     hooked: Cell<bool>,
     /// The hook of the main thread after the state set its own hook.
     host_hook: Cell<crate::bridge::HookState>,
-    /// The character locale of the process when the state started, in full
-    /// mode. Only a script of full mode can change the locale.
-    ctype: Option<String>,
+    /// The locale of each category of the process when the state started,
+    /// in full mode. Only a script of full mode can change the locale.
+    locale: Option<String>,
 }
 
 impl Drop for LuaRuntime {
     fn drop(&mut self) {
         crate::bridge::close_finalizers(&self.lua);
-        self.restore_ctype();
+        self.restore_locale();
     }
 }
 
@@ -340,10 +340,10 @@ impl LuaRuntime {
 
     /// Makes a Lua state with the libraries of `mode` and the given limits.
     pub fn with_limits(mode: Mode, limits: RuntimeLimits) -> Result<Self, Error> {
-        let ctype = (mode == Mode::Full)
+        let locale = (mode == Mode::Full)
             .then(|| {
                 use_environment_locale();
-                crate::c_os::ctype_locale()
+                crate::c_os::setlocale(None, "all")
             })
             .flatten();
         let lua = match mode {
@@ -399,18 +399,21 @@ impl LuaRuntime {
             control,
             hooked: Cell::new(limits.max_instructions.is_some()),
             host_hook,
-            ctype,
+            locale,
         })
     }
 
-    /// Sets the character locale of the process back to the locale of the
-    /// start of the state, after a script changed it.
-    pub(crate) fn restore_ctype(&self) {
-        if let Some(start) = &self.ctype
-            && crate::c_os::ctype_locale().as_ref() != Some(start)
-        {
-            crate::c_os::set_ctype_locale(start);
+    /// Sets each category of the locale of the process back to the locale
+    /// of the start of the state. Returns `true` when a script changed it.
+    pub(crate) fn restore_locale(&self) -> bool {
+        let Some(start) = &self.locale else {
+            return false;
+        };
+        if crate::c_os::setlocale(None, "all").as_ref() == Some(start) {
+            return false;
         }
+        crate::c_os::setlocale(Some(start), "all");
+        true
     }
 
     /// Stops each running script of the state when `deadline` passes or

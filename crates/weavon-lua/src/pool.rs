@@ -8,7 +8,7 @@
 //! keyed by `(filter content hash, path, compat_mode, limits, max_depth,
 //! sandbox)`. The chunk runs again for each document. Between documents, the
 //! pool performs a full reset of globals, built-in and Pandoc metatables,
-//! `package.loaded`, registry entries, open files, the character locale,
+//! `package.loaded`, registry entries, open files, the locale,
 //! `PANDOC_STATE`, option tables, the random seed, GC state, and
 //! instruction/time/memory counters. A state that fails, stops on a limit,
 //! lost the hook of the host, or used a function that marks it is evicted.
@@ -498,7 +498,6 @@ fn create_pooled_state(
 /// is completely clean and safe to return to the pool, or `false` if it must
 /// be evicted.
 fn reset_pooled_state(state: &PooledState) -> bool {
-    state.runtime.restore_ctype();
     if state.runtime.is_stopped() {
         return false;
     }
@@ -528,6 +527,10 @@ fn reset_pooled_state(state: &PooledState) -> bool {
         return false;
     }
     if lua.gc_collect().is_err() {
+        return false;
+    }
+    // A finalizer of the reset or of the collection can change the locale.
+    if state.runtime.restore_locale() {
         return false;
     }
     if state.runtime.reset_limits(state.key.limits).is_err() {

@@ -19,10 +19,11 @@
 - A Lua state that `weavon build` uses again for the next document now
   starts with a new random seed, the default settings of the garbage
   collector and no file of the earlier document. A filter that uses the
-  `debug` library, changes the hook or changes the character locale gets a
-  new state for the next document.
-- A Lua filter that changes the character locale and then fails no longer
-  changes the locale of the next document.
+  `debug` library, changes the hook or changes the locale gets a new state
+  for the next document.
+- A Lua filter that changes the locale no longer changes the locale of the
+  next document. This includes each category of the locale, a filter that
+  fails, and a change in a finalizer.
 - A Lua filter that `weavon build` runs on more than one document now has
   `warn`, `pandoc.read`, `pandoc.write`, `pandoc.utils.citeproc`,
   `pandoc.template.compile`, the system functions, `pandoc.pipe` and
