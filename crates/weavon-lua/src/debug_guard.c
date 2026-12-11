@@ -73,6 +73,7 @@ typedef struct WeavonHook {
   int mask;
   int count;
   int pending;
+  unsigned int sets;  /* the number of calls of 'sethook' on the thread */
 } WeavonHook;
 
 
@@ -201,6 +202,7 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
   int top = lua_gettop(L);
   int bit = weavon_event_mask(ar->event);
   int calls = 0;
+  unsigned int sets = 0;
   lua_Hook host = NULL;
   WeavonHook *stored = weavon_hook_record(L, L, 0);
   if (stored == NULL) {
@@ -209,6 +211,7 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
       host = record->host;
   }
   else {
+    sets = stored->sets;
     if (stored->hostmask & bit)
       host = stored->host;
     if (weavon_in_script_hook(L))
@@ -230,11 +233,16 @@ static void weavon_chain_hook (lua_State *L, lua_Debug *ar) {
   lua_settop(L, top);
   if (host != NULL)
     host(L, ar);
+  /* A script hook that sets a hook ends the events of this batch, as
+     'lua_sethook' starts the count again. */
   for (; calls > 0; calls--) {
-    if (weavon_hook_record(L, L, 0) != NULL)
-      weavon_script_hook(L, ar, lua_gettop(L));
+    stored = weavon_hook_record(L, L, 0);
+    if (stored == NULL || stored->sets != sets)
+      break;
+    weavon_script_hook(L, ar, lua_gettop(L));
     lua_settop(L, top);
   }
+  lua_settop(L, top);
 }
 
 
@@ -275,6 +283,7 @@ static int weavon_db_sethook (lua_State *L) {
   }
   else
     h = weavon_hook_record(L, L1, 1);
+  h->sets++;
   if (mask == 0) {
     h->mask = 0;
     h->count = 0;
