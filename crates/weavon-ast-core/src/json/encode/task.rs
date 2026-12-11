@@ -1,5 +1,3 @@
-//! The steps of the encoder on an explicit stack, and the function that runs one step.
-
 use std::collections::BTreeMap;
 
 use super::blocks::{block_lists_from, block_step, blocks_from, cells_from, rows_from};
@@ -329,8 +327,6 @@ pub(super) fn step<'a>(
     }
 }
 
-/// Writes `[`, then the items that `fill` writes, then `]`. When `fill`
-/// puts steps on the stack, the `]` goes below them.
 #[inline(always)]
 fn bracketed<'a>(
     stack: &mut Vec<Task<'a>>,

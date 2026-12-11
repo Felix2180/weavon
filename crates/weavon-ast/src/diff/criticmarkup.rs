@@ -1,5 +1,3 @@
-//! The CriticMarkup text form of a diff document.
-
 use std::fmt::Write as _;
 
 use super::{DELETION_CLASS, INSERTION_CLASS};

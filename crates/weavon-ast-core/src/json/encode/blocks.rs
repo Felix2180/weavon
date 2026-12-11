@@ -1,6 +1,4 @@
-//! The encoder of block lists, table rows and cells: a direct path for frequent blocks, and the step for one block.
-
-use super::figure::encode_figure_v1_22;
+use super::figure_v1_22::encode_figure_v1_22;
 use super::inlines::{Flow, close_nested, fast_inlines_then, inlines_fast, inlines_from};
 use super::task::{
     DIRECT_DEPTH, STRING_PART, Task, attr_has_long_text, constructor, leaf_pair, with_content,
@@ -226,33 +224,16 @@ pub(super) fn blocks_from<'a>(
                 out.extend_from_slice(b"{\"t\":\"HorizontalRule\"}");
                 Flow::Next
             }
-            Block::Table(table)
-                if depth == 0
-                    && !attr_has_long_text(&table.attr)
-                    && table.caption.short.is_none()
-                    && table.caption.long.is_empty()
-                    && !attr_has_long_text(&table.head.attr)
-                    && table.bodies.len() == 1
-                    && !attr_has_long_text(&table.bodies[0].attr)
-                    && table.bodies[0].head.is_empty()
-                    && !attr_has_long_text(&table.foot.attr)
-                    && table.foot.rows.is_empty()
-                    && (flush_limit == usize::MAX
-                        || (table.col_specs.len() <= 256
-                            && table.attr.is_empty()
-                            && table.head.attr.is_empty()
-                            && table.bodies[0].attr.is_empty()
-                            && table.foot.attr.is_empty())) =>
-            {
+            Block::Table(table) if table_is_direct(table, depth, flush_limit) => {
                 table_direct(table, stack, out, flush_limit)
             }
             _ => Flow::Generic,
         };
         match flow {
             Flow::Next => {}
-            Flow::Suspend(base) => {
+            Flow::Suspend { rest_at } => {
                 if offset + 1 < items.len() {
-                    stack.insert(base, Task::BlocksFrom(items, offset + 1));
+                    stack.insert(rest_at, Task::BlocksFrom(items, offset + 1));
                 }
                 return;
             }
@@ -288,8 +269,6 @@ pub(super) fn blocks_from<'a>(
     }
 }
 
-/// Writes the inlines of a `Para`, a `Plain` or a `Header` after its opening
-/// text, then `close`.
 #[inline(always)]
 fn block_inlines<'a>(
     inlines: &'a [Inline],
@@ -415,7 +394,26 @@ fn raw_block_direct(b: &(Format, Text), out: &mut Vec<u8>) -> Flow {
     Flow::Next
 }
 
-/// Writes a top-level table with one body and no caption or foot rows.
+#[inline(always)]
+fn table_is_direct(table: &Table, depth: usize, flush_limit: usize) -> bool {
+    depth == 0
+        && !attr_has_long_text(&table.attr)
+        && table.caption.short.is_none()
+        && table.caption.long.is_empty()
+        && !attr_has_long_text(&table.head.attr)
+        && table.bodies.len() == 1
+        && !attr_has_long_text(&table.bodies[0].attr)
+        && table.bodies[0].head.is_empty()
+        && !attr_has_long_text(&table.foot.attr)
+        && table.foot.rows.is_empty()
+        && (flush_limit == usize::MAX
+            || (table.col_specs.len() <= 256
+                && table.attr.is_empty()
+                && table.head.attr.is_empty()
+                && table.bodies[0].attr.is_empty()
+                && table.foot.attr.is_empty()))
+}
+
 #[inline(always)]
 fn table_direct<'a>(
     table: &'a Table,
@@ -442,7 +440,7 @@ fn table_direct<'a>(
             Task::Lit(b"]],"),
         ];
         stack.splice(base..base, tail);
-        return Flow::Suspend(base);
+        return Flow::Suspend { rest_at: base };
     }
     out.extend_from_slice(b"]],[[");
     body.attr.encode(out);
@@ -457,7 +455,7 @@ fn table_direct<'a>(
             Task::Lit(b"]]],"),
         ];
         stack.splice(base..base, tail);
-        return Flow::Suspend(base);
+        return Flow::Suspend { rest_at: base };
     }
     out.extend_from_slice(b"]]],[");
     table.foot.attr.encode(out);

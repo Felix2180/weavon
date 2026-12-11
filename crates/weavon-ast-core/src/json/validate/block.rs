@@ -1,5 +1,3 @@
-//! The validator of block lists, blocks, tables and metadata.
-
 use std::borrow::Cow;
 
 use super::{

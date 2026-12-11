@@ -1,5 +1,3 @@
-//! The figure of the old JSON API: an implicit figure, or a `Div` with the class `figure`.
-
 use super::task::Task;
 use super::{Encode, write_string_bytes};
 use crate::{Attr, Block, Caption, Inline, Target};

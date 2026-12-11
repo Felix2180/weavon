@@ -1,7 +1,7 @@
 //! The encoder from the document model to JSON text, with the bytes of `aeson`.
 
 mod blocks;
-mod figure;
+mod figure_v1_22;
 mod inlines;
 mod task;
 

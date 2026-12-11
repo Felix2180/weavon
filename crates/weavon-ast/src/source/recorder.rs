@@ -1,5 +1,3 @@
-//! The recorder that a reader uses to note the source span of each node while it reads.
-
 use super::{NodeKind, NodePath, NodeRef, SourceMap, SourceSpan};
 use crate::{Block, Inline, Pandoc};
 

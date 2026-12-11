@@ -1,5 +1,3 @@
-//! The decoder of block lists, blocks, tables, metadata and the document.
-
 use std::collections::BTreeMap;
 
 use super::{

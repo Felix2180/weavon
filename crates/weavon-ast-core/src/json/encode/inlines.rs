@@ -1,5 +1,3 @@
-//! The encoder of inline lists: a direct path for frequent inlines, and the step for one inline.
-
 use super::task::{
     DIRECT_DEPTH, STRING_PART, Task, attr_has_long_text, constructor, leaf_pair, text_then,
     with_content,
@@ -93,20 +91,12 @@ pub(super) fn inlines_fast(
     None
 }
 
-/// What a direct arm of [`inlines_from`] or `blocks_from` did with its item.
 pub(super) enum Flow {
-    /// The arm wrote the whole item.
     Next,
-    /// The arm put the rest of the item on the stack. The rest of the list
-    /// goes below it, at the index that `Suspend` holds.
-    Suspend(usize),
-    /// The arm wrote nothing, so the general step writes the item.
+    Suspend { rest_at: usize },
     Generic,
 }
 
-/// Closes the children that the caller wrote directly after `base`. Writes
-/// `close` when no child step is on the stack. Else puts `close` below the
-/// child steps.
 #[inline(always)]
 pub(super) fn close_nested<'a>(
     stack: &mut Vec<Task<'a>>,
@@ -119,12 +109,9 @@ pub(super) fn close_nested<'a>(
         return Flow::Next;
     }
     stack.insert(base, Task::Lit(close));
-    Flow::Suspend(base)
+    Flow::Suspend { rest_at: base }
 }
 
-/// Writes `inlines` with [`inlines_fast`], then `close`. When
-/// [`inlines_fast`] stops early, puts `close` and the other inlines on the
-/// stack.
 #[inline(always)]
 pub(super) fn fast_inlines_then<'a>(
     inlines: &'a [Inline],
@@ -137,7 +124,7 @@ pub(super) fn fast_inlines_then<'a>(
         let base = stack.len();
         stack.push(Task::Lit(close));
         stack.push(Task::InlinesFrom(inlines, next));
-        return Flow::Suspend(base);
+        return Flow::Suspend { rest_at: base };
     }
     out.extend_from_slice(close);
     Flow::Next
@@ -221,9 +208,9 @@ pub(super) fn inlines_from<'a>(
         };
         match flow {
             Flow::Next => {}
-            Flow::Suspend(base) => {
+            Flow::Suspend { rest_at } => {
                 if offset + 1 < items.len() {
-                    stack.insert(base, Task::InlinesFrom(items, offset + 1));
+                    stack.insert(rest_at, Task::InlinesFrom(items, offset + 1));
                 }
                 return;
             }
@@ -329,7 +316,7 @@ fn link_or_image_direct<'a>(
     }
     let tail = [Task::Lit(b"]}"), Task::Target(&b.2), Task::Lit(b"],")];
     stack.splice(base..base, tail);
-    Flow::Suspend(base)
+    Flow::Suspend { rest_at: base }
 }
 
 #[inline(always)]
@@ -398,8 +385,6 @@ fn cite_direct<'a>(
     close_nested(stack, out, base, b"]]}")
 }
 
-/// Writes a note with one `Para` or `Plain`. Another note goes to the
-/// general step.
 #[inline(always)]
 fn note_direct<'a>(
     blocks: &'a [Block],

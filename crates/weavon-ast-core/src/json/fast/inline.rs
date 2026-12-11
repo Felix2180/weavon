@@ -1,5 +1,3 @@
-//! The decoder of inline lists, inlines and citations.
-
 use super::{
     CLOSE_STR_COMMA_SPACE, COMMA_INLINE_SOFTBREAK, COMMA_INLINE_SPACE, COMPACT_TAG_CONTENT,
     COMPACT_TAG_OPEN, Decoder, INLINE_SOFTBREAK, INLINE_SPACE, INLINE_STR_QUOTE,

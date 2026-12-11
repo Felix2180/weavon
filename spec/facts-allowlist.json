@@ -601,13 +601,13 @@
       "reason": "upstream Pandoc format/protocol version note in Rust comment"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode/figure.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/figure_v1_22.rs",
       "text": "/// Checks whether a `Block::Figure` qualifies for a 100% lossless Pandoc 2",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode/figure.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/figure_v1_22.rs",
       "text": "/// Encodes a `Block::Figure` as Pandoc 1.22 JSON (either a lossless implicit",
       "class": "not-a-fact",
       "reason": "upstream Pandoc format/protocol version note in Rust comment"

@@ -1,5 +1,3 @@
-//! The validator of inline lists, inlines and citations.
-
 use super::{
     CLOSE_STR_COMMA_SPACE, COMMA_INLINE_SOFTBREAK, COMMA_INLINE_SPACE, INLINE_SOFTBREAK,
     INLINE_SPACE, INLINE_STR_QUOTE, TAG_CONTENT, TAG_OPEN, Validator,
