@@ -27,6 +27,7 @@ use super::font::{
 mod cache_format;
 mod fallback;
 mod scan;
+mod script_families;
 
 pub(super) use fallback::discover_for_uncovered_clusters;
 use scan::{scan_dirs, script_preference};
