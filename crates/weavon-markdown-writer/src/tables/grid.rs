@@ -85,7 +85,6 @@ pub(super) fn grid_span_lines(
     span_rows(&table, &heights, header_rule, output_limit)
 }
 
-/// The width of each column, before the size check of the whole table.
 fn span_column_widths(
     g: &Grid<'_>,
     l: &Layout<'_>,
@@ -211,13 +210,11 @@ fn span_row_heights(l: &Layout<'_>, texts: &[Vec<Text>]) -> Vec<usize> {
     heights
 }
 
-/// A laid-out span table, ready to draw line by line.
 struct SpanTable<'a> {
     l: &'a Layout<'a>,
     docs: &'a [Doc],
     widths: &'a [usize],
     texts: &'a [Vec<Text>],
-    /// The first line of each row.
     tops: &'a [usize],
     top_edge: &'a [bool],
     align_left: &'a [bool],
@@ -229,8 +226,6 @@ fn span_width(widths: &[usize], p: &Placed<'_>) -> usize {
 }
 
 impl SpanTable<'_> {
-    /// One line of the table at height `y`: the columns where `text` holds
-    /// show the text of a cell, the others a border of `fill`.
     fn span_border(
         &self,
         y: usize,
@@ -318,7 +313,6 @@ impl SpanTable<'_> {
     }
 }
 
-/// Draws the top border, then the text lines and the bottom border of each row.
 fn span_rows(
     table: &SpanTable<'_>,
     heights: &[usize],
