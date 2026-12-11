@@ -1014,86 +1014,176 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(LoopStep::Break);
         }
         if w == "item" {
-            let mut look = self.position + 1;
-            while self
-                .tokens
-                .get(look)
-                .is_some_and(|t| t.tag() == KindTag::Space)
-            {
-                look += 1;
-            }
-            if self
-                .tokens
-                .get(look)
-                .is_some_and(|t| t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'<'))
-            {
-                return Ok(LoopStep::Fallback);
-            }
-            while self.tokens.get(look).is_some_and(|t| {
-                matches!(
-                    t.tag(),
-                    KindTag::Space | KindTag::Newline | KindTag::Comment
-                )
-            }) {
-                look += 1;
-            }
-            let has_plain_body = self.tokens.get(look).is_some_and(|t| {
-                matches!(
-                    t.tag(),
-                    KindTag::TextRun | KindTag::Letters | KindTag::Tilde
-                ) || (t.tag() == KindTag::Other && t.raw_payload() != u32::from(b'['))
-            });
-            if !has_plain_body {
-                return Ok(LoopStep::Fallback);
-            }
-            self.bumps += look - self.position;
-            self.position = look;
-            self.expansion_call = None;
-            let mut inlines = self.take_inlines();
-            let read = self.inlines_into_trimmed(&mut inlines, Until::Paragraph);
-            let trimmed = self.finish_inlines_trimmed(inlines);
-            read?;
-            self.skip_blank();
-            let single_para = !self.finished
-                && self.pending.is_empty()
-                && self.skips.is_empty()
-                && self.recorders.is_empty()
-                && self.tokens.get(self.position).is_some_and(|next_tok| {
-                    next_tok.tag() == KindTag::Word
-                        && next_tok.span.is_source()
-                        && !next_tok.frozen
-                        && {
-                            let s = next_tok.span.byte_start();
-                            let nsrc = &self.input[s..s + next_tok.span.len()];
-                            self.word_bytes_cannot_expand(nsrc.as_bytes())
-                                && match nsrc.strip_prefix('\\') {
-                                    Some("item") => true,
-                                    Some("end") => {
-                                        self.environment_name_ahead_cow().as_deref() == Some(name)
-                                    }
-                                    _ => false,
+            return self.fast_item(name, items);
+        }
+        if w == "def" && self.extensions.contains(Extension::LatexMacros) && !self.global {
+            return Ok(self.fast_def());
+        }
+        if self.flags.is_empty()
+            && self.copies == 0
+            && !known_words::is_maybe_known_word_for(w.as_bytes(), self.native_features)
+        {
+            return Ok(self.fast_list_word(tok, w));
+        }
+        Ok(LoopStep::Fallback)
+    }
+
+    /// Reads an `\item` with a plain body: one paragraph, or a paragraph and
+    /// the blocks after it.
+    #[inline(always)]
+    fn fast_item(&mut self, name: &str, items: &mut Vec<Vec<Block>>) -> R<LoopStep> {
+        let mut look = self.position + 1;
+        while self
+            .tokens
+            .get(look)
+            .is_some_and(|t| t.tag() == KindTag::Space)
+        {
+            look += 1;
+        }
+        if self
+            .tokens
+            .get(look)
+            .is_some_and(|t| t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'<'))
+        {
+            return Ok(LoopStep::Fallback);
+        }
+        while self.tokens.get(look).is_some_and(|t| {
+            matches!(
+                t.tag(),
+                KindTag::Space | KindTag::Newline | KindTag::Comment
+            )
+        }) {
+            look += 1;
+        }
+        let has_plain_body = self.tokens.get(look).is_some_and(|t| {
+            matches!(
+                t.tag(),
+                KindTag::TextRun | KindTag::Letters | KindTag::Tilde
+            ) || (t.tag() == KindTag::Other && t.raw_payload() != u32::from(b'['))
+        });
+        if !has_plain_body {
+            return Ok(LoopStep::Fallback);
+        }
+        self.bumps += look - self.position;
+        self.position = look;
+        self.expansion_call = None;
+        let mut inlines = self.take_inlines();
+        let read = self.inlines_into_trimmed(&mut inlines, Until::Paragraph);
+        let trimmed = self.finish_inlines_trimmed(inlines);
+        read?;
+        self.skip_blank();
+        let single_para = !self.finished
+            && self.pending.is_empty()
+            && self.skips.is_empty()
+            && self.recorders.is_empty()
+            && self.tokens.get(self.position).is_some_and(|next_tok| {
+                next_tok.tag() == KindTag::Word
+                    && next_tok.span.is_source()
+                    && !next_tok.frozen
+                    && {
+                        let s = next_tok.span.byte_start();
+                        let nsrc = &self.input[s..s + next_tok.span.len()];
+                        self.word_bytes_cannot_expand(nsrc.as_bytes())
+                            && match nsrc.strip_prefix('\\') {
+                                Some("item") => true,
+                                Some("end") => {
+                                    self.environment_name_ahead_cow().as_deref() == Some(name)
                                 }
-                        }
-                });
-            if single_para {
-                let content = if trimmed.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Block::Para(trimmed)]
-                };
-                items.push(content);
-                return Ok(LoopStep::Continue);
-            }
-            let mut content = Vec::with_capacity(2);
-            if !trimmed.is_empty() {
-                content.push(Block::Para(trimmed));
-            }
-            self.blocks_into(&mut content, End::Item(name))?;
+                                _ => false,
+                            }
+                    }
+            });
+        if single_para {
+            let content = if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![Block::Para(trimmed)]
+            };
             items.push(content);
             return Ok(LoopStep::Continue);
         }
-        if w == "def" && self.extensions.contains(Extension::LatexMacros) && !self.global {
-            let mut scan = self.position + 1;
+        let mut content = Vec::with_capacity(2);
+        if !trimmed.is_empty() {
+            content.push(Block::Para(trimmed));
+        }
+        self.blocks_into(&mut content, End::Item(name))?;
+        items.push(content);
+        Ok(LoopStep::Continue)
+    }
+
+    /// Defines a `\def` macro without parameters whose body has no text run.
+    #[inline(always)]
+    fn fast_def(&mut self) -> LoopStep {
+        let mut scan = self.position + 1;
+        while self
+            .tokens
+            .get(scan)
+            .is_some_and(|t| t.tag() == KindTag::Space)
+        {
+            scan += 1;
+        }
+        if let Some(&name_tok) = self.tokens.get(scan)
+            && name_tok.tag() == KindTag::Word
+            && let Some(def_name) = self.tok_word(&name_tok)
+            && !matches!(
+                def_name,
+                "pandocbounded" | "pandocfootnotemark" | "pandocfootnotetext"
+            )
+            && self
+                .tokens
+                .get(scan + 1)
+                .is_some_and(|t| t.tag() == KindTag::Open)
+        {
+            let def_name = Text::new(def_name);
+            let body_start = scan + 2;
+            let mut idx = body_start;
+            let mut nesting = 0usize;
+            let mut close_pos = None;
+            while let Some(&t) = self.tokens.get(idx) {
+                match t.tag() {
+                    KindTag::TextRun => break,
+                    KindTag::Open => nesting += 1,
+                    KindTag::Close if nesting == 0 => {
+                        close_pos = Some(idx);
+                        break;
+                    }
+                    KindTag::Close => nesting -= 1,
+                    _ => {}
+                }
+                idx += 1;
+            }
+            if let Some(end_idx) = close_pos {
+                self.macros.define(
+                    def_name,
+                    Macro {
+                        parameters: 0,
+                        default: None,
+                        signature: None,
+                        body: std::sync::Arc::from(&self.tokens[body_start..end_idx]),
+                        delimiters: None,
+                    },
+                    self.group_level,
+                    false,
+                );
+                self.bumps += end_idx + 1 - self.position;
+                self.position = end_idx + 1;
+                self.expansion_call = None;
+                return LoopStep::Continue;
+            }
+        }
+        LoopStep::Fallback
+    }
+
+    /// Skips an unknown control word `w` without arguments and reports it as
+    /// skipped content.
+    #[inline(always)]
+    fn fast_list_word(&mut self, tok: Tok, w: &str) -> LoopStep {
+        let start = tok.span.byte_start();
+        let mut scan = self.position + 1;
+        if w.as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'@' || *b >= 0x80)
+        {
             while self
                 .tokens
                 .get(scan)
@@ -1101,107 +1191,41 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 scan += 1;
             }
-            if let Some(&name_tok) = self.tokens.get(scan)
-                && name_tok.tag() == KindTag::Word
-                && let Some(def_name) = self.tok_word(&name_tok)
-                && !matches!(
-                    def_name,
-                    "pandocbounded" | "pandocfootnotemark" | "pandocfootnotetext"
-                )
-                && self
-                    .tokens
-                    .get(scan + 1)
-                    .is_some_and(|t| t.tag() == KindTag::Open)
-            {
-                let def_name = Text::new(def_name);
-                let body_start = scan + 2;
-                let mut idx = body_start;
-                let mut nesting = 0usize;
-                let mut close_pos = None;
-                while let Some(&t) = self.tokens.get(idx) {
-                    match t.tag() {
-                        KindTag::TextRun => break,
-                        KindTag::Open => nesting += 1,
-                        KindTag::Close if nesting == 0 => {
-                            close_pos = Some(idx);
-                            break;
-                        }
-                        KindTag::Close => nesting -= 1,
-                        _ => {}
-                    }
-                    idx += 1;
-                }
-                if let Some(end_idx) = close_pos {
-                    self.macros.define(
-                        def_name,
-                        Macro {
-                            parameters: 0,
-                            default: None,
-                            signature: None,
-                            body: std::sync::Arc::from(&self.tokens[body_start..end_idx]),
-                            delimiters: None,
-                        },
-                        self.group_level,
-                        false,
-                    );
-                    self.bumps += end_idx + 1 - self.position;
-                    self.position = end_idx + 1;
-                    self.expansion_call = None;
-                    return Ok(LoopStep::Continue);
-                }
-            }
-        } else if self.flags.is_empty()
-            && self.copies == 0
-            && !known_words::is_maybe_known_word_for(w.as_bytes(), self.native_features)
-        {
-            let mut scan = self.position + 1;
-            if w.as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'@' || *b >= 0x80)
-            {
-                while self
-                    .tokens
-                    .get(scan)
-                    .is_some_and(|t| t.tag() == KindTag::Space)
-                {
-                    scan += 1;
-                }
-            }
-            if let Some(&next) = self.tokens.get(scan)
-                && next.span.is_source()
-                && next.tag() != KindTag::Open
-                && !(next.tag() == KindTag::Other && matches!(next.raw_payload(), 0x2A | 0x5B))
-                && !raw_fast::may_start_raw_dimension(&self.tokens, scan, self.input, &self.pool)
-            {
-                let suffix_end = if scan == self.position + 1 {
-                    start + tok.span.len()
-                } else {
-                    let first_suffix = self.tokens[self.position + 1];
-                    let last_suffix = self.tokens[scan - 1];
-                    if first_suffix.span.is_source()
-                        && last_suffix.span.is_source()
-                        && first_suffix.span.byte_start() == start + tok.span.len()
-                    {
-                        last_suffix.span.byte_start() + last_suffix.span.len()
-                    } else {
-                        return Ok(LoopStep::Fallback);
-                    }
-                };
-                if self.context.records_info() {
-                    let raw = Text::new(&self.input[start..suffix_end]);
-                    let (line, column) = self.offset_line_column(next.span.byte_start());
-                    self.context.report(LogMessage::SkippedContent(
-                        raw,
-                        SourcePos::new(self.source_name.clone(), line, column),
-                    ));
-                }
-                self.bumps += scan - self.position;
-                self.position = scan;
-                self.expansion_call = None;
-                return Ok(LoopStep::Continue);
-            }
         }
-        Ok(LoopStep::Fallback)
+        if let Some(&next) = self.tokens.get(scan)
+            && next.span.is_source()
+            && next.tag() != KindTag::Open
+            && !(next.tag() == KindTag::Other && matches!(next.raw_payload(), 0x2A | 0x5B))
+            && !raw_fast::may_start_raw_dimension(&self.tokens, scan, self.input, &self.pool)
+        {
+            let suffix_end = if scan == self.position + 1 {
+                start + tok.span.len()
+            } else {
+                let first_suffix = self.tokens[self.position + 1];
+                let last_suffix = self.tokens[scan - 1];
+                if first_suffix.span.is_source()
+                    && last_suffix.span.is_source()
+                    && first_suffix.span.byte_start() == start + tok.span.len()
+                {
+                    last_suffix.span.byte_start() + last_suffix.span.len()
+                } else {
+                    return LoopStep::Fallback;
+                }
+            };
+            if self.context.records_info() {
+                let raw = Text::new(&self.input[start..suffix_end]);
+                let (line, column) = self.offset_line_column(next.span.byte_start());
+                self.context.report(LogMessage::SkippedContent(
+                    raw,
+                    SourcePos::new(self.source_name.clone(), line, column),
+                ));
+            }
+            self.bumps += scan - self.position;
+            self.position = scan;
+            self.expansion_call = None;
+            return LoopStep::Continue;
+        }
+        LoopStep::Fallback
     }
 
     fn heading_fast(
