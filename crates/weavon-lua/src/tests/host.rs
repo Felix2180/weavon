@@ -483,6 +483,59 @@ fn a_finalizer_at_the_end_of_a_filter_can_call_pandoc() {
 #[cfg(unix)]
 #[test]
 #[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
+fn child_calls_a_clone_of_the_state_after_the_runtime_ends() {
+    if !in_child() {
+        return;
+    }
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        let runtime = crate::LuaRuntime::new(mode).unwrap();
+        let lua = runtime.lua().clone();
+        let text = String::from("forty-two");
+        let answer = lua.create_function(move |_, ()| Ok(text.clone())).unwrap();
+        let collect: mlua::Function = lua
+            .load(
+                r#"return function(full)
+                  local ran = 0
+                  if full then
+                    for _ = 1, 3 do setmetatable({}, {__gc = function() ran = ran + 1 end}) end
+                  end
+                  collectgarbage() collectgarbage()
+                  return type(collectgarbage('count')) .. ' ' .. ran
+                end"#,
+            )
+            .eval()
+            .unwrap();
+        drop(runtime);
+        let noise: Vec<Box<[u8; 24]>> = (0..10_000).map(|_| Box::new([0xAB; 24])).collect();
+        let answer = answer.call::<String>(()).map_err(|error| error.to_string());
+        drop(noise);
+        let collected = collect
+            .call::<String>(mode == Mode::Full)
+            .map_err(|error| error.to_string());
+        println!("{mode:?} {answer:?} {collected:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clone_of_the_state_works_after_the_runtime_ends() {
+    let output = run_child_test(
+        "tests::host::child_calls_a_clone_of_the_state_after_the_runtime_ends",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for expected in [
+        "Full Ok(\"forty-two\") Ok(\"number 3\")\n",
+        "Restricted Ok(\"forty-two\") Ok(\"number 0\")\n",
+        "Sandboxed Ok(\"forty-two\") Ok(\"number 0\")\n",
+    ] {
+        assert!(stdout.contains(expected), "{stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
 fn child_runs_pipe_and_warn() {
     if in_child() {
         run_native_filter(
