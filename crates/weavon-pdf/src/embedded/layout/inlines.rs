@@ -700,75 +700,7 @@ impl<'d> Layout<'d, '_> {
                 }
             }
             Inline::Link(b) => {
-                let (link_attr, children, target) = &**b;
-                if self.is_hidden_attr("a", link_attr) {
-                    return Ok(());
-                }
-                let parsed_target = link_target(&target.url);
-                let anchor_id = match &parsed_target {
-                    Some(LinkTarget::Anchor(id)) => Some(id.clone()),
-                    _ => None,
-                };
-                let link_idx = if let Some(parsed) = parsed_target.filter(|_| !measure) {
-                    let idx = self.links.len();
-                    inner.link = Some(idx);
-                    inner.color = LINK;
-                    let text = stringify(children);
-                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    self.links.push(LinkInfo {
-                        target: parsed,
-                        text,
-                    });
-                    Some(idx)
-                } else {
-                    None
-                };
-                let before_text = self.emit_link_pseudo(
-                    LinkPseudoPos::Before,
-                    link_attr,
-                    anchor_id.as_deref(),
-                    &inner,
-                    out,
-                    !measure,
-                )?;
-                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
-                self.pending_leader = None;
-                let after_text = self.emit_link_pseudo(
-                    LinkPseudoPos::After,
-                    link_attr,
-                    anchor_id.as_deref(),
-                    &inner,
-                    out,
-                    !measure,
-                )?;
-                // A `leader()` at the start of `::after` marks the trailing page
-                // number text as a table of contents page number.
-                if let Some(Piece::Text(text, style)) = out.last_mut()
-                    && let Some(leader) = self.pending_leader.take()
-                    && !text.is_empty()
-                {
-                    let page = Piece::TocPage(std::mem::take(text), *style, leader);
-                    out.pop();
-                    out.push(page);
-                }
-                if let Some(idx) = link_idx
-                    && let Some(link_info) = self.links.get_mut(idx)
-                    && link_info.text.is_empty()
-                {
-                    let generated = cat3(&before_text, " ", &after_text);
-                    let generated = generated.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !generated.is_empty() {
-                        link_info.text = generated;
-                    } else if !target.title.trim().is_empty() {
-                        link_info.text = target
-                            .title
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                    } else if !target.url.trim().is_empty() {
-                        link_info.text = target.url.trim().to_owned();
-                    }
-                }
+                self.inline_link(b, style, depth, out, measure)?;
             }
             Inline::Image(b) => {
                 let (attr, alt, target) = &**b;
@@ -809,27 +741,121 @@ impl<'d> Layout<'d, '_> {
                 out.push(Piece::Text(number.to_string(), self.ts.intern(&inner)?));
             }
             Inline::Span(b) => {
-                let (attr, children) = &**b;
-                if self.is_hidden_attr("span", attr) {
-                    return Ok(());
-                }
-                if !measure && !attr.id.is_empty() {
-                    out.push(Piece::Anchor(attr.id.to_string()));
-                }
-                self.apply_classes(attr, &mut inner);
-                let span_dir = attr_direction(attr);
-                if let Some(dir) = span_dir {
-                    let iso = match dir {
-                        Direction::Rtl => "\u{2067}",
-                        Direction::Ltr => "\u{2066}",
-                    };
-                    out.push(Piece::Text(iso.to_owned(), self.ts.intern(&inner)?));
-                }
-                self.inline_pieces(children, &inner, depth + 1, out, measure)?;
-                if span_dir.is_some() {
-                    out.push(Piece::Text("\u{2069}".to_owned(), self.ts.intern(&inner)?));
-                }
+                self.inline_span(b, style, depth, out, measure)?;
             }
+        }
+        Ok(())
+    }
+
+    fn inline_link(
+        &mut self,
+        b: &'d (Attr, Vec<Inline>, Target),
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+        measure: bool,
+    ) -> Result<()> {
+        let mut inner = style.clone();
+        let (link_attr, children, target) = b;
+        if self.is_hidden_attr("a", link_attr) {
+            return Ok(());
+        }
+        let parsed_target = link_target(&target.url);
+        let anchor_id = match &parsed_target {
+            Some(LinkTarget::Anchor(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let link_idx = if let Some(parsed) = parsed_target.filter(|_| !measure) {
+            let idx = self.links.len();
+            inner.link = Some(idx);
+            inner.color = LINK;
+            let text = stringify(children);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.links.push(LinkInfo {
+                target: parsed,
+                text,
+            });
+            Some(idx)
+        } else {
+            None
+        };
+        let before_text = self.emit_link_pseudo(
+            LinkPseudoPos::Before,
+            link_attr,
+            anchor_id.as_deref(),
+            &inner,
+            out,
+            !measure,
+        )?;
+        self.inline_pieces(children, &inner, depth + 1, out, measure)?;
+        self.pending_leader = None;
+        let after_text = self.emit_link_pseudo(
+            LinkPseudoPos::After,
+            link_attr,
+            anchor_id.as_deref(),
+            &inner,
+            out,
+            !measure,
+        )?;
+        // A `leader()` at the start of `::after` marks the trailing page
+        // number text as a table of contents page number.
+        if let Some(Piece::Text(text, style)) = out.last_mut()
+            && let Some(leader) = self.pending_leader.take()
+            && !text.is_empty()
+        {
+            let page = Piece::TocPage(std::mem::take(text), *style, leader);
+            out.pop();
+            out.push(page);
+        }
+        if let Some(idx) = link_idx
+            && let Some(link_info) = self.links.get_mut(idx)
+            && link_info.text.is_empty()
+        {
+            let generated = cat3(&before_text, " ", &after_text);
+            let generated = generated.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !generated.is_empty() {
+                link_info.text = generated;
+            } else if !target.title.trim().is_empty() {
+                link_info.text = target
+                    .title
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            } else if !target.url.trim().is_empty() {
+                link_info.text = target.url.trim().to_owned();
+            }
+        }
+        Ok(())
+    }
+
+    fn inline_span(
+        &mut self,
+        b: &'d (Attr, Vec<Inline>),
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+        measure: bool,
+    ) -> Result<()> {
+        let mut inner = style.clone();
+        let (attr, children) = b;
+        if self.is_hidden_attr("span", attr) {
+            return Ok(());
+        }
+        if !measure && !attr.id.is_empty() {
+            out.push(Piece::Anchor(attr.id.to_string()));
+        }
+        self.apply_classes(attr, &mut inner);
+        let span_dir = attr_direction(attr);
+        if let Some(dir) = span_dir {
+            let iso = match dir {
+                Direction::Rtl => "\u{2067}",
+                Direction::Ltr => "\u{2066}",
+            };
+            out.push(Piece::Text(iso.to_owned(), self.ts.intern(&inner)?));
+        }
+        self.inline_pieces(children, &inner, depth + 1, out, measure)?;
+        if span_dir.is_some() {
+            out.push(Piece::Text("\u{2069}".to_owned(), self.ts.intern(&inner)?));
         }
         Ok(())
     }
