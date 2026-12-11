@@ -826,7 +826,9 @@ def collect_findings(root: Path, rules: list[str]) -> Findings:
     return hygiene_rust.collect_findings(root, rules, tracked)
 
 
-def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: dict) -> list[str]:
+def tighten_baseline(
+    results: dict[str, list[str]], findings: Findings, data: dict, crates: list[str] | None
+) -> list[str]:
     changes: list[str] = []
     checks: dict[str, dict[str, dict]] = data.setdefault("checks", {})
     for name, items in results.items():
@@ -848,8 +850,8 @@ def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: di
             counts[rule] = dict(sorted(actual.items()))
             changes.append(f"counts {rule}: first values, {sum(actual.values())} in {len(actual)} crates")
             continue
-        for crate in list(counts[rule]):
-            if actual.get(crate, 0) < counts[rule][crate]:
+        for crate in crates or list(counts[rule]):
+            if actual.get(crate, 0) < counts[rule].get(crate, 0):
                 changes.append(f"counts {rule} {crate}: {counts[rule][crate]} -> {actual.get(crate, 0)}")
                 if actual.get(crate, 0):
                     counts[rule][crate] = actual[crate]
@@ -949,7 +951,7 @@ def _main(argv: list[str] | None) -> int:
 
     if args.tighten:
         baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
-        changes = tighten_baseline(results, findings, baseline_data)
+        changes = tighten_baseline(results, findings, baseline_data, args.crate)
         baseline_path.write_text(json.dumps(baseline_data, indent=2) + "\n", encoding="utf-8")
         print("\n".join(changes) if changes else "repo-hygiene: baseline already tight")
         return 0
