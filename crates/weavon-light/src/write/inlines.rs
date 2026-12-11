@@ -1,4 +1,5 @@
 use crate::CrateResult as Result;
+use std::borrow::Cow;
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
@@ -592,40 +593,61 @@ fn muse_verbatim(text: &str) -> bool {
     text.contains(['*', '=', '#', '<', '|'])
 }
 
-fn escape(format: Format, s: &str) -> String {
+/// Escapes `s`. Text with no character to escape is returned as it is,
+/// with no copy.
+fn escape(format: Format, s: &str) -> Cow<'_, str> {
     if format == Format::Muse && muse_verbatim(s) {
         let text = s.replace("</verbatim>", "<</verbatim><verbatim>/verbatim>");
-        return weavon_data::concat3("<verbatim>", &text, "</verbatim>");
+        return Cow::Owned(weavon_data::concat3("<verbatim>", &text, "</verbatim>"));
     }
-    let mut out = String::new();
-    for c in s.chars() {
-        let replacement = match (format, c) {
-            (Format::Textile, '<') => "&lt;",
-            (Format::Textile, '>') => "&gt;",
-            (Format::Textile, '&') => "&amp;",
-            (Format::Textile, '"') => "&quot;",
-            (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => {
+    let Some(start) = s.find(|c| escaped(format, c).is_some()) else {
+        return Cow::Borrowed(s);
+    };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(&s[..start]);
+    for c in s[start..].chars() {
+        match escaped(format, c) {
+            Some(Escaped::Text(text)) => out.push_str(text),
+            Some(Escaped::Entity) => {
                 out.push_str(&weavon_data::wrap_u64("&#", u64::from(c as u32), ";"));
-                continue;
             }
-            (Format::Textile | Format::Vimdoc, '’') => "'",
-            (Format::Vimdoc, '—') => "---",
-            (Format::Vimdoc, '–') => "--",
-            (Format::Vimdoc, '…') => "...",
-            (Format::Textile, '—') => " -- ",
-            (Format::Textile, '–') => " - ",
-            (Format::Textile, '…') => "...",
-            (Format::Haddock, '/' | '\'' | '`' | '"' | '@' | '<' | '\\') => {
+            Some(Escaped::Backslash) => {
                 out.push('\\');
                 out.push(c);
-                continue;
             }
-            _ => {
-                out.push(c);
-                continue;
-            }
-        };
-        out.push_str(replacement);
+            None => out.push(c),
+        }
     }
-    out
+    Cow::Owned(out)
+}
+
+/// How [`escape`] writes a character.
+enum Escaped {
+    Text(&'static str),
+    /// A numeric character reference.
+    Entity,
+    /// The character after a backslash.
+    Backslash,
+}
+
+/// How `c` is escaped in `format`, or `None` when it needs no escape.
+fn escaped(format: Format, c: char) -> Option<Escaped> {
+    Some(Escaped::Text(match (format, c) {
+        (Format::Textile, '<') => "&lt;",
+        (Format::Textile, '>') => "&gt;",
+        (Format::Textile, '&') => "&amp;",
+        (Format::Textile, '"') => "&quot;",
+        (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => return Some(Escaped::Entity),
+        (Format::Textile | Format::Vimdoc, '’') => "'",
+        (Format::Vimdoc, '—') => "---",
+        (Format::Vimdoc, '–') => "--",
+        (Format::Vimdoc, '…') => "...",
+        (Format::Textile, '—') => " -- ",
+        (Format::Textile, '–') => " - ",
+        (Format::Textile, '…') => "...",
+        (Format::Haddock, '/' | '\'' | '`' | '"' | '@' | '<' | '\\') => {
+            return Some(Escaped::Backslash);
+        }
+        _ => return None,
+    }))
 }
