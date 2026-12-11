@@ -1,8 +1,6 @@
 use super::*;
 
 impl<'a> CloserScan<'a> {
-    /// Ends the open elements of a list item or a block quote that ends
-    /// before the line `j`.
     #[inline(always)]
     pub(super) fn close_ended_frames(
         self,
@@ -18,7 +16,6 @@ impl<'a> CloserScan<'a> {
         }
     }
 
-    /// Reads the byte `at.b` at `st.i` of the line.
     #[inline(always)]
     pub(super) fn byte_at(
         self,
@@ -107,8 +104,6 @@ impl<'a> CloserScan<'a> {
         self.nested_open_tag(st, line, &name, rest, body, raw_ends)
     }
 
-    /// Skips a token at `st.i` that holds literal text, such as a code span
-    /// or a comment.
     #[inline(always)]
     fn literal_token_at(
         self,
@@ -145,8 +140,6 @@ impl<'a> CloserScan<'a> {
         Some(Step::Next)
     }
 
-    /// Reads a backslash at `st.i`: the start of a raw TeX block, or an
-    /// escape.
     #[inline(always)]
     fn backslash_at(
         self,
@@ -185,7 +178,6 @@ impl<'a> CloserScan<'a> {
         Step::Next
     }
 
-    /// Skips a CDATA section at `st.i`.
     #[inline(always)]
     fn cdata_at(self, st: &mut RunState, line: &ScanLine<'_>) -> Step {
         let (j, i) = (line.j, st.i);
@@ -219,8 +211,6 @@ impl<'a> CloserScan<'a> {
         Step::Next
     }
 
-    /// Reads a closing tag of the element at `st.i`, inside an element of
-    /// its own: the tag ends the innermost one.
     #[inline(always)]
     fn own_close_tag_at(
         self,
@@ -247,7 +237,6 @@ impl<'a> CloserScan<'a> {
         Some(st.block_tag_end(line, end, true, false))
     }
 
-    /// Reads a tag at `st.i` that opens no element in the content.
     #[inline(always)]
     fn other_tag_at(
         self,
@@ -293,8 +282,6 @@ impl<'a> CloserScan<'a> {
         Step::Next
     }
 
-    /// Reads the opening tag of the block element `name` at `st.i`, which
-    /// ends at `body`.
     #[inline(always)]
     fn nested_open_tag(
         self,
@@ -350,8 +337,6 @@ impl<'a> CloserScan<'a> {
         }
     }
 
-    /// Tells what the opening tag `tag_text` of the element `name` at `st.i`
-    /// starts, and the end of a raw element.
     #[inline(always)]
     fn nested_kind(
         self,
@@ -416,8 +401,6 @@ impl<'a> CloserScan<'a> {
         (kind, raw_end)
     }
 
-    /// Opens the element `name` with Markdown content at `st.i`, whose tag
-    /// ends at `body`.
     #[inline(always)]
     fn open_element(
         self,

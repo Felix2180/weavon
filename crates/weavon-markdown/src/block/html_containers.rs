@@ -8,26 +8,19 @@ fn rest_line(lines: &[Ln], at: usize, rest: &str, n: u32) -> Ln {
         .map_or_else(|| Ln::new(rest, n), |line| line.tail(rest, n))
 }
 
-/// The start tag of an HTML element block, on the lines it spans.
 struct ElementTag<'t> {
-    /// The line where the tag starts.
     first: &'t Ln,
     name: &'t str,
     tag: &'t str,
     tag_len: usize,
     tag_lines: usize,
-    /// The byte of the first line where the tag starts.
     open_byte: usize,
-    /// The number of lines joined to read the tag.
     block_end: usize,
     after_tag: &'t str,
     native_div: bool,
 }
 
 impl ElementTag<'_> {
-    /// The length of the text after the element on its last line. Only a
-    /// joined text has a line break, so one long line is not searched
-    /// again for each of its elements.
     fn line_len(&self, after: &str) -> usize {
         if self.block_end <= 1 {
             after.len()
@@ -39,8 +32,7 @@ impl ElementTag<'_> {
 
 /// Joins the lines of the tag, past the quoted values and blank lines,
 /// as the closer scan reads them (oracle: `<section title="a>`, `b">`
-/// is one tag; so is `<section`, ``, `class=a>`). Returns the number of
-/// lines joined and their text.
+/// is one tag; so is `<section`, ``, `class=a>`).
 #[inline(always)]
 fn joined_tag_text<'l>(
     lines: &'l [Ln],
@@ -82,8 +74,6 @@ fn joined_tag_text<'l>(
     (block_end, joined)
 }
 
-/// The content lines of an element whose closing tag starts at byte
-/// `close_pos` of line `close_line`, and whether that tag starts its line.
 #[inline(always)]
 fn element_content(
     lines: &[Ln],
@@ -137,8 +127,6 @@ fn element_content(
     (inner, closer_own_line)
 }
 
-/// The last line of the closing tag that starts at byte `close_pos` of
-/// line `close_line`, with the text of the tag and the text after it.
 #[inline(always)]
 fn closing_tag_text(
     lines: &[Ln],
@@ -420,7 +408,6 @@ impl Cold<'_> {
         Ok(Some(j))
     }
 
-    /// Reads an element whose content is not Markdown as raw HTML.
     #[inline(always)]
     fn raw_element_block(
         &mut self,
@@ -479,7 +466,6 @@ impl Cold<'_> {
         )?))
     }
 
-    /// Reads an element with no closing tag: it holds the rest of the lines.
     #[inline(always)]
     fn unclosed_element(
         &mut self,

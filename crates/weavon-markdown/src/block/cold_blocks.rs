@@ -138,8 +138,6 @@ impl Cold<'_> {
         Ok(Some(j))
     }
 
-    /// Reads the definitions of one term from line `k` on, and returns them
-    /// with the line after the last one.
     fn definitions_of_term<'l>(
         &mut self,
         lines: &'l [Ln],

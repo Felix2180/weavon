@@ -158,28 +158,19 @@ impl Container {
 type Literal = (Pos, LiteralEnd);
 
 impl Frame {
-    /// Tells whether the scan gives the answer of the element to `found`.
-    /// The indentation inside a container differs, so an element that opens
-    /// before the last indented line has an answer only for this scan.
     fn reported(&self, last_indented: usize) -> bool {
         !self.quoted && (self.open.0 == 0 || last_indented <= self.open.0)
     }
 }
 
-/// The state of a `CloserScan::run` that lives across the bytes and the
-/// lines of the scan.
 #[derive(Default)]
 struct RunState {
     stack: Vec<Frame>,
     fence: Option<(char, usize)>,
     literal_until: Option<Literal>,
     code_may_start: bool,
-    /// The last line with four spaces or more.
     last_indented: usize,
-    /// A block can start at the line: the line before it is blank or
-    /// holds only a tag of the element.
     block_start: bool,
-    /// The end of the list item or the block quote of the line.
     container: Option<usize>,
     /// The container is a block quote. The parse reads its lines without
     /// the markers, so the answers of the scan there do not go into the
@@ -188,62 +179,41 @@ struct RunState {
     /// the value).
     quoted: bool,
     quote_ends: RawEnds,
-    /// The last search for the end of a CDATA section: its start, the
-    /// element around it, and its answer.
     cdata: Option<(Pos, Text, std::result::Result<Pos, usize>)>,
-    /// Earliest position from which no `>` appears before the stored line
-    /// bound, so repeated unclosed `</name` tags never rescan.
     no_close_gt: Option<(Pos, usize)>,
-    /// The byte of the line that the scan reads.
     i: usize,
-    /// Only tags of the element precede position `i` on the line.
     lead: bool,
-    /// Only spaces precede position `i` since the start of the line
-    /// or since the end of a block: `Some` tells whether a block that
-    /// a paragraph does not end can start there.
     block_lead: Option<bool>,
     comment_run: bool,
     tag_ended: bool,
-    /// A raw block ends the line: an indented line can follow as code.
     code_after: bool,
     bare_open: bool,
-    /// The blocks of a list item or a block quote start after its markers.
     container_lead: Option<usize>,
 }
 
-/// The line that a `CloserScan::run` reads.
 #[derive(Clone, Copy)]
 struct ScanLine<'l> {
     lines: &'l [Ln],
-    /// The line of the token index that is the first of `lines`.
     off: usize,
     j: usize,
     t: &'l str,
     starts_block: bool,
-    /// The spaces that each content line of the innermost open element loses.
     indent: usize,
-    /// The end of the list item or the block quote of the line.
     scope: usize,
 }
 
-/// What holds before the byte at `RunState::i` of a line.
 #[derive(Clone, Copy)]
 struct ByteAt {
     b: u8,
     at_lead: bool,
     at_block_lead: Option<bool>,
-    /// Only spaces follow a raw comment block on this line.
     after_comment: bool,
     prev_after_tag: bool,
 }
 
-/// What `CloserScan::run` does after it reads a byte.
 enum Step {
-    /// Read the byte at `RunState::i`.
     Next,
-    /// Stop reading the line.
     Break,
-    /// The closer of the element is at this position.
     Found(Pos),
 }
 
@@ -271,8 +241,6 @@ impl<'a> CloserScan<'a> {
         self.exts.contains(extension)
     }
 
-    /// With `markdown_in_html_blocks` or `markdown_attribute`, a block tag
-    /// that can be inline interrupts text.
     fn interrupting(self) -> bool {
         self.ext(Extension::MarkdownInHtmlBlocks) || self.ext(Extension::MarkdownAttribute)
     }
@@ -486,15 +454,12 @@ impl ScanLine<'_> {
         }
     }
 
-    /// Turns a position of the token index into a position in `lines`.
     fn local(&self, (line, byte): Pos) -> Pos {
         (line - self.off, byte)
     }
 }
 
 impl ByteAt {
-    /// Tells whether a block that a paragraph does not end can start at the
-    /// byte.
     fn block_place(self, st: &RunState, line: &ScanLine<'_>) -> bool {
         self.at_block_lead == Some(true)
             && (st.i <= line.indent
@@ -505,13 +470,10 @@ impl ByteAt {
 }
 
 impl RunState {
-    /// The line is in a block quote, whose lines the parse reads without
-    /// the markers.
     fn in_quote(&self) -> bool {
         self.quoted && self.container.is_some()
     }
 
-    /// The memo of raw elements for the line: a block quote has its own.
     fn raw_ends<'r>(&'r mut self, raw_ends: &'r mut RawEnds) -> &'r mut RawEnds {
         if self.in_quote() {
             &mut self.quote_ends
@@ -520,8 +482,6 @@ impl RunState {
         }
     }
 
-    /// Starts the line `t` at `end_byte`, the end of a token that began on
-    /// an earlier line.
     #[inline(always)]
     fn literal_line(&mut self, t: &str, end_byte: usize, end_kind: LiteralEnd) {
         self.literal_until = None;
@@ -556,7 +516,6 @@ impl RunState {
         }
     }
 
-    /// The end of the tag on this line, the end of a block after it.
     #[inline(always)]
     fn after_tag(&mut self, t: &str, end: Pos) {
         self.i = end.1;
@@ -565,9 +524,6 @@ impl RunState {
         self.tag_ended = true;
     }
 
-    /// Goes on after a block tag that ends at `end`. The line stops when the
-    /// tag continues on a later line, or when indented text follows a tag
-    /// whose block does not eat the spaces.
     #[inline(always)]
     fn block_tag_end(
         &mut self,
@@ -593,8 +549,6 @@ impl RunState {
         Step::Next
     }
 
-    /// Reads a closing tag at `i` of the innermost open element, which is
-    /// not one of the element of the scan: the tag ends it.
     #[inline(always)]
     fn nested_close_tag_at(&mut self, line: &ScanLine<'_>, rest: &str) -> Option<Step> {
         let top = self.stack.last()?;
@@ -613,9 +567,6 @@ impl RunState {
     }
 }
 
-/// Tells whether the fence `(c, n)` that opens on the line `j` has a
-/// closer below it. `no_fence_closer` is the memo of the searches with no
-/// closer.
 #[inline(always)]
 fn fence_closer_below(
     lines: &[Ln],
