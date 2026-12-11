@@ -15,6 +15,9 @@
 //! - [`fold_conversion_messages`] changes the reader and writer warnings
 //!   (log messages and structured diagnostics, for example
 //!   `W_PDF_GLYPH_MISSING`) into events.
+//! - [`attach_nodes`] gives a writer event the node at its exact source
+//!   range: the node path, the node kind and, for math, the TeX. For
+//!   example, `W_PDF_MATH_FALLBACK` gives the range of its formula.
 //!
 //! [`LossReport::render`] writes a report as text, JSON or SARIF 2.1.0.
 //!
@@ -27,12 +30,13 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use weavon_ast::source::{NodeKind, NodePath};
+use weavon_ast::source::{NodeKind, NodePath, resolve};
+use weavon_ast::{Inline, Pandoc};
 use weavon_core::{
     Context, Diagnostic, DiagnosticFormat, LogMessage, ReaderOptions, Result, Severity, SourceMap,
-    TerminalText,
+    SourceRange, TerminalText,
 };
 
 pub use target::analyze_document;
@@ -179,7 +183,7 @@ impl LossOrigin {
 
 /// A range of source text. Lines and columns start at 1, and columns count
 /// characters. The end is the position after the last character.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LossLocation {
     /// The file name. An empty name means standard input.
     pub file: String,
@@ -523,6 +527,48 @@ pub fn fold_conversion_messages(
     events
 }
 
+/// Gives each writer event the node of `doc` at its location. A writer
+/// event whose exact location is the source range that the reader recorded
+/// for a node gets the path and the kind of the node. The TeX of a math
+/// node becomes the subject of the event. When two nodes have the same
+/// range, the deepest node wins.
+pub fn attach_nodes(events: &mut [LossEvent], doc: &Pandoc, context: &Context) {
+    let mut events_at: HashMap<LossLocation, Vec<usize>> = HashMap::new();
+    for (index, event) in events.iter().enumerate() {
+        if let Some(location) = &event.location
+            && location.exact
+            && event.origin == LossOrigin::Writer
+        {
+            events_at.entry(location.clone()).or_default().push(index);
+        }
+    }
+    if events_at.is_empty() {
+        return;
+    }
+    let sources = context.source_map();
+    for (path, entry) in context.span_table().iter() {
+        let Some(indices) = sources
+            .map_reader_span(entry.span)
+            .and_then(|span| sources.lookup_range(span))
+            .and_then(|range| events_at.get(&exact_location(range)))
+        else {
+            continue;
+        };
+        let Some(node) = resolve(&doc.blocks, path).filter(|node| entry.kind.matches(node.kind()))
+        else {
+            continue;
+        };
+        for &index in indices {
+            let event = &mut events[index];
+            event.node_path = Some(path.clone());
+            event.node_kind = Some(node.kind());
+            if let Some(Inline::Math(_, tex)) = node.as_inline() {
+                event.subject = Some(tex.to_string());
+            }
+        }
+    }
+}
+
 fn fold_log_message(message: &LogMessage) -> Option<LossEvent> {
     use LossCategory as C;
     use LossOrigin::{Reader, Writer};
@@ -672,14 +718,7 @@ fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
     let location = diagnostic
         .primary
         .and_then(|span| sources.lookup_range(span))
-        .map(|range| LossLocation {
-            file: range.file_name,
-            start_line: range.start.line,
-            start_col: range.start.col,
-            end_line: range.end.line,
-            end_col: range.end.col,
-            exact: true,
-        });
+        .map(exact_location);
     LossEvent::new(
         diagnostic.code.clone(),
         severity,
@@ -688,4 +727,15 @@ fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
         diagnostic.message.clone(),
     )
     .with_location(location)
+}
+
+fn exact_location(range: SourceRange) -> LossLocation {
+    LossLocation {
+        file: range.file_name,
+        start_line: range.start.line,
+        start_col: range.start.col,
+        end_line: range.end.line,
+        end_col: range.end.col,
+        exact: true,
+    }
 }

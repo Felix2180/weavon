@@ -72,6 +72,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             section_numbers: initial_section_numbers,
             min_heading_level: 1,
             heading_index: HashMap::new(),
+            math_spans: HashMap::new(),
             figure_counter: 0,
             table_counter: 0,
             has_title_on_page_1: false,
@@ -87,6 +88,7 @@ impl<'d, 'c> Layout<'d, 'c> {
         doc: &'d weavon_ast::Pandoc,
         info: &DocInfo,
     ) -> Result<()> {
+        self.math_spans = math_spans(&doc.blocks, self.ctx);
         let has_nonzero_offset = self.s.number_offset.iter().any(|&v| v != 0);
         self.min_heading_level = if has_nonzero_offset {
             1
@@ -681,7 +683,8 @@ impl<'d> Layout<'d, '_> {
                 if display {
                     out.push(Piece::Break);
                 }
-                match self.formula(text, display, &inner, measure)? {
+                let span = self.math_spans.get(&node_key(inline)).copied();
+                match self.formula(text, display, &inner, measure, span)? {
                     Some(piece) => out.push(Piece::Math(piece)),
                     None => {
                         inner.italic = true;

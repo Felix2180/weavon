@@ -363,6 +363,9 @@ struct LossCapture {
     /// embedded engine).
     writer: String,
     events: Vec<weavon::audit::LossEvent>,
+    /// The document that the embedded PDF engine wrote. Its warnings point
+    /// at the source of a node (see [`weavon::audit::attach_nodes`]).
+    doc: Option<Pandoc>,
 }
 
 /// Runs the conversion on the thread of the caller, with the hooks.
@@ -571,6 +574,7 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
         source,
         target,
         mut events,
+        doc,
         ..
     } = loss;
     events.extend(weavon::audit::fold_conversion_messages(
@@ -578,6 +582,9 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
         context.diagnostics(),
         context.source_map(),
     ));
+    if let Some(doc) = &doc {
+        weavon::audit::attach_nodes(&mut events, doc, context);
+    }
     weavon::audit::LossReport::new(source, target, events)
 }
 
@@ -1754,7 +1761,7 @@ fn convert_with_cache(
     if let Some(slot) = capture {
         *slot = Some(doc.clone());
     }
-    if let Some(loss) = loss {
+    if let Some(loss) = loss.as_deref_mut() {
         // When no step changed the document, the writer replays the source
         // package, so the comments, changes and drawings of the package stay.
         let replayed = writer_options.reference_doc.is_none()
@@ -1806,13 +1813,17 @@ fn convert_with_cache(
     };
     if embedded_pdf {
         apply_embedded_pdf_css(settings, &mut writer_options, context)?;
-        return write_embedded_pdf_output(
+        let converted = write_embedded_pdf_output(
             &doc,
             &writer_options,
             settings,
             &mut template_messages,
             context,
         );
+        if let Some(loss) = loss {
+            loss.doc = Some(doc);
+        }
+        return converted;
     }
     if let Some(plan) = pdf_plan {
         return write_external_pdf_output(

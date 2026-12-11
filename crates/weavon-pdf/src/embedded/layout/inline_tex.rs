@@ -1,4 +1,34 @@
+use weavon_ast::source::{NodeKind, NodeRef, for_each_node};
+
 use super::*;
+
+/// Returns the address of a node, which stays the same while the document
+/// is borrowed.
+pub(super) fn node_key(inline: &Inline) -> usize {
+    std::ptr::from_ref(inline).addr()
+}
+
+/// Returns the recorded source span of each math node of `blocks`, by the
+/// address of the node.
+pub(super) fn math_spans(blocks: &[Block], context: &Context) -> HashMap<usize, ByteSpan> {
+    let mut spans = HashMap::new();
+    if context.span_table().is_empty() {
+        return spans;
+    }
+    for_each_node(blocks, &mut |path, node| {
+        if let NodeRef::Inline(inline @ Inline::Math(..)) = node
+            && let Some(span) = context
+                .span_table()
+                .entry(path)
+                .filter(|entry| entry.kind.matches(NodeKind::Math))
+                .and_then(|entry| context.source_map().map_reader_span(entry.span))
+        {
+            spans.insert(node_key(inline), span);
+        }
+        true
+    });
+    spans
+}
 
 /// Returns a short form of a formula for a message.
 pub(super) fn short(tex: &str) -> String {
@@ -13,14 +43,15 @@ pub(super) fn short(tex: &str) -> String {
 
 impl<'d> Layout<'d, '_> {
     /// Lays out a formula with the embedded fonts. Returns `None` and
-    /// gives the warning `W_PDF_MATH_FALLBACK` when the formula does not
-    /// lay out, so the caller writes its text form.
+    /// gives the warning `W_PDF_MATH_FALLBACK` at `span` when the formula
+    /// does not lay out, so the caller writes its text form.
     pub(super) fn formula(
         &mut self,
         tex: &str,
         display: bool,
         style: &RunStyle,
         measure: bool,
+        span: Option<ByteSpan>,
     ) -> Result<Option<MathPiece>> {
         let expanded = self.s.macros.expand(tex);
         let depth = self.ctx.limits.max_nesting_depth.clamp(8, 256);
@@ -47,19 +78,19 @@ impl<'d> Layout<'d, '_> {
             Ok(_) => Ok(None),
             Err(_) if measure => Ok(None),
             Err(error) => {
-                self.pending_diagnostics.push(
-                    Diagnostic::warning(
-                        "W_PDF_MATH_FALLBACK",
-                        concat_parts(&[
-                            "The embedded PDF engine cannot typeset the formula ",
-                            &short(tex),
-                            ": ",
-                            &error.detail(&expanded),
-                            ". The PDF shows its text form.",
-                        ]),
-                    )
-                    .with_help("Check the TeX syntax of the formula."),
-                );
+                let mut diagnostic = Diagnostic::warning(
+                    "W_PDF_MATH_FALLBACK",
+                    concat_parts(&[
+                        "The embedded PDF engine cannot typeset the formula ",
+                        &short(tex),
+                        ": ",
+                        &error.detail(&expanded),
+                        ". The PDF shows its text form.",
+                    ]),
+                )
+                .with_help("Check the TeX syntax of the formula.");
+                diagnostic.primary = span;
+                self.pending_diagnostics.push(diagnostic);
                 Ok(None)
             }
         }
