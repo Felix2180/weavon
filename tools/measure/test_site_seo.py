@@ -30,6 +30,9 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/site"))
+import check_dashboard  # noqa: E402
+
 SITE = ROOT / "site"
 ORIGIN = "https://weavon.org/"
 REPO = "https://github.com/weavon/weavon"
@@ -427,39 +430,6 @@ def load(relative: str) -> dict:
 
 def load_repo(relative: str) -> dict:
     return json.loads((ROOT / relative).read_text(encoding="utf-8"))
-
-
-def validate(instance: object, schema: dict, path: str = "$") -> list[str]:
-    errors: list[str] = []
-    types = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float), "boolean": bool}
-    kind = schema.get("type")
-    if kind and (not isinstance(instance, types[kind]) or (kind in ("integer", "number") and isinstance(instance, bool))):
-        return [f"{path}: expected {kind}"]
-    if "const" in schema and instance != schema["const"]:
-        errors.append(f"{path}: expected {schema['const']!r}")
-    if "enum" in schema and instance not in schema["enum"]:
-        errors.append(f"{path}: {instance!r} is not in the enum")
-    if isinstance(instance, str):
-        if "pattern" in schema and not re.search(schema["pattern"], instance):
-            errors.append(f"{path}: {instance!r} does not match {schema['pattern']}")
-        if len(instance) < schema.get("minLength", 0):
-            errors.append(f"{path}: too short")
-    if isinstance(instance, (int, float)) and "minimum" in schema and instance < schema["minimum"]:
-        errors.append(f"{path}: below {schema['minimum']}")
-    if isinstance(instance, dict):
-        for key in schema.get("required", []):
-            if key not in instance:
-                errors.append(f"{path}: missing {key}")
-        properties = schema.get("properties", {})
-        for key, value in instance.items():
-            if key in properties:
-                errors += validate(value, properties[key], f"{path}.{key}")
-            elif schema.get("additionalProperties") is False:
-                errors.append(f"{path}: unexpected key {key}")
-    if isinstance(instance, list) and "items" in schema:
-        for index, item in enumerate(instance):
-            errors += validate(item, schema["items"], f"{path}[{index}]")
-    return errors
 
 
 def luminance(color: str) -> float:
@@ -1054,7 +1024,7 @@ class SiteSeoTests(unittest.TestCase):
                 json.loads(path.read_text(encoding="utf-8"))
         latest = load("data/latest.json")
         schema = load("data/dashboard.schema.json")
-        self.assertEqual(validate(latest, schema), [])
+        self.assertEqual(check_dashboard.report_errors(latest, schema), [])
         caps = load_repo("spec/capabilities.json")
         corpus = load_repo("spec/corpus.json")
         suite = load_repo("spec/pandoc-testsuite.json")
