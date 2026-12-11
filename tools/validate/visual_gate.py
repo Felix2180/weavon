@@ -5,9 +5,10 @@ Two checks make records:
 
 - `tofu`: the conversion reported `W_PDF_GLYPH_MISSING`, or the PDF text has
   more U+FFFD, U+25A1 or `?` characters than the source text.
-- `ssim`: each page has an SSIM score of at least --min-ssim against the page
-  of the reference. The reference of an output with `--pdf-standard` is the
-  same conversion with no standard (`standard`). With --baseline, the
+- `ssim`: each page has a mean SSIM score of at least --min-ssim against the
+  page of the reference, and each 8x8 tile of the page has an SSIM score of at
+  least --min-tile-ssim. The reference of an output with `--pdf-standard` is
+  the same conversion with no standard (`standard`). With --baseline, the
   reference is also the output with the same name in the manifest of a
   different run (`baseline`).
 
@@ -15,7 +16,8 @@ Each failed or missing record fails the run (exit 1). A missing pdftoppm or
 pdftotext gives exit 77.
 
     python3 -B tools/validate/visual_gate.py [--manifest FILE] [--baseline FILE]
-        [--out FILE] [--dpi N] [--min-ssim X] [--pdftoppm CMD] [--pdftotext CMD]
+        [--out FILE] [--dpi N] [--min-ssim X] [--min-tile-ssim X]
+        [--pdftoppm CMD] [--pdftotext CMD]
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from tool_missing import EXIT_TOOL_MISSING, ToolMissing
 OUT = corpus.ROOT / "bench/visual/result.json"
 DPI = 50
 MIN_SSIM = 0.99
+MIN_TILE_SSIM = 0.9
 TILE = 8
 GLYPH_MISSING = "W_PDF_GLYPH_MISSING"
 TOFU_MARKS = {"�": "U+FFFD", "□": "U+25A1", "?": "U+003F"}
@@ -75,30 +78,38 @@ def tile_ssim(a: bytes, b: bytes) -> float:
     return ((2 * mean_a * mean_b + c1) * (2 * cov + c2)) / ((mean_a**2 + mean_b**2 + c1) * (var_a + var_b + c2))
 
 
-def page_ssim(a: Page, b: Page) -> float:
+@dataclass(frozen=True)
+class Score:
+    mean: float
+    worst_tile: float
+
+
+def page_ssim(a: Page, b: Page) -> Score:
     if a.pixels == b.pixels:
-        return 1.0
-    total, count = 0.0, 0
-    for y in range(0, a.height - TILE + 1, TILE):
-        for x in range(0, a.width - TILE + 1, TILE):
-            rows = range(y * a.width + x, (y + TILE) * a.width + x, a.width)
-            tile_a = b"".join(a.pixels[r:r + TILE] for r in rows)
-            tile_b = b"".join(b.pixels[r:r + TILE] for r in rows)
-            total += 1.0 if tile_a == tile_b else tile_ssim(tile_a, tile_b)
-            count += 1
-    return total / count if count else 1.0
+        return Score(1.0, 1.0)
+    scores = []
+    for y in range(0, a.height, TILE):
+        for x in range(0, a.width, TILE):
+            width, height = min(TILE, a.width - x), min(TILE, a.height - y)
+            rows = range(y * a.width + x, (y + height) * a.width + x, a.width)
+            tile_a = b"".join(a.pixels[r:r + width] for r in rows)
+            tile_b = b"".join(b.pixels[r:r + width] for r in rows)
+            scores.append(1.0 if tile_a == tile_b else tile_ssim(tile_a, tile_b))
+    return Score(sum(scores) / len(scores), min(scores))
 
 
-def compare(pages: list[Page], reference: list[Page]) -> tuple[float, str]:
+def compare(pages: list[Page], reference: list[Page]) -> tuple[Score, str]:
     if len(pages) != len(reference):
-        return 0.0, f"{len(pages)} pages, the reference has {len(reference)}"
+        return Score(0.0, 0.0), f"{len(pages)} pages, the reference has {len(reference)}"
     scores = []
     for number, (page, ref) in enumerate(zip(pages, reference), 1):
         if (page.width, page.height) != (ref.width, ref.height):
-            return 0.0, f"page {number} is {page.width}x{page.height}, the reference is {ref.width}x{ref.height}"
+            return Score(0.0, 0.0), f"page {number} is {page.width}x{page.height}, the reference is {ref.width}x{ref.height}"
         scores.append(page_ssim(page, ref))
-    worst = min(scores, default=1.0)
-    return worst, f"lowest SSIM on page {scores.index(worst) + 1} of {len(scores)}" if scores else "no pages"
+    if not scores:
+        return Score(1.0, 1.0), "no pages"
+    worst = min(range(len(scores)), key=lambda i: (scores[i].worst_tile, scores[i].mean))
+    return Score(min(s.mean for s in scores), min(s.worst_tile for s in scores)), f"lowest tile SSIM on page {worst + 1} of {len(scores)}"
 
 
 def render(pdftoppm: list[str], pdf: Path, dpi: int) -> list[Page]:
@@ -119,7 +130,7 @@ def source_text(path: Path) -> str:
     return path.read_bytes().decode("utf-8", "ignore")
 
 
-def record(output: dict, check: str, profile: str, verdict: str, rules: list[str], detail: str = "", score: float | None = None) -> dict:
+def record(output: dict, check: str, profile: str, verdict: str, rules: list[str], detail: str = "", score: Score | None = None) -> dict:
     result = {
         "id": output["id"],
         "input": output["input"],
@@ -131,7 +142,8 @@ def record(output: dict, check: str, profile: str, verdict: str, rules: list[str
         "detail": detail,
     }
     if score is not None:
-        result["score"] = round(score, 5)
+        result["score"] = round(score.mean, 5)
+        result["tile_score"] = round(score.worst_tile, 5)
     return result
 
 
@@ -150,14 +162,17 @@ def check_tofu(pdftotext: list[str], folder: Path, output: dict) -> dict:
     return record(output, "tofu", "glyphs", "fail" if rules else "pass", rules)
 
 
-def check_pages(output: dict, own: list[Page] | NotRendered, reference_id: str, reference: list[Page] | NotRendered, profile: str, min_ssim: float) -> dict:
+def check_pages(output: dict, own: list[Page] | NotRendered, reference_id: str, reference: list[Page] | NotRendered, profile: str, min_ssim: float, min_tile_ssim: float) -> dict:
     for name, value in ((output["id"], own), (reference_id, reference)):
         if isinstance(value, NotRendered):
             return record(output, "ssim", profile, "error", [], f"{name}: {value.reason}")
     score, detail = compare(own, reference)
-    verdict = "pass" if score >= min_ssim else "fail"
-    rules = [] if verdict == "pass" else [f"SSIM {score:.4f} below {min_ssim}"]
-    return record(output, "ssim", profile, verdict, rules, f"{detail} against {reference_id}", score)
+    rules = []
+    if score.mean < min_ssim:
+        rules.append(f"SSIM {score.mean:.4f} below {min_ssim}")
+    if score.worst_tile < min_tile_ssim:
+        rules.append(f"tile SSIM {score.worst_tile:.4f} below {min_tile_ssim}")
+    return record(output, "ssim", profile, "fail" if rules else "pass", rules, f"{detail} against {reference_id}", score)
 
 
 def render_all(pdftoppm: list[str], folder: Path, outputs: list[dict], dpi: int) -> dict[str, list[Page] | NotRendered]:
@@ -180,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--dpi", type=int, default=DPI)
     parser.add_argument("--min-ssim", type=float, default=MIN_SSIM)
+    parser.add_argument("--min-tile-ssim", type=float, default=MIN_TILE_SSIM)
     parser.add_argument("--pdftoppm", help="pdftoppm command (default: $PDFTOPPM, then pdftoppm)")
     parser.add_argument("--pdftotext", help="pdftotext command (default: $PDFTOTEXT, then pdftotext)")
     args = parser.parse_args(argv)
@@ -197,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     for output in pdfs:
         if output["converted"] and output["reference"]:
             reference = pages.get(output["reference"], NotRendered("not in the manifest"))
-            records.append(check_pages(output, pages[output["id"]], output["reference"], reference, "standard", args.min_ssim))
+            records.append(check_pages(output, pages[output["id"]], output["reference"], reference, "standard", args.min_ssim, args.min_tile_ssim))
     if args.baseline:
         baseline = corpus.load_manifest(args.baseline)
         base_pdfs = [o for o in baseline["outputs"] if o["kind"] == "pdf"]
@@ -205,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         for output in pdfs:
             if output["converted"]:
                 reference = base_pages.get(output["id"], NotRendered("not in the baseline manifest"))
-                records.append(check_pages(output, pages[output["id"]], output["id"], reference, "baseline", args.min_ssim))
+                records.append(check_pages(output, pages[output["id"]], output["id"], reference, "baseline", args.min_ssim, args.min_tile_ssim))
     problems = corpus.conversion_problems(manifest["outputs"])
     problems += [f"{r['id']}: {r['check']} {r['profile']} {r['verdict']}: {'; '.join(r['rules']) or r['detail']}" for r in records if r["verdict"] != "pass"]
     version = subprocess.run([*pdftoppm, "-v"], capture_output=True, text=True).stderr.strip().partition("\n")[0]

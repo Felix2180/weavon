@@ -228,7 +228,13 @@ class ComplianceTests(unittest.TestCase):
         run = self.run_corpus({"latin.json": {"verapdf": {"2u": "omit", "ua1": "omit"}}}, ["pdf DOC/latin.json"])
         code, receipt = run.compliance()
         self.assertEqual(code, 1)
-        self.assertEqual(receipt["problems"], ["latin-json.pdf: no checker record"])
+        self.assertEqual(receipt["problems"], ["latin-json.pdf: no verapdf PDF/A-2u record", "latin-json.pdf: no verapdf PDF/UA-1 record"])
+
+    def test_output_with_no_record_for_one_profile_fails(self):
+        run = self.run_corpus({"latin.json": {"verapdf": {"ua1": "omit"}}}, ["pdf DOC/latin.json --pdf-standard=pdfua-1"])
+        code, receipt = run.compliance()
+        self.assertEqual(code, 1)
+        self.assertEqual(receipt["problems"], ["latin-json-pdf-standard-pdfua-1.pdf: no verapdf PDF/UA-1 record"])
 
     def test_failed_conversion_fails_both_checks(self):
         run = self.run_corpus({"latin.json": {"convert": "fail"}}, ["pdf DOC/latin.json"])
@@ -309,6 +315,46 @@ class VisualGateTests(unittest.TestCase):
         self.assertEqual(code, EXIT_TOOL_MISSING)
 
 
+def text_page(width: int = 425, height: int = 550, deleted: tuple[int, int] | None = None) -> visual_gate.Page:
+    pixels = bytearray(b"\xff" * width * height)
+    for line in range(40):
+        top = 40 + line * 12
+        for word in range(20):
+            left = 30 + word * 18
+            if (line, word) == deleted:
+                continue
+            for y in range(top, top + 6):
+                for x in range(left, left + 14, 2):
+                    pixels[y * width + x] = 0
+    return visual_gate.Page(width, height, bytes(pixels))
+
+
+def flat_page(width: int, height: int, shade: int) -> visual_gate.Page:
+    return visual_gate.Page(width, height, bytes([shade]) * width * height)
+
+
+class PageGateTests(unittest.TestCase):
+    output = {"id": "a.pdf", "input": "a.md", "args": []}
+
+    def verdict(self, page: visual_gate.Page, reference: visual_gate.Page) -> str:
+        return visual_gate.check_pages(self.output, [page], "b.pdf", [reference], "standard", visual_gate.MIN_SSIM, visual_gate.MIN_TILE_SSIM)["verdict"]
+
+    def test_same_page_passes(self):
+        self.assertEqual(self.verdict(text_page(), text_page()), "pass")
+
+    def test_one_deleted_word_on_a_full_page_fails(self):
+        self.assertEqual(self.verdict(text_page(deleted=(17, 9)), text_page()), "fail")
+
+    def test_mark_in_the_last_five_columns_fails(self):
+        reference = flat_page(45, 16, 255)
+        marked = bytearray(reference.pixels)
+        marked[3 * 45 + 42] = 0
+        self.assertEqual(self.verdict(visual_gate.Page(45, 16, bytes(marked)), reference), "fail")
+
+    def test_page_smaller_than_one_tile_fails_on_a_change(self):
+        self.assertEqual(self.verdict(flat_page(5, 5, 0), flat_page(5, 5, 255)), "fail")
+
+
 class SsimTests(unittest.TestCase):
     def page(self, shift: int = 0, noise: int = 0) -> visual_gate.Page:
         pixels = bytes(
@@ -319,11 +365,11 @@ class SsimTests(unittest.TestCase):
         return visual_gate.Page(40, 40, pixels)
 
     def test_identical_pages_score_one(self):
-        self.assertEqual(visual_gate.page_ssim(self.page(), self.page()), 1.0)
+        self.assertEqual(visual_gate.page_ssim(self.page(), self.page()), visual_gate.Score(1.0, 1.0))
 
     def test_light_noise_keeps_a_high_score_and_a_shift_drops_it(self):
-        self.assertGreater(visual_gate.page_ssim(self.page(), self.page(noise=4)), 0.99)
-        self.assertLess(visual_gate.page_ssim(self.page(), self.page(shift=2)), 0.9)
+        self.assertGreater(visual_gate.page_ssim(self.page(), self.page(noise=4)).mean, 0.99)
+        self.assertLess(visual_gate.page_ssim(self.page(), self.page(shift=2)).mean, 0.9)
 
     def test_pgm_reader_reads_the_pdftoppm_grey_format(self):
         page = visual_gate.parse_pgm(b"P5\n3 2\n255\n" + bytes(range(6)))

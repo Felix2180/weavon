@@ -4,10 +4,11 @@
 Each PDF gets a PDF/A-2u and a PDF/UA-1 record, and a record for each other
 standard that its `--pdf-standard` option claims. Each EPUB gets an EPUBCheck
 record. The run fails (exit 1) when a conversion failed, when an output has no
-record, or when a checker gives no result (verdict `error`). A broken standard
-is a `fail` record. The record has `claimed: true` when the output claims the
-standard (each EPUB claims EPUB). With --fail-on-claimed, a claimed `fail`
-also fails the run. A missing checker gives exit 77.
+record for one of its profiles, or when a checker gives no result (verdict
+`error`). A broken standard is a `fail` record. The record has `claimed: true`
+when the output claims the standard (each EPUB claims EPUB). With
+--fail-on-claimed, a claimed `fail` also fails the run. A missing checker
+gives exit 77.
 
     python3 -B tools/validate/verapdf_check.py [--manifest FILE] [--out FILE]
         [--verapdf CMD] [--epubcheck CMD]
@@ -153,10 +154,22 @@ def checker_version(argv: list[str], flag: str) -> str:
     return next((line for line in lines if "veraPDF" in line or "EPUBCheck" in line), lines[0] if lines else "")
 
 
+def expected_records(output: dict) -> list[tuple[str, str]]:
+    if output["kind"] == "epub":
+        return [("epubcheck", EPUB)]
+    return [("verapdf", p.name) for p in PROFILES if p.name in EVERY_PDF or p.name in claimed(output)]
+
+
 def problems_of(outputs: list[dict], records: list[dict], fail_on_claimed: bool) -> list[str]:
     problems = corpus.conversion_problems(outputs)
-    covered = {r["id"] for r in records}
-    problems += [f"{o['id']}: no checker record" for o in outputs if o["converted"] and o["id"] not in covered]
+    covered = {(r["id"], r["check"], r["profile"]) for r in records}
+    problems += [
+        f"{o['id']}: no {check} {profile} record"
+        for o in outputs
+        if o["converted"]
+        for check, profile in expected_records(o)
+        if (o["id"], check, profile) not in covered
+    ]
     for r in records:
         if r["verdict"] == "error":
             problems.append(f"{r['id']}: {r['check']} {r['profile']} gave no result: {r['detail']}")
