@@ -569,9 +569,6 @@ fn render(
     Ok(bytes)
 }
 
-/// Imports the pages of the PDFs to prepend and to append, within the
-/// cumulative byte, object and page limits. Returns the documents and the
-/// count of imported pages.
 fn import_attachments(
     options: &EmbeddedPdfOptions,
     context: &mut Context,
@@ -671,8 +668,6 @@ fn layout_with_font_retry(
     Ok(rendered)
 }
 
-/// The creation time and the salt of the file identifier: the
-/// `SOURCE_DATE_EPOCH` of the context, else the current time.
 fn document_stamp(context: &mut Context) -> pdf::Stamp {
     match context.source_date_epoch() {
         Some(seconds) => pdf::Stamp {
@@ -703,9 +698,6 @@ fn profile_of(standards: &[PdfStandard]) -> pdf::Profile {
     }
 }
 
-/// Checks the written PDF against each claimed standard and returns the
-/// profile to claim. An explicit PDF/A standard that imported pages fail is
-/// an error.
 fn verify_profile(
     bytes: &[u8],
     profile: pdf::Profile,

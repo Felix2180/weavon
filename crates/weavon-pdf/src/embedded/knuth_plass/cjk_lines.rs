@@ -316,7 +316,6 @@ fn justify_cjk_line(
     };
 }
 
-/// Spreads `rem` in priority tiers, and returns whether the line must be ragged.
 fn distribute_cjk_slack(
     entries: &[(Seg, Option<CjkLineGlue>)],
     adjusts: &mut [f64],
@@ -406,7 +405,6 @@ fn distribute_cjk_slack(
     force_ragged
 }
 
-/// Spreads positive slack on a Hangul line, and returns whether it must be ragged.
 fn distribute_hangul_slack(
     entries: &[(Seg, Option<CjkLineGlue>)],
     adjusts: &mut [f64],

@@ -454,8 +454,6 @@ pub(super) fn apply_preamble_page(
     }
 }
 
-/// The style sheet of the document: the `pdf-css` option, a `.css` file
-/// that it names in native mode, and each HTML `<style>` raw block.
 pub(super) fn document_css(
     options: &EmbeddedPdfOptions,
     lookup: &dyn Fn(&str) -> Vec<String>,
@@ -553,8 +551,6 @@ pub(super) fn apply_sheet_options(
     }
 }
 
-/// Applies the text settings of the style sheet, then the metadata flags
-/// that override them.
 pub(super) fn apply_typography(
     settings: &mut layout::Settings,
     sheet: &css::Sheet,
@@ -682,9 +678,6 @@ pub(super) fn apply_heading_rules(
     }
 }
 
-/// The font files that the font fields of the metadata name. A family name
-/// resolves to an installed system font; native mode warns for a name that
-/// does not resolve.
 pub(super) fn explicit_fonts(
     lookup: &dyn Fn(&str) -> Vec<String>,
     cjk: Option<font::CjkLang>,
@@ -741,8 +734,6 @@ pub(super) fn explicit_fonts(
     explicit
 }
 
-/// The trimmed text of an option, else of the first metadata value of `key`.
-/// Empty text is no value.
 pub(super) fn first_text(
     value: Option<&String>,
     lookup: &dyn Fn(&str) -> Vec<String>,
@@ -766,8 +757,6 @@ pub(super) fn parse_bates(bates_raw: Option<&str>) -> PdfResult<Option<BatesSpec
     })
 }
 
-/// Sets the running header and footer texts, with `{title}` replaced by
-/// the document title.
 pub(super) fn apply_running_texts(
     settings: &mut layout::Settings,
     options: &EmbeddedPdfOptions,

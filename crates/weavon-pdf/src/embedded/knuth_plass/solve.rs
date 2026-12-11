@@ -335,7 +335,6 @@ fn legal_break(items: &[KpItem], b: usize, allow_auto: bool) -> Option<(f64, i32
     }
 }
 
-/// The widths and elasticity of one candidate line in [`solve_dp`].
 #[derive(Clone, Copy)]
 struct LineFit {
     actual_w: f64,
@@ -400,7 +399,6 @@ fn adjustment_ratio(
     }
 }
 
-/// Returns the demerits of a line with ratio `r` that ends at a break after node `a`.
 fn line_demerits(r: f64, class: u8, penalty: i32, flagged: bool, a: &Node, cjk_widow: bool) -> f64 {
     let badness = (100.0 * r.abs().powi(3)).min(10_000.0);
     let pen = f64::from(penalty);
@@ -426,7 +424,6 @@ fn line_demerits(r: f64, class: u8, penalty: i32, flagged: bool, a: &Node, cjk_w
     demerits
 }
 
-/// The first box of the line after a break, with the prefix sums at it.
 #[derive(Clone, Copy)]
 struct LineStart {
     next_start: usize,
@@ -484,7 +481,6 @@ fn push_best_nodes(
     }
 }
 
-/// Picks the minimum-demerit path that ends at the final forced break.
 fn best_path(nodes: &[Node], active: &[usize], final_pos: usize) -> Option<Vec<usize>> {
     let best_end = active
         .iter()

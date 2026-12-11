@@ -190,7 +190,6 @@ pub(super) fn build_items(
     })
 }
 
-/// The item stream of [`build_items`] and its state between pieces.
 struct ItemStream<'t> {
     config: BreakConfig,
     ts: &'t mut Typeset,
@@ -243,7 +242,6 @@ impl ItemStream<'_> {
         }
     }
 
-    /// Returns `None` when the item stream passes [`MAX_KP_ITEMS`].
     fn text(
         &mut self,
         pieces: &[Piece],

@@ -621,7 +621,6 @@ struct BoxEntry {
     border_bottom: Option<(Rgb, f64)>,
 }
 
-/// The page values that the generated text of a margin box uses.
 struct PageText<'a> {
     index: usize,
     count: usize,

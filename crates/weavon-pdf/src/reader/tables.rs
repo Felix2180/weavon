@@ -592,7 +592,6 @@ pub(crate) fn extract_ruled_tables(
     Ok((tables, consumed))
 }
 
-/// The internal wall matrices of a ruled grid: `(vertical, horizontal)`.
 fn grid_walls(xs: &[f64], ys: &[f64], cv: &[PageRule], ch: &[PageRule]) -> (BoolGrid, BoolGrid) {
     let num_rows = ys.len() - 1;
     let num_cols = xs.len() - 1;
@@ -623,8 +622,6 @@ fn grid_walls(xs: &[f64], ys: &[f64], cv: &[PageRule], ch: &[PageRule]) -> (Bool
     (v_wall, h_wall)
 }
 
-/// Partitions the grid into rectangular merged cells: for each row, the
-/// `(column, row_span, col_span)` of each cell that starts in it.
 fn merged_cells(
     v_wall: &BoolGrid,
     h_wall: &BoolGrid,
@@ -666,8 +663,6 @@ fn merged_cells(
     cell_specs
 }
 
-/// The count of header rows: the leading bold rows, extended so that no
-/// row span crosses the head and body border.
 fn ruled_header_rows(
     cell_specs: &[Vec<(usize, usize, usize)>],
     cell_runs: &[Vec<Vec<&TextRun>>],

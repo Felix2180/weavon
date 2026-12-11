@@ -93,8 +93,6 @@ pub(crate) fn scan_whitespace_table(
     TableScan::Table(Block::Table(Box::new(table)), count)
 }
 
-/// The line of the first multi-span row: `start`, or the line below a
-/// spanning header line at `start`.
 fn table_anchor(lines: &[Line<'_>], start: usize, body: f64, rules: &[PageRule]) -> Option<usize> {
     let first = lines.get(start)?;
     if first.size >= 1.18 * body || is_caption_text(&first.text()) {
@@ -126,8 +124,6 @@ fn table_anchor(lines: &[Line<'_>], start: usize, body: f64, rules: &[PageRule])
     }
 }
 
-/// The column tracks `(left, right)` of the table from a bounded lookahead
-/// window at `anchor`, and the column bounds between them.
 fn column_tracks(lines: &[Line<'_>], anchor: usize, body: f64) -> Option<(Vec<Track>, Vec<f64>)> {
     // Inspect a bounded lookahead window from `anchor` to discover the column
     // tracks cleanly in O(1).
@@ -218,8 +214,6 @@ fn column_tracks(lines: &[Line<'_>], anchor: usize, body: f64) -> Option<(Vec<Tr
     Some((tracks, bounds))
 }
 
-/// Maps each line from `start` to the tracks, up to the first line that
-/// does not fit, without trailing 1-span lines.
 fn map_lines_to_tracks(
     lines: &[Line<'_>],
     start: usize,
@@ -492,7 +486,6 @@ fn cell_spans(rows: &[GridRow<'_>], r: usize, c: usize) -> Option<(usize, usize)
         .map(|cell| (cell.col_span, cell.row_span))
 }
 
-/// Expands multi-row header col_span / row_span while strictly honoring `occupied`.
 fn expand_header_spans(
     collapsed: &mut [GridRow<'_>],
     occupied: &mut BoolGrid,

@@ -1,6 +1,5 @@
 use super::*;
 
-/// Returns the clean text families for `script` and `body_class`, best first.
 pub(super) fn preferred_families(
     script: ScriptId,
     body_class: FontClass,

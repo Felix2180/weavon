@@ -636,7 +636,6 @@ impl<'d> Layout<'d, '_> {
     }
 }
 
-/// The values of one segment that the line drawing steps share.
 #[derive(Clone, Copy)]
 struct SegDraw<'a> {
     seg: &'a Seg,
@@ -649,7 +648,6 @@ struct SegDraw<'a> {
     dir: Direction,
 }
 
-/// The pen state of one line: the cursor, the text scale and the link areas.
 struct LineDraw {
     baseline: f64,
     lh: f64,

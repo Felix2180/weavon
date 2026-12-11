@@ -292,7 +292,6 @@ impl<'d> Layout<'d, '_> {
     }
 }
 
-/// Resolves each piece to one CJK glyph of one font variant, for the fast `TJ` path.
 fn cjk_single_glyphs(
     fonts: &mut Fonts,
     pieces: &[(&str, f64, f64, f64, f64)],

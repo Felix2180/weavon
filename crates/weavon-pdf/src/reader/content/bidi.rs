@@ -182,7 +182,6 @@ pub(super) fn visual_rtl_to_logical_with_base(
     out
 }
 
-/// Each char of `text` with whether an `ActualText` range covers it.
 fn chars_with_actual(text: &str, actual_ranges: &[std::ops::Range<usize>]) -> Vec<(char, bool)> {
     let mut chars: Vec<(char, bool)> = Vec::new();
     let mut range_idx = 0usize;
@@ -198,8 +197,6 @@ fn chars_with_actual(text: &str, actual_ranges: &[std::ops::Range<usize>]) -> Ve
     chars
 }
 
-/// Groups the chars into clusters of a base and its combining marks, in
-/// logical mark order, each with its bidi class.
 fn bidi_clusters(chars: &[(char, bool)]) -> Vec<(String, bool, BidiClass)> {
     let mut clusters: Vec<(String, bool, BidiClass)> = Vec::with_capacity(chars.len());
     let mut idx = 0usize;
@@ -618,8 +615,6 @@ pub(super) fn normalize_rtl_runs(
     }
 }
 
-/// Reorders one RTL-base segment: each run converts on its own, and the
-/// runs take the reversed visual order of their groups.
 fn normalize_rtl_base_segment(
     seg: &mut [TextRun],
     seg_actual: Option<&[Vec<std::ops::Range<usize>>]>,

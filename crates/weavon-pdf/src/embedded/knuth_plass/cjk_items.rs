@@ -60,7 +60,6 @@ pub(super) fn build_items_cjk(
     stream.finish()
 }
 
-/// Returns `None` as soon as twice the atom count passes [`MAX_KP_ITEMS`].
 fn estimate_cjk_atoms(pieces: &[Piece]) -> Option<usize> {
     let mut est_atoms = 0usize;
     for piece in pieces {
@@ -88,7 +87,6 @@ fn estimate_cjk_atoms(pieces: &[Piece]) -> Option<usize> {
     Some(est_atoms)
 }
 
-/// The style values that each box of one text piece shares.
 #[derive(Clone, Copy)]
 struct AtomStyle {
     id: StyleId,
@@ -98,7 +96,6 @@ struct AtomStyle {
     is_sup_sub: bool,
 }
 
-/// The item stream of [`build_items_cjk`] and its state between pieces.
 struct CjkItemStream<'t> {
     config: BreakConfig,
     ts: &'t mut Typeset,
@@ -138,7 +135,6 @@ impl CjkItemStream<'_> {
         }
     }
 
-    /// Returns `None` when the item stream passes [`MAX_KP_ITEMS`].
     fn text(&mut self, raw_text: &str, style_id: StyleId) -> Option<()> {
         // Fast zero-allocation path for single-character CJK atoms
         // (the common case after `words()` splits CJK text at UAX #14
@@ -234,7 +230,6 @@ impl CjkItemStream<'_> {
         (self.items.len() <= MAX_KP_ITEMS).then_some(())
     }
 
-    /// Pushes `raw_text` when it is one CJK character, and returns whether it did.
     fn push_cjk_atom_fast(&mut self, raw_text: &str, style_id: StyleId) -> bool {
         let mut fast_chars = raw_text.chars();
         if let (Some(first_ch), None) = (fast_chars.next(), fast_chars.next())
@@ -338,7 +333,6 @@ impl CjkItemStream<'_> {
         });
     }
 
-    /// Returns `None` when the item stream passes [`MAX_KP_ITEMS`].
     fn push_latin_run(
         &mut self,
         run: &str,

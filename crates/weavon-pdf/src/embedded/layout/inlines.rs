@@ -915,7 +915,6 @@ struct RubyAccum {
     in_rp: bool,
 }
 
-/// The style, hidden state, open HTML tags and ruby text of one inline list.
 struct InlineState {
     current: RunStyle,
     hidden: bool,
