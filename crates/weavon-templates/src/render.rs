@@ -169,6 +169,56 @@ impl Node {
         seen
     }
 
+    /// Whether the node puts a value of `name` through a pipe: a pipe of a
+    /// variable, or a pipe of a partial that uses the value. In a loop over
+    /// `name`, `it` is the value too.
+    pub(crate) fn pipes_value(&self, name: &str) -> bool {
+        let mut visited = Vec::new();
+        let mut pending = vec![(self, false, false)];
+        while let Some((node, piped, it_is_value)) = pending.pop() {
+            let is_value = |var: &Variable| {
+                var.parts
+                    .first()
+                    .is_some_and(|part| part == name || (it_is_value && part == "it"))
+            };
+            let uses_pipe = |var: &Variable| is_value(var) && (piped || !var.pipes.is_empty());
+            match node {
+                Node::Interpolate(var) => {
+                    if uses_pipe(var) {
+                        return true;
+                    }
+                }
+                Node::Conditional(branch) => {
+                    if uses_pipe(&branch.var) {
+                        return true;
+                    }
+                    pending.push((&branch.first, piped, it_is_value));
+                    pending.push((&branch.second, piped, it_is_value));
+                }
+                Node::Iterate(branch) => {
+                    if uses_pipe(&branch.var) {
+                        return true;
+                    }
+                    pending.push((&branch.first, piped, is_value(&branch.var)));
+                    pending.push((&branch.second, piped, it_is_value));
+                }
+                Node::Nested(inner) => pending.push((inner, piped, it_is_value)),
+                Node::Partial(pipes, inner) => {
+                    let key = (Arc::as_ptr(inner), piped || !pipes.is_empty(), it_is_value);
+                    if !visited.contains(&key) {
+                        visited.push(key);
+                        pending.push((inner, key.1, it_is_value));
+                    }
+                }
+                Node::Concat(nodes) => {
+                    pending.extend(nodes.iter().map(|node| (node, piped, it_is_value)));
+                }
+                Node::Literal(_) | Node::Empty => {}
+            }
+        }
+        false
+    }
+
     pub(crate) fn interpolate(var: Variable) -> Node {
         Node::Interpolate(Box::new(var))
     }

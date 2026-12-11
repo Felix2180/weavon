@@ -329,7 +329,7 @@ impl Template {
     ) -> Option<(Doc, Doc)> {
         const MARK: &str = "\u{F8FF}weavon-template-value\u{F8FF}";
         const WIDE_MARK: &str = "\u{F8FF}weavon-template-value\u{F8FF}-wide";
-        if context.get(name).is_some() {
+        if context.get(name).is_some() || self.0.node.pipes_value(name) {
             return None;
         }
         let mut around = |mark: &'static str| {
