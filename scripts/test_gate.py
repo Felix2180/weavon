@@ -984,10 +984,10 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             (root / "benchmarks/roundtrip/baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
             check = gate.CHECKS_BY_NAME["roundtrip"]
             ctx = gate.GateContext(root=root, profile="dashboard", log_path=root / "log")
-            env = {key: value for key, value in os.environ.items() if key != "WEAVON_BIN"}
+            env = {key: value for key, value in os.environ.items() if key not in {"WEAVON_BIN", "CARGO_TARGET_DIR"}}
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertIs(check.run(ctx).status, gate.Status.SKIP)
-            weavon = root / "target/release/weavon"
+            weavon = gate.repo_paths.cargo_binary("weavon", "release", root=root, env_value="")
             weavon.parent.mkdir(parents=True)
             weavon.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "weavon 0" && exit 0\nexit 3\n', encoding="utf-8")
             weavon.chmod(0o755)
