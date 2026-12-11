@@ -352,6 +352,24 @@ fn a_request_larger_than_the_memory_limit_gets_413() {
     assert_eq!(status, 413, "{body}");
 }
 
+/// The server refuses a body above the memory limit before a worker gets
+/// it, so each worker stays.
+#[cfg(unix)]
+#[test]
+fn a_request_larger_than_the_memory_limit_keeps_each_worker() {
+    let (server, address) = start(&["--max-memory", "4"]);
+    let before = replaced_workers(&server, &[]);
+    let (status, body) = post(
+        &address,
+        "/v1/convert?from=markdown&to=html",
+        "text/markdown",
+        &vec![b'a'; 10 << 20],
+    );
+    assert_eq!(status, 413, "{body}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(workers(&server), before);
+}
+
 #[test]
 fn a_body_over_the_size_limit_gets_413_and_not_a_reset() {
     let (_server, address) = start(&[]);
