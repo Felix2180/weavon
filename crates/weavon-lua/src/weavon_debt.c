@@ -79,9 +79,11 @@ static void weavon_pay_debt (lua_State *L, CallInfo *ci) {
   if (weavon_work_debt < WEAVON_DEBT_STEP)
     return;
   ptrdiff_t top = savestack(L, L->top.p);
+  ptrdiff_t ci_top = savestack(L, ci->top.p);
   if (L->top.p < ci->top.p)
     L->top.p = ci->top.p;  /* the collector marks the stack only up to 'top' */
   weavon_charge_work(L, 0);
+  ci->top.p = restorestack(L, ci_top);
   L->top.p = restorestack(L, top);
 }
 
