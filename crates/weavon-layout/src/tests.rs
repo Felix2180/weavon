@@ -897,7 +897,6 @@ fn a_stream_longer_than_a_part_renders_as_the_joined_document() {
 
 #[test]
 fn a_body_streamed_into_a_split_document_renders_as_the_whole() {
-    const MARK: &str = "<body>";
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     for round in 0..5_000 {
         let width = [None, Some(1), Some(4), Some(10)][rng.below(4)];
@@ -908,8 +907,10 @@ fn a_body_streamed_into_a_split_document_renders_as_the_whole() {
         } else {
             random_doc(&mut rng, 0)
         };
-        let template = before.clone() + literal(MARK) + after.clone();
-        let (head, tail) = template.split_at_text(MARK).expect("the mark is in place");
+        let template = before.clone() + Doc::placeholder("<body>") + after.clone();
+        let (head, tail) = template
+            .split_at_placeholder()
+            .expect("the placeholder is in place");
         let mut stream = Stream::new(width);
         stream.push(head);
         stream.push_items(body.clone());
@@ -920,17 +921,14 @@ fn a_body_streamed_into_a_split_document_renders_as_the_whole() {
 }
 
 #[test]
-fn a_split_needs_the_text_in_place() {
-    assert!(literal("a").split_at_text("<b>").is_none());
-    assert!(nest(2, literal("<b>")).split_at_text("<b>").is_none());
-    assert!(bold(literal("<b>")).split_at_text("<b>").is_none());
-    assert!(
-        (bold(literal("<b>")) + literal("<b>"))
-            .split_at_text("<b>")
-            .is_none()
-    );
-    let (head, tail) = (literal("a") + (cr() + literal("<b>")) + literal("c"))
-        .split_at_text("<b>")
-        .expect("the text is in place");
-    assert_eq!((head + literal("B") + tail).render(None), "a\nBc");
+fn a_split_needs_the_placeholder_in_place() {
+    let hole = || Doc::placeholder("<b>");
+    assert!(literal("<b>").split_at_placeholder().is_none());
+    assert!(nest(2, hole()).split_at_placeholder().is_none());
+    assert!(bold(hole()).split_at_placeholder().is_none());
+    assert!((bold(hole()) + hole()).split_at_placeholder().is_none());
+    let (head, tail) = (literal("<b>") + (cr() + hole()) + literal("c"))
+        .split_at_placeholder()
+        .expect("the placeholder is in place");
+    assert_eq!((head + literal("B") + tail).render(None), "<b>\nBc");
 }

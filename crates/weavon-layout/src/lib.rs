@@ -621,32 +621,40 @@ impl Doc {
         self.take_node()
     }
 
-    /// Whether a text leaf of the document, at any depth, is `text`.
-    pub fn holds_text(&self, text: &str) -> bool {
+    /// Makes a document that lays out as `text`, a text without newlines.
+    /// Only [`Doc::split_at_placeholder`] and [`Doc::holds_placeholder`]
+    /// find it. A document made from the same text in another way is not a
+    /// placeholder, so text from the input cannot take its place.
+    pub fn placeholder(text: &'static str) -> Self {
+        Doc(Node::Text(str_length(text), NodeText::Placeholder(text)))
+    }
+
+    /// Whether the document holds a [`Doc::placeholder`] at any depth.
+    pub fn holds_placeholder(&self) -> bool {
         let mut docs = vec![self];
         while let Some(doc) = docs.pop() {
             match &doc.0 {
-                Node::Text(_, leaf) if leaf.as_str() == text => return true,
+                Node::Text(_, NodeText::Placeholder(_)) => return true,
                 node => docs.extend(children(node)),
             }
         }
         false
     }
 
-    /// Splits the document at the first text leaf that is `text`. Returns
-    /// the parts before and after the leaf, or `None` when there is no such
-    /// leaf or a node other than a concatenation holds it. The parts joined
-    /// around a document `d` lay out as the document with `d` in place of
-    /// the leaf.
-    pub fn split_at_text(self, text: &str) -> Option<(Doc, Doc)> {
+    /// Splits the document at its first [`Doc::placeholder`]. Returns the
+    /// parts before and after it, or `None` when there is no placeholder or
+    /// a node other than a concatenation holds it. The parts joined around a
+    /// document `d` lay out as the document with `d` in place of the
+    /// placeholder.
+    pub fn split_at_placeholder(self) -> Option<(Doc, Doc)> {
         let mut before = Vec::new();
         let mut after = Vec::new();
         let mut doc = self;
         loop {
             match doc.into_node() {
-                Node::Text(_, leaf) if leaf.as_str() == text => break,
+                Node::Text(_, NodeText::Placeholder(_)) => break,
                 Node::Concat(mut items, _) => {
-                    let index = items.iter().position(|item| item.holds_text(text))?;
+                    let index = items.iter().position(Doc::holds_placeholder)?;
                     after.push(items.split_off(index + 1));
                     doc = items.pop()?;
                     before.extend(items);

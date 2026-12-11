@@ -8,6 +8,8 @@ pub(crate) const INLINE_BYTES: usize = 14;
 #[derive(Clone)]
 pub(crate) enum NodeText {
     Static(&'static str),
+    /// The text of [`crate::Doc::placeholder`].
+    Placeholder(&'static str),
     Inline(u8, [u8; INLINE_BYTES]),
     Owned(String),
 }
@@ -39,7 +41,7 @@ impl NodeText {
 
     pub(crate) fn as_str(&self) -> &str {
         match self {
-            NodeText::Static(text) => text,
+            NodeText::Static(text) | NodeText::Placeholder(text) => text,
             // The bytes are a copy of a whole `str`, so they are valid UTF-8.
             NodeText::Inline(len, bytes) => {
                 std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or_default()
@@ -52,7 +54,7 @@ impl NodeText {
     pub(crate) fn heap_bytes(&self) -> usize {
         match self {
             NodeText::Owned(text) => text.capacity(),
-            NodeText::Static(_) | NodeText::Inline(..) => 0,
+            NodeText::Static(_) | NodeText::Placeholder(_) | NodeText::Inline(..) => 0,
         }
     }
 }

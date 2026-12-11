@@ -333,16 +333,16 @@ impl Template {
             return None;
         }
         let mut around = |mark: &'static str| {
-            context.insert(name, Val::Simple(Doc::literal_static(mark)));
+            context.insert(name, Val::Simple(Doc::placeholder(mark)));
             let doc = self.render_doc_limited(context, work_bytes, deadline);
             context.0.remove(name);
             doc
         };
-        let (before, after) = around(MARK)?.split_at_text(MARK)?;
+        let (before, after) = around(MARK)?.split_at_placeholder()?;
         if self.0.node.holds_value_once(name) {
-            return (!after.holds_text(MARK)).then_some((before, after));
+            return (!after.holds_placeholder()).then_some((before, after));
         }
-        let (wide_before, wide_after) = around(WIDE_MARK)?.split_at_text(WIDE_MARK)?;
+        let (wide_before, wide_after) = around(WIDE_MARK)?.split_at_placeholder()?;
         (before == wide_before && after == wide_after).then_some((before, after))
     }
 
