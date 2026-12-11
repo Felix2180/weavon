@@ -8,7 +8,6 @@ pub(crate) const INLINE_BYTES: usize = 14;
 #[derive(Clone)]
 pub(crate) enum NodeText {
     Static(&'static str),
-    /// The text of [`crate::Doc::placeholder`].
     Placeholder(&'static str),
     Inline(u8, [u8; INLINE_BYTES]),
     Owned(String),

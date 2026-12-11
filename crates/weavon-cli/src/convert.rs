@@ -896,6 +896,10 @@ impl OutputWriter {
         }
     }
 
+    fn lays_out_what_it_drops(&self) -> bool {
+        matches!(self, OutputWriter::Builtin(_))
+    }
+
     fn write(
         &mut self,
         doc: &Pandoc,
@@ -1834,9 +1838,7 @@ fn convert_with_cache(
         }
         return Ok(Converted::Streamed);
     }
-    // Only a layout of a built-in writer spends the budget. A Lua writer can
-    // drop many documents that no layout reads, so its documents are freed.
-    if process_exits && matches!(writer, OutputWriter::Builtin(_)) {
+    if process_exits && writer.lays_out_what_it_drops() {
         weavon_layout::keep_dropped_documents(KEPT_LAYOUT_BYTES);
     }
     let mut before_latex_media: std::collections::HashSet<String> =
