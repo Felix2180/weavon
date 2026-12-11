@@ -53,6 +53,7 @@ static int weavon_db_getinfo (lua_State *L) {
 */
 static int weavon_db_setupvalue (lua_State *L) {
   weavon_taint(L);
+  luaL_checkany(L, 3);
   if (lua_iscfunction(L, 1)
       && lua_getupvalue(L, 1, (int)luaL_checkinteger(L, 2)) != NULL)
     return luaL_argerror(L, 1, "Lua function expected");
