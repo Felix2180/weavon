@@ -103,6 +103,33 @@ class ApiReader(unittest.TestCase):
             ["api: demo: changed impl inherent for demo::T [31e7b4bb]"],
         )
 
+    def test_a_method_moved_to_a_block_with_a_narrower_bound_is_a_difference(self):
+        param = {"name": "T", "kind": {"type": {"bounds": [], "default": None, "is_synthetic": False}}}
+        bound = {"trait_bound": {"trait": {"id": 99, "path": "Clone", "args": None}, "generic_params": [],
+                                 "modifier": "none"}}
+        bounded = {"name": "T", "kind": {"type": {"bounds": [bound], "default": None, "is_synthetic": False}}}
+        any_t, clone_t = {"params": [param], "where_predicates": []}, {"params": [bounded], "where_predicates": []}
+
+        def doc(*blocks):
+            target = {"resolved_path": {"id": 1, "path": "S", "args": None}}
+            struct = {"struct": {"kind": "unit", "generics": any_t, "impls": [b for b, _, _ in blocks]}}
+            items = [entry(1, "S", struct)]
+            for block, generics, names in blocks:
+                impl = {"impl": {"blanket_impl": None, "trait": None, "for": target, "generics": generics,
+                                 "items": [], "is_unsafe": False, "provided_trait_methods": [], "is_negative": False,
+                                 "is_synthetic": False}}
+                for offset, name in enumerate(names):
+                    items.append(entry(block * 10 + offset, name, function()))
+                    impl["impl"]["items"].append(block * 10 + offset)
+                items.append(entry(block, None, impl))
+            return document(*items, root_items=[1])
+
+        base = doc((2, any_t, ["a", "b"]), (3, clone_t, ["c"]))
+        head = doc((2, any_t, ["a"]), (3, clone_t, ["b", "c"]))
+        self.assertEqual(len(part_api.compare("demo", self.entries(base), self.entries(head))), 1)
+        same_shape_split = doc((2, any_t, ["a"]), (4, any_t, ["b"]), (3, clone_t, ["c"]))
+        self.assertEqual(part_api.compare("demo", self.entries(base), self.entries(same_shape_split)), [])
+
     def test_a_type_of_another_crate_has_its_public_path(self):
         def doc(path):
             sig = {"inputs": [["x", {"resolved_path": {"id": 9, "path": "T", "args": None}}]], "output": None,

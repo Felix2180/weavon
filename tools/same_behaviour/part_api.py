@@ -4,8 +4,10 @@ The part reads the rustdoc JSON that the pinned toolchain writes with RUSTC_BOOT
 item under its public path, with its signature, fields, variants, trait items
 and impls. It does not use item numbers or the file of definition, so a move
 of an item into a private child module with a `pub use` gives no difference.
-The public items of all inherent impl blocks of one type are one entry, so a
-move of methods into a new `impl` block in a child module gives no difference.
+The public items of the inherent impl blocks of one type are one entry, grouped
+by the generics and bounds of the block. A move of methods into a new `impl`
+block with the same generics and bounds, for example in a child module, gives
+no difference. A move into a block with other bounds is a difference.
 A type of a different compared crate has its public path, not the path of its
 definition.
 """
@@ -176,19 +178,15 @@ class Reader:
 
 
 def merge_inherent(described):
-    """One entry for the inherent impl blocks of one type: the union of their public items and the shapes of
-    the blocks that hold one. A block with no public item is not API. None when no block holds a public item."""
-    blocks = [json.loads(d) for d in described]
-    items = sorted({i for b in blocks for i in b["inner"]["impl"]["items"]})
-    if not items:
-        return None
-    shapes = set()
-    for block in blocks:
+    by_shape = {}
+    for block in map(json.loads, described):
         impl = block["inner"]["impl"]
         if impl["items"]:
             shape = dict(block, inner={"impl": {k: v for k, v in impl.items() if k != "items"}})
-            shapes.add(json.dumps(shape, sort_keys=True))
-    return json.dumps({"items": items, "shapes": sorted(shapes)}, sort_keys=True)
+            by_shape.setdefault(json.dumps(shape, sort_keys=True), set()).update(impl["items"])
+    if not by_shape:
+        return None
+    return json.dumps({s: sorted(i) for s, i in by_shape.items()}, sort_keys=True)
 
 
 def read_all(paths):
