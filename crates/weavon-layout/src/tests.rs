@@ -924,6 +924,11 @@ fn a_split_needs_the_text_in_place() {
     assert!(literal("a").split_at_text("<b>").is_none());
     assert!(nest(2, literal("<b>")).split_at_text("<b>").is_none());
     assert!(bold(literal("<b>")).split_at_text("<b>").is_none());
+    assert!(
+        (bold(literal("<b>")) + literal("<b>"))
+            .split_at_text("<b>")
+            .is_none()
+    );
     let (head, tail) = (literal("a") + (cr() + literal("<b>")) + literal("c"))
         .split_at_text("<b>")
         .expect("the text is in place");

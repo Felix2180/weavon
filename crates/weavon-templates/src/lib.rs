@@ -338,13 +338,11 @@ impl Template {
             context.0.remove(name);
             doc
         };
-        let doc = around(MARK)?;
-        let wide = around(WIDE_MARK)?;
-        if doc.render(None).matches(MARK).count() != 1 {
-            return None;
+        let (before, after) = around(MARK)?.split_at_text(MARK)?;
+        if self.0.node.holds_value_once(name) {
+            return (!after.holds_text(MARK)).then_some((before, after));
         }
-        let (before, after) = doc.split_at_text(MARK)?;
-        let (wide_before, wide_after) = wide.split_at_text(WIDE_MARK)?;
+        let (wide_before, wide_after) = around(WIDE_MARK)?.split_at_text(WIDE_MARK)?;
         (before == wide_before && after == wide_after).then_some((before, after))
     }
 

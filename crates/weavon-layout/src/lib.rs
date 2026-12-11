@@ -364,18 +364,6 @@ fn children(node: &Node) -> &[Doc] {
     }
 }
 
-fn holds_text(doc: &Doc, text: &str) -> bool {
-    let mut docs = vec![doc];
-    while let Some(doc) = docs.pop() {
-        match &doc.0 {
-            Node::Text(_, leaf) if leaf.as_str() == text => return true,
-            Node::Concat(items, _) => docs.extend(items),
-            _ => {}
-        }
-    }
-    false
-}
-
 /// Returns the items of `doc` in order: `doc` itself, or the nodes below a
 /// concatenation that are not concatenations.
 fn items(doc: &Doc) -> Vec<&Doc> {
@@ -633,10 +621,23 @@ impl Doc {
         self.take_node()
     }
 
-    /// Splits the document at a text leaf that is `text` and that only
-    /// concatenations hold. Returns the parts before and after the leaf, or
-    /// `None` when there is no such leaf. The parts joined around a
-    /// document `d` lay out as the document with `d` in place of the leaf.
+    /// Whether a text leaf of the document, at any depth, is `text`.
+    pub fn holds_text(&self, text: &str) -> bool {
+        let mut docs = vec![self];
+        while let Some(doc) = docs.pop() {
+            match &doc.0 {
+                Node::Text(_, leaf) if leaf.as_str() == text => return true,
+                node => docs.extend(children(node)),
+            }
+        }
+        false
+    }
+
+    /// Splits the document at the first text leaf that is `text`. Returns
+    /// the parts before and after the leaf, or `None` when there is no such
+    /// leaf or a node other than a concatenation holds it. The parts joined
+    /// around a document `d` lay out as the document with `d` in place of
+    /// the leaf.
     pub fn split_at_text(self, text: &str) -> Option<(Doc, Doc)> {
         let mut before = Vec::new();
         let mut after = Vec::new();
@@ -645,7 +646,7 @@ impl Doc {
             match doc.into_node() {
                 Node::Text(_, leaf) if leaf.as_str() == text => break,
                 Node::Concat(mut items, _) => {
-                    let index = items.iter().position(|item| holds_text(item, text))?;
+                    let index = items.iter().position(|item| item.holds_text(text))?;
                     after.push(items.split_off(index + 1));
                     doc = items.pop()?;
                     before.extend(items);

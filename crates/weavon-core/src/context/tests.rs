@@ -1954,6 +1954,7 @@ fn a_large_body_renders_as_in_one_piece() {
             true,
         ),
         ("$body$\n$body$", false),
+        ("$body$ $^$x\ny", false),
         ("$body/uppercase$", false),
     ];
     let context = Context::pure();

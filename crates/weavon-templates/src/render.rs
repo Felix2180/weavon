@@ -128,6 +128,48 @@ impl Node {
         total
     }
 
+    /// Whether the node puts the value of `name` in its output once and as
+    /// it is, so that the rest of the output does not depend on the value:
+    /// one interpolation without pipes, outside a loop and a partial with
+    /// pipes, and no nest after it, because a nest reads the column.
+    pub(crate) fn holds_value_once(&self, name: &str) -> bool {
+        let mut seen = false;
+        let mut pending = vec![(self, false)];
+        while let Some((node, enclosed)) = pending.pop() {
+            match node {
+                Node::Interpolate(var) if var.parts.first().is_some_and(|part| part == name) => {
+                    if seen || enclosed || var.parts.len() > 1 || !var.pipes.is_empty() {
+                        return false;
+                    }
+                    seen = true;
+                }
+                Node::Conditional(branch) => {
+                    pending.extend([(&branch.second, enclosed), (&branch.first, enclosed)]);
+                }
+                Node::Iterate(branch) => {
+                    if branch.var.parts.first().is_some_and(|part| part == name) {
+                        return false;
+                    }
+                    pending.extend([(&branch.second, true), (&branch.first, true)]);
+                }
+                Node::Nested(inner) => {
+                    if seen {
+                        return false;
+                    }
+                    pending.push((inner, enclosed));
+                }
+                Node::Partial(pipes, inner) => {
+                    pending.push((inner, enclosed || !pipes.is_empty()));
+                }
+                Node::Concat(nodes) => {
+                    pending.extend(nodes.iter().rev().map(|node| (node, enclosed)));
+                }
+                Node::Interpolate(_) | Node::Literal(_) | Node::Empty => {}
+            }
+        }
+        seen
+    }
+
     pub(crate) fn interpolate(var: Variable) -> Node {
         Node::Interpolate(Box::new(var))
     }
