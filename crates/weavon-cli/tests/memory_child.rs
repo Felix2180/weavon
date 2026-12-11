@@ -201,6 +201,61 @@ fn a_memory_stop_leaves_no_output_file_and_no_media_folder() {
     assert!(dir.join("in.md").exists());
 }
 
+/// A memory stop removes only the files and folders that the conversion
+/// made. A media file and a log file that were there before stay.
+#[test]
+fn a_memory_stop_keeps_the_files_that_were_there_before() {
+    let dir = folder("kept-outputs");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    std::fs::write(
+        dir.join("small.md"),
+        format!("![dot](data:image/png;base64,{png})\n"),
+    )
+    .unwrap();
+    let first = weavon(&dir, &["small.md", "--extract-media=media", "-t", "html"], b"");
+    assert!(first.status.success(), "{first:?}");
+    let media: Vec<PathBuf> = std::fs::read_dir(dir.join("media"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(media.len(), 1, "{media:?}");
+    let image = std::fs::read(&media[0]).unwrap();
+    std::fs::write(dir.join("run.log"), "the log of an earlier run").unwrap();
+
+    let text = format!("![dot](data:image/png;base64,{png})\n\n")
+        + &"Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
+            .repeat(2000);
+    std::fs::write(dir.join("in.md"), text).unwrap();
+    let output = weavon(
+        &dir,
+        &[
+            "in.md",
+            "--extract-media=media",
+            "--log=run.log",
+            "-t",
+            "native",
+            "-o",
+            "doc.native",
+            "--max-memory",
+            "8",
+        ],
+        b"",
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(MEMORY_EXIT_CODE),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read(&media[0]).ok(), Some(image), "the media file");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("run.log")).ok().as_deref(),
+        Some("the log of an earlier run")
+    );
+    assert!(!dir.join("doc.native").exists(), "a partial output file");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_file_named_like_a_child_marker_converts_as_a_file() {
     let dir = folder("marker-files");
