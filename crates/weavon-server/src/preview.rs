@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use weavon::ast::json::{JsonTape, JsonWriter};
 use weavon::ast::source::{LineIndex, NodePath, SourceSpan};
-use weavon::ast::{Block, Inline, Pandoc};
+use weavon::ast::{Attr, Block, Caption, Inline, Pandoc, Table};
 use weavon::pipeline::{PipelineOptions, convert_bytes};
 use weavon::{CompatMode, ConfiguredNativeHost, Context, NetworkPolicy, Output, SpanTable};
 use weavon_core::shared::{Quotes, escape_html};
@@ -1141,301 +1141,179 @@ fn heading_tag(level: i64) -> &'static str {
     }
 }
 
-fn collect_block_annotations(
-    blocks: &[Block],
-    parent_path: &NodePath,
-    spans: &SpanTable,
-    index: &LineIndex,
-    source: &str,
-    queues: &mut AnnotationQueues,
-) {
-    for (idx, block) in blocks.iter().enumerate() {
-        let Ok(step) = u32::try_from(idx) else {
-            continue;
-        };
-        let path = parent_path.child(step);
+struct Collector<'a> {
+    spans: &'a SpanTable,
+    index: &'a LineIndex,
+    source: &'a str,
+    queues: AnnotationQueues,
+}
+
+type Queue = fn(&mut AnnotationQueues) -> &mut VecDeque<BlockAnnotation>;
+
+impl Collector<'_> {
+    fn mark(
+        &mut self,
+        queue: Queue,
+        path: &NodePath,
+        children: &[Block],
+        attr_id: &str,
+        kind: &'static str,
+        tag: &'static str,
+    ) {
+        if let Some(span) = resolve_node_span(self.spans, path, children) {
+            let (start_line, end_line) = span_lines(self.index, self.source, span);
+            queue(&mut self.queues).push_back(BlockAnnotation {
+                start_line,
+                end_line,
+            });
+            self.queues
+                .record_entry(attr_id, kind, tag, start_line, end_line);
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block], parent_path: &NodePath) {
+        for (idx, block) in blocks.iter().enumerate() {
+            let Ok(step) = u32::try_from(idx) else {
+                continue;
+            };
+            self.block(block, &parent_path.child(step));
+        }
+    }
+
+    fn block(&mut self, block: &Block, path: &NodePath) {
         match block {
             Block::Header(b) => {
                 let (level, attr, _) = &**b;
-                if let Some(span) = resolve_node_span(spans, &path, &[]) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.headings.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry(
-                        &attr.id,
-                        "heading",
-                        heading_tag(*level),
-                        start_line,
-                        end_line,
-                    );
-                }
+                let tag = heading_tag(*level);
+                self.mark(|q| &mut q.headings, path, &[], &attr.id, "heading", tag);
             }
             Block::Para(inlines) => {
-                if para_renders_html(inlines)
-                    && let Some(span) = resolve_node_span(spans, &path, &[])
-                {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.paras.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry("", "paragraph", "p", start_line, end_line);
+                if para_renders_html(inlines) {
+                    self.mark(|q| &mut q.paras, path, &[], "", "paragraph", "p");
                 }
             }
-            Block::BulletList(items) => {
-                for (j, item_blocks) in items.iter().enumerate() {
-                    let Ok(j_u32) = u32::try_from(j) else {
-                        continue;
-                    };
-                    let item_path = path.child(j_u32);
-                    if let Some(span) = resolve_node_span(spans, &item_path, item_blocks) {
-                        let (start_line, end_line) = span_lines(index, source, span);
-                        queues.items.push_back(BlockAnnotation {
-                            start_line,
-                            end_line,
-                        });
-                        queues.record_entry("", "list-item", "li", start_line, end_line);
-                    }
-                    collect_block_annotations(
-                        item_blocks,
-                        &item_path,
-                        spans,
-                        index,
-                        source,
-                        queues,
-                    );
-                }
-            }
-            Block::OrderedList(b) => {
-                let (_, items) = &**b;
-                for (j, item_blocks) in items.iter().enumerate() {
-                    let Ok(j_u32) = u32::try_from(j) else {
-                        continue;
-                    };
-                    let item_path = path.child(j_u32);
-                    if let Some(span) = resolve_node_span(spans, &item_path, item_blocks) {
-                        let (start_line, end_line) = span_lines(index, source, span);
-                        queues.items.push_back(BlockAnnotation {
-                            start_line,
-                            end_line,
-                        });
-                        queues.record_entry("", "list-item", "li", start_line, end_line);
-                    }
-                    collect_block_annotations(
-                        item_blocks,
-                        &item_path,
-                        spans,
-                        index,
-                        source,
-                        queues,
-                    );
-                }
-            }
+            Block::BulletList(items) => self.list_items(items, path),
+            Block::OrderedList(b) => self.list_items(&b.1, path),
             Block::BlockQuote(children) => {
-                if let Some(span) = resolve_node_span(spans, &path, children) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.blockquotes.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry("", "blockquote", "blockquote", start_line, end_line);
-                }
-                collect_block_annotations(children, &path, spans, index, source, queues);
+                self.mark(
+                    |q| &mut q.blockquotes,
+                    path,
+                    children,
+                    "",
+                    "blockquote",
+                    "blockquote",
+                );
+                self.blocks(children, path);
             }
             Block::CodeBlock(b) => {
                 let (attr, _) = &**b;
-                if let Some(span) = resolve_node_span(spans, &path, &[]) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.codeblocks.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry(&attr.id, "code-block", "pre", start_line, end_line);
-                }
-            }
-            Block::Table(table) => {
-                if let Some(span) = resolve_node_span(spans, &path, &[]) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.tables.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry(&table.attr.id, "table", "table", start_line, end_line);
-                }
-                // Match `NodeRef::children` order: caption at 0, cells at 1..
-                let caption_path = path.child(0);
-                collect_block_annotations(
-                    &table.caption.long,
-                    &caption_path,
-                    spans,
-                    index,
-                    source,
-                    queues,
-                );
-                let rows = table
-                    .head
-                    .rows
-                    .iter()
-                    .chain(
-                        table
-                            .bodies
-                            .iter()
-                            .flat_map(|body| body.head.iter().chain(body.body.iter())),
-                    )
-                    .chain(table.foot.rows.iter());
-                let mut cell_idx: u32 = 1;
-                for row in rows {
-                    for cell in &row.cells {
-                        let cell_path = path.child(cell_idx);
-                        collect_block_annotations(
-                            &cell.content,
-                            &cell_path,
-                            spans,
-                            index,
-                            source,
-                            queues,
-                        );
-                        cell_idx = cell_idx.saturating_add(1);
-                    }
-                }
-            }
-            Block::Figure(b) => {
-                let (attr, caption, content) = &**b;
-                if let Some(span) = resolve_node_span(spans, &path, content) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.figures.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry(&attr.id, "figure", "figure", start_line, end_line);
-                }
-                // HTML5 renders figure body blocks before `<figcaption>`.
-                for (j, child) in content.iter().enumerate() {
-                    if let Ok(j_u32) = u32::try_from(j + 1) {
-                        collect_single_block(
-                            child,
-                            &path.child(j_u32),
-                            spans,
-                            index,
-                            source,
-                            queues,
-                        );
-                    }
-                }
-                let caption_path = path.child(0);
-                collect_block_annotations(
-                    &caption.long,
-                    &caption_path,
-                    spans,
-                    index,
-                    source,
-                    queues,
+                self.mark(
+                    |q| &mut q.codeblocks,
+                    path,
+                    &[],
+                    &attr.id,
+                    "code-block",
+                    "pre",
                 );
             }
+            Block::Table(table) => self.table(table, path),
+            Block::Figure(b) => self.figure(b, path),
             Block::Div(b) => {
                 let (attr, children) = &**b;
-                if let Some(span) = resolve_node_span(spans, &path, children) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.divs.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry(&attr.id, "div", "div", start_line, end_line);
-                }
-                collect_block_annotations(children, &path, spans, index, source, queues);
+                self.mark(|q| &mut q.divs, path, children, &attr.id, "div", "div");
+                self.blocks(children, path);
             }
-            Block::LineBlock(_) => {
-                if let Some(span) = resolve_node_span(spans, &path, &[]) {
-                    let (start_line, end_line) = span_lines(index, source, span);
-                    queues.divs.push_back(BlockAnnotation {
-                        start_line,
-                        end_line,
-                    });
-                    queues.record_entry("", "div", "div", start_line, end_line);
-                }
-            }
-            Block::DefinitionList(items) => {
-                for (j, (_, defs)) in items.iter().enumerate() {
-                    let Ok(j_u32) = u32::try_from(j) else {
-                        continue;
-                    };
-                    let def_item_path = path.child(j_u32);
-                    for (k, def_blocks) in defs.iter().enumerate() {
-                        if let Ok(k_u32) = u32::try_from(k + 1) {
-                            let def_path = def_item_path.child(k_u32);
-                            collect_block_annotations(
-                                def_blocks, &def_path, spans, index, source, queues,
-                            );
-                        }
-                    }
-                }
-            }
+            Block::LineBlock(_) => self.mark(|q| &mut q.divs, path, &[], "", "div", "div"),
+            Block::DefinitionList(items) => self.definition_list(items, path),
             Block::Plain(_) | Block::RawBlock(_) | Block::HorizontalRule => {}
         }
     }
-}
 
-fn collect_single_block(
-    block: &Block,
-    path: &NodePath,
-    spans: &SpanTable,
-    index: &LineIndex,
-    source: &str,
-    queues: &mut AnnotationQueues,
-) {
-    // Reuses `collect_block_annotations` on a 1-element slice with its exact path
-    // by passing `path.parent()`? Not if `path`'s last index != 0, so handle
-    // the direct block kinds that appear inside `<figure>` here.
-    match block {
-        Block::Para(inlines) => {
-            if para_renders_html(inlines)
-                && let Some(span) = resolve_node_span(spans, path, &[])
+    fn list_items(&mut self, items: &[Vec<Block>], path: &NodePath) {
+        for (j, item_blocks) in items.iter().enumerate() {
+            let Ok(j_u32) = u32::try_from(j) else {
+                continue;
+            };
+            let item_path = path.child(j_u32);
+            self.mark(
+                |q| &mut q.items,
+                &item_path,
+                item_blocks,
+                "",
+                "list-item",
+                "li",
+            );
+            self.blocks(item_blocks, &item_path);
+        }
+    }
+
+    fn table(&mut self, table: &Table, path: &NodePath) {
+        self.mark(
+            |q| &mut q.tables,
+            path,
+            &[],
+            &table.attr.id,
+            "table",
+            "table",
+        );
+        // Match `NodeRef::children` order: caption at 0, cells at 1..
+        self.blocks(&table.caption.long, &path.child(0));
+        let rows = table
+            .head
+            .rows
+            .iter()
+            .chain(
+                table
+                    .bodies
+                    .iter()
+                    .flat_map(|body| body.head.iter().chain(body.body.iter())),
+            )
+            .chain(table.foot.rows.iter());
+        let mut cell_idx: u32 = 1;
+        for row in rows {
+            for cell in &row.cells {
+                self.blocks(&cell.content, &path.child(cell_idx));
+                cell_idx = cell_idx.saturating_add(1);
+            }
+        }
+    }
+
+    fn figure(&mut self, figure: &(Attr, Caption, Vec<Block>), path: &NodePath) {
+        let (attr, caption, content) = figure;
+        self.mark(
+            |q| &mut q.figures,
+            path,
+            content,
+            &attr.id,
+            "figure",
+            "figure",
+        );
+        // HTML5 renders figure body blocks before `<figcaption>`.
+        for (j, child) in content.iter().enumerate() {
+            if let Ok(j_u32) = u32::try_from(j + 1)
+                && matches!(
+                    child,
+                    Block::Para(_) | Block::Div(_) | Block::CodeBlock(_) | Block::BlockQuote(_)
+                )
             {
-                let (start_line, end_line) = span_lines(index, source, span);
-                queues.paras.push_back(BlockAnnotation {
-                    start_line,
-                    end_line,
-                });
-                queues.record_entry("", "paragraph", "p", start_line, end_line);
+                self.block(child, &path.child(j_u32));
             }
         }
-        Block::Div(b) => {
-            let (attr, children) = &**b;
-            if let Some(span) = resolve_node_span(spans, path, children) {
-                let (start_line, end_line) = span_lines(index, source, span);
-                queues.divs.push_back(BlockAnnotation {
-                    start_line,
-                    end_line,
-                });
-                queues.record_entry(&attr.id, "div", "div", start_line, end_line);
-            }
-            collect_block_annotations(children, path, spans, index, source, queues);
-        }
-        Block::CodeBlock(b) => {
-            let (attr, _) = &**b;
-            if let Some(span) = resolve_node_span(spans, path, &[]) {
-                let (start_line, end_line) = span_lines(index, source, span);
-                queues.codeblocks.push_back(BlockAnnotation {
-                    start_line,
-                    end_line,
-                });
-                queues.record_entry(&attr.id, "code-block", "pre", start_line, end_line);
+        self.blocks(&caption.long, &path.child(0));
+    }
+
+    fn definition_list(&mut self, items: &[(Vec<Inline>, Vec<Vec<Block>>)], path: &NodePath) {
+        for (j, (_, defs)) in items.iter().enumerate() {
+            let Ok(j_u32) = u32::try_from(j) else {
+                continue;
+            };
+            let def_item_path = path.child(j_u32);
+            for (k, def_blocks) in defs.iter().enumerate() {
+                if let Ok(k_u32) = u32::try_from(k + 1) {
+                    self.blocks(def_blocks, &def_item_path.child(k_u32));
+                }
             }
         }
-        Block::BlockQuote(children) => {
-            if let Some(span) = resolve_node_span(spans, path, children) {
-                let (start_line, end_line) = span_lines(index, source, span);
-                queues.blockquotes.push_back(BlockAnnotation {
-                    start_line,
-                    end_line,
-                });
-                queues.record_entry("", "blockquote", "blockquote", start_line, end_line);
-            }
-            collect_block_annotations(children, path, spans, index, source, queues);
-        }
-        _ => {}
     }
 }
 
@@ -1453,15 +1331,14 @@ fn annotate_with_source_map(
         return annotate_headings_fallback(html, source);
     }
     let index = LineIndex::new(source);
-    let mut queues = AnnotationQueues::default();
-    collect_block_annotations(
-        &doc.blocks,
-        &NodePath::root(),
+    let mut collector = Collector {
         spans,
-        &index,
+        index: &index,
         source,
-        &mut queues,
-    );
+        queues: AnnotationQueues::default(),
+    };
+    collector.blocks(&doc.blocks, &NodePath::root());
+    let mut queues = collector.queues;
     let annotated = inject_source_attributes(html, &mut queues);
     (annotated, queues.entries)
 }
