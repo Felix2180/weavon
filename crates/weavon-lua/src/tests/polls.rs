@@ -1,4 +1,4 @@
-//! Each loop of a C function of the base, string, table and utf8 libraries
+//! Each loop of a C function of the base, os, string, table and utf8 libraries
 //! charges its turns to the limits of the state, so one call cannot run a
 //! long loop past the instruction limit or the deadline.
 
@@ -8,10 +8,14 @@ use weavon_core::Error;
 use crate::{INSTRUCTION_LIMIT_MESSAGE, LuaRuntime, Mode, RuntimeLimits};
 
 /// The instrumented copies of the library files that the build compiles.
-const SOURCES: [(&str, &str); 4] = [
+const SOURCES: [(&str, &str); 5] = [
     (
         "lbaselib.c",
         include_str!(concat!(env!("OUT_DIR"), "/lbaselib_inst.c")),
+    ),
+    (
+        "loslib.c",
+        include_str!(concat!(env!("OUT_DIR"), "/loslib_inst.c")),
     ),
     (
         "lstrlib.c",
@@ -29,7 +33,13 @@ const SOURCES: [(&str, &str); 4] = [
 
 /// The loops with no poll, by file, function and first line. Each one runs
 /// at most a small number of turns that no input changes.
-const BOUNDED: [(&str, &str, &str); 13] = [
+const BOUNDED: [(&str, &str, &str); 14] = [
+    // The names of the conversion specifiers.
+    (
+        "loslib.c",
+        "checkoption",
+        "for (; *option != '\\0' && oplen <= convlen; option += oplen) {",
+    ),
     // At most LUA_MAXCAPTURES captures.
     (
         "lstrlib.c",
@@ -203,6 +213,11 @@ fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
             "utf8.codes",
             Mode::Restricted,
             "local step = utf8.codes('a') for _ = 1, 20 do step(continued, 1) end",
+        ),
+        (
+            "os.date",
+            Mode::Full,
+            "local f = ('x'):rep(MB) for _ = 1, 20 do os.date(f) end",
         ),
         (
             "tonumber",

@@ -510,6 +510,62 @@ fn each_write_to_the_host_counts_against_the_instruction_limit() {
     }
 }
 
+/// `os.date` keeps each byte of the format, raises the error of the C
+/// library as a string, and gives a table only for the format `*t`.
+#[test]
+fn a_sandboxed_date_gives_the_results_of_the_c_library() {
+    assert_eq!(
+        run("return os.date('!a\\255%Yb', 0) == 'a\\2551970b'"),
+        "true"
+    );
+    assert_eq!(run("return os.date('!*tx', 0)"), "*tx");
+    assert_eq!(run("return os.date('!*t\\0x', 0).year"), "1970");
+    let error = run(
+        "local ok, err = pcall(function() local d = os.date('!x%Qabc\\0y', 0) return d end) \
+         return type(err) .. ' ' .. err",
+    );
+    assert!(error.starts_with("string "), "{error}");
+    assert!(
+        error.ends_with(": bad argument #1 to 'date' (invalid conversion specifier '%Qabc')"),
+        "{error}"
+    );
+}
+
+/// The work of `os.date` counts against the instruction limit before the
+/// host formats the date.
+#[test]
+fn a_sandboxed_date_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let error = sandboxed_with(
+        "os.date(('x'):rep(6 << 20)) return 'dated'",
+        &mut sandbox_context(),
+        limits,
+    );
+    let text = format!("{error:?}");
+    assert!(text.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{text}");
+}
+
+/// The text of `os.date` and its Lua copy count against the memory limit
+/// before the host makes the text. A text that does not fit raises the
+/// memory error of Lua.
+#[test]
+fn a_sandboxed_date_counts_against_the_memory_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let result = sandboxed_with(
+        "local ok, err = pcall(os.date, ('%c'):rep(2 << 20)) \
+         return ok and 'dated' or type(err) .. ' ' .. err",
+        &mut sandbox_context(),
+        limits,
+    );
+    assert_eq!(result.unwrap(), "string not enough memory");
+}
+
 #[test]
 fn a_script_cannot_register_a_finalizer() {
     // Lua runs no hook in a `__gc` function, so an endless finalizer would
