@@ -1,6 +1,3 @@
-//! Lists the formats, converts, compares, chunks and checks the documents
-//! of the C ABI calls.
-
 #![forbid(unsafe_code)]
 
 use std::time::Instant;

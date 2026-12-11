@@ -1,6 +1,3 @@
-//! Runs each C ABI call on its own thread, catches each panic and makes
-//! the result buffers and the failure codes.
-
 #![forbid(unsafe_code)]
 
 use std::any::Any;
