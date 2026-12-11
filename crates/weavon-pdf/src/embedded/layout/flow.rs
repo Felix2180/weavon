@@ -50,133 +50,11 @@ impl<'d> Layout<'d, '_> {
                 }
                 Block::CodeBlock(b) => {
                     let (attr, text) = &**b;
-                    let highlighted = self.highlight_code_lines(attr, text)?;
-                    let mut code_style = style.clone();
-                    code_style.mono = true;
-                    code_style.scale *= 0.92;
-                    let (hl_style_opt, dark_cell_bg) = match (&highlighted, &self.s.highlight_style)
-                    {
-                        (Some(_), Some(hl)) if self.mods.is_empty() => {
-                            let bg = hl.background_color.map(hl_color_to_rgb);
-                            let dark_bg = bg.filter(|&c| is_dark_rgb(c));
-                            code_style.color =
-                                hl.default_color.map(hl_color_to_rgb).unwrap_or(CODE_TEXT);
-                            if dark_bg.is_some() {
-                                code_style.bg = dark_bg;
-                            }
-                            (Some(hl), dark_bg)
-                        }
-                        _ => {
-                            code_style.color = CODE_TEXT;
-                            (None, None)
-                        }
-                    };
-                    let base_id = self.ts.intern(&code_style)?;
-                    if let (Some(lines), Some(hl_style)) = (highlighted, hl_style_opt) {
-                        let mut token_styles = [None; TokenType::ALL.len()];
-                        for (line_idx, source_line) in lines.iter().enumerate() {
-                            if line_idx > 0 {
-                                out.push(Piece::Break);
-                            }
-                            let mut at_line_start = true;
-                            for (tt, raw_tok) in source_line {
-                                let expanded: String = raw_tok
-                                    .trim_end_matches('\r')
-                                    .replace('\t', "    ")
-                                    .chars()
-                                    .filter(|c| !c.is_control())
-                                    .collect();
-                                if expanded.is_empty() {
-                                    continue;
-                                }
-                                let tok_style =
-                                    token_run_style(&code_style, hl_style, *tt, dark_cell_bg);
-                                let slot = &mut token_styles[*tt as usize];
-                                let tok_id = match *slot {
-                                    Some(id) => id,
-                                    None => {
-                                        let id = self.ts.intern(&tok_style)?;
-                                        *slot = Some(id);
-                                        id
-                                    }
-                                };
-                                let mut rest = expanded.as_str();
-                                if at_line_start {
-                                    let leading_spaces =
-                                        rest.bytes().take_while(|&b| b == b' ').count();
-                                    if leading_spaces > 0 {
-                                        out.push(Piece::Text(
-                                            "\u{00A0}".repeat(leading_spaces),
-                                            tok_id,
-                                        ));
-                                        rest = str_from(rest, leading_spaces);
-                                    }
-                                    if !rest.is_empty() {
-                                        at_line_start = false;
-                                    }
-                                }
-                                if !rest.is_empty() {
-                                    self.words(out, rest, &tok_style)?;
-                                }
-                            }
-                        }
-                    } else {
-                        for (line_idx, raw_line) in text.split('\n').enumerate() {
-                            if line_idx > 0 {
-                                out.push(Piece::Break);
-                            }
-                            let expanded = raw_line
-                                .trim_end_matches('\r')
-                                .replace('\t', "    ")
-                                .chars()
-                                .filter(|c| !c.is_control())
-                                .collect::<String>();
-                            if expanded.is_empty() {
-                                continue;
-                            }
-                            // Preserve leading indentation with non-breaking spaces so wrapping keeps it.
-                            let leading_spaces =
-                                expanded.bytes().take_while(|&b| b == b' ').count();
-                            if leading_spaces > 0 {
-                                out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), base_id));
-                            }
-                            let rest = str_from(&expanded, leading_spaces);
-                            if !rest.is_empty() {
-                                self.words(out, rest, &code_style)?;
-                            }
-                        }
-                    }
+                    self.flow_code_block(attr, text, style, out)?;
                     emitted = true;
                 }
                 Block::BulletList(items) => {
-                    let bullet = if depth.is_multiple_of(2) {
-                        "\u{2022}"
-                    } else {
-                        "\u{2013}"
-                    };
-                    for (item_idx, item) in items.iter().enumerate() {
-                        if item_idx > 0 {
-                            out.push(Piece::Break);
-                        }
-                        if let Some((checkbox, rest_str, rest_inlines, _)) = split_task_item(item) {
-                            self.words(out, checkbox.as_str(), style)?;
-                            out.push(Piece::Space(self.ts.intern(style)?));
-                            if !rest_str.is_empty() {
-                                self.words(out, rest_str, style)?;
-                            }
-                            self.inline_pieces(rest_inlines, style, depth + 1, out, measure)?;
-                            if let Some(tail) = item.get(1..)
-                                && !tail.is_empty()
-                            {
-                                out.push(Piece::Break);
-                                self.flow_into(tail, style, depth + 1, out, measure)?;
-                            }
-                        } else {
-                            self.words(out, bullet, style)?;
-                            out.push(Piece::Space(self.ts.intern(style)?));
-                            self.flow_into(item, style, depth + 1, out, measure)?;
-                        }
-                    }
+                    self.flow_bullet_list(items, style, depth, out, measure)?;
                     emitted = !items.is_empty();
                 }
                 Block::OrderedList(b) => {
@@ -225,25 +103,7 @@ impl<'d> Layout<'d, '_> {
                 }
                 Block::Div(b) => {
                     let (attr, children) = &**b;
-                    let mut child_style = style.clone();
-                    self.apply_classes(attr, &mut child_style);
-                    let div_style = self.resolve_div_style(attr);
-                    if let Some(color) = div_style.text.color {
-                        child_style.color = color;
-                    }
-                    if let Some(bold) = div_style.text.bold {
-                        child_style.bold = bold;
-                    }
-                    if let Some(italic) = div_style.text.italic {
-                        child_style.italic = italic;
-                    }
-                    if let Some(family) = &div_style.text.family {
-                        child_style.mono = family.mono;
-                        child_style.family = self.ts.fonts_mut().resolve_family(&family.names);
-                    }
-                    child_style.underline |= div_style.text.underline;
-                    child_style.strike |= div_style.text.strike;
-                    self.flow_into(children, &child_style, depth + 1, out, measure)?;
+                    self.flow_div(attr, children, style, depth, out, measure)?;
                     emitted = !children.is_empty();
                 }
                 Block::Figure(b) => {
@@ -279,6 +139,174 @@ impl<'d> Layout<'d, '_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn flow_code_block(
+        &mut self,
+        attr: &Attr,
+        text: &str,
+        style: &RunStyle,
+        out: &mut Vec<Piece>,
+    ) -> Result<()> {
+        let highlighted = self.highlight_code_lines(attr, text)?;
+        let mut code_style = style.clone();
+        code_style.mono = true;
+        code_style.scale *= 0.92;
+        let (hl_style_opt, dark_cell_bg) = match (&highlighted, &self.s.highlight_style) {
+            (Some(_), Some(hl)) if self.mods.is_empty() => {
+                let bg = hl.background_color.map(hl_color_to_rgb);
+                let dark_bg = bg.filter(|&c| is_dark_rgb(c));
+                code_style.color = hl.default_color.map(hl_color_to_rgb).unwrap_or(CODE_TEXT);
+                if dark_bg.is_some() {
+                    code_style.bg = dark_bg;
+                }
+                (Some(hl), dark_bg)
+            }
+            _ => {
+                code_style.color = CODE_TEXT;
+                (None, None)
+            }
+        };
+        let base_id = self.ts.intern(&code_style)?;
+        if let (Some(lines), Some(hl_style)) = (highlighted, hl_style_opt) {
+            let mut token_styles = [None; TokenType::ALL.len()];
+            for (line_idx, source_line) in lines.iter().enumerate() {
+                if line_idx > 0 {
+                    out.push(Piece::Break);
+                }
+                let mut at_line_start = true;
+                for (tt, raw_tok) in source_line {
+                    let expanded: String = raw_tok
+                        .trim_end_matches('\r')
+                        .replace('\t', "    ")
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect();
+                    if expanded.is_empty() {
+                        continue;
+                    }
+                    let tok_style = token_run_style(&code_style, hl_style, *tt, dark_cell_bg);
+                    let slot = &mut token_styles[*tt as usize];
+                    let tok_id = match *slot {
+                        Some(id) => id,
+                        None => {
+                            let id = self.ts.intern(&tok_style)?;
+                            *slot = Some(id);
+                            id
+                        }
+                    };
+                    let mut rest = expanded.as_str();
+                    if at_line_start {
+                        let leading_spaces = rest.bytes().take_while(|&b| b == b' ').count();
+                        if leading_spaces > 0 {
+                            out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), tok_id));
+                            rest = str_from(rest, leading_spaces);
+                        }
+                        if !rest.is_empty() {
+                            at_line_start = false;
+                        }
+                    }
+                    if !rest.is_empty() {
+                        self.words(out, rest, &tok_style)?;
+                    }
+                }
+            }
+        } else {
+            for (line_idx, raw_line) in text.split('\n').enumerate() {
+                if line_idx > 0 {
+                    out.push(Piece::Break);
+                }
+                let expanded = raw_line
+                    .trim_end_matches('\r')
+                    .replace('\t', "    ")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>();
+                if expanded.is_empty() {
+                    continue;
+                }
+                // Preserve leading indentation with non-breaking spaces so wrapping keeps it.
+                let leading_spaces = expanded.bytes().take_while(|&b| b == b' ').count();
+                if leading_spaces > 0 {
+                    out.push(Piece::Text("\u{00A0}".repeat(leading_spaces), base_id));
+                }
+                let rest = str_from(&expanded, leading_spaces);
+                if !rest.is_empty() {
+                    self.words(out, rest, &code_style)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flow_bullet_list(
+        &mut self,
+        items: &'d [Vec<Block>],
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+        measure: bool,
+    ) -> Result<()> {
+        let bullet = if depth.is_multiple_of(2) {
+            "\u{2022}"
+        } else {
+            "\u{2013}"
+        };
+        for (item_idx, item) in items.iter().enumerate() {
+            if item_idx > 0 {
+                out.push(Piece::Break);
+            }
+            if let Some((checkbox, rest_str, rest_inlines, _)) = split_task_item(item) {
+                self.words(out, checkbox.as_str(), style)?;
+                out.push(Piece::Space(self.ts.intern(style)?));
+                if !rest_str.is_empty() {
+                    self.words(out, rest_str, style)?;
+                }
+                self.inline_pieces(rest_inlines, style, depth + 1, out, measure)?;
+                if let Some(tail) = item.get(1..)
+                    && !tail.is_empty()
+                {
+                    out.push(Piece::Break);
+                    self.flow_into(tail, style, depth + 1, out, measure)?;
+                }
+            } else {
+                self.words(out, bullet, style)?;
+                out.push(Piece::Space(self.ts.intern(style)?));
+                self.flow_into(item, style, depth + 1, out, measure)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flow_div(
+        &mut self,
+        attr: &Attr,
+        children: &'d [Block],
+        style: &RunStyle,
+        depth: usize,
+        out: &mut Vec<Piece>,
+        measure: bool,
+    ) -> Result<()> {
+        let mut child_style = style.clone();
+        self.apply_classes(attr, &mut child_style);
+        let div_style = self.resolve_div_style(attr);
+        if let Some(color) = div_style.text.color {
+            child_style.color = color;
+        }
+        if let Some(bold) = div_style.text.bold {
+            child_style.bold = bold;
+        }
+        if let Some(italic) = div_style.text.italic {
+            child_style.italic = italic;
+        }
+        if let Some(family) = &div_style.text.family {
+            child_style.mono = family.mono;
+            child_style.family = self.ts.fonts_mut().resolve_family(&family.names);
+        }
+        child_style.underline |= div_style.text.underline;
+        child_style.strike |= div_style.text.strike;
+        self.flow_into(children, &child_style, depth + 1, out, measure)?;
         Ok(())
     }
 }
