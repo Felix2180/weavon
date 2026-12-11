@@ -31,7 +31,7 @@ pub(crate) fn write(
     )?;
     fields.insert("body", Val::text(body.strip_suffix('\n').unwrap_or(&body)));
     (context
-        .render_template(template, fields, None)
+        .render_template_owned(template, fields, None)
         .map(Into::into))
     .map_err(Into::into)
 }

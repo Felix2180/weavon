@@ -248,7 +248,7 @@ fn render_template_width(
     )?;
     set_fields(&mut scope);
     scope.insert("body", Val::Simple(body));
-    context.render_template(template, scope, width)
+    context.render_template_owned(template, scope, width)
 }
 
 fn default_template(format: &str, depth: usize) -> Result<Template> {

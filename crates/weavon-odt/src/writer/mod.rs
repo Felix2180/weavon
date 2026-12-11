@@ -240,7 +240,9 @@ fn render(
             })
             .map_err(|error| Error::App(weavon_core::shared::text_owned(error.to_string())))?
         };
-        renderer.context.render_template(&template, fields, width)?
+        renderer
+            .context
+            .render_template_owned(&template, fields, width)?
     } else {
         body.render(width)
     };

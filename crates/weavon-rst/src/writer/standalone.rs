@@ -62,8 +62,10 @@ impl Writer<'_> {
                     return Ok(text);
                 }
                 fields.insert("body", Val::Simple(Doc::default()));
-                return (self.context.render_template(template, fields, self.width()))
-                    .map_err(Into::into);
+                return (self
+                    .context
+                    .render_template_owned(template, fields, self.width()))
+                .map_err(Into::into);
             }
         }
         let mut body = self.render_blocks(&doc.blocks, 0, true)?;
@@ -72,7 +74,10 @@ impl Writer<'_> {
         if self.raw_tex {
             fields.insert("rawtex", Val::Bool(true));
         }
-        (self.context.render_template(template, fields, self.width())).map_err(Into::into)
+        (self
+            .context
+            .render_template_owned(template, fields, self.width()))
+        .map_err(Into::into)
     }
 }
 

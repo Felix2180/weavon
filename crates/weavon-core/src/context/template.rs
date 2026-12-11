@@ -35,11 +35,26 @@ impl Context {
     pub fn render_template(
         &self,
         template: &Template,
-        mut fields: weavon_templates::Context,
+        fields: &weavon_templates::Context,
         width: Option<usize>,
     ) -> Result<String> {
         let (limit, work_limit) = self.template_limits();
-        let deadline = self.inner.deadline;
+        let output =
+            template.render_limited_width(fields, width, work_limit, limit, self.inner.deadline);
+        self.check_deadline()?;
+        output.ok_or_else(output_limit_error)
+    }
+
+    /// Renders template fields within the conversion limits, as
+    /// [`Context::render_template`] does. A large body is laid out in parts,
+    /// so the output of the template needs no layout of the whole body.
+    pub fn render_template_owned(
+        &self,
+        template: &Template,
+        mut fields: weavon_templates::Context,
+        width: Option<usize>,
+    ) -> Result<String> {
+        let (_, work_limit) = self.template_limits();
         if let Some(Val::Simple(body)) = fields.get("body")
             && (MIN_STREAMED_BODY_BYTES..=work_limit).contains(&body.estimated_size())
             && let Some(Val::Simple(body)) = fields.0.remove("body")
@@ -50,9 +65,7 @@ impl Context {
             }
             fields.insert("body", Val::Simple(body));
         }
-        let output = template.render_limited_width(&fields, width, work_limit, limit, deadline);
-        self.check_deadline()?;
-        output.ok_or_else(output_limit_error)
+        self.render_template(template, &fields, width)
     }
 
     /// Renders template fields with the events of `body` as the value of
@@ -84,7 +97,7 @@ impl Context {
             .0
             .entry("body".to_owned())
             .or_insert_with(|| Val::Simple(tape_to_doc(&body)));
-        self.render_template(template, fields, width)
+        self.render_template_owned(template, fields, width)
     }
 
     /// Starts a template whose body the writer adds in parts, or returns

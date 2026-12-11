@@ -58,7 +58,7 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         fields.insert("body", Val::Simple(body));
         (writer
             .context
-            .render_template(template, fields, writer.width())
+            .render_template_owned(template, fields, writer.width())
             .map(Text::from))
         .map_err(Into::into)
     } else {

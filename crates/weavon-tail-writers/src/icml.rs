@@ -138,7 +138,7 @@ pub(super) fn write(
     let state = state.into_inner();
     (state
         .context
-        .render_template(template, scope, super::columns(options)))
+        .render_template_owned(template, scope, super::columns(options)))
     .map_err(Into::into)
 }
 

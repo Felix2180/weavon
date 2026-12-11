@@ -78,7 +78,7 @@ pub(crate) fn write(
             fields.insert("toc", Val::Bool(true));
         }
         return (context
-            .render_template(template, std::mem::take(fields), None)
+            .render_template_owned(template, std::mem::take(fields), None)
             .map(Into::into))
         .map_err(Into::into);
     }

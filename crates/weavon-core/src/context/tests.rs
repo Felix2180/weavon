@@ -1969,7 +1969,13 @@ fn a_large_body_renders_as_in_one_piece() {
                 let expected = template
                     .render_limited_width(&whole, width, usize::MAX, usize::MAX, None)
                     .expect("the template renders");
-                let streamed = context.render_template(&template, whole, width);
+                let borrowed = context.render_template(&template, &whole, width);
+                assert_eq!(
+                    borrowed.ok().as_ref(),
+                    Some(&expected),
+                    "{source:?} borrowed"
+                );
+                let streamed = context.render_template_owned(&template, whole, width);
                 assert_eq!(streamed.ok().as_ref(), Some(&expected), "{source:?}");
                 let parts = context.template_body(&template, &mut fields, width);
                 assert_eq!(parts.is_some(), streams, "{source:?}");
