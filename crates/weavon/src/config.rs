@@ -942,16 +942,7 @@ fn apply(
             key
         }
         "pdf-fallback" => {
-            let value = text(path, key, node)?;
-            config.pdf_fallback = Some(PdfFallback::parse(&value).ok_or_else(|| {
-                BoxError(Box::new(Error::Option(
-                    format!(
-                        "{path}: line {}: unknown `pdf-fallback` value '{value}'. The values are off, fragment and document.",
-                        node.mark.line
-                    )
-                    .into(),
-                )))
-            })?);
+            config.pdf_fallback = Some(pdf_fallback(path, key, node)?);
             key
         }
         "docx-live-fields" => {
@@ -999,27 +990,10 @@ fn apply(
             key
         }
         "filter-api" => {
-            let value = text(path, key, node)?;
-            let normalized = value.trim();
-            if !matches!(normalized, "1.22" | "1.23") {
-                return Err(Error::Option(
-                    format!(
-                        "{path}: line {}: unknown `filter-api` value '{value}'. The values are 1.22 and 1.23.",
-                        node.mark.line
-                    )
-                    .into(),
-                )
-                .into());
-            }
-            config.filter_api = Some(normalized.to_owned());
+            config.filter_api = Some(filter_api(path, key, node)?);
             key
         }
-        "compat" => {
-            return Err(Error::Option(format!(
-                "{path}: line {}: `compat` is not permitted in a project file. The program selects the mode before it reads the file, so use --compat or WEAVON_COMPAT.",
-                node.mark.line
-            ).into()).into());
-        }
+        "compat" => return Err(compat_error(path, node)),
         "jobs" => {
             config.jobs = Some(count(path, key, node)?);
             key
@@ -1037,12 +1011,7 @@ fn apply(
             "optimize-assets"
         }
         "max-image-width" | "max_image_width" => {
-            let px = count(path, key, node)?;
-            let px_u32 = u32::try_from(px)
-                .ok()
-                .filter(|&w| (1..=16_384).contains(&w))
-                .ok_or_else(|| type_error(path, key, node, "a whole number between 1 and 16384"))?;
-            config.max_image_width = Some(px_u32);
+            config.max_image_width = Some(max_image_width(path, key, node)?);
             "max-image-width"
         }
         "csl" => {
@@ -1057,55 +1026,136 @@ fn apply(
             config.bibliography = texts(path, key, node)?;
             key
         }
-        "filters" => {
-            let (json, lua) = filter_paths(path, node)?;
-            config.filters = json;
-            config.lua_filters = lua;
-            config.origins.remove("lua-filters");
-            if config.filters.is_empty() && config.lua_filters.is_empty() {
-                config.origins.remove("filters");
-                return Ok(());
-            }
-            key
-        }
-        "lua-filters" => {
-            config.lua_filters = texts(path, key, node)?;
-            if config.filters.is_empty() {
-                config.origins.remove("filters");
-            }
-            if config.lua_filters.is_empty() {
-                config.origins.remove("lua-filters");
-                return Ok(());
-            }
-            key
-        }
-        "metadata" | "variables" => {
-            for (name, value) in text_map(path, key, node)? {
-                config
-                    .origins
-                    .insert(format!("{key}.{name}"), origin.clone());
-                let map = if key == "metadata" {
-                    &mut config.metadata
-                } else {
-                    &mut config.variables
-                };
-                map.insert(name, value);
-            }
-            return Ok(());
-        }
+        "filters" => return apply_filters(config, node, origin, path),
+        "lua-filters" => return apply_lua_filters(config, key, node, origin, path),
+        "metadata" | "variables" => return apply_text_map(config, key, node, origin, path),
         _ => {
-            if !KNOWN_KEYS.split(' ').any(|k| k == key) {
-                let mut warning = format!("{path}: line {}: unknown key `{key}`", node.mark.line);
-                if let Some(near) = did_you_mean(key, KNOWN_KEYS.split(' ')) {
-                    warning.push_str(&format!(". Did you mean `{near}`?"));
-                }
-                config.unknown_key_warnings.push(warning);
-            }
+            warn_unknown_key(config, key, node, path);
             return Ok(());
         }
     };
     config.origins.insert(name.to_owned(), origin.clone());
     Ok(())
+}
+
+/// Parses the value of the `pdf-fallback` key.
+fn pdf_fallback(path: &str, key: &str, node: &Node) -> Result<PdfFallback> {
+    let value = text(path, key, node)?;
+    PdfFallback::parse(&value).ok_or_else(|| {
+        BoxError(Box::new(Error::Option(
+            format!(
+                "{path}: line {}: unknown `pdf-fallback` value '{value}'. The values are off, fragment and document.",
+                node.mark.line
+            )
+            .into(),
+        )))
+    })
+}
+
+/// Parses the value of the `filter-api` key.
+fn filter_api(path: &str, key: &str, node: &Node) -> Result<String> {
+    let value = text(path, key, node)?;
+    let normalized = value.trim();
+    if !matches!(normalized, "1.22" | "1.23") {
+        return Err(Error::Option(
+            format!(
+                "{path}: line {}: unknown `filter-api` value '{value}'. The values are 1.22 and 1.23.",
+                node.mark.line
+            )
+            .into(),
+        )
+        .into());
+    }
+    Ok(normalized.to_owned())
+}
+
+/// Returns the error for the `compat` key, which a project file must not set.
+fn compat_error(path: &str, node: &Node) -> BoxError {
+    Error::Option(format!(
+        "{path}: line {}: `compat` is not permitted in a project file. The program selects the mode before it reads the file, so use --compat or WEAVON_COMPAT.",
+        node.mark.line
+    ).into()).into()
+}
+
+/// Parses the value of the `max-image-width` key.
+fn max_image_width(path: &str, key: &str, node: &Node) -> Result<u32> {
+    let px = count(path, key, node)?;
+    u32::try_from(px)
+        .ok()
+        .filter(|&w| (1..=16_384).contains(&w))
+        .ok_or_else(|| type_error(path, key, node, "a whole number between 1 and 16384"))
+}
+
+/// Applies the `filters` key, which holds both JSON and Lua filters.
+fn apply_filters(
+    config: &mut ResolvedConfig,
+    node: &Node,
+    origin: &ConfigOrigin,
+    path: &str,
+) -> Result<()> {
+    let (json, lua) = filter_paths(path, node)?;
+    config.filters = json;
+    config.lua_filters = lua;
+    config.origins.remove("lua-filters");
+    if config.filters.is_empty() && config.lua_filters.is_empty() {
+        config.origins.remove("filters");
+        return Ok(());
+    }
+    config.origins.insert("filters".to_owned(), origin.clone());
+    Ok(())
+}
+
+/// Applies the `lua-filters` key.
+fn apply_lua_filters(
+    config: &mut ResolvedConfig,
+    key: &str,
+    node: &Node,
+    origin: &ConfigOrigin,
+    path: &str,
+) -> Result<()> {
+    config.lua_filters = texts(path, key, node)?;
+    if config.filters.is_empty() {
+        config.origins.remove("filters");
+    }
+    if config.lua_filters.is_empty() {
+        config.origins.remove("lua-filters");
+        return Ok(());
+    }
+    config.origins.insert(key.to_owned(), origin.clone());
+    Ok(())
+}
+
+/// Applies the `metadata` or `variables` key: one origin for each entry.
+fn apply_text_map(
+    config: &mut ResolvedConfig,
+    key: &str,
+    node: &Node,
+    origin: &ConfigOrigin,
+    path: &str,
+) -> Result<()> {
+    for (name, value) in text_map(path, key, node)? {
+        config
+            .origins
+            .insert(format!("{key}.{name}"), origin.clone());
+        let map = if key == "metadata" {
+            &mut config.metadata
+        } else {
+            &mut config.variables
+        };
+        map.insert(name, value);
+    }
+    Ok(())
+}
+
+/// Records a warning for a key that is not in [`KNOWN_KEYS`].
+fn warn_unknown_key(config: &mut ResolvedConfig, key: &str, node: &Node, path: &str) {
+    if !KNOWN_KEYS.split(' ').any(|k| k == key) {
+        let mut warning = format!("{path}: line {}: unknown key `{key}`", node.mark.line);
+        if let Some(near) = did_you_mean(key, KNOWN_KEYS.split(' ')) {
+            warning.push_str(&format!(". Did you mean `{near}`?"));
+        }
+        config.unknown_key_warnings.push(warning);
+    }
 }
 
 /// Writes the effective settings with the origin of each value, for
