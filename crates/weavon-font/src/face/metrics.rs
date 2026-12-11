@@ -1,5 +1,3 @@
-//! Glyph lookup, advances, kerning, vertical metrics and the `GSUB` substitutions of a face.
-
 use super::cmap::cmap_lookup;
 use super::{Face, GlyphId, VMetrics};
 use crate::otl;

@@ -1,5 +1,3 @@
-//! The `CFF ` tables that the face reads: INDEX, strings, the Top DICT and the charset.
-
 use super::Face;
 use crate::reader::{i16_at, slice, u8_at, u16_at, u32_at};
 

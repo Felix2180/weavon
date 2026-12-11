@@ -1,5 +1,3 @@
-//! The canonical combining classes of the BMP.
-
 /// Sorted BMP canonical combining class ranges `(lo, hi, ccc)`.
 pub(super) const CCC_RANGES: &[(u16, u16, u8)] = &[
     (0x0300, 0x0314, 230),

@@ -1,5 +1,3 @@
-//! The `cmap` table: subtable selection, character lookup and the coverage summary.
-
 use std::cmp::Ordering;
 
 use super::{CmapSub, CoverageSummary, Face, Span};

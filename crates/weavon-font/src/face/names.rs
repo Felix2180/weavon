@@ -1,5 +1,3 @@
-//! The `name` table: the family, full and PostScript names of a face.
-
 use std::collections::HashSet;
 
 use super::Face;

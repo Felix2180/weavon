@@ -477,7 +477,7 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
     if has_joining {
         apply_arabic_joining(&chars, &char_to_item, &faces, &arabic, &mut items);
     }
-    let items = merge_ligatures(items, &faces, &arabic);
+    let items = merge_arabic_ligatures(items, &faces, &arabic);
     let mut glyphs = position_glyphs(&items, &faces);
     if dir == Direction::Rtl {
         glyphs.reverse();
@@ -496,21 +496,14 @@ pub fn shape(run: &str, stack: &FontStack, dir: Direction) -> ShapedRun {
     }
 }
 
-/// The items of a run in logical order, before the Arabic forms.
 struct Itemized {
     items: Vec<Item>,
-    /// The item of each character of the run, or `None` for a character
-    /// that has no glyph.
     char_to_item: Vec<Option<usize>>,
     missing_chars: Vec<char>,
     complex_scripts: Vec<&'static str>,
-    /// `true` when the run has a right-joining or dual-joining character.
     has_joining: bool,
 }
 
-/// Maps each character of `chars` to a glyph of `faces`. A grapheme cluster
-/// of `run` with more than one visible character uses one face for all of
-/// them.
 fn itemize(
     run: &str,
     chars: &[(Range<usize>, char)],
@@ -636,14 +629,11 @@ fn itemize(
     }
 }
 
-/// Returns the `GSUB` lookups of the face at index `face` when that face
-/// uses `GSUB` for Arabic.
 #[inline]
 fn arabic_gsub(arabic: &[ArabicLookups], face: usize) -> Option<&ArabicLookups> {
     arabic.get(face).filter(|lookups| lookups.uses_gsub())
 }
 
-/// Gives each Arabic item its joining form and the glyph of that form.
 fn apply_arabic_joining(
     chars: &[(Range<usize>, char)],
     char_to_item: &[Option<usize>],
@@ -700,9 +690,11 @@ fn apply_arabic_joining(
     }
 }
 
-/// Replaces each Arabic ligature (lam-alef) with its glyph, in one forward
-/// pass.
-fn merge_ligatures(items: Vec<Item>, faces: &[Face<'_>], arabic: &[ArabicLookups]) -> Vec<Item> {
+fn merge_arabic_ligatures(
+    items: Vec<Item>,
+    faces: &[Face<'_>],
+    arabic: &[ArabicLookups],
+) -> Vec<Item> {
     let mut merged: Vec<Item> = Vec::with_capacity(items.len());
     let mut rest = items.into_iter();
     let mut window: Vec<Item> = Vec::with_capacity(8);
@@ -736,8 +728,6 @@ fn merge_ligatures(items: Vec<Item>, faces: &[Face<'_>], arabic: &[ArabicLookups
     merged
 }
 
-/// Returns the glyph of each item with its advance and kerning, in logical
-/// order.
 fn position_glyphs(items: &[Item], faces: &[Face<'_>]) -> Vec<ShapedGlyph> {
     let kern_lookups: Vec<Vec<u16>> = faces
         .iter()

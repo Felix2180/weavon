@@ -1,5 +1,3 @@
-//! The TrueType `glyf` outlines: simple and composite glyph parsing and outline output.
-
 use super::{Face, GlyphId, OutlineFormat, PathSink, Rect, Span, bad, tag};
 use crate::error::FontError;
 use crate::reader::{i16_at, u8_at, u16_at, u32_at};
