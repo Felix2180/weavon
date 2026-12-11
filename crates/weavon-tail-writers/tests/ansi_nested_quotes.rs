@@ -31,13 +31,15 @@ fn nested_quotes_write_in_time_linear_in_the_depth() {
         assert!(text.starts_with(&format!("{}x\n", "│ ".repeat(depth))));
         elapsed
     };
-    let (small, large) = std::thread::Builder::new()
+    std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(move || (timed(500), timed(2_000)))
+        .spawn(move || {
+            let (small, large) = (timed(500), timed(2_000));
+            if std::env::var_os("WEAVON_TIMING").is_some() {
+                assert!(large < small * 9.0 + 0.15, "{small:.3}s then {large:.3}s");
+            }
+        })
         .unwrap()
         .join()
         .unwrap();
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert!(large < small * 9.0 + 0.15, "{small:.3}s then {large:.3}s");
-    }
 }
