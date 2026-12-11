@@ -85,9 +85,6 @@ impl Writer<'_> {
     /// Adds the body of a template with its definitions, and the blank lines
     /// of its first and last part.
     fn body_into(&mut self, blocks: &[Block], out: &mut impl Parts) -> Result<()> {
-        if blocks.first().is_some_and(leads_with_blank) {
-            out.push(blankline());
-        }
         self.render_blocks_into(blocks, 0, true, out)?;
         let end = self.body_end(blocks.last());
         self.append_definitions(out)?;

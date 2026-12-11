@@ -5,7 +5,7 @@ use weavon_ast::{
 use weavon_core::Extension;
 use weavon_core::shared::auto_identifier;
 use weavon_layout::{
-    Doc, Parts, blankline, hang, literal, nest, nowrap, prefixed, real_length, vcat,
+    Doc, Parts, blankline, hang, literal, nest, nestle, nowrap, prefixed, real_length, vcat,
 };
 
 use super::Writer;
@@ -64,6 +64,9 @@ impl Writer<'_> {
             let mut doc = self.block(block, depth + 1, level)?;
             if matches!(block, Block::BlockQuote(_)) && prev.is_some_and(takes_indent) {
                 doc = literal("..").above_blank(doc);
+            }
+            if prev.is_none() && leads_with_blank(block) {
+                out.push(blankline());
             }
             if joins_with_blank(prev, block) {
                 out.push_below_blank(doc);
@@ -127,13 +130,7 @@ impl Writer<'_> {
                 }
             }
             Block::HorizontalRule => literal("--------------"),
-            Block::BlockQuote(blocks) => {
-                let mut quote = self.blocks(blocks, depth)?;
-                if blocks.first().is_some_and(leads_with_blank) {
-                    quote = blankline() + quote;
-                }
-                nest(3, quote)
-            }
+            Block::BlockQuote(blocks) => nest(3, self.blocks(blocks, depth)?),
             Block::CodeBlock(b) => {
                 let (attr, body) = &**b;
                 self.code(attr, body)
@@ -165,7 +162,7 @@ impl Writer<'_> {
                     let mut definitions = Doc::default();
                     let mut loose = false;
                     for blocks in defs {
-                        let doc = self.indented_blocks(blocks, depth)?;
+                        let doc = nestle(self.indented_blocks(blocks, depth)?);
                         definitions = if loose {
                             definitions.above_blank(doc)
                         } else {
