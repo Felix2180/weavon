@@ -1,0 +1,139 @@
+# 0011. Errors and diagnostics
+
+Status. Proposed. Recorded on 2026-12-11. It adds fields to the diagnostics schema of [0003](0003-stability.md) and uses the locators of [0002](0002-locators.md). The owner must accept it before it binds.
+
+## Context
+
+A program that runs Weavon must find out three facts about each problem. Which problem is it? Where in the input is it? What change removes it? A program reads these facts from the diagnostics. A diagnostic is the JSON object that Weavon writes for an error, a warning or a hint.
+
+Today, on `origin/main`, these commands write diagnostics as JSON.
+
+| Output | Form today |
+| --- | --- |
+| `weavon lint --diagnostics json`, `weavon check --format json` | A JSON array of diagnostics on standard output |
+| A conversion with `--diagnostics=json` | A JSON array of diagnostics. When the run fails, the array has one diagnostic for the error, on standard error, and Weavon exits with the exit code of the error. |
+| The result of a `weavon mcp` tool that fails | `{"content": [...], "isError": true}`, with the error as text in `content` |
+
+`render_json` in `crates/weavon-core/src/diagnostics.rs` writes each diagnostic with these keys, in this order.
+
+| Key | JSON type today | Content |
+| --- | --- | --- |
+| `code` | string | The stable code of the problem |
+| `severity` | string | `"error"`, `"warning"`, `"info"` or `"hint"` |
+| `message` | string | The text for a person |
+| `location` | object or `null` | `file`, `start_line`, `start_col`, `end_line` and `end_col` of the source range |
+| `secondary` | array | Related ranges, each with a `location` and a `label` |
+| `help` | string or `null` | An explanation of a possible fix |
+| `suggestion` | string or `null` | The replacement text, for example the nearest known name |
+
+The codes have three forms today. A lint rule has a kebab-case code, for example `broken-anchor`. An error of a run has the prefix `E_`, for example `E_IO` and `E_UNKNOWN_WRITER`. A message of a reader or a writer has the prefix `E_`, `W_` or `I_`, for example `W_DUPLICATE_LINK_REFERENCE`.
+
+These keys leave three gaps.
+
+- `location` has lines and columns. A PDF page, a slide and a spreadsheet cell have no line, so a diagnostic about them has no place.
+- `suggestion` has no target. A program cannot tell if the text replaces a range of the input or an argument of the command. For example, `broken-anchor` suggests `#title` for a range of the input, and `E_UNKNOWN_WRITER` suggests `html` for the argument `-t htlm`.
+- The error of an MCP tool is text, so a client cannot read its code.
+
+Each rule below is the target.
+
+## Decision
+
+### One error object
+
+1. Each error and each warning in a Weavon structured output is a diagnostic. A diagnostic is the object of this record. No command has a second error form.
+2. A command that fails writes the root object `"weavon.diagnostics"` of [0003](0003-stability.md), with the diagnostic of the error in the field `diagnostics`. The stream and the exit code stay as they are today.
+3. A `weavon mcp` tool that fails sets `isError` to `true` and puts the root object `"weavon.diagnostics"` into `structuredContent`, by rule 9 of [0003](0003-stability.md).
+
+### Fields
+
+4. Version `"1.0"` of the schema `"weavon.diagnostics"` gives each diagnostic these fields.
+
+   | Field | Required | JSON type | Content |
+   | --- | --- | --- | --- |
+   | `code` | Yes | string | The stable code of the problem, by rule 5 |
+   | `severity` | Yes | string | `"error"`, `"warning"`, `"info"` or `"hint"` |
+   | `message` | Yes | string | The text for a person. It can change in each release. |
+   | `loc` | No | string | The part of the input, by rule 7 |
+   | `fix` | No | object | The change that removes the problem, by rule 9 |
+   | `location` | Yes, as today | object or `null` | As today |
+   | `secondary` | Yes, as today | array | As today. Each item also has `loc` when the item has a part of the input. |
+   | `help` | Yes, as today | string or `null` | As today. When the diagnostic has `fix`, `help` holds the same text as `fix.text`. |
+   | `suggestion` | Yes, as today | string or `null` | As today. When `fix` has `replace` or `to`, `suggestion` holds the same text. |
+
+   A diagnostic with no `fix` gives `help` and `suggestion` as today, as a text or as `null`. `location`, `secondary`, `help` and `suggestion` stay with the form of today until major version 2 of the schema, by rule 7 of [0003](0003-stability.md).
+
+### Code
+
+5. A program decides what to do from `code`, not from `message`. A code keeps its meaning. A code keeps its text in each minor version. A new code can come in a minor version, by rule 5 of [0003](0003-stability.md).
+6. Each code of today keeps its text. A new code uses the form of its group. For example, a new lint rule gets a kebab-case code, and a new error of a run gets the prefix `E_`.
+
+### Loc
+
+7. `loc` is a text that a command of [0001](0001-commands.md) takes back as input. It has one of two forms.
+   - A locator of [0002](0002-locators.md), when the problem is in one part of the input file. For example, `report.pdf#p12/b3`, `notes.md#b12` and `book.xlsx#Sales/A1:F40`.
+   - The path of the input file, as the user gave it, when the problem concerns the whole file. For example, `E_IO` for a missing file `notes.md` has the `loc` `notes.md`.
+8. A diagnostic about an option or about the command line has no `loc`. When a diagnostic has a `location` and a `loc`, both name the same place. `location` gives the lines and the columns, and `loc` gives the block.
+
+### Fix
+
+9. `fix` has these fields.
+
+   | Field | Required | JSON type | Content |
+   | --- | --- | --- | --- |
+   | `text` | Yes | string | One sentence that tells the user what to do |
+   | `kind` | No | string | `"edit"` or `"argument"`, when a program can apply the change with no person |
+   | `replace` | With `"edit"` | string | The text that replaces the source range of `location` |
+   | `from` | With `"argument"` | string | One whole argument of the command line, as the user typed it |
+   | `to` | With `"argument"` | string | The argument that replaces `from` |
+
+10. Weavon writes `fix` only when the change removes the problem in the next run. A fix with no `kind` is for a person, for example "Use `--pdf-engine=embedded` to make the PDF with the built-in engine."
+11. Weavon writes `"edit"` only when the diagnostic has a `location`. Weavon writes `"argument"` only when exactly one argument of the command line is equal to `from`. For example, `weavon in.md -t htlm` gives this diagnostic.
+
+    ```json
+    {
+      "code": "E_UNKNOWN_WRITER",
+      "severity": "error",
+      "message": "Unknown output format 'htlm'",
+      "fix": {
+        "text": "Use the output format html.",
+        "kind": "argument",
+        "from": "htlm",
+        "to": "html"
+      }
+    }
+    ```
+
+    The keys of today are left out of this example.
+
+## Reasons
+
+- One error object gives each program one parser for all commands and for MCP.
+- `code` tells a program which problem it has, `loc` tells it where the problem is, and `fix` tells it which change removes the problem.
+- A program that reads `message` breaks when the text changes. A stable `code` lets the text improve in each release.
+- A locator of [0002](0002-locators.md) names a place in each format, also a PDF page and a cell range. Lines and columns name a place only in a text source.
+- A `loc` that a command takes back as input lets a program run `weavon read` on the place of the problem with no conversion.
+- A `kind` lets a program apply a fix with no person, and only when Weavon knows the exact target. `"edit"` uses the range of `location`. `"argument"` uses one whole argument, so the program changes no other argument.
+- A fix that does not remove the problem makes a program loop. Rule 10 stops the loop.
+- The keys of today stay until major version 2, so a program that reads `help` or `suggestion` today does not break.
+- The codes of today stay, because a new text for a code is a removal and needs a major version by [0003](0003-stability.md).
+
+## Rejected options
+
+- **One code form for all codes, for example `E_BROKEN_ANCHOR`.** Each lint rule would get a new code text, and each program that reads the lint codes of today would break.
+- **`loc` as lines and columns.** A PDF page, a slide and a spreadsheet cell have no line.
+- **`loc` as an object with `page`, `block` and `cell` fields.** A program could not give it back to a command. The locator grammar of [0002](0002-locators.md) already names each part as one text.
+- **A new field name `location` with the new form.** The key `location` has a different form today, and a new form needs a major version.
+- **`fix` as one text.** A program cannot apply a text with no target.
+- **`fix` as a corrected command line.** An MCP tool has no command line, and a shell quotes arguments in different ways.
+- **A list of fixes.** Each diagnostic of today has at most one suggestion. A list would add a choice that no program can make with no person.
+- **Remove `help` and `suggestion` at `"1.0"`.** A program that reads them today would break.
+- **A second error form for MCP.** A client would need two parsers for one error.
+
+## Not decided
+
+- **The fix for an MCP tool argument.** An MCP tool takes JSON parameters and not a command line. The owner decides if `"argument"` gets a form with the parameter name, or if an MCP tool gives `fix.text` only.
+- **The exit codes.** The exit code of each error stays as it is today. The owner decides if a record lists the exit code of each `E_` code.
+
+## Later records
+
+A later record lists each code with its meaning, so that `weavon help codes` and the documents read one table.

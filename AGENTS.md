@@ -26,7 +26,7 @@ Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change code. [`do
 | `plugins/` | The VS Code extension, the Neovim plugin, and the Vim plugin |
 | `packaging/` | Homebrew, Scoop, and winget manifests |
 | `site/` | The source and the generated pages of weavon.org |
-| `docs/` | Architecture, decision records (`ADR.md`), known differences (`ISSUES.md`), and user guides |
+| `docs/` | Architecture, short decision records (`ADR.md`), the full decision records of [`docs/adr/`](docs/adr/README.md), known differences (`ISSUES.md`), and user guides |
 | `third_party/licences/` | The full licence text of each reused work |
 | `.claude/skills/verify/` | The end-to-end verification driver |
 

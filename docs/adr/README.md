@@ -14,6 +14,7 @@ Each record in this folder answers where code goes or what a public output promi
 | [0008. Storage modes](0008-storage-modes.md) | How does a command hold a document in memory? |
 | [0009. Scope guard](0009-scope-guard.md) | Which products does Weavon not build? |
 | [0010. CSS crates under MPL-2.0](0010-css-licence.md) | Under which rules can Weavon use `cssparser` and `lightningcss`? |
+| [0011. Errors and diagnostics](0011-errors.md) | Which fields tell a program the code, the place and the fix of a problem? |
 
 [`review-sheet.md`](review-sheet.md) has example locators and placement questions. A reviewer answers it from the records only.
 
@@ -31,7 +32,8 @@ An accepted record that uses a name or a rule of a proposed record says so in it
 Two scripts check that the records and the workspace agree. Each script needs no compile.
 
 - `python3 tools/check_adrs.py` checks the records. It fails in these cases.
-  - This index is missing, has no record table, or names a missing file. A record has no row in the table of this index.
+  - This index is missing or has no record table. A record has no row in the table of this index.
+  - A file of this folder links to a file that does not exist. The check reads the file part of each relative link, also of a link out of this folder.
   - A file in this folder has a name that is not a record name, `README.md` or `review-sheet.md`.
   - The first line of a record is not a `# ` title. The first line with text under the title is not `Status. Proposed.` or `Status. Accepted.`, with more text after it when necessary.
   - A record has no `## Context`, `## Decision`, `## Reasons` or `## Rejected options` section.
