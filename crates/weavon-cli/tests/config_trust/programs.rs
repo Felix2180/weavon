@@ -1,10 +1,12 @@
-//! The programs of a trusted project file: a JSON filter and a
-//! `pdf-engine`.
-
-use super::{Work, converts};
+use super::Work;
+#[cfg(unix)]
+use super::converts;
 
 #[cfg(unix)]
-fn executable(work: &Work, name: &str, text: &str) {
+const UNRECORDED: &str = "and 'weavon trust' did not record it. 'weavon trust' records each filter, interpreter and PDF engine of weavon.yaml";
+
+#[cfg(unix)]
+pub(super) fn executable(work: &Work, name: &str, text: &str) {
     use std::os::unix::fs::PermissionsExt;
     work.write(name, text);
     std::fs::set_permissions(work.path(name), std::fs::Permissions::from_mode(0o755))
@@ -213,4 +215,377 @@ fn a_program_that_the_path_finds_in_the_project_needs_its_hash() {
         "{}",
         changed.stderr
     );
+}
+
+#[cfg(unix)]
+const CAUSED: [(&str, &str, &[&str], &str); 3] = [
+    (
+        "interpreter",
+        "filters: [filt.py]\nto: plain\n",
+        &["doc.md"],
+        "python",
+    ),
+    (
+        "profile",
+        "profiles:\n  ctx:\n    to: context\n    output-file: out.pdf\n",
+        &["--profile", "ctx", "doc.md"],
+        "context",
+    ),
+    (
+        "fragment",
+        "pdf-fallback: fragment\n",
+        &["doc.md", "-o", "out.pdf"],
+        "lualatex",
+    ),
+];
+
+#[cfg(unix)]
+fn caused_project(work: &Work, config: &str) {
+    work.write("p/weavon.yaml", config);
+    work.write(
+        "p/doc.md",
+        "word\n\n```{=latex}\n\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}\n```\n",
+    );
+    work.write(
+        "p/filt.py",
+        "import sys\nsys.stdout.write(sys.stdin.read())\n",
+    );
+}
+
+#[cfg(unix)]
+fn marking_program(work: &Work, program: &str) {
+    executable(
+        work,
+        &format!("p/bin/{program}"),
+        &format!("#!/bin/sh\n: > '{}'\ncat\n", work.path("RAN").display()),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_in_the_project_that_trust_did_not_record_does_not_start() {
+    for (name, config, args, program) in CAUSED {
+        let work = Work::new(&format!("caused-{name}"));
+        caused_project(&work, config);
+        let trust = work.run("p", &["trust"]);
+        assert_eq!(trust.code, 0, "{name}: {}", trust.stderr);
+        marking_program(&work, program);
+        let system = std::env::var("PATH").unwrap_or_default();
+        let absolute = work.run_with_path("p", args, &path_with(&work, "p/bin"));
+        assert!(!work.path("RAN").exists(), "{name}: {}", absolute.stderr);
+        assert!(
+            absolute.stderr.contains(UNRECORDED) && !absolute.stderr.contains("weavon.yaml.."),
+            "{name}: {}",
+            absolute.stderr
+        );
+        let relative = work.run_with_path("p", args, &format!("bin:.:{system}"));
+        assert!(!work.path("RAN").exists(), "{name}: {}", relative.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trusted_lua_script_starts_no_program_of_the_project_that_trust_did_not_record() {
+    let system = std::env::var("PATH").unwrap_or_default();
+    let relative = format!(".:{system}");
+    let missing = "tool: createProcess: posix_spawnp: does not exist";
+    let cases = [
+        (
+            "pipe",
+            "pandoc.pipe('./tool', {}, '')",
+            "p/tool",
+            83,
+            UNRECORDED,
+        ),
+        (
+            "command",
+            "pandoc.system.command('./tool', {})",
+            "p/tool",
+            1,
+            UNRECORDED,
+        ),
+        (
+            "cwd",
+            "pandoc.system.command('./tool', {}, '', {cwd = 'sub'})",
+            "p/sub/tool",
+            1,
+            UNRECORDED,
+        ),
+        (
+            "relative-path",
+            "pandoc.pipe('tool', {}, '')",
+            "p/tool",
+            83,
+            missing,
+        ),
+    ];
+    for (name, call, tool, code, message) in cases {
+        let path = if name == "relative-path" {
+            &relative
+        } else {
+            &system
+        };
+        let work = Work::new(&format!("lua-start-{name}"));
+        work.write("p/weavon.yaml", "lua-filters: [start.lua]\nto: plain\n");
+        work.write("p/start.lua", &format!("{call}\n"));
+        work.write("p/doc.md", "word\n");
+        let trust = work.run_with_path("p", &["trust"], path);
+        assert_eq!(trust.code, 0, "{name}: {}", trust.stderr);
+        executable(
+            &work,
+            tool,
+            &format!("#!/bin/sh\n: > '{}'\n", work.path("RAN").display()),
+        );
+        let run = work.run_with_path("p", &["doc.md"], path);
+        assert!(!work.path("RAN").exists(), "{name}: {}", run.stderr);
+        assert_eq!(run.code, code, "{name}: {}", run.stderr);
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trusted_lua_script_starts_a_program_outside_the_project() {
+    let work = Work::new("lua-start-outside");
+    work.write("p/weavon.yaml", "lua-filters: [start.lua]\nto: plain\n");
+    work.write(
+        "p/start.lua",
+        "assert(pandoc.pipe('cat', {}, 'x') == 'x')\n\
+         local code = pandoc.system.command('./tool', {}, '', {cwd = '../outside'})\n\
+         assert(code == false)\n",
+    );
+    work.write("p/doc.md", "word\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    executable(
+        &work,
+        "outside/tool",
+        &format!("#!/bin/sh\n: > '{}'\n", work.path("RAN").display()),
+    );
+    converts(&work.run("p", &["doc.md"]), "word\n");
+    assert!(work.path("RAN").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_in_a_trusted_project_starts_no_curl_of_the_project_folder() {
+    let work = Work::new("caused-curl");
+    work.write("p/weavon.yaml", "metadata:\n  header-includes: x\n");
+    work.write("p/doc.md", "![](http://93.184.215.14/a.png)\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    marking_program(&work, "curl");
+    let absolute = path_with(&work, "p/bin");
+    for path in [absolute.as_str(), "bin:."] {
+        let run = work.run_with_path("p", &["doc.md", "-o", "out.docx"], path);
+        assert!(!work.path("RAN").exists(), "{path}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("Could not fetch resource"),
+            "{path}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_records_a_program_in_the_project_that_the_project_starts() {
+    for (name, config, args, program) in CAUSED {
+        let work = Work::new(&format!("caused-recorded-{name}"));
+        caused_project(&work, config);
+        marking_program(&work, program);
+        let path = path_with(&work, "p/bin");
+        let trust = work.run_with_path("p", &["trust"], &path);
+        assert_eq!(trust.code, 0, "{name}: {}", trust.stderr);
+        let script = format!("Script: bin/{program}\n");
+        assert!(trust.stdout.contains(&script), "{name}: {}", trust.stdout);
+        let run = work.run_with_path("p", args, &path);
+        assert!(work.path("RAN").exists(), "{name}: {}", run.stderr);
+        std::fs::remove_file(work.path("RAN")).expect("the mark is removed");
+        work.write(&format!("p/bin/{program}"), "#!/bin/sh\nexit 0\n");
+        let changed = work.run_with_path("p", args, &path);
+        assert!(
+            changed.stderr.contains("changed after 'weavon trust'"),
+            "{name}: {}",
+            changed.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(work: &Work, name: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(work.path(name), std::fs::Permissions::from_mode(mode))
+        .expect("the mode is set");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_each_user_can_write_stops_trust_and_the_start() {
+    let work = Work::new("open-folder");
+    work.write("p/weavon.yaml", "filters: [bin/mark.sh]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    marking_filter(&work, "p/bin/mark.sh", "1");
+    let message = "/p/bin is writable by all users. Remove that permission, for example with 'chmod o-w', or move the program.";
+    set_mode(&work, "p/bin", 0o777);
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(trust.stderr.contains(message), "{}", trust.stderr);
+    set_mode(&work, "p/bin", 0o755);
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    set_mode(&work, "p/bin", 0o777);
+    let run = work.run("p", &["doc.md"]);
+    assert_ne!(run.code, 0, "{}", run.stdout);
+    assert!(run.stderr.contains(message), "{}", run.stderr);
+    assert!(!work.path("FILTER-RAN").exists(), "{}", run.stderr);
+    set_mode(&work, "p/bin", 0o1777);
+    converts(&work.run("p", &["doc.md"]), "word\n");
+    assert!(work.path("FILTER-RAN").exists());
+}
+
+/// The second user runs a loop that replaces the program in a folder of
+/// group `shared` with a copy that writes `EVIL-RAN`, and back.
+/// `scripts/gate.py --check trust-second-user` makes the users and the loop
+/// in a container and gives the folder in `WEAVON_SWAP_FOLDER`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a second user, which the trust-second-user check of scripts/gate.py makes"]
+fn a_second_user_cannot_change_a_trusted_program() {
+    use std::os::unix::fs::PermissionsExt;
+    const GOOD: &str = "#!/bin/sh\ncat\n";
+    let folder = std::path::PathBuf::from(
+        std::env::var("WEAVON_SWAP_FOLDER").expect("WEAVON_SWAP_FOLDER names the folder"),
+    );
+    let evil = folder.with_file_name("EVIL-RAN");
+    let program = folder.join("prog");
+    std::fs::create_dir(&folder).expect("the folder is made");
+    let chgrp = std::process::Command::new("chgrp")
+        .arg("shared")
+        .arg(&folder)
+        .status()
+        .expect("chgrp runs");
+    assert!(chgrp.success());
+    std::fs::write(&program, GOOD).expect("the program is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("the program is executable");
+    let work = Work::new("second-user");
+    work.write(
+        "p/weavon.yaml",
+        &format!("filters: ['{}']\nto: plain\n", program.display()),
+    );
+    work.write("p/doc.md", "word\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    converts(&work.run("p", &["doc.md"]), "word\n");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o2775))
+        .expect("group shared can write the folder");
+    let message = format!("{} is writable by group shared.", folder.display());
+    let mut swapped = false;
+    for _ in 0..200 {
+        let run = work.run("p", &["doc.md"]);
+        assert_ne!(run.code, 0, "{}", run.stdout);
+        assert!(run.stderr.contains(&message), "{}", run.stderr);
+        swapped |= std::fs::read(&program).is_ok_and(|bytes| bytes != GOOD.as_bytes());
+    }
+    let trust = work.run("p", &["trust"]);
+    assert!(trust.stderr.contains(&message), "{}", trust.stderr);
+    assert!(!evil.exists());
+    assert!(swapped, "the second user did not replace the program");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_that_everyone_can_change_stops_trust() {
+    let work = Work::new("open-folder-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin"))
+        .args(["/grant", "*S-1-1-0:(M)"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(
+        trust.stderr.contains(r"\p\bin is writable by ")
+            && trust.stderr.contains("through its access control list."),
+        "{}",
+        trust.stderr
+    );
+}
+
+#[cfg(windows)]
+fn refused_on_windows(work: &Work, entry: &str) {
+    let trust = work.run("p", &["trust"]);
+    assert_ne!(trust.code, 0, "{}", trust.stdout);
+    assert!(
+        trust.stderr.contains(&format!("{entry} is writable by "))
+            && trust.stderr.contains("through its access control list."),
+        "{}",
+        trust.stderr
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_link_that_everyone_can_change_stops_trust() {
+    let work = Work::new("open-link-windows");
+    work.write("p/weavon.yaml", "filters: [bin/link.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    std::os::windows::fs::symlink_file(
+        work.path("p").join("bin").join("filter.exe"),
+        work.path("p").join("bin").join("link.exe"),
+    )
+    .expect("the link is made");
+    let trust = work.run("p", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin").join("link.exe"))
+        .args(["/grant", "*S-1-1-0:(M)", "/L"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    refused_on_windows(&work, r"\p\bin\link.exe");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_where_everyone_can_add_a_file_next_to_the_program_stops_trust() {
+    let work = Work::new("add-file-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let grant = std::process::Command::new("icacls")
+        .arg(work.path("p").join("bin"))
+        .args(["/grant", "*S-1-1-0:(WD)"])
+        .output()
+        .expect("icacls runs");
+    assert!(grant.status.success(), "{grant:?}");
+    refused_on_windows(&work, r"\p\bin");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_with_no_access_control_list_stops_trust() {
+    let work = Work::new("null-dacl-windows");
+    work.write("p/weavon.yaml", "filters: [bin/filter.exe]\nto: plain\n");
+    work.write("p/doc.md", "word\n");
+    work.write("p/bin/filter.exe", "not run\n");
+    let program = work.path("p").join("bin").join("filter.exe");
+    let script = format!(
+        "$a=Get-Acl -LiteralPath '{0}';$a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL');Set-Acl -LiteralPath '{0}' -AclObject $a",
+        program.display()
+    );
+    let set = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
+        .output()
+        .expect("PowerShell runs");
+    assert!(set.status.success(), "{set:?}");
+    refused_on_windows(&work, r"\p\bin\filter.exe");
 }

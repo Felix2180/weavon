@@ -1190,3 +1190,35 @@ fn sandbox_host_forwards_run_process_until_cancellation() {
         .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
 }
+
+#[test]
+fn the_sandbox_host_writes_the_standard_streams_of_the_program() {
+    const CHILD: &str = "WEAVON_TEST_SANDBOX_STREAMS";
+    if std::env::var_os(CHILD).is_some() {
+        let mut host = SandboxHost::new(&Settings::default(), &[], "");
+        weavon::Host::write_standard_stream(&mut host, weavon::StandardStream::Output, b"<out>");
+        weavon::Host::write_standard_stream(&mut host, weavon::StandardStream::Error, b"<err\x1b>");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "convert::resource_tests::the_sandbox_host_writes_the_standard_streams_of_the_program",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+    assert!(has(&output.stdout, b"<out>"));
+    assert!(has(&output.stderr, "<err\u{241b}>".as_bytes()));
+}
+
+#[test]
+fn the_sandbox_host_gives_the_processor_time_of_the_native_host() {
+    let mut host = SandboxHost::new(&Settings::default(), &[], "");
+    let native = weavon::Host::processor_time(&mut weavon::NativeHost);
+    let sandbox = weavon::Host::processor_time(&mut host);
+    assert_eq!(sandbox.is_ok(), native.is_ok());
+    assert!(sandbox.is_err() || sandbox.is_ok_and(|time| time > std::time::Duration::ZERO));
+}

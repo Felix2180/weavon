@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use weavon_ast::Pandoc;
-use weavon_core::{Context, Error, Host, Output, Reader, Result, Text, Writer, WriterOptions};
+use weavon_core::{Context, Error, Output, Reader, Result, Text, Writer, WriterOptions};
 
 pub(crate) use weavon_core::error::BoxError;
 
@@ -54,10 +54,10 @@ pub use compliance::{
 };
 pub use embedded::{
     BatesSpec, DEFAULT_EMBEDDED_MAX_PAGES, EMBEDDED_FONT_FIELDS, EmbeddedPdfOptions,
-    MAX_ASSEMBLY_BYTES, MAX_EMBEDDED_MAX_PAGES, PDF_FALLBACK_DOCUMENT_CODE, PageSize,
-    PdfFallbackMode, PdfPreset, PdfStandard, embedded_font_meta_text, embedded_font_pack_paths,
-    embedded_font_path, write_embedded_pdf, write_embedded_pdf_from_writer_options,
-    write_embedded_pdf_from_writer_options_with_assembly,
+    FRAGMENT_ENGINES, MAX_ASSEMBLY_BYTES, MAX_EMBEDDED_MAX_PAGES, PDF_FALLBACK_DOCUMENT_CODE,
+    PageSize, PdfFallbackMode, PdfPreset, PdfStandard, embedded_font_meta_text,
+    embedded_font_pack_paths, embedded_font_path, write_embedded_pdf,
+    write_embedded_pdf_from_writer_options, write_embedded_pdf_from_writer_options_with_assembly,
 };
 pub use plan::{PDF_ENGINES, PdfPlan, resolve_pdf_plan, validate_pdf_engine};
 pub use reader::{
@@ -82,13 +82,7 @@ pub struct PdfOptions<'a> {
     pub variables: BTreeMap<Text, Text>,
     /// The destination for child standard error, including on success.
     pub stderr: Option<&'a mut dyn Write>,
-    /// Runs directly before each start of the engine program, with the
-    /// program. An error stops the conversion before the start.
-    pub check_start: Option<StartCheck<'a>>,
 }
-
-/// A check of the engine program, with the program as the second argument.
-pub type StartCheck<'a> = &'a dyn Fn(&mut dyn Host, &str) -> std::result::Result<(), Text>;
 
 /// Stages media, renders the intermediate document once, and produces PDF bytes.
 ///
@@ -114,7 +108,7 @@ pub fn make_pdf(
         ));
     }
 
-    let mut staging = Staging::new(host, plan.engine)?;
+    let mut staging = Staging::new(host, plan.engine, context.start_guard())?;
     let limits = context.limits;
     let prepared = media::prepare(
         doc,

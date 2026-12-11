@@ -1340,8 +1340,7 @@ fn write_pdf_document(
         weavon_pdf::PdfOptions {
             engine_arguments: &[],
             variables,
-            stderr: Some(&mut std::io::stderr()),
-            check_start: None,
+            stderr: Some(&mut crate::stderr::Child),
         },
         |doc, options, context| writer.write(doc, options, context),
     )

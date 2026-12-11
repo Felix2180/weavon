@@ -975,10 +975,13 @@ pub(crate) fn curl_fetch_once_with<H: Host + ?Sized>(
         headers.extend_from_slice(b"Accept-Encoding: gzip\n");
     }
     let arguments = curl_arguments(&effective_request, !headers.is_empty(), pin.as_ref());
+    let path_variable = host.environment_variable("PATH").unwrap_or_default();
+    let curl = super::start::find_on_absolute_path("curl", &path_variable, host)
+        .ok_or_else(|| http_error(url, "the curl program is not available"))?;
     let output = host
         .run_process_with_idle(
             &ProcessRequest {
-                program: "curl",
+                program: &curl,
                 arguments: &arguments,
                 input: &headers,
                 working_directory: None,

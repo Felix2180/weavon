@@ -61,12 +61,12 @@ pub(crate) fn apply(program: &str, args: &mut Vec<String>) -> Option<i32> {
     let options = match read(program, rest, ghcrts.as_deref()) {
         Ok(options) => options,
         Err(message) => {
-            let _ = std::io::stderr().write_all(message.as_bytes());
+            let _ = crate::stderr::text(&message);
             return Some(OPTION_EXIT_CODE);
         }
     };
     if !super::child::in_child() {
-        let _ = std::io::stderr().write_all(options.warnings.as_bytes());
+        let _ = crate::stderr::text(&options.warnings);
     }
     if options.info {
         return Some(0);

@@ -46,7 +46,7 @@ use weavon::{
 use weavon_yaml::Entrance;
 
 use super::assets::{self, AssetOptimizer, AssetReadPolicy};
-use super::document::{native_context, note};
+use super::document::{native_context, note, note_diagnostics};
 use super::output_record::{Existing, OutputRecord, Prune, recover_interrupted_build};
 use crate::settings::Settings;
 use weavon::shared::is_scheme_url as is_url_like;
@@ -2562,9 +2562,7 @@ fn emit_book_target(
                 }
             }
             let bytes = weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &opts, &mut ctx)?;
-            if !ctx.diagnostics().is_empty() {
-                note(weavon::render_human(ctx.diagnostics(), ctx.source_map(), false).trim_end());
-            }
+            note_diagnostics(&ctx);
             write_bytes_atomic(out_path, &bytes)?;
         }
         "html" | "html5" | "html4" => {

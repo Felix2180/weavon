@@ -38,6 +38,10 @@
         "count": 1,
         "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
       },
+      "site/data/proof.json": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
+      },
       "site/faster-pandoc.html": {
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
@@ -61,6 +65,10 @@
       "site/pandoc-server-rust.html": {
         "count": 2,
         "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/proof.html": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
       },
       "spec/server-summary.json": {
         "count": 1,
@@ -255,6 +263,8 @@
       "weavon-lua": 1
     },
     "host-call": {},
+    "process-start": {},
+    "stderr-write": {},
     "layer-link": {}
   },
   "allow": {

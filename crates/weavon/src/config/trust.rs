@@ -76,7 +76,8 @@ pub enum PdfEngine {
 }
 
 impl PdfEngine {
-    /// Reads a `pdf-engine` value.
+    /// Reads a `pdf-engine` value. Each value other than `embedded` names a
+    /// program.
     pub fn parse(value: &str) -> PdfEngine {
         if value == "embedded" {
             PdfEngine::Embedded
@@ -801,14 +802,14 @@ pub struct LocalScript<'a> {
 /// The trusted settings of one book target.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedTarget {
-    /// The output file of the target.
+    /// The output file name, relative to `output-dir`.
     pub output_file: Option<String>,
-    /// The style sheets of the target.
+    /// Style sheet paths or inline CSS.
     pub css: Vec<String>,
-    /// The template of the target.
+    /// The template path.
     pub template: Option<String>,
-    /// The reference document of the target.
+    /// The reference document path, for DOCX, ODT and PPTX output.
     pub reference_doc: Option<String>,
-    /// The syntax definition files of the target.
+    /// The KDE XML syntax definition files.
     pub syntax_definitions: Vec<String>,
 }
