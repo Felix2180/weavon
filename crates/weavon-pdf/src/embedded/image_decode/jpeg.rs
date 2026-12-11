@@ -254,18 +254,11 @@ pub(in super::super) fn decode_jpeg(
     }
     let max_peak = source_decode_budget(max_bytes);
     let mut pos = 2usize;
-    let mut qtables: [Option<[u16; 64]>; 4] = [None; 4];
-    let mut dc_tables: [Option<HuffTable>; 4] = [None, None, None, None];
-    let mut ac_tables: [Option<HuffTable>; 4] = [None, None, None, None];
-    let mut restart_interval = 0usize;
-    let mut adobe_transform: Option<u8> = None;
-    let mut progressive = false;
-    let mut width = 0u32;
-    let mut height = 0u32;
-    let mut comps: Vec<JpegComp> = Vec::new();
-    let mut max_h = 1usize;
-    let mut max_v = 1usize;
-    let mut scans_decoded = 0usize;
+    let mut state = JpegState {
+        max_h: 1,
+        max_v: 1,
+        ..JpegState::default()
+    };
 
     while pos < bytes.len() {
         context.check_deadline()?;
@@ -293,221 +286,35 @@ pub(in super::super) fn decode_jpeg(
         pos += seg_len;
 
         match marker {
-            0xDB => {
-                let mut i = 0usize;
-                while i < seg.len() {
-                    let info = seg[i];
-                    i += 1;
-                    let prec = info >> 4;
-                    let id = usize::from(info & 0x0F);
-                    if id >= 4 {
-                        return skip("invalid JPEG quantization table id");
-                    }
-                    let mut qt = [0u16; 64];
-                    if prec == 0 {
-                        if i + 64 > seg.len() {
-                            return skip("truncated JPEG DQT");
-                        }
-                        for k in 0..64 {
-                            qt[usize::from(ZIGZAG[k])] = u16::from(seg[i + k]);
-                        }
-                        i += 64;
-                    } else {
-                        if i + 128 > seg.len() {
-                            return skip("truncated JPEG 16-bit DQT");
-                        }
-                        for k in 0..64 {
-                            qt[usize::from(ZIGZAG[k])] =
-                                u16::from_be_bytes([seg[i + 2 * k], seg[i + 2 * k + 1]]);
-                        }
-                        i += 128;
-                    }
-                    qtables[id] = Some(qt);
-                }
-            }
-            0xC4 => {
-                let mut i = 0usize;
-                while i < seg.len() {
-                    let info = seg[i];
-                    i += 1;
-                    let tc = info >> 4;
-                    let th = usize::from(info & 0x0F);
-                    if th >= 4 || i + 16 > seg.len() {
-                        return skip("invalid JPEG DHT");
-                    }
-                    let mut counts = [0u8; 16];
-                    counts.copy_from_slice(&seg[i..i + 16]);
-                    i += 16;
-                    let total: usize = counts.iter().map(|&c| usize::from(c)).sum();
-                    if i + total > seg.len() {
-                        return skip("truncated JPEG DHT symbols");
-                    }
-                    let table = HuffTable::build(&counts, &seg[i..i + total])?;
-                    i += total;
-                    if tc == 0 {
-                        dc_tables[th] = Some(table);
-                    } else {
-                        ac_tables[th] = Some(table);
-                    }
-                }
-            }
+            0xDB => parse_dqt(seg, &mut state.qtables)?,
+            0xC4 => parse_dht(seg, &mut state.dc_tables, &mut state.ac_tables)?,
             0xDD => {
                 if seg.len() < 2 {
                     return skip("truncated JPEG DRI");
                 }
-                restart_interval = usize::from(u16::from_be_bytes([seg[0], seg[1]]));
+                state.restart_interval = usize::from(u16::from_be_bytes([seg[0], seg[1]]));
             }
             0xEE if seg.len() >= 12 && seg.starts_with(b"Adobe") => {
-                adobe_transform = Some(seg[11]);
+                state.adobe_transform = Some(seg[11]);
             }
-            0xC0 | 0xC2 => {
-                if !comps.is_empty() {
-                    return skip("the JPEG file has more than one frame");
-                }
-                progressive = marker == 0xC2;
-                if seg.len() < 6 || seg[0] != 8 {
-                    return skip("unsupported JPEG precision or truncated SOF");
-                }
-                height = u32::from(u16::from_be_bytes([seg[1], seg[2]]));
-                width = u32::from(u16::from_be_bytes([seg[3], seg[4]]));
-                check_input_dimensions(width, height)?;
-                let nf = usize::from(seg[5]);
-                if !matches!(nf, 1 | 3 | 4) || seg.len() < 6 + 3 * nf {
-                    return skip("unsupported JPEG component count");
-                }
-                let out_channels = if nf == 1 { 1 } else { 3 };
-                let _ = target_dimensions(width, height, out_channels, false, max_bytes)?;
-                max_h = 1;
-                max_v = 1;
-                for c in 0..nf {
-                    let id = seg[6 + 3 * c];
-                    let sf = seg[6 + 3 * c + 1];
-                    let h = usize::from(sf >> 4);
-                    let v = usize::from(sf & 0x0F);
-                    let qt = usize::from(seg[6 + 3 * c + 2]);
-                    if h == 0 || h > 4 || v == 0 || v > 4 || qt >= 4 {
-                        return skip("invalid JPEG sampling factors");
-                    }
-                    max_h = max_h.max(h);
-                    max_v = max_v.max(v);
-                    comps.push(JpegComp {
-                        id,
-                        h,
-                        v,
-                        qt,
-                        blocks_w: 0,
-                        blocks_h: 0,
-                        coeffs: Vec::new(),
-                    });
-                }
-                let mcu_cols = (width as usize).div_ceil(max_h * 8);
-                let mcu_rows = (height as usize).div_ceil(max_v * 8);
-                let mut total_blocks = 0usize;
-                let mut block_counts = Vec::with_capacity(comps.len());
-                for comp in &mut comps {
-                    comp.blocks_w = mcu_cols
-                        .checked_mul(comp.h)
-                        .ok_or_else(|| skip_str("JPEG dimensions overflow".to_owned()))?;
-                    comp.blocks_h = mcu_rows
-                        .checked_mul(comp.v)
-                        .ok_or_else(|| skip_str("JPEG dimensions overflow".to_owned()))?;
-                    let n = comp
-                        .blocks_w
-                        .checked_mul(comp.blocks_h)
-                        .ok_or_else(|| skip_str("JPEG block count overflow".to_owned()))?;
-                    total_blocks = total_blocks
-                        .checked_add(n)
-                        .ok_or_else(|| skip_str("JPEG block count overflow".to_owned()))?;
-                    block_counts.push(n);
-                }
-                // Budget peak memory before allocating any coefficient, plane, or RGB buffers.
-                let coeffs_bytes = total_blocks.checked_mul(std::mem::size_of::<[i16; 64]>());
-                let planes_bytes = total_blocks.checked_mul(64);
-                let rgb_bytes = (width as usize)
-                    .checked_mul(height as usize)
-                    .and_then(|p| p.checked_mul(out_channels));
-                let peak_idct =
-                    coeffs_bytes.and_then(|c| planes_bytes.and_then(|p| c.checked_add(p)));
-                let peak_rgb = planes_bytes.and_then(|p| rgb_bytes.and_then(|r| p.checked_add(r)));
-                let peak = match (peak_idct, peak_rgb) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    _ => None,
-                };
-                check_source_budget(peak, max_peak)?;
-                for (comp, n) in comps.iter_mut().zip(block_counts) {
-                    comp.coeffs = vec![[0i16; 64]; n];
-                }
-            }
-            0xDA => {
-                if comps.is_empty() {
-                    return skip("JPEG SOS before SOF");
-                }
-                if seg.is_empty() {
-                    return skip("truncated JPEG SOS");
-                }
-                let ns = usize::from(seg[0]);
-                if ns == 0 || seg.len() < 1 + 2 * ns + 3 {
-                    return skip("truncated JPEG SOS header");
-                }
-                let mut scan_comps = Vec::with_capacity(ns);
-                for i in 0..ns {
-                    let cid = seg[1 + 2 * i];
-                    let td_ta = seg[1 + 2 * i + 1];
-                    let td = usize::from(td_ta >> 4);
-                    let ta = usize::from(td_ta & 0x0F);
-                    let Some(cidx) = comps.iter().position(|c| c.id == cid) else {
-                        return skip("JPEG SOS references unknown component");
-                    };
-                    if td >= 4 || ta >= 4 {
-                        return skip("invalid JPEG Huffman table selector");
-                    }
-                    scan_comps.push((cidx, td, ta));
-                }
-                let ss = usize::from(seg[1 + 2 * ns]);
-                let se = usize::from(seg[1 + 2 * ns + 1]);
-                let ah_al = seg[1 + 2 * ns + 2];
-                let ah = ah_al >> 4;
-                let al = ah_al & 0x0F;
-                if ss > se || se >= 64 {
-                    return skip("invalid JPEG spectral selection");
-                }
-                let mut bits = JpegBits::new(bytes, pos);
-                decode_jpeg_scan(
-                    &mut bits,
-                    &mut comps,
-                    &scan_comps,
-                    &dc_tables,
-                    &ac_tables,
-                    max_h,
-                    max_v,
-                    width as usize,
-                    height as usize,
-                    restart_interval,
-                    progressive,
-                    ss,
-                    se,
-                    ah,
-                    al,
-                    context,
-                )?;
-                scans_decoded += 1;
-                pos = bits.advance_to_next_marker();
-            }
+            0xC0 | 0xC2 => state.parse_sof(marker, seg, max_bytes, max_peak)?,
+            0xDA => pos = state.decode_sos(bytes, pos, seg, context)?,
             _ => {}
         }
     }
 
-    if comps.is_empty() || scans_decoded == 0 {
+    if state.comps.is_empty() || state.scans_decoded == 0 {
         return skip("the JPEG file has no decodable scan");
     }
 
-    let out_channels = if comps.len() == 1 { 1 } else { 3 };
-    let (dst_w, dst_h) = target_dimensions(width, height, out_channels, false, max_bytes)?;
+    let out_channels = if state.comps.len() == 1 { 1 } else { 3 };
+    let (dst_w, dst_h) =
+        target_dimensions(state.width, state.height, out_channels, false, max_bytes)?;
 
     // Inverse DCT per component plane, freeing each coefficient array as we go.
-    let mut planes: Vec<(usize, usize, Vec<u8>)> = Vec::with_capacity(comps.len());
-    for comp in &mut comps {
-        let Some(qt) = qtables[comp.qt] else {
+    let mut planes: Vec<(usize, usize, Vec<u8>)> = Vec::with_capacity(state.comps.len());
+    for comp in &mut state.comps {
+        let Some(qt) = state.qtables[comp.qt] else {
             return skip("JPEG component references missing quantization table");
         };
         let coeffs_vec = std::mem::take(&mut comp.coeffs);
@@ -530,14 +337,14 @@ pub(in super::super) fn decode_jpeg(
         planes.push((pw, ph, plane));
     }
 
-    let w = width as usize;
-    let h = height as usize;
+    let w = state.width as usize;
+    let h = state.height as usize;
     let mut out = vec![0u8; w * h * out_channels];
     let sample = |comp_idx: usize, x: usize, y: usize| -> u8 {
-        let comp = &comps[comp_idx];
+        let comp = &state.comps[comp_idx];
         let (pw, _ph, plane) = &planes[comp_idx];
-        let sx = x * comp.h / max_h;
-        let sy = y * comp.v / max_v;
+        let sx = x * comp.h / state.max_h;
+        let sy = y * comp.v / state.max_v;
         plane[sy * pw + sx]
     };
 
@@ -546,7 +353,7 @@ pub(in super::super) fn decode_jpeg(
             context.check_deadline()?;
         }
         for x in 0..w {
-            match comps.len() {
+            match state.comps.len() {
                 1 => {
                     out[y * w + x] = sample(0, x, y);
                 }
@@ -554,7 +361,7 @@ pub(in super::super) fn decode_jpeg(
                     let c0 = sample(0, x, y);
                     let c1 = sample(1, x, y);
                     let c2 = sample(2, x, y);
-                    let (r, g, b) = if adobe_transform == Some(0) {
+                    let (r, g, b) = if state.adobe_transform == Some(0) {
                         (c0, c1, c2)
                     } else {
                         ycbcr_to_rgb(c0, c1, c2)
@@ -569,39 +376,7 @@ pub(in super::super) fn decode_jpeg(
                     let c1 = sample(1, x, y);
                     let c2 = sample(2, x, y);
                     let k = sample(3, x, y);
-                    let (r, g, b) = match adobe_transform {
-                        Some(2) => {
-                            // Adobe YCCK: YCbCr encodes (C, M, Y) ink amounts; invert each channel
-                            // before scaling by inverted K (matching libjpeg-turbo ycck_cmyk_convert).
-                            let (c_ink, m_ink, y_ink) = ycbcr_to_rgb(c0, c1, c2);
-                            let c_inv = 255u16 - u16::from(c_ink);
-                            let m_inv = 255u16 - u16::from(m_ink);
-                            let y_inv = 255u16 - u16::from(y_ink);
-                            let k16 = u16::from(k);
-                            (
-                                ((c_inv * k16 + 127) / 255) as u8,
-                                ((m_inv * k16 + 127) / 255) as u8,
-                                ((y_inv * k16 + 127) / 255) as u8,
-                            )
-                        }
-                        Some(_) => {
-                            // Adobe inverted CMYK.
-                            (
-                                (u16::from(c0) * u16::from(k) / 255) as u8,
-                                (u16::from(c1) * u16::from(k) / 255) as u8,
-                                (u16::from(c2) * u16::from(k) / 255) as u8,
-                            )
-                        }
-                        None => {
-                            // Standard non-inverted CMYK.
-                            let k_inv = 255u16 - u16::from(k);
-                            (
-                                ((255 - u16::from(c0)) * k_inv / 255) as u8,
-                                ((255 - u16::from(c1)) * k_inv / 255) as u8,
-                                ((255 - u16::from(c2)) * k_inv / 255) as u8,
-                            )
-                        }
-                    };
+                    let (r, g, b) = cmyk_pixel(c0, c1, c2, k, state.adobe_transform);
                     let idx = (y * w + x) * 3;
                     out[idx] = r;
                     out[idx + 1] = g;
@@ -613,7 +388,15 @@ pub(in super::super) fn decode_jpeg(
     }
     drop(planes);
 
-    let (color, _) = downscale_buffers(width, height, out_channels, out, None, dst_w, dst_h);
+    let (color, _) = downscale_buffers(
+        state.width,
+        state.height,
+        out_channels,
+        out,
+        None,
+        dst_w,
+        dst_h,
+    );
     Ok(DecodedImage {
         width: dst_w,
         height: dst_h,
@@ -625,6 +408,273 @@ pub(in super::super) fn decode_jpeg(
         color,
         alpha: None,
     })
+}
+
+#[derive(Default)]
+struct JpegState {
+    qtables: [Option<[u16; 64]>; 4],
+    dc_tables: [Option<HuffTable>; 4],
+    ac_tables: [Option<HuffTable>; 4],
+    restart_interval: usize,
+    adobe_transform: Option<u8>,
+    progressive: bool,
+    width: u32,
+    height: u32,
+    comps: Vec<JpegComp>,
+    max_h: usize,
+    max_v: usize,
+    scans_decoded: usize,
+}
+
+impl JpegState {
+    fn parse_sof(
+        &mut self,
+        marker: u8,
+        seg: &[u8],
+        max_bytes: usize,
+        max_peak: usize,
+    ) -> Result<(), Failure> {
+        if !self.comps.is_empty() {
+            return skip("the JPEG file has more than one frame");
+        }
+        self.progressive = marker == 0xC2;
+        if seg.len() < 6 || seg[0] != 8 {
+            return skip("unsupported JPEG precision or truncated SOF");
+        }
+        self.height = u32::from(u16::from_be_bytes([seg[1], seg[2]]));
+        self.width = u32::from(u16::from_be_bytes([seg[3], seg[4]]));
+        check_input_dimensions(self.width, self.height)?;
+        let nf = usize::from(seg[5]);
+        if !matches!(nf, 1 | 3 | 4) || seg.len() < 6 + 3 * nf {
+            return skip("unsupported JPEG component count");
+        }
+        let out_channels = if nf == 1 { 1 } else { 3 };
+        let _ = target_dimensions(self.width, self.height, out_channels, false, max_bytes)?;
+        self.max_h = 1;
+        self.max_v = 1;
+        for c in 0..nf {
+            let id = seg[6 + 3 * c];
+            let sf = seg[6 + 3 * c + 1];
+            let h = usize::from(sf >> 4);
+            let v = usize::from(sf & 0x0F);
+            let qt = usize::from(seg[6 + 3 * c + 2]);
+            if h == 0 || h > 4 || v == 0 || v > 4 || qt >= 4 {
+                return skip("invalid JPEG sampling factors");
+            }
+            self.max_h = self.max_h.max(h);
+            self.max_v = self.max_v.max(v);
+            self.comps.push(JpegComp {
+                id,
+                h,
+                v,
+                qt,
+                blocks_w: 0,
+                blocks_h: 0,
+                coeffs: Vec::new(),
+            });
+        }
+        let mcu_cols = (self.width as usize).div_ceil(self.max_h * 8);
+        let mcu_rows = (self.height as usize).div_ceil(self.max_v * 8);
+        let mut total_blocks = 0usize;
+        let mut block_counts = Vec::with_capacity(self.comps.len());
+        for comp in &mut self.comps {
+            comp.blocks_w = mcu_cols
+                .checked_mul(comp.h)
+                .ok_or_else(|| skip_str("JPEG dimensions overflow".to_owned()))?;
+            comp.blocks_h = mcu_rows
+                .checked_mul(comp.v)
+                .ok_or_else(|| skip_str("JPEG dimensions overflow".to_owned()))?;
+            let n = comp
+                .blocks_w
+                .checked_mul(comp.blocks_h)
+                .ok_or_else(|| skip_str("JPEG block count overflow".to_owned()))?;
+            total_blocks = total_blocks
+                .checked_add(n)
+                .ok_or_else(|| skip_str("JPEG block count overflow".to_owned()))?;
+            block_counts.push(n);
+        }
+        // Budget peak memory before allocating any coefficient, plane, or RGB buffers.
+        let coeffs_bytes = total_blocks.checked_mul(std::mem::size_of::<[i16; 64]>());
+        let planes_bytes = total_blocks.checked_mul(64);
+        let rgb_bytes = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|p| p.checked_mul(out_channels));
+        let peak_idct = coeffs_bytes.and_then(|c| planes_bytes.and_then(|p| c.checked_add(p)));
+        let peak_rgb = planes_bytes.and_then(|p| rgb_bytes.and_then(|r| p.checked_add(r)));
+        let peak = match (peak_idct, peak_rgb) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            _ => None,
+        };
+        check_source_budget(peak, max_peak)?;
+        for (comp, n) in self.comps.iter_mut().zip(block_counts) {
+            comp.coeffs = vec![[0i16; 64]; n];
+        }
+        Ok(())
+    }
+
+    fn decode_sos(
+        &mut self,
+        bytes: &[u8],
+        pos: usize,
+        seg: &[u8],
+        context: &Context,
+    ) -> Result<usize, Failure> {
+        if self.comps.is_empty() {
+            return skip("JPEG SOS before SOF");
+        }
+        if seg.is_empty() {
+            return skip("truncated JPEG SOS");
+        }
+        let ns = usize::from(seg[0]);
+        if ns == 0 || seg.len() < 1 + 2 * ns + 3 {
+            return skip("truncated JPEG SOS header");
+        }
+        let mut scan_comps = Vec::with_capacity(ns);
+        for i in 0..ns {
+            let cid = seg[1 + 2 * i];
+            let td_ta = seg[1 + 2 * i + 1];
+            let td = usize::from(td_ta >> 4);
+            let ta = usize::from(td_ta & 0x0F);
+            let Some(cidx) = self.comps.iter().position(|c| c.id == cid) else {
+                return skip("JPEG SOS references unknown component");
+            };
+            if td >= 4 || ta >= 4 {
+                return skip("invalid JPEG Huffman table selector");
+            }
+            scan_comps.push((cidx, td, ta));
+        }
+        let ss = usize::from(seg[1 + 2 * ns]);
+        let se = usize::from(seg[1 + 2 * ns + 1]);
+        let ah_al = seg[1 + 2 * ns + 2];
+        let ah = ah_al >> 4;
+        let al = ah_al & 0x0F;
+        if ss > se || se >= 64 {
+            return skip("invalid JPEG spectral selection");
+        }
+        let mut bits = JpegBits::new(bytes, pos);
+        decode_jpeg_scan(
+            &mut bits,
+            &mut self.comps,
+            &scan_comps,
+            &self.dc_tables,
+            &self.ac_tables,
+            self.max_h,
+            self.max_v,
+            self.width as usize,
+            self.height as usize,
+            self.restart_interval,
+            self.progressive,
+            ss,
+            se,
+            ah,
+            al,
+            context,
+        )?;
+        self.scans_decoded += 1;
+        Ok(bits.advance_to_next_marker())
+    }
+}
+
+fn parse_dqt(seg: &[u8], qtables: &mut [Option<[u16; 64]>; 4]) -> Result<(), Failure> {
+    let mut i = 0usize;
+    while i < seg.len() {
+        let info = seg[i];
+        i += 1;
+        let prec = info >> 4;
+        let id = usize::from(info & 0x0F);
+        if id >= 4 {
+            return skip("invalid JPEG quantization table id");
+        }
+        let mut qt = [0u16; 64];
+        if prec == 0 {
+            if i + 64 > seg.len() {
+                return skip("truncated JPEG DQT");
+            }
+            for k in 0..64 {
+                qt[usize::from(ZIGZAG[k])] = u16::from(seg[i + k]);
+            }
+            i += 64;
+        } else {
+            if i + 128 > seg.len() {
+                return skip("truncated JPEG 16-bit DQT");
+            }
+            for k in 0..64 {
+                qt[usize::from(ZIGZAG[k])] =
+                    u16::from_be_bytes([seg[i + 2 * k], seg[i + 2 * k + 1]]);
+            }
+            i += 128;
+        }
+        qtables[id] = Some(qt);
+    }
+    Ok(())
+}
+
+fn parse_dht(
+    seg: &[u8],
+    dc_tables: &mut [Option<HuffTable>; 4],
+    ac_tables: &mut [Option<HuffTable>; 4],
+) -> Result<(), Failure> {
+    let mut i = 0usize;
+    while i < seg.len() {
+        let info = seg[i];
+        i += 1;
+        let tc = info >> 4;
+        let th = usize::from(info & 0x0F);
+        if th >= 4 || i + 16 > seg.len() {
+            return skip("invalid JPEG DHT");
+        }
+        let mut counts = [0u8; 16];
+        counts.copy_from_slice(&seg[i..i + 16]);
+        i += 16;
+        let total: usize = counts.iter().map(|&c| usize::from(c)).sum();
+        if i + total > seg.len() {
+            return skip("truncated JPEG DHT symbols");
+        }
+        let table = HuffTable::build(&counts, &seg[i..i + total])?;
+        i += total;
+        if tc == 0 {
+            dc_tables[th] = Some(table);
+        } else {
+            ac_tables[th] = Some(table);
+        }
+    }
+    Ok(())
+}
+
+fn cmyk_pixel(c0: u8, c1: u8, c2: u8, k: u8, adobe_transform: Option<u8>) -> (u8, u8, u8) {
+    match adobe_transform {
+        Some(2) => {
+            // Adobe YCCK: YCbCr encodes (C, M, Y) ink amounts; invert each channel
+            // before scaling by inverted K (matching libjpeg-turbo ycck_cmyk_convert).
+            let (c_ink, m_ink, y_ink) = ycbcr_to_rgb(c0, c1, c2);
+            let c_inv = 255u16 - u16::from(c_ink);
+            let m_inv = 255u16 - u16::from(m_ink);
+            let y_inv = 255u16 - u16::from(y_ink);
+            let k16 = u16::from(k);
+            (
+                ((c_inv * k16 + 127) / 255) as u8,
+                ((m_inv * k16 + 127) / 255) as u8,
+                ((y_inv * k16 + 127) / 255) as u8,
+            )
+        }
+        Some(_) => {
+            // Adobe inverted CMYK.
+            (
+                (u16::from(c0) * u16::from(k) / 255) as u8,
+                (u16::from(c1) * u16::from(k) / 255) as u8,
+                (u16::from(c2) * u16::from(k) / 255) as u8,
+            )
+        }
+        None => {
+            // Standard non-inverted CMYK.
+            let k_inv = 255u16 - u16::from(k);
+            (
+                ((255 - u16::from(c0)) * k_inv / 255) as u8,
+                ((255 - u16::from(c1)) * k_inv / 255) as u8,
+                ((255 - u16::from(c2)) * k_inv / 255) as u8,
+            )
+        }
+    }
 }
 
 #[expect(
