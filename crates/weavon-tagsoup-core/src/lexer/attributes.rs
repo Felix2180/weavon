@@ -55,11 +55,6 @@ impl<'a> CompactLexer<'a> {
         }
     }
 
-    /// Fast path for normal open tags with standard double-quoted attributes
-    /// (lowercase ASCII keys, values free of `&` / `"`).
-    ///
-    /// Returns `false`, with the lexer and the attributes as before, on any
-    /// unusual syntax, so the caller falls back to the full state machine.
     #[inline(always)]
     fn fast_quoted_attrs(&mut self, attr_start: usize) -> bool {
         let bytes = self.input.as_bytes();
@@ -119,7 +114,6 @@ impl<'a> CompactLexer<'a> {
         false
     }
 
-    /// Runs the attribute state machine up to the end of the tag.
     #[inline(always)]
     fn attr_states(&mut self, tag_type: TagType, is_close: bool) -> TagEnd {
         let xml = tag_type == TagType::Xml;
@@ -302,9 +296,6 @@ impl<'a> CompactLexer<'a> {
         end
     }
 
-    /// Reads an attribute name that starts with `b` and returns the next state.
-    ///
-    /// A `key="plain"` or `key='plain'` value with no `&` entity is read at once.
     #[inline(always)]
     fn att_name(
         &mut self,
@@ -356,7 +347,6 @@ impl<'a> CompactLexer<'a> {
         TagState::AttName
     }
 
-    /// Starts an attribute value at `b`.
     #[inline(always)]
     fn before_att_value(
         &mut self,
@@ -399,7 +389,6 @@ impl<'a> CompactLexer<'a> {
         }
     }
 
-    /// Reads one byte that ends or escapes an unquoted attribute value.
     #[inline(always)]
     fn att_value_unquoted(
         &mut self,
@@ -437,7 +426,6 @@ impl<'a> CompactLexer<'a> {
         }
     }
 
-    /// Stores the pending attribute value, if any, in the attribute list.
     #[inline(always)]
     fn finish_attr(
         &mut self,
