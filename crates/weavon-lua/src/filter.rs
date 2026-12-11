@@ -404,9 +404,6 @@ enum ScopedOp {
     System,
 }
 
-const TEXT_BLOCK_BYTES: usize = 160;
-const LOG_ENTRY_BYTES: usize = 2 * std::mem::size_of::<LogMessage>() + TEXT_BLOCK_BYTES;
-
 #[inline(never)]
 fn run_scoped_op(
     op: ScopedOp,
@@ -417,13 +414,20 @@ fn run_scoped_op(
     os: &RefCell<Os>,
     arguments: Variadic<Value>,
 ) -> mlua::Result<MultiValue> {
-    if let (ScopedOp::Warn | ScopedOp::Print, Some(Value::String(text))) = (op, arguments.first()) {
+    if let (ScopedOp::Print, Some(Value::String(text))) = (op, arguments.first()) {
         crate::vfs::charge_bytes(lua, text.as_bytes().len())?;
     }
     if matches!(op, ScopedOp::Warn) {
         if let Some(Value::String(message)) = arguments.first()
             && let Ok(mut context) = context.try_borrow_mut()
         {
+            let position = caller_position(lua);
+            crate::log::keep_log_message(
+                lua,
+                environment.mode,
+                message.as_bytes().len(),
+                position.as_ref(),
+            )?;
             if matches!(arguments.get(1), Some(Value::Boolean(true))) {
                 let mut line = b"Lua warning: ".to_vec();
                 line.extend_from_slice(&message.as_bytes());
@@ -435,14 +439,6 @@ fn run_scoped_op(
                         .host()
                         .write_standard_stream(StandardStream::Error, &line);
                 }
-            }
-            let position = caller_position(lua);
-            if environment.mode != Mode::Full {
-                let source = position
-                    .as_ref()
-                    .map_or(0, |position| position.source.len());
-                let bytes = message.as_bytes().len().saturating_add(source);
-                crate::tree::keep_lua(lua, bytes.saturating_add(LOG_ENTRY_BYTES))?;
             }
             context.report(LogMessage::ScriptingWarning(message.text(), position));
         }
