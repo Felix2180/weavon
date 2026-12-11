@@ -781,6 +781,7 @@ fn is_zip_path(path: &str) -> bool {
 #[inline(never)]
 fn write_chunked_html_dir(dir: &str, zip: &[u8]) -> Result<()> {
     use weavon_archive::zip::{Archive, ArchiveLimits};
+    crate::memory::end_watch_before_output();
     crate::memory::child::record_output(Path::new(dir));
     create_parent_dirs(dir)?;
     std::fs::create_dir(dir).map_err(|error| io_error(dir, "createDirectory", &error))?;
@@ -844,6 +845,7 @@ fn stream_json_output(
     } else {
         b"\n"
     };
+    crate::memory::end_watch_before_output();
     match output {
         Some(path) => {
             crate::memory::child::record_output(Path::new(path));
