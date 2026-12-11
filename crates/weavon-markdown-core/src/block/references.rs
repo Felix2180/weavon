@@ -64,66 +64,7 @@ impl Parser {
             used += more;
             t = t.get(..start)?.trim_end_matches(SPACE);
         }
-        let has_attributes = self.ext(Extension::LinkAttributes);
-        let attr_only = has_attributes && t.starts_with('{') && self.parse_attr(t).is_some();
-        let (url_str, after_raw): (&str, &str) =
-            if attr_only || title_of_cow(t).is_some_and(|(_, rest)| blank(rest)) {
-                ("", t)
-            } else if let Some(inner) = t.strip_prefix('<')
-                && let Some(close) = inner.find('>')
-            {
-                (inner.get(..close)?, inner.get(close + 1..)?)
-            } else {
-                // The destination can contain spaces. It ends where a title or
-                // attributes start after white space.
-                // A title ends at the end of the text, so only an opening mark
-                // that pairs with the last character can start it.
-                let trimmed_t = t.trim_end_matches(SPACE);
-                let last_b = trimmed_t.as_bytes().last().copied().unwrap_or(0);
-                let t_bytes = t.as_bytes();
-                let mut end = t.len();
-                for (i, &b) in t_bytes.iter().enumerate() {
-                    if i == 0 || !matches!(b, b'"' | b'\'' | b'(' | b'{') {
-                        continue;
-                    }
-                    let pairs_ok = last_b == b'}'
-                        || match b {
-                            b'"' => last_b == b'"',
-                            b'\'' => last_b == b'\'',
-                            b'(' => last_b == b')',
-                            _ => false,
-                        };
-                    if !pairs_ok {
-                        continue;
-                    }
-                    let prev_ws = if t_bytes[i - 1] < 0x80 {
-                        t_bytes[i - 1] == b' ' || (0x09..=0x0D).contains(&t_bytes[i - 1])
-                    } else {
-                        t.get(..i).is_some_and(|b| b.ends_with(char::is_whitespace))
-                    };
-                    if !prev_ws {
-                        continue;
-                    }
-                    let tail = t.get(i..).unwrap_or("");
-                    if title_of_cow(tail).is_some_and(|(_, r)| {
-                        let r = r.trim_matches(SPACE);
-                        r.is_empty() || r.starts_with('{')
-                    }) || (has_attributes
-                        && b == b'{'
-                        && self.parse_attr(tail.trim_matches(SPACE)).is_some())
-                    {
-                        end = i;
-                        break;
-                    }
-                }
-                let destination = t.get(..end)?.trim_end_matches(SPACE);
-                // A closed title or attribute group in the middle of the
-                // destination makes the line no definition.
-                if self.has_inner_title(t, end) {
-                    return None;
-                }
-                (destination, t.get(end..)?)
-            };
+        let (url_str, after_raw) = self.reference_destination(t)?;
         let mut after: &str = after_raw.trim_matches(SPACE);
         if after.is_empty()
             && let Some(next) = lines.get(used)
@@ -178,6 +119,89 @@ impl Parser {
             return None;
         };
         let key = normalize_key(label);
+        let target = self.reference_target(url_str, title);
+        if self
+            .refs
+            .get(&key)
+            .is_some_and(|old| old.0 != target || old.1 != attr)
+        {
+            let pos = self.pos(first.n);
+            self.warn(LogMessage::DuplicateLinkReference(
+                format!("[{label}]").into(),
+                pos,
+            ));
+        }
+        self.longest_key = self.longest_key.max(key.chars().count());
+        self.refs.insert(key, (target, attr));
+        Some(used)
+    }
+
+    /// Splits the text after the label into the destination and the text
+    /// after it.
+    fn reference_destination<'t>(&self, t: &'t str) -> Option<(&'t str, &'t str)> {
+        let has_attributes = self.ext(Extension::LinkAttributes);
+        let attr_only = has_attributes && t.starts_with('{') && self.parse_attr(t).is_some();
+        if attr_only || title_of_cow(t).is_some_and(|(_, rest)| blank(rest)) {
+            return Some(("", t));
+        }
+        if let Some(inner) = t.strip_prefix('<')
+            && let Some(close) = inner.find('>')
+        {
+            return Some((inner.get(..close)?, inner.get(close + 1..)?));
+        }
+        // The destination can contain spaces. It ends where a title or
+        // attributes start after white space.
+        // A title ends at the end of the text, so only an opening mark
+        // that pairs with the last character can start it.
+        let trimmed_t = t.trim_end_matches(SPACE);
+        let last_b = trimmed_t.as_bytes().last().copied().unwrap_or(0);
+        let t_bytes = t.as_bytes();
+        let mut end = t.len();
+        for (i, &b) in t_bytes.iter().enumerate() {
+            if i == 0 || !matches!(b, b'"' | b'\'' | b'(' | b'{') {
+                continue;
+            }
+            let pairs_ok = last_b == b'}'
+                || match b {
+                    b'"' => last_b == b'"',
+                    b'\'' => last_b == b'\'',
+                    b'(' => last_b == b')',
+                    _ => false,
+                };
+            if !pairs_ok {
+                continue;
+            }
+            let prev_ws = if t_bytes[i - 1] < 0x80 {
+                t_bytes[i - 1] == b' ' || (0x09..=0x0D).contains(&t_bytes[i - 1])
+            } else {
+                t.get(..i).is_some_and(|b| b.ends_with(char::is_whitespace))
+            };
+            if !prev_ws {
+                continue;
+            }
+            let tail = t.get(i..).unwrap_or("");
+            if title_of_cow(tail).is_some_and(|(_, r)| {
+                let r = r.trim_matches(SPACE);
+                r.is_empty() || r.starts_with('{')
+            }) || (has_attributes
+                && b == b'{'
+                && self.parse_attr(tail.trim_matches(SPACE)).is_some())
+            {
+                end = i;
+                break;
+            }
+        }
+        let destination = t.get(..end)?.trim_end_matches(SPACE);
+        // A closed title or attribute group in the middle of the
+        // destination makes the line no definition.
+        if self.has_inner_title(t, end) {
+            return None;
+        }
+        Some((destination, t.get(end..)?))
+    }
+
+    /// Builds the target from the raw destination and title.
+    fn reference_target(&self, url_str: &str, title: Cow<'_, str>) -> Target {
         let url_fast = url_str.as_bytes().iter().all(|&b| {
             b > b' '
                 && b < 0x7F
@@ -214,21 +238,7 @@ impl Parser {
         } else {
             title
         };
-        let target = Target::new(url, title.as_ref());
-        if self
-            .refs
-            .get(&key)
-            .is_some_and(|old| old.0 != target || old.1 != attr)
-        {
-            let pos = self.pos(first.n);
-            self.warn(LogMessage::DuplicateLinkReference(
-                format!("[{label}]").into(),
-                pos,
-            ));
-        }
-        self.longest_key = self.longest_key.max(key.chars().count());
-        self.refs.insert(key, (target, attr));
-        Some(used)
+        Target::new(url, title.as_ref())
     }
 
     /// Tells whether a title (`"t"`, `'t'`, `(t)`) or attributes (`{.c}`)
