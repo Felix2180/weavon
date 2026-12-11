@@ -2389,7 +2389,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-markdown-core/src/tables.rs",
+      "path": "crates/weavon-markdown-core/src/tables/pipes.rs",
       "text": "/// Single-pass fast splitter for short (`<= 256` bytes) pipe rows free of",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
