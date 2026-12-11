@@ -158,7 +158,7 @@ impl Container {
 type Literal = (Pos, LiteralEnd);
 
 impl Frame {
-    fn reported(&self, last_indented: usize) -> bool {
+    fn answer_is_memoizable(&self, last_indented: usize) -> bool {
         !self.quoted && (self.open.0 == 0 || last_indented <= self.open.0)
     }
 }
@@ -179,11 +179,11 @@ struct RunState {
     /// the value).
     quoted: bool,
     quote_ends: RawEnds,
-    cdata: Option<(Pos, Text, std::result::Result<Pos, usize>)>,
-    no_close_gt: Option<(Pos, usize)>,
-    i: usize,
-    lead: bool,
-    block_lead: Option<bool>,
+    cdata: Option<CdataSearch>,
+    no_close_gt: Option<GtMiss>,
+    byte_index: usize,
+    only_tags_before: bool,
+    block_can_start: bool,
     comment_run: bool,
     tag_ended: bool,
     code_after: bool,
@@ -191,22 +191,28 @@ struct RunState {
     container_lead: Option<usize>,
 }
 
+struct CdataSearch {
+    from: Pos,
+    enclosing: Text,
+    answer: std::result::Result<Pos, usize>,
+}
+
 #[derive(Clone, Copy)]
 struct ScanLine<'l> {
     lines: &'l [Ln],
-    off: usize,
+    index_offset: usize,
     j: usize,
     t: &'l str,
     starts_block: bool,
     indent: usize,
-    scope: usize,
+    container_end: usize,
 }
 
 #[derive(Clone, Copy)]
 struct ByteAt {
     b: u8,
-    at_lead: bool,
-    at_block_lead: Option<bool>,
+    only_tags_before: bool,
+    block_can_start: bool,
     after_comment: bool,
     prev_after_tag: bool,
 }
@@ -332,7 +338,7 @@ impl<'a> CloserScan<'a> {
             let t = line.t();
             // The loop over the bytes below counts its own steps.
             crate::step(1);
-            st.i = 0;
+            st.byte_index = 0;
             let starts_block = std::mem::replace(&mut st.block_start, line.is_blank());
             // The elements of a container end with it.
             let container_ended = st.container.is_some_and(|end| end <= j);
@@ -353,7 +359,7 @@ impl<'a> CloserScan<'a> {
             if code_line && st.fence.is_none() && st.literal_until.is_none() {
                 continue;
             }
-            st.block_lead = Some(starts_block || j == 0);
+            st.block_can_start = starts_block || j == 0;
             st.comment_run = false;
             st.tag_ended = false;
             if let Some(((end_line, end_byte), end_kind)) = st.literal_until {
@@ -376,7 +382,7 @@ impl<'a> CloserScan<'a> {
             }
             st.container_lead = None;
             if st.container.is_none()
-                && st.i == 0
+                && st.byte_index == 0
                 && j > 0
                 && (starts_block || container_ended)
                 && let Some(kind) = Container::at(parser, t, indent)
@@ -388,32 +394,33 @@ impl<'a> CloserScan<'a> {
             }
             let scan_line = ScanLine {
                 lines,
-                off,
+                index_offset: off,
                 j,
                 t,
                 starts_block,
                 indent,
-                scope: st.container.unwrap_or(usize::MAX),
+                container_end: st.container.unwrap_or(usize::MAX),
             };
             let bytes = t.as_bytes();
-            st.lead = st.i == 0;
-            while let Some(&b) = bytes.get(st.i) {
+            st.only_tags_before = st.byte_index == 0;
+            while let Some(&b) = bytes.get(st.byte_index) {
                 crate::step(1);
-                if st.container_lead == Some(st.i) {
-                    st.block_lead = Some(true);
+                if st.container_lead == Some(st.byte_index) {
+                    st.block_can_start = true;
                 }
-                let at_lead = std::mem::replace(&mut st.lead, st.stack.is_empty() && b == b' ');
-                let at_block_lead = st.block_lead;
+                let only_tags_before =
+                    std::mem::replace(&mut st.only_tags_before, st.stack.is_empty() && b == b' ');
+                let block_can_start = st.block_can_start;
                 let prev_after_tag = std::mem::take(&mut st.tag_ended);
                 let mut after_comment = st.comment_run;
                 if b != b' ' {
-                    st.block_lead = None;
+                    st.block_can_start = false;
                     after_comment = std::mem::take(&mut st.comment_run);
                 }
                 let at = ByteAt {
                     b,
-                    at_lead,
-                    at_block_lead,
+                    only_tags_before,
+                    block_can_start,
                     after_comment,
                     prev_after_tag,
                 };
@@ -429,7 +436,7 @@ impl<'a> CloserScan<'a> {
             st.code_may_start |= st.bare_open || st.code_after;
         }
         for frame in st.stack {
-            if frame.name == self.name && frame.reported(st.last_indented) {
+            if frame.name == self.name && frame.answer_is_memoizable(st.last_indented) {
                 found(frame.open, None, lines.len() - frame.open.0);
             }
         }
@@ -450,20 +457,20 @@ impl ScanLine<'_> {
     fn view(&self) -> View<'_> {
         View {
             lines: self.lines,
-            at: self.off,
+            at: self.index_offset,
         }
     }
 
     fn local(&self, (line, byte): Pos) -> Pos {
-        (line - self.off, byte)
+        (line - self.index_offset, byte)
     }
 }
 
 impl ByteAt {
     fn block_place(self, st: &RunState, line: &ScanLine<'_>) -> bool {
-        self.at_block_lead == Some(true)
-            && (st.i <= line.indent
-                || st.container_lead == Some(st.i)
+        self.block_can_start
+            && (st.byte_index <= line.indent
+                || st.container_lead == Some(st.byte_index)
                 || self.after_comment
                 || self.prev_after_tag)
     }
@@ -485,18 +492,18 @@ impl RunState {
     #[inline(always)]
     fn literal_line(&mut self, t: &str, end_byte: usize, end_kind: LiteralEnd) {
         self.literal_until = None;
-        self.i = end_byte;
+        self.byte_index = end_byte;
         match end_kind {
             LiteralEnd::Inline => {
-                self.block_lead = None;
+                self.block_can_start = false;
             }
             LiteralEnd::Tag { raw, eats_space } => {
                 let tail = t.get(end_byte..).unwrap_or("");
                 if !eats_space && !blank(tail) && super::super::indent(tail) >= 4 {
                     self.code_after = true;
-                    self.i = t.len();
+                    self.byte_index = t.len();
                 } else {
-                    self.block_lead = Some(true);
+                    self.block_can_start = true;
                     self.comment_run = eats_space;
                     self.tag_ended = !eats_space;
                     if blank(tail) {
@@ -506,7 +513,7 @@ impl RunState {
                 }
             }
             LiteralEnd::Comment => {
-                self.block_lead = Some(true);
+                self.block_can_start = true;
                 self.comment_run = true;
                 if t.get(end_byte..).is_some_and(blank) {
                     self.block_start = true;
@@ -518,9 +525,9 @@ impl RunState {
 
     #[inline(always)]
     fn after_tag(&mut self, t: &str, end: Pos) {
-        self.i = end.1;
+        self.byte_index = end.1;
         self.block_start = t.get(end.1..).is_some_and(blank);
-        self.block_lead = Some(true);
+        self.block_can_start = true;
         self.tag_ended = true;
     }
 
@@ -557,9 +564,9 @@ impl RunState {
         }
         let end = closing_tag_end_cached(
             line.lines,
-            (line.j, self.i),
+            (line.j, self.byte_index),
             top.name.len(),
-            line.scope,
+            line.container_end,
             &mut self.no_close_gt,
         )?;
         self.stack.pop();

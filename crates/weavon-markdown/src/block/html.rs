@@ -159,21 +159,30 @@ fn closing_tag_end_cached(
     from: Pos,
     len: usize,
     limit: usize,
-    no_gt: &mut Option<(Pos, usize)>,
+    no_gt: &mut Option<GtMiss>,
 ) -> Option<Pos> {
     let start = (from.0, from.1 + len + 2);
     let bound = limit.min(lines.len());
-    if let Some((miss_pos, miss_bound)) = *no_gt
-        && start >= miss_pos
-        && bound <= miss_bound
+    if let Some(miss) = *no_gt
+        && start >= miss.from
+        && bound <= miss.line_bound
     {
         return None;
     }
     let found = closing_tag_end_in(lines, from, len, bound);
     if found.is_none() {
-        *no_gt = Some((start, bound));
+        *no_gt = Some(GtMiss {
+            from: start,
+            line_bound: bound,
+        });
     }
     found
+}
+
+#[derive(Clone, Copy)]
+struct GtMiss {
+    from: Pos,
+    line_bound: usize,
 }
 
 /// Returns the end position of a raw TeX block (a non-math `\begin{...}`

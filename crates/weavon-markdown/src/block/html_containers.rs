@@ -15,14 +15,14 @@ struct ElementTag<'t> {
     tag_len: usize,
     tag_lines: usize,
     open_byte: usize,
-    block_end: usize,
+    joined_lines: usize,
     after_tag: &'t str,
     native_div: bool,
 }
 
 impl ElementTag<'_> {
     fn line_len(&self, after: &str) -> usize {
-        if self.block_end <= 1 {
+        if self.joined_lines <= 1 {
             after.len()
         } else {
             after.find('\n').unwrap_or(after.len())
@@ -39,7 +39,7 @@ fn joined_tag_text<'l>(
     first: &'l Ln,
     open_byte: usize,
 ) -> (usize, std::borrow::Cow<'l, str>) {
-    let block_end = match tag_end_in(lines, (0, open_byte)) {
+    let joined_lines = match tag_end_in(lines, (0, open_byte)) {
         Ok((line, _)) => line + 1,
         // With no end, the tag can still end at a `>` in a value without
         // quotes, as in `a=b"c>`, but not past the `<` that stopped the
@@ -58,11 +58,11 @@ fn joined_tag_text<'l>(
     };
     // One line is not copied: a line with many elements reads each one
     // from the shared text.
-    let joined: std::borrow::Cow<'_, str> = if block_end <= 1 {
+    let joined: std::borrow::Cow<'_, str> = if joined_lines <= 1 {
         std::borrow::Cow::Borrowed(first.t())
     } else {
         let parts: Vec<&str> = lines
-            .get(..block_end)
+            .get(..joined_lines)
             .unwrap_or(&[])
             .iter()
             .map(|l| l.t())
@@ -71,7 +71,7 @@ fn joined_tag_text<'l>(
         crate::step(joined.len());
         std::borrow::Cow::Owned(joined)
     };
-    (block_end, joined)
+    (joined_lines, joined)
 }
 
 #[inline(always)]
@@ -277,7 +277,7 @@ impl Cold<'_> {
         };
         let s = first.t().trim_start_matches(SPACE);
         let open_byte = first.t().len() - s.len();
-        let (block_end, joined) = joined_tag_text(lines, first, open_byte);
+        let (joined_lines, joined) = joined_tag_text(lines, first, open_byte);
         let start = joined.len() - joined.trim_start_matches(' ').len();
         let text = joined.get(start..).unwrap_or("");
         let Some((name, closing)) = html_tag_name(s) else {
@@ -301,7 +301,7 @@ impl Cold<'_> {
             tag_len,
             tag_lines: tag.matches('\n').count(),
             open_byte,
-            block_end,
+            joined_lines,
             after_tag: text.get(tag_len..).unwrap_or(""),
             native_div,
         };

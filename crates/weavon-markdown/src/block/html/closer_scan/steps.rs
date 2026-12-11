@@ -10,7 +10,7 @@ impl<'a> CloserScan<'a> {
     ) {
         while let Some(frame) = st.stack.pop_if(|f| f.until <= j) {
             let open = frame.open;
-            if frame.name == self.name && frame.reported(st.last_indented) {
+            if frame.name == self.name && frame.answer_is_memoizable(st.last_indented) {
                 found(open, None, frame.until - open.0);
             }
         }
@@ -33,10 +33,10 @@ impl<'a> CloserScan<'a> {
             return self.backslash_at(st, line, at, raw_ends);
         }
         if at.b != b'<' {
-            st.i += 1;
+            st.byte_index += 1;
             return Step::Next;
         }
-        let (j, i, t) = (line.j, st.i, line.t);
+        let (j, i, t) = (line.j, st.byte_index, line.t);
         let rest = t.get(i..).unwrap_or("");
         if rest.starts_with("<![CDATA[") {
             return self.cdata_at(st, line);
@@ -44,13 +44,16 @@ impl<'a> CloserScan<'a> {
         let own = self.tag_at(rest).filter(|tag| {
             (!self.column_one_tags(self.name) || i == 0)
                 && (!self.line_start_tags(self.name)
-                    || at.at_lead
+                    || at.only_tags_before
                         && (matches!(tag, Tag::Close) || j == 0 || line.starts_block || i > 0))
         });
-        st.lead = own.is_some();
+        st.only_tags_before = own.is_some();
         let top_is_own = st.stack.last().is_none_or(|f| f.name == self.name);
         // In a container, only the tags of its own elements count.
-        let top_in_scope = st.stack.last().is_none_or(|f| f.until == line.scope);
+        let top_in_scope = st
+            .stack
+            .last()
+            .is_none_or(|f| f.until == line.container_end);
         if matches!(own, Some(Tag::Close))
             && top_is_own
             && top_in_scope
@@ -69,15 +72,15 @@ impl<'a> CloserScan<'a> {
         // the lines of the container apart (oracle: `<div>`,
         // `- <section x="`, `</div>` closes the div at line 3).
         let tag_end = index
-            .tag_end(line.view(), (line.off + j, i))
+            .tag_end(line.view(), (line.index_offset + j, i))
             .map(|end| line.local(end))
-            .filter(|end| end.0 < line.scope);
+            .filter(|end| end.0 < line.container_end);
         // A block tag that can also be inline (such as `</script>`,
         // `<video>`, or `<del>`) starts a raw block only where no
         // leading space precedes it; other block tags also interrupt
         // text, including when the tag spans multiple lines.
         let block_tag_place = if is_mid_line_block_tag_name(rest) {
-            at.at_block_lead == Some(true) || self.interrupting()
+            at.block_can_start || self.interrupting()
         } else {
             at.block_place(st, line)
         };
@@ -98,7 +101,7 @@ impl<'a> CloserScan<'a> {
         // block (oracle: `<section` or `<section !>` on a line is
         // text).
         let Some(body) = tag_end else {
-            st.i += 1;
+            st.byte_index += 1;
             return Step::Next;
         };
         self.nested_open_tag(st, line, &name, rest, body, raw_ends)
@@ -112,8 +115,8 @@ impl<'a> CloserScan<'a> {
         at: ByteAt,
         index: &mut TokenIndex,
     ) -> Option<Step> {
-        let (j, i, t) = (line.j, st.i, line.t);
-        let end = line.local(index.end(line.view(), (line.off + j, i), self.rules)?);
+        let (j, i, t) = (line.j, st.byte_index, line.t);
+        let end = line.local(index.end(line.view(), (line.index_offset + j, i), self.rules)?);
         // A comment where a block starts is a raw block: an
         // indented line after it is code (oracle: `<div>`,
         // `<!--x-->`, `    </div>`, `</div>` closes at line 4).
@@ -130,11 +133,11 @@ impl<'a> CloserScan<'a> {
             ));
             return Some(Step::Break);
         }
-        st.i = end.1;
+        st.byte_index = end.1;
         if raw_comment {
-            st.block_start = t.get(st.i..).is_some_and(blank);
+            st.block_start = t.get(st.byte_index..).is_some_and(blank);
             st.code_after = st.block_start;
-            st.block_lead = Some(true);
+            st.block_can_start = true;
             st.comment_run = true;
         }
         Some(Step::Next)
@@ -148,13 +151,13 @@ impl<'a> CloserScan<'a> {
         at: ByteAt,
         raw_ends: &mut RawEnds,
     ) -> Step {
-        let (j, i, t) = (line.j, st.i, line.t);
+        let (j, i, t) = (line.j, st.byte_index, line.t);
         if self.ext(Extension::RawTex)
             && let Some(end) = raw_tex_block_end(
                 line.lines,
                 (j, i),
-                line.scope,
-                at.at_block_lead == Some(true),
+                line.container_end,
+                at.block_can_start,
                 st.raw_ends(raw_ends),
             )
         {
@@ -168,35 +171,42 @@ impl<'a> CloserScan<'a> {
                 ));
                 return Step::Break;
             }
-            st.i = end.1;
+            st.byte_index = end.1;
             st.block_start = t.get(end.1..).is_some_and(blank);
-            st.block_lead = Some(true);
+            st.block_can_start = true;
             st.comment_run = true;
             return Step::Next;
         }
-        st.i += 2;
+        st.byte_index += 2;
         Step::Next
     }
 
     #[inline(always)]
     fn cdata_at(self, st: &mut RunState, line: &ScanLine<'_>) -> Step {
-        let (j, i) = (line.j, st.i);
+        let (j, i) = (line.j, st.byte_index);
         let from = (j, i + 9);
         let enclosing = st.stack.last().map_or(self.name, |f| f.name.as_str());
         let end = match &st.cdata {
-            Some((start, name, cached))
-                if *start <= from
-                    && name.as_str() == enclosing
-                    && match cached {
-                        Ok(e) => *e >= from,
-                        Err(limit) => from.0 < *limit,
-                    } =>
+            Some(CdataSearch {
+                from: start,
+                enclosing: name,
+                answer: cached,
+            }) if *start <= from
+                && name.as_str() == enclosing
+                && match cached {
+                    Ok(e) => *e >= from,
+                    Err(limit) => from.0 < *limit,
+                } =>
             {
                 *cached
             }
             _ => {
                 let res = cdata_end(line.lines, from, enclosing);
-                st.cdata = Some((from, Text::new(enclosing), res));
+                st.cdata = Some(CdataSearch {
+                    from,
+                    enclosing: Text::new(enclosing),
+                    answer: res,
+                });
                 res
             }
         };
@@ -205,8 +215,8 @@ impl<'a> CloserScan<'a> {
                 st.literal_until = Some((end, LiteralEnd::Inline));
                 return Step::Break;
             }
-            Ok(end) => st.i = end.1,
-            Err(_) => st.i += 1,
+            Ok(end) => st.byte_index = end.1,
+            Err(_) => st.byte_index += 1,
         }
         Step::Next
     }
@@ -218,16 +228,16 @@ impl<'a> CloserScan<'a> {
         line: &ScanLine<'_>,
         found: &mut impl FnMut(Pos, Option<Pos>, usize),
     ) -> Option<Step> {
-        let (j, i) = (line.j, st.i);
+        let (j, i) = (line.j, st.byte_index);
         let end = closing_tag_end_cached(
             line.lines,
             (j, i),
             self.name.len(),
-            line.scope,
+            line.container_end,
             &mut st.no_close_gt,
         )?;
         if let Some(open) = st.stack.pop() {
-            if open.reported(st.last_indented) {
+            if open.answer_is_memoizable(st.last_indented) {
                 found(open.open, Some((j, i)), line.lines.len() - open.open.0);
             }
             if st.stack.is_empty() {
@@ -276,8 +286,8 @@ impl<'a> CloserScan<'a> {
                 st.literal_until = Some((end, LiteralEnd::Inline));
                 return Step::Break;
             }
-            Some(end) => st.i = end.1,
-            None => st.i += 1,
+            Some(end) => st.byte_index = end.1,
+            None => st.byte_index += 1,
         }
         Step::Next
     }
@@ -292,7 +302,7 @@ impl<'a> CloserScan<'a> {
         body: Pos,
         raw_ends: &mut RawEnds,
     ) -> Step {
-        let (j, i, t) = (line.j, st.i, line.t);
+        let (j, i, t) = (line.j, st.byte_index, line.t);
         let tag_text = if body.0 > j {
             let mut text = rest.to_owned();
             for l in line.lines.get(j + 1..=body.0).unwrap_or(&[]) {
@@ -307,12 +317,12 @@ impl<'a> CloserScan<'a> {
             std::borrow::Cow::Borrowed(t.get(i..body.1).unwrap_or(""))
         };
         if html_tag_len(&tag_text) != Some(tag_text.len()) {
-            st.i += 1;
+            st.byte_index += 1;
             return Step::Next;
         }
         let (kind, raw_end) = self.nested_kind(st, line, name, &tag_text, body, raw_ends);
         // A tag of a block precedes the rest of the line.
-        st.lead = kind.is_some();
+        st.only_tags_before = kind.is_some();
         match kind {
             Some(Nested::Element {
                 native_div,
@@ -321,7 +331,7 @@ impl<'a> CloserScan<'a> {
             Some(Nested::Raw) => match raw_end {
                 Some(end) => st.block_tag_end(line, end, true, !is_verbatim(name)),
                 None => {
-                    st.i += 1;
+                    st.byte_index += 1;
                     Step::Next
                 }
             },
@@ -331,7 +341,7 @@ impl<'a> CloserScan<'a> {
                     st.literal_until = Some((body, LiteralEnd::Inline));
                     return Step::Break;
                 }
-                st.i = body.1;
+                st.byte_index = body.1;
                 Step::Next
             }
         }
@@ -369,8 +379,8 @@ impl<'a> CloserScan<'a> {
         let mut raw_end = None;
         let kind = match kind {
             Some(Nested::Raw) => {
-                let bound = line.scope.min(line.lines.len());
-                let open = (line.j, st.i);
+                let bound = line.container_end.min(line.lines.len());
+                let open = (line.j, st.byte_index);
                 let ends = st.raw_ends(raw_ends);
                 raw_end = ends.end(line.lines.get(..bound).unwrap_or(&[]), open, body, name);
                 if raw_end.is_some() {
@@ -411,7 +421,7 @@ impl<'a> CloserScan<'a> {
         native_div: bool,
         markdown_inside: bool,
     ) -> Step {
-        let (j, i, t) = (line.j, st.i, line.t);
+        let (j, i, t) = (line.j, st.byte_index, line.t);
         let is_div = name == "div" && self.ext(Extension::NativeDivs);
         st.bare_open = is_div && body.0 == j && t.get(body.1..).is_some_and(blank);
         let indent = if st.stack.is_empty() {
@@ -432,7 +442,7 @@ impl<'a> CloserScan<'a> {
             name: name.clone(),
             indent,
             markdown_inside,
-            until: line.scope,
+            until: line.container_end,
             quoted: st.in_quote(),
         };
         st.stack.push(frame);
