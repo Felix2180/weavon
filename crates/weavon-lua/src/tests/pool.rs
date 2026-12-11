@@ -601,3 +601,78 @@ fn a_reused_state_starts_with_the_lua_warnings_off() {
     assert!(stderr.contains("Lua warning: warning of write"), "{stderr}");
     assert!(!stderr.contains("Lua warning: warning of read"), "{stderr}");
 }
+
+/// `init.lua` runs again for each document on a reused state. A change that
+/// it or the filter makes to a global, to a table of the `pandoc` module or
+/// to the string metatable does not reach the next document.
+#[test]
+fn init_lua_runs_again_for_each_document_on_a_reused_state() {
+    let filter = LuaFilter {
+        path: "init_seen.lua",
+        source: br"
+        function Pandoc(doc)
+          local seen = table.concat({
+            tostring(INIT_RUNS), tostring(pandoc.utils.init_runs),
+            tostring(('').init_runs), tostring(FILTER_RAN),
+          }, ' ')
+          FILTER_RAN = true
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(seen) }) })
+        end",
+    };
+    let mut env = FilterEnvironment::new("html");
+    env.limits = TEST_LIMITS;
+    env.init = Some(std::sync::Arc::from(
+        &br"
+        INIT_RUNS = (INIT_RUNS or 0) + 1
+        pandoc.utils.init_runs = (pandoc.utils.init_runs or 0) + 1
+        string.init_runs = (string.init_runs or 0) + 1"[..],
+    ));
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    for text in ["one", "two"] {
+        let mut doc = doc_with_text(text);
+        apply_filter(&mut doc, &filter, &env, &mut Context::pure()).unwrap();
+        assert_eq!(first_str(&doc), "1 1 1 nil", "{text}");
+    }
+    let stats = pool_stats();
+    assert_eq!((stats.hits, stats.evictions), (1, 0));
+}
+
+/// A state whose `init.lua` fails does not go back to the pool, because the
+/// failure can come after a change of the state.
+#[test]
+fn a_state_whose_init_lua_fails_leaves_the_pool() {
+    let filter = LuaFilter {
+        path: "init_fails.lua",
+        source: br"
+        function Pandoc(doc)
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(tostring(HALF_DONE)) }) })
+        end",
+    };
+    let mut failing = FilterEnvironment::new("html");
+    failing.limits = TEST_LIMITS;
+    failing.init = Some(std::sync::Arc::from(
+        &b"HALF_DONE = true error('stop here')"[..],
+    ));
+    let mut plain = failing.clone();
+    plain.init = None;
+    let _guard = enable_thread_pool();
+    reset_pool_stats();
+    let error = apply_filter(
+        &mut doc_with_text("one"),
+        &filter,
+        &failing,
+        &mut Context::pure(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("Couldn't load 'init.lua'"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("stop here"), "{error}");
+    let mut doc = doc_with_text("two");
+    apply_filter(&mut doc, &filter, &plain, &mut Context::pure()).unwrap();
+    assert_eq!(first_str(&doc), "nil");
+    let stats = pool_stats();
+    assert_eq!((stats.hits, stats.misses, stats.evictions), (0, 2, 1));
+}

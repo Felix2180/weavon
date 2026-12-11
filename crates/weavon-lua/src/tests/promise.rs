@@ -210,6 +210,43 @@ fn a_script_of_a_restricted_mode_cannot_load_a_binary_chunk() {
     }
 }
 
+/// `init.lua` of a restricted mode loads as text only, as each other chunk
+/// does. Full mode loads a binary `init.lua`, as Pandoc does.
+#[test]
+fn init_lua_of_a_restricted_mode_cannot_be_a_binary_chunk() {
+    let filter = LuaFilter {
+        path: "init_binary.lua",
+        source: br"
+        function Pandoc(doc)
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(tostring(INIT_RAN)) }) })
+        end",
+    };
+    let mut environment = environment();
+    environment.init = Some(Arc::from(binary_chunk("INIT_RAN = true")));
+    let mut doc = Pandoc::default();
+    apply_filter(&mut doc, &filter, &environment, &mut Context::pure()).unwrap();
+    assert_eq!(
+        doc.blocks,
+        vec![Block::Para(vec![Inline::Str(Text::from("true"))])]
+    );
+    for mode in PROMISE_MODES {
+        environment.mode = mode;
+        let error = apply_filter(
+            &mut Pandoc::default(),
+            &filter,
+            &environment,
+            &mut Context::pure(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("Couldn't load 'init.lua'")
+                && error.contains("attempt to load a binary chunk (mode is 't')"),
+            "{mode:?}: {error}"
+        );
+    }
+}
+
 /// `pandoc.cli.repl` reads the standard input and writes to the terminal of
 /// the process, so a script of a restricted mode gets a Lua error.
 #[test]
