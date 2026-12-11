@@ -6,6 +6,7 @@ mod debug;
 mod document_limits;
 mod host;
 mod lpeg;
+mod polls;
 mod pool;
 mod promise;
 mod sandbox;
