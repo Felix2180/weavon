@@ -130,7 +130,6 @@
       "weavon-commonmark": 2,
       "weavon-core": 2,
       "weavon-djot": 1,
-      "weavon-docx": 8,
       "weavon-font": 2,
       "weavon-highlight": 3,
       "weavon-highlight-core": 2,
@@ -175,7 +174,6 @@
       "weavon-commonmark": 2,
       "weavon-data": 3,
       "weavon-djot": 1,
-      "weavon-docx": 18,
       "weavon-epub": 1,
       "weavon-font": 1,
       "weavon-highlight": 8,
@@ -206,9 +204,7 @@
       "weavon-xmlformats": 1
     },
     "flat-match": {},
-    "allow-reason": {
-      "weavon-docx": 20
-    },
+    "allow-reason": {},
     "ignore-reason": {},
     "helper-copy": {},
     "test-assert": {},
