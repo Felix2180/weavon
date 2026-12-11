@@ -1,3 +1,4 @@
+use super::super::layout::ImagePiece;
 use super::*;
 
 /// Scans forward from `start` through the current whitespace-delimited token
@@ -66,215 +67,86 @@ pub(super) fn build_items(
         .saturating_mul(2)
         .saturating_add(2)
         .min(MAX_KP_ITEMS + 2);
-    let mut items: Vec<KpItem> = Vec::with_capacity(cap);
-    let mut anchors: Vec<(usize, String)> = Vec::new();
-    let mut has_rtl = false;
-    let mut has_box = false;
-    let mut pending_space: Option<StyleId> = None;
-    let mut token_end = 0usize;
-    let mut token_forbids_auto = false;
+    let mut stream = ItemStream {
+        config,
+        ts,
+        items: Vec::with_capacity(cap),
+        anchors: Vec::new(),
+        has_rtl: false,
+        has_box: false,
+        pending_space: None,
+        token_end: 0,
+        token_forbids_auto: false,
+    };
 
     for (piece_idx, piece) in pieces.iter().enumerate() {
-        if items.len() > MAX_KP_ITEMS {
+        if stream.items.len() > MAX_KP_ITEMS {
             return None;
         }
         match piece {
             Piece::Anchor(id) => {
-                anchors.push((items.len(), id.clone()));
+                stream.anchors.push((stream.items.len(), id.clone()));
             }
             Piece::Space(style) => {
-                if has_box && pending_space.is_none() {
-                    pending_space = Some(*style);
+                if stream.has_box && stream.pending_space.is_none() {
+                    stream.pending_space = Some(*style);
                 }
             }
-            Piece::Soft => {
-                if has_box && pending_space.is_none() {
-                    let after_non_hyphen_penalty = matches!(
-                        items.last(),
-                        Some(KpItem::Penalty {
-                            insert_hyphen: None,
-                            ..
-                        })
-                    );
-                    if !after_non_hyphen_penalty {
-                        let after_hyphen = matches!(
-                            items.last(),
-                            Some(KpItem::Box {
-                                payload: BoxPayload::Text { text, .. },
-                                ..
-                            }) if text.ends_with(['-', '\u{2010}'])
-                        );
-                        items.push(KpItem::Penalty {
-                            width: 0.0,
-                            penalty: if after_hyphen {
-                                EXPLICIT_HYPHEN_PENALTY
-                            } else {
-                                SOFT_PENALTY
-                            },
-                            flagged: after_hyphen,
-                            auto_hyphen: false,
-                            insert_hyphen: None,
-                            hyphen_right_prot: 0.0,
-                        });
-                    }
-                }
-            }
+            Piece::Soft => stream.soft(),
             Piece::Break => {}
             Piece::Text(raw_text, style_id) => {
-                if config.hyphens == Hyphens::Auto && piece_idx >= token_end {
-                    let (end, forbids) =
-                        scan_token_forbids_auto_hyphen(pieces, piece_idx, items.len())?;
-                    token_end = end;
-                    token_forbids_auto = forbids;
-                }
-                if let Some(space_style) = pending_space.take() {
-                    push_space_glue(&mut items, space_style, ts);
-                }
-                let (clean, soft_offsets) = hyphen::strip_soft_hyphens(raw_text);
-                if clean.is_empty() {
-                    continue;
-                }
-                if clean.chars().any(is_rtl) {
-                    has_rtl = true;
-                }
-                let style = ts.style(*style_id).clone();
-                let expandable = !style.mono;
-                let allow_auto = config.hyphens == Hyphens::Auto
-                    && !style.mono
-                    && !style.caps
-                    && style.scale >= 0.85
-                    && soft_offsets.is_empty()
-                    && !token_forbids_auto;
-
-                let (breaks, is_auto) = if !soft_offsets.is_empty() {
-                    if config.hyphens == Hyphens::None {
-                        (Vec::new(), false)
-                    } else {
-                        (soft_offsets, false)
-                    }
-                } else if allow_auto {
-                    (
-                        hyphen::opportunities(&clean, &[], config.lang, Hyphens::Auto),
-                        true,
-                    )
-                } else {
-                    (Vec::new(), false)
-                };
-
-                let hyphen_w = if breaks.is_empty() {
-                    0.0
-                } else {
-                    ts.measure("-", *style_id)
-                };
-                let hyphen_rp = hyphen_w * right_protrusion_factor('-');
-
-                let mut prev = 0usize;
-                for &offset in &breaks {
-                    if offset <= prev || offset >= clean.len() || !clean.is_char_boundary(offset) {
-                        continue;
-                    }
-                    push_text_box(
-                        &mut items,
-                        clean.get(prev..offset).unwrap_or(""),
-                        *style_id,
-                        expandable,
-                        ts,
-                    );
-                    items.push(KpItem::Penalty {
-                        width: hyphen_w,
-                        penalty: HYPHEN_PENALTY,
-                        flagged: true,
-                        auto_hyphen: is_auto,
-                        insert_hyphen: Some(*style_id),
-                        hyphen_right_prot: hyphen_rp,
-                    });
-                    if items.len() > MAX_KP_ITEMS {
-                        return None;
-                    }
-                    prev = offset;
-                }
-                push_text_box(
-                    &mut items,
-                    clean.get(prev..).unwrap_or(""),
-                    *style_id,
-                    expandable,
-                    ts,
-                );
-                has_box = true;
+                stream.text(pieces, piece_idx, raw_text, *style_id)?;
+                continue;
             }
-            Piece::Image(image) => {
-                if let Some(space_style) = pending_space.take() {
-                    push_space_glue(&mut items, space_style, ts);
-                }
-                let (w, h) = fit(
-                    (image.width, image.height),
-                    config.width,
-                    image.inline_cap(),
-                );
-                items.push(KpItem::Box {
-                    width: w,
-                    expandable_width: 0.0,
-                    payload: BoxPayload::Image {
-                        index: image.index,
-                        height: h,
-                        alt: image.alt.clone(),
-                        style: image.style,
-                        align: image.align,
-                        baseline: image.baseline_at(h),
-                    },
-                });
-                has_box = true;
-            }
+            Piece::Image(image) => stream.image(image),
             Piece::Math(math) => {
-                if let Some(space_style) = pending_space.take() {
-                    push_space_glue(&mut items, space_style, ts);
-                }
-                items.push(KpItem::Box {
+                stream.flush_space();
+                stream.items.push(KpItem::Box {
                     width: math.width,
                     expandable_width: 0.0,
                     payload: BoxPayload::Math(*math),
                 });
-                has_box = true;
+                stream.has_box = true;
             }
             Piece::Checkbox(kind, style_id) => {
-                if let Some(space_style) = pending_space.take() {
-                    push_space_glue(&mut items, space_style, ts);
-                }
-                let size = ts.style(*style_id).font_size();
-                items.push(KpItem::Box {
+                stream.flush_space();
+                let size = stream.ts.style(*style_id).font_size();
+                stream.items.push(KpItem::Box {
                     width: Checkbox::advance(size),
                     expandable_width: 0.0,
                     payload: BoxPayload::Checkbox(*kind, *style_id),
                 });
-                has_box = true;
+                stream.has_box = true;
             }
             Piece::Ruby(ruby) => {
-                if let Some(space_style) = pending_space.take() {
-                    push_space_glue(&mut items, space_style, ts);
-                }
-                items.push(KpItem::Box {
+                stream.flush_space();
+                stream.items.push(KpItem::Box {
                     width: ruby.width,
                     expandable_width: 0.0,
                     payload: BoxPayload::Ruby(ruby.clone()),
                 });
-                has_box = true;
+                stream.has_box = true;
             }
             // A table of contents page number breaks like text. The leader that
             // fills the gap is sized after the lines are built.
             Piece::TocPage(text, style_id, _) => {
-                if let Some(space_style) = pending_space.take() {
-                    push_space_glue(&mut items, space_style, ts);
-                }
-                let expandable = !ts.style(*style_id).mono;
-                push_text_box(&mut items, text, *style_id, expandable, ts);
-                has_box = true;
+                stream.flush_space();
+                let expandable = !stream.ts.style(*style_id).mono;
+                push_text_box(&mut stream.items, text, *style_id, expandable, stream.ts);
+                stream.has_box = true;
             }
         }
-        if items.len() > MAX_KP_ITEMS {
+        if stream.items.len() > MAX_KP_ITEMS {
             return None;
         }
     }
 
+    let ItemStream {
+        mut items,
+        anchors,
+        has_rtl,
+        ..
+    } = stream;
     // Trim any trailing non-box items before adding the finishing glue/penalty.
     while matches!(
         items.last(),
@@ -316,6 +188,172 @@ pub(super) fn build_items(
         has_rtl,
         has_cjk_items: false,
     })
+}
+
+/// The item stream of [`build_items`] and its state between pieces.
+struct ItemStream<'t> {
+    config: BreakConfig,
+    ts: &'t mut Typeset,
+    items: Vec<KpItem>,
+    anchors: Vec<(usize, String)>,
+    has_rtl: bool,
+    has_box: bool,
+    pending_space: Option<StyleId>,
+    token_end: usize,
+    token_forbids_auto: bool,
+}
+
+impl ItemStream<'_> {
+    fn flush_space(&mut self) {
+        if let Some(space_style) = self.pending_space.take() {
+            push_space_glue(&mut self.items, space_style, self.ts);
+        }
+    }
+
+    fn soft(&mut self) {
+        if self.has_box && self.pending_space.is_none() {
+            let after_non_hyphen_penalty = matches!(
+                self.items.last(),
+                Some(KpItem::Penalty {
+                    insert_hyphen: None,
+                    ..
+                })
+            );
+            if !after_non_hyphen_penalty {
+                let after_hyphen = matches!(
+                    self.items.last(),
+                    Some(KpItem::Box {
+                        payload: BoxPayload::Text { text, .. },
+                        ..
+                    }) if text.ends_with(['-', '\u{2010}'])
+                );
+                self.items.push(KpItem::Penalty {
+                    width: 0.0,
+                    penalty: if after_hyphen {
+                        EXPLICIT_HYPHEN_PENALTY
+                    } else {
+                        SOFT_PENALTY
+                    },
+                    flagged: after_hyphen,
+                    auto_hyphen: false,
+                    insert_hyphen: None,
+                    hyphen_right_prot: 0.0,
+                });
+            }
+        }
+    }
+
+    /// Returns `None` when the item stream passes [`MAX_KP_ITEMS`].
+    fn text(
+        &mut self,
+        pieces: &[Piece],
+        piece_idx: usize,
+        raw_text: &str,
+        style_id: StyleId,
+    ) -> Option<()> {
+        let config = self.config;
+        if config.hyphens == Hyphens::Auto && piece_idx >= self.token_end {
+            let (end, forbids) =
+                scan_token_forbids_auto_hyphen(pieces, piece_idx, self.items.len())?;
+            self.token_end = end;
+            self.token_forbids_auto = forbids;
+        }
+        self.flush_space();
+        let (clean, soft_offsets) = hyphen::strip_soft_hyphens(raw_text);
+        if clean.is_empty() {
+            return Some(());
+        }
+        if clean.chars().any(is_rtl) {
+            self.has_rtl = true;
+        }
+        let style = self.ts.style(style_id).clone();
+        let expandable = !style.mono;
+        let allow_auto = config.hyphens == Hyphens::Auto
+            && !style.mono
+            && !style.caps
+            && style.scale >= 0.85
+            && soft_offsets.is_empty()
+            && !self.token_forbids_auto;
+
+        let (breaks, is_auto) = if !soft_offsets.is_empty() {
+            if config.hyphens == Hyphens::None {
+                (Vec::new(), false)
+            } else {
+                (soft_offsets, false)
+            }
+        } else if allow_auto {
+            (
+                hyphen::opportunities(&clean, &[], config.lang, Hyphens::Auto),
+                true,
+            )
+        } else {
+            (Vec::new(), false)
+        };
+
+        let hyphen_w = if breaks.is_empty() {
+            0.0
+        } else {
+            self.ts.measure("-", style_id)
+        };
+        let hyphen_rp = hyphen_w * right_protrusion_factor('-');
+
+        let mut prev = 0usize;
+        for &offset in &breaks {
+            if offset <= prev || offset >= clean.len() || !clean.is_char_boundary(offset) {
+                continue;
+            }
+            push_text_box(
+                &mut self.items,
+                clean.get(prev..offset).unwrap_or(""),
+                style_id,
+                expandable,
+                self.ts,
+            );
+            self.items.push(KpItem::Penalty {
+                width: hyphen_w,
+                penalty: HYPHEN_PENALTY,
+                flagged: true,
+                auto_hyphen: is_auto,
+                insert_hyphen: Some(style_id),
+                hyphen_right_prot: hyphen_rp,
+            });
+            if self.items.len() > MAX_KP_ITEMS {
+                return None;
+            }
+            prev = offset;
+        }
+        push_text_box(
+            &mut self.items,
+            clean.get(prev..).unwrap_or(""),
+            style_id,
+            expandable,
+            self.ts,
+        );
+        self.has_box = true;
+        (self.items.len() <= MAX_KP_ITEMS).then_some(())
+    }
+
+    fn image(&mut self, image: &ImagePiece) {
+        self.flush_space();
+        let (w, h) = fit(
+            (image.width, image.height),
+            self.config.width,
+            image.inline_cap(),
+        );
+        self.items.push(KpItem::Box {
+            width: w,
+            expandable_width: 0.0,
+            payload: BoxPayload::Image {
+                index: image.index,
+                height: h,
+                alt: image.alt.clone(),
+                style: image.style,
+                align: image.align,
+                baseline: image.baseline_at(h),
+            },
+        });
+        self.has_box = true;
+    }
 }
 
 /// Returns the first visible character of the next text piece at or after
