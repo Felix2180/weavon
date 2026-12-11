@@ -1,18 +1,21 @@
 //! Checks how the Typst writer writes a link whose text is its target.
 
 use weavon_ast::{Attr, Block, Inline, Meta, Pandoc, Target};
-use weavon_core::{Context, Output, WriterOptions};
+use weavon_core::{CompatMode, Context, Output, WriterOptions};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn write(inlines: Vec<Inline>) -> TestResult<String> {
+fn write(inlines: Vec<Inline>, mode: CompatMode) -> TestResult<String> {
     let doc = Pandoc {
         meta: Meta::default(),
         blocks: vec![Block::Para(inlines)],
     };
     let writer = weavon_typst::writer("typst").ok_or("Missing writer.")?;
-    let Output::Text(mut text) =
-        writer.write(&doc, &WriterOptions::default(), &mut Context::pure())?
+    let Output::Text(mut text) = writer.write(
+        &doc,
+        &WriterOptions::default(),
+        &mut Context::pure().with_compat(mode),
+    )?
     else {
         return Err("Expected text output.".into());
     };
@@ -55,7 +58,19 @@ fn typst_writer_drops_the_body_of_a_link_to_its_own_text_like_pandoc() -> TestRe
         (vec![link("x", "#x")], "#link(<x>)[x]\n"),
     ];
     for (inlines, expected) in cases {
-        assert_eq!(write(inlines)?, expected);
+        assert_eq!(write(inlines, CompatMode::Pandoc3_14)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn typst_writer_keeps_the_body_of_an_internal_link_to_its_own_text_in_native_mode() -> TestResult {
+    let cases = [
+        (link("#x", "#x"), "#link(<x>)[\\#x]\n"),
+        (link("u", "u"), "#link(\"u\")\n"),
+    ];
+    for (inline, expected) in cases {
+        assert_eq!(write(vec![inline], CompatMode::Native)?, expected);
     }
     Ok(())
 }
