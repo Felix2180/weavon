@@ -923,13 +923,6 @@ impl<'a> Archive<'a> {
             ));
         }
 
-        if entry.method != DEFLATED {
-            return Err(corrupt(
-                name,
-                format!("unsupported compression method {}", entry.method),
-            ));
-        }
-
         let ratio_cap = self.limits.max_ratio.map_or(u64::MAX, |max_ratio| {
             RATIO_CHECK_MIN_BYTES.max(max_ratio.saturating_mul(compressed.max(1)))
         });
