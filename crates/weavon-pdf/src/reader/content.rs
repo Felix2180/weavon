@@ -472,55 +472,10 @@ impl Interpreter<'_, '_> {
                     self.show(bytes);
                 }
             }
-            b"TJ" => {
-                for item in operands
-                    .first()
-                    .and_then(Object::as_array)
-                    .unwrap_or_default()
-                {
-                    if self.stopped {
-                        break;
-                    }
-                    match item {
-                        Object::Str(bytes) => self.show(bytes),
-                        other => {
-                            if let Some(adjust) = other.as_f64() {
-                                let tx = -adjust / 1000.0
-                                    * self.state.font_size
-                                    * self.state.horizontal_scale;
-                                self.advance(tx);
-                            }
-                        }
-                    }
-                }
-            }
+            b"TJ" => self.show_array(operands),
             b"BMC" => self.begin_marked(operands.first().and_then(Object::as_name), None),
             b"BDC" => {
-                let (mcid, actual_text) = match operands.get(1) {
-                    Some(Object::Dict(dict)) => (
-                        dict.get("MCID").and_then(Object::as_i64),
-                        dict.get("ActualText")
-                            .and_then(Object::as_bytes)
-                            .map(super::text::text_string),
-                    ),
-                    Some(Object::Name(name)) => {
-                        let properties = self.document.lookup_dict(resources, "Properties")?;
-                        match properties.get(name) {
-                            Some(value) => {
-                                let resolved = self.document.resolve(value)?;
-                                let dict = resolved.as_dict();
-                                (
-                                    dict.and_then(|d| d.get("MCID")).and_then(Object::as_i64),
-                                    dict.and_then(|d| d.get("ActualText"))
-                                        .and_then(Object::as_bytes)
-                                        .map(super::text::text_string),
-                                )
-                            }
-                            None => (None, None),
-                        }
-                    }
-                    _ => (None, None),
-                };
+                let (mcid, actual_text) = self.marked_properties(operands, resources)?;
                 self.begin_marked_with_actual(
                     operands.first().and_then(Object::as_name),
                     mcid,
@@ -559,37 +514,8 @@ impl Interpreter<'_, '_> {
                     extend_bbox(&mut self.path.bbox, pt.0, pt.1);
                 }
             }
-            b"c" => {
-                if let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    number(0),
-                    number(1),
-                    number(2),
-                    number(3),
-                    number(4),
-                    number(5),
-                ) {
-                    let p1 = transform(&self.state.ctm, x1, y1);
-                    let p2 = transform(&self.state.ctm, x2, y2);
-                    let p3 = transform(&self.state.ctm, x3, y3);
-                    extend_bbox(&mut self.path.bbox, p1.0, p1.1);
-                    extend_bbox(&mut self.path.bbox, p2.0, p2.1);
-                    extend_bbox(&mut self.path.bbox, p3.0, p3.1);
-                    self.path.cur = Some(p3);
-                    self.path.has_curve = true;
-                }
-            }
-            b"v" | b"y" => {
-                if let (Some(x1), Some(y1), Some(x2), Some(y2)) =
-                    (number(0), number(1), number(2), number(3))
-                {
-                    let p1 = transform(&self.state.ctm, x1, y1);
-                    let p2 = transform(&self.state.ctm, x2, y2);
-                    extend_bbox(&mut self.path.bbox, p1.0, p1.1);
-                    extend_bbox(&mut self.path.bbox, p2.0, p2.1);
-                    self.path.cur = Some(p2);
-                    self.path.has_curve = true;
-                }
-            }
+            b"c" => self.path_curve(operands),
+            b"v" | b"y" => self.path_curve_short(operands),
             b"h" => {
                 if let (Some(cur), Some(start)) = (self.path.cur, self.path.start) {
                     if self.path.segments.len() < MAX_PATH_ITEMS {
@@ -598,29 +524,7 @@ impl Interpreter<'_, '_> {
                     self.path.cur = Some(start);
                 }
             }
-            b"re" => {
-                if let (Some(x), Some(y), Some(w), Some(h)) =
-                    (number(0), number(1), number(2), number(3))
-                {
-                    let corners = [
-                        transform(&self.state.ctm, x, y),
-                        transform(&self.state.ctm, x + w, y),
-                        transform(&self.state.ctm, x + w, y + h),
-                        transform(&self.state.ctm, x, y + h),
-                    ];
-                    let all_finite = corners
-                        .iter()
-                        .all(|&(cx, cy)| cx.is_finite() && cy.is_finite());
-                    for (cx, cy) in corners {
-                        extend_bbox(&mut self.path.bbox, cx, cy);
-                    }
-                    if all_finite && self.path.rects.len() < MAX_PATH_ITEMS {
-                        self.path.rects.push(corners);
-                    }
-                    self.path.cur = Some(corners[0]);
-                    self.path.start = Some(corners[0]);
-                }
-            }
+            b"re" => self.path_rect(operands),
             b"S" => self.paint_path(false, true),
             b"s" => self.paint_path(true, true),
             b"f" | b"F" | b"f*" => self.paint_path(false, false),
@@ -630,6 +534,120 @@ impl Interpreter<'_, '_> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn show_array(&mut self, operands: &[Object]) {
+        for item in operands
+            .first()
+            .and_then(Object::as_array)
+            .unwrap_or_default()
+        {
+            if self.stopped {
+                break;
+            }
+            match item {
+                Object::Str(bytes) => self.show(bytes),
+                other => {
+                    if let Some(adjust) = other.as_f64() {
+                        let tx =
+                            -adjust / 1000.0 * self.state.font_size * self.state.horizontal_scale;
+                        self.advance(tx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The marked content id and the actual text of the property list of a
+    /// `BDC` operator: an inline dictionary or a named resource.
+    fn marked_properties(
+        &mut self,
+        operands: &[Object],
+        resources: &Rc<Dict>,
+    ) -> Result<(Option<i64>, Option<String>)> {
+        Ok(match operands.get(1) {
+            Some(Object::Dict(dict)) => (
+                dict.get("MCID").and_then(Object::as_i64),
+                dict.get("ActualText")
+                    .and_then(Object::as_bytes)
+                    .map(super::text::text_string),
+            ),
+            Some(Object::Name(name)) => {
+                let properties = self.document.lookup_dict(resources, "Properties")?;
+                match properties.get(name) {
+                    Some(value) => {
+                        let resolved = self.document.resolve(value)?;
+                        let dict = resolved.as_dict();
+                        (
+                            dict.and_then(|d| d.get("MCID")).and_then(Object::as_i64),
+                            dict.and_then(|d| d.get("ActualText"))
+                                .and_then(Object::as_bytes)
+                                .map(super::text::text_string),
+                        )
+                    }
+                    None => (None, None),
+                }
+            }
+            _ => (None, None),
+        })
+    }
+
+    fn path_curve(&mut self, operands: &[Object]) {
+        let number = |index: usize| operands.get(index).and_then(Object::as_f64);
+        if let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+            number(0),
+            number(1),
+            number(2),
+            number(3),
+            number(4),
+            number(5),
+        ) {
+            let p1 = transform(&self.state.ctm, x1, y1);
+            let p2 = transform(&self.state.ctm, x2, y2);
+            let p3 = transform(&self.state.ctm, x3, y3);
+            extend_bbox(&mut self.path.bbox, p1.0, p1.1);
+            extend_bbox(&mut self.path.bbox, p2.0, p2.1);
+            extend_bbox(&mut self.path.bbox, p3.0, p3.1);
+            self.path.cur = Some(p3);
+            self.path.has_curve = true;
+        }
+    }
+
+    fn path_curve_short(&mut self, operands: &[Object]) {
+        let number = |index: usize| operands.get(index).and_then(Object::as_f64);
+        if let (Some(x1), Some(y1), Some(x2), Some(y2)) =
+            (number(0), number(1), number(2), number(3))
+        {
+            let p1 = transform(&self.state.ctm, x1, y1);
+            let p2 = transform(&self.state.ctm, x2, y2);
+            extend_bbox(&mut self.path.bbox, p1.0, p1.1);
+            extend_bbox(&mut self.path.bbox, p2.0, p2.1);
+            self.path.cur = Some(p2);
+            self.path.has_curve = true;
+        }
+    }
+
+    fn path_rect(&mut self, operands: &[Object]) {
+        let number = |index: usize| operands.get(index).and_then(Object::as_f64);
+        if let (Some(x), Some(y), Some(w), Some(h)) = (number(0), number(1), number(2), number(3)) {
+            let corners = [
+                transform(&self.state.ctm, x, y),
+                transform(&self.state.ctm, x + w, y),
+                transform(&self.state.ctm, x + w, y + h),
+                transform(&self.state.ctm, x, y + h),
+            ];
+            let all_finite = corners
+                .iter()
+                .all(|&(cx, cy)| cx.is_finite() && cy.is_finite());
+            for (cx, cy) in corners {
+                extend_bbox(&mut self.path.bbox, cx, cy);
+            }
+            if all_finite && self.path.rects.len() < MAX_PATH_ITEMS {
+                self.path.rects.push(corners);
+            }
+            self.path.cur = Some(corners[0]);
+            self.path.start = Some(corners[0]);
+        }
     }
 
     fn begin_marked(&mut self, tag: Option<&str>, mcid: Option<i64>) {
