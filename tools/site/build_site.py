@@ -72,13 +72,7 @@ NAV = [
 # each pointing at https://weavon.org so `curl -fsSL https://weavon.org/install.sh | sh` works.
 INSTALLERS = ["install.sh", "install.ps1"]
 
-FOOTER_PRODUCT = [
-    ("./", "Overview"),
-    ("./playground.html", "Playground"),
-    ("./benchmarks.html", "Benchmarks"),
-    ("./dashboard.html", "Compatibility"),
-    ("./install.html", "Install"),
-]
+FOOTER_PRODUCT = [(href, label) for href, label, _ in NAV]
 
 FOOTER_PROJECT = [
     (REPO, "GitHub"),
@@ -117,14 +111,6 @@ PALETTE_GUIDES = [
 ]
 
 FOOTER = FOOTER_PRIMARY
-
-DOCK_PAGES = [
-    ("./", "Overview", "index.html"),
-    ("./playground.html", "Playground", "playground.html"),
-    ("./benchmarks.html", "Benchmarks", "benchmarks.html"),
-    ("./dashboard.html", "Compatibility", "dashboard.html"),
-    ("./install.html", "Install", "install.html"),
-]
 
 # --------------------------------------------------------------------------
 # Numbers derived from the receipts
@@ -1099,7 +1085,7 @@ def footer(lead: str = "") -> str:
 def floating_nav(page: str) -> str:
     """The floating dock of every inner page: indexed pages and a back-to-top control."""
     items = []
-    for i, (href, label, target) in enumerate(DOCK_PAGES):
+    for i, (href, label, target) in enumerate(NAV):
         on = ' class="on" aria-current="page"' if target == page else ""
         items.append(site_home.dock_item(href, f"{i:02d}", label, on))
     return (
@@ -1979,7 +1965,7 @@ def render_embedded_pdf() -> str:
 
 def render_404() -> str:
     links = "".join(
-        f'<li><a href="{href}"><span>{label}</span>{icons.icon("arrow")}</a></li>' for href, label in FOOTER_PRIMARY[:5]
+        f'<li><a href="{href}"><span>{label}</span>{icons.icon("arrow")}</a></li>' for href, label in FOOTER_PRODUCT
     )
     copy = site_copy.NOT_FOUND
     main = f"""<div class="container not-found">
