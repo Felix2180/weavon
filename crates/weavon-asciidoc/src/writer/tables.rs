@@ -3,6 +3,7 @@ use weavon_core::LogMessage;
 use weavon_layout::{Doc, blankline, chomp, cr, empty, hcat, hsep, literal, vcat, vsep};
 
 use super::Renderer;
+use super::blocks::Place;
 
 impl Renderer<'_> {
     pub(super) fn table(
@@ -189,7 +190,12 @@ impl Renderer<'_> {
                 (
                     cell.align,
                     complex,
-                    chomp(self.blocks(&cell.content, list, level + 1)),
+                    chomp(match cell.content.as_slice() {
+                        [Block::Plain(inlines) | Block::Para(inlines)] => {
+                            self.paragraph_block(inlines, Place::Inline, list, level + 1)
+                        }
+                        blocks => self.blocks(blocks, list, level + 1),
+                    }),
                 )
             } else {
                 (Alignment::AlignDefault, false, empty())
