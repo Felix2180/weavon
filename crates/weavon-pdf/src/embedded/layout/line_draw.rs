@@ -30,7 +30,7 @@ impl<'d> Layout<'d, '_> {
         };
         let avail_left = (x + self.col_dx).max(0.0);
         let left_prot = line.left_protrusion.clamp(0.0, avail_left);
-        let mut cursor = x + match align {
+        let cursor = x + match align {
             Align::Left | Align::Justify | Align::Start => line.indent - left_prot,
             Align::Center => ((w - line.width) / 2.0).max(0.0),
             Align::Right | Align::End => (w - line.width).max(0.0),
@@ -44,8 +44,14 @@ impl<'d> Layout<'d, '_> {
                 .set_writing_mode(self.tags.top(), line.base_dir == Direction::Rtl);
         }
         let pill_z = self.frame_z + self.frames.len() + 1;
-        let mut areas: Vec<(usize, f64, f64)> = Vec::new();
-        let mut active_tz = 100.0f64;
+        let mut ld = LineDraw {
+            baseline,
+            lh,
+            pill_z,
+            cursor,
+            active_tz: 100.0f64,
+            areas: Vec::new(),
+        };
         let ordered = visual_order(line);
         let mut pos = 0usize;
         while let Some((index, range, dir)) = ordered.get(pos) {
@@ -64,6 +70,16 @@ impl<'d> Layout<'d, '_> {
             };
             let link_elem = style.link.and_then(|link| self.link_elem(link));
             let mark = link_elem.map_or(Mark::Content, Mark::Elem);
+            let sd = SegDraw {
+                seg,
+                style: &style,
+                size,
+                y,
+                want_tz,
+                link_elem,
+                mark,
+                dir,
+            };
 
             // Coalesce consecutive LTR text segments of the same style on a
             // justified or CJK-spaced line into one PDF `TJ` array so the line
@@ -73,151 +89,10 @@ impl<'d> Layout<'d, '_> {
                 && !seg.discretionary_hyphen
                 && dir == Direction::Ltr
                 && pos + 1 < ordered.len()
+                && let Some(end_pos) = self.draw_run_group(line, &ordered, pos, &sd, &mut ld)
             {
-                let mut end_pos = pos + 1;
-                while let Some(&(n_idx, _, n_dir)) = ordered.get(end_pos) {
-                    let Some(n_seg) = line.segs.get(n_idx) else {
-                        break;
-                    };
-                    if n_seg.boxed.is_some()
-                        || n_seg.discretionary_hyphen
-                        || n_dir != Direction::Ltr
-                        || n_seg.style != seg.style
-                        || n_seg.expandable != seg.expandable
-                        || n_seg.prefer_cjk_font != seg.prefer_cjk_font
-                    {
-                        break;
-                    }
-                    end_pos += 1;
-                }
-                if end_pos > pos + 1 {
-                    if (want_tz - active_tz).abs() >= 0.005 {
-                        let fg = self.fg(mark);
-                        push_pdf_op(fg, &[want_tz], "Tz");
-                        active_tz = want_tz;
-                    }
-                    let start_cursor = cursor;
-                    let mut group_total = 0.0;
-                    let mut pieces_to_show: Vec<(&str, f64, f64, f64, f64)> =
-                        Vec::with_capacity(end_pos - pos);
-                    let tz_scale = want_tz / 100.0;
-                    for &(g_idx, ref g_range, _) in ordered.get(pos..end_pos).unwrap_or(&[]) {
-                        let Some(g_seg) = line.segs.get(g_idx) else {
-                            continue;
-                        };
-                        let g_part = str_range(&g_seg.text, g_range.start, g_range.end);
-                        let full_range = g_range.len() == g_seg.text.len();
-                        let g_width = if full_range {
-                            g_seg.width
-                        } else if g_seg.prefer_cjk_font {
-                            self.ts.measure_prefer_cjk(g_part, g_seg.style)
-                        } else {
-                            self.ts.measure(g_part, g_seg.style)
-                        };
-                        let g_raw_width = if full_range { g_seg.raw_width } else { g_width };
-                        let g_lead = if g_range.start == 0 {
-                            g_seg.lead_shift
-                        } else {
-                            0.0
-                        };
-                        let g_scaled = if g_seg.expandable {
-                            g_width * tz_scale
-                        } else {
-                            g_width
-                        };
-                        let g_raw_scaled = if g_seg.expandable {
-                            g_raw_width * tz_scale
-                        } else {
-                            g_raw_width
-                        };
-                        let g_extra = if g_range.end == g_seg.text.len() {
-                            g_seg.extra_advance
-                        } else {
-                            0.0
-                        };
-                        pieces_to_show.push((g_part, cursor, g_lead, g_raw_scaled, g_extra));
-                        cursor += g_scaled + g_extra;
-                        group_total += g_scaled + g_extra;
-                    }
-                    if let Some(fill_color) = style.bg {
-                        let out = self.bg(pill_z);
-                        fill(
-                            out,
-                            fill_color,
-                            start_cursor - 1.5,
-                            baseline - 0.28 * size,
-                            group_total + 3.0,
-                            size * 1.12,
-                        );
-                    }
-                    self.show_justified_text(
-                        mark,
-                        &pieces_to_show,
-                        style.font(),
-                        size,
-                        style.color,
-                        y,
-                        want_tz,
-                        line.has_cjk_spacing,
-                        seg.prefer_cjk_font,
-                        style.family,
-                    );
-                    if let Some(emphasis) = style.emphasis {
-                        let mut em_ops = String::new();
-                        for (g_part, gx, g_lead, _, _) in &pieces_to_show {
-                            cjk::draw_emphasis_marks(
-                                &mut em_ops,
-                                g_part,
-                                &emphasis,
-                                *gx + *g_lead,
-                                y,
-                                size,
-                                want_tz,
-                                style.color,
-                                style.font(),
-                                &mut self.ts.fonts,
-                            );
-                        }
-                        self.fg(Mark::Artifact).push_str(&em_ops);
-                    }
-                    let thickness = (size * 0.06).max(0.5);
-                    if style.underline {
-                        let fg = self.fg(mark);
-                        line_to(
-                            fg,
-                            style.color,
-                            thickness,
-                            start_cursor,
-                            y - size * 0.12,
-                            start_cursor + group_total,
-                        );
-                    }
-                    if style.strike {
-                        let fg = self.fg(mark);
-                        line_to(
-                            fg,
-                            style.color,
-                            thickness,
-                            start_cursor,
-                            y + size * 0.28,
-                            start_cursor + group_total,
-                        );
-                    }
-                    if !self.tags.is_artifact()
-                        && let Some(link) = style.link
-                    {
-                        match areas.last_mut() {
-                            Some((last, _, end))
-                                if *last == link && (*end - start_cursor).abs() < 0.01 =>
-                            {
-                                *end = start_cursor + group_total;
-                            }
-                            _ => areas.push((link, start_cursor, start_cursor + group_total)),
-                        }
-                    }
-                    pos = end_pos;
-                    continue;
-                }
+                pos = end_pos;
+                continue;
             }
 
             let part = str_range(&seg.text, range.start, range.end);
@@ -246,194 +121,39 @@ impl<'d> Layout<'d, '_> {
                 fill(
                     out,
                     fill_color,
-                    cursor - 1.5,
+                    ld.cursor - 1.5,
                     baseline - 0.28 * size,
                     advance + 3.0,
                     size * 1.12,
                 );
             }
-            if (want_tz - active_tz).abs() >= 0.005 {
+            if (want_tz - ld.active_tz).abs() >= 0.005 {
                 let fg = self.fg(mark);
                 push_pdf_op(fg, &[want_tz], "Tz");
-                active_tz = want_tz;
+                ld.active_tz = want_tz;
             }
-            match &seg.boxed {
-                Some(SegBox::Image(image)) => {
-                    let bottom = baseline + image.edges(size, lh).0;
-                    let parent = link_elem.unwrap_or_else(|| self.tags.top());
-                    let rect = [cursor, bottom, cursor + advance, bottom + image.height];
-                    self.draw_image(image.index, rect, &image.alt, parent);
-                }
-                Some(SegBox::Math(piece)) => {
-                    let parent = link_elem.unwrap_or_else(|| self.tags.top());
-                    self.draw_formula(piece, (cursor, baseline), style.color, parent);
-                }
-                Some(SegBox::Checkbox(kind)) => {
-                    self.draw_checkbox(mark, *kind, size, advance, style.color, (cursor, y));
-                    let thickness = (size * 0.06).max(0.5);
-                    if style.underline {
-                        let fg = self.fg(mark);
-                        line_to(
-                            fg,
-                            style.color,
-                            thickness,
-                            cursor,
-                            y - size * 0.12,
-                            cursor + advance,
-                        );
-                    }
-                    if style.strike {
-                        let fg = self.fg(mark);
-                        line_to(
-                            fg,
-                            style.color,
-                            thickness,
-                            cursor,
-                            y + size * 0.28,
-                            cursor + advance,
-                        );
-                    }
-                }
-                Some(SegBox::Ruby(ruby)) => {
-                    let half_excess = ((ruby.ruby_width - ruby.base_width) * 0.5).max(0.0);
-                    let base_x = cursor + (half_excess - ruby.left_overhang).max(0.0);
-                    let ruby_x = if ruby.ruby_width >= ruby.base_width {
-                        cursor - ruby.left_overhang
-                    } else {
-                        cursor + (ruby.base_width - ruby.ruby_width) * 0.5
-                    };
-                    let ruby_y = y + size * 0.84;
-                    self.show_text(
-                        mark,
-                        &ruby.base,
-                        style.font(),
-                        size,
-                        style.color,
-                        (base_x, y),
-                        Direction::Ltr,
-                    );
-                    self.show_text(
-                        mark,
-                        &ruby.annotation,
-                        style.font(),
-                        ruby.ruby_size,
-                        style.color,
-                        (ruby_x, ruby_y),
-                        Direction::Ltr,
-                    );
-                }
-                None => {
-                    let draw_x = cursor
-                        + if range.start == 0 {
-                            seg.lead_shift
-                        } else {
-                            0.0
-                        };
-                    if seg.discretionary_hyphen {
-                        self.show_text_with_actual(
-                            mark,
-                            part,
-                            "\u{00AD}",
-                            style.font(),
-                            size,
-                            style.color,
-                            (draw_x, y),
-                            dir,
-                        );
-                    } else if style.family.is_some() {
-                        self.show_text_in_family(
-                            mark,
-                            part,
-                            style.font(),
-                            size,
-                            style.color,
-                            (draw_x, y),
-                            dir,
-                            style.family,
-                        );
-                    } else if seg.prefer_cjk_font {
-                        self.show_text_prefer_cjk(
-                            mark,
-                            part,
-                            style.font(),
-                            size,
-                            style.color,
-                            (draw_x, y),
-                            dir,
-                        );
-                    } else {
-                        self.show_text(
-                            mark,
-                            part,
-                            style.font(),
-                            size,
-                            style.color,
-                            (draw_x, y),
-                            dir,
-                        );
-                    }
-                    if let Some(emphasis) = style.emphasis {
-                        let mut em_ops = String::new();
-                        cjk::draw_emphasis_marks(
-                            &mut em_ops,
-                            part,
-                            &emphasis,
-                            draw_x,
-                            y,
-                            size,
-                            want_tz,
-                            style.color,
-                            style.font(),
-                            &mut self.ts.fonts,
-                        );
-                        self.fg(Mark::Artifact).push_str(&em_ops);
-                    }
-                    let thickness = (size * 0.06).max(0.5);
-                    if style.underline {
-                        let fg = self.fg(mark);
-                        line_to(
-                            fg,
-                            style.color,
-                            thickness,
-                            cursor,
-                            y - size * 0.12,
-                            cursor + advance,
-                        );
-                    }
-                    if style.strike {
-                        let fg = self.fg(mark);
-                        line_to(
-                            fg,
-                            style.color,
-                            thickness,
-                            cursor,
-                            y + size * 0.28,
-                            cursor + advance,
-                        );
-                    }
-                }
-            }
+            self.draw_seg(&sd, &ld, part, range, advance);
             if !self.tags.is_artifact()
                 && let Some(link) = style.link
             {
-                match areas.last_mut() {
-                    Some((last, _, end)) if *last == link && (*end - cursor).abs() < 0.01 => {
-                        *end = cursor + advance;
+                match ld.areas.last_mut() {
+                    Some((last, _, end)) if *last == link && (*end - ld.cursor).abs() < 0.01 => {
+                        *end = ld.cursor + advance;
                     }
-                    _ => areas.push((link, cursor, cursor + advance)),
+                    _ => ld.areas.push((link, ld.cursor, ld.cursor + advance)),
                 }
             }
-            cursor += advance;
+            ld.cursor += advance;
             pos += 1;
         }
-        if (active_tz - 100.0).abs() >= 0.005
+        if (ld.active_tz - 100.0).abs() >= 0.005
             && let Some(p) = self.pages.get_mut(page)
         {
             p.fg.push_str("100 Tz\n");
         }
         if !self.tags.is_artifact() {
             let dx = self.col_dx;
-            for (link, start, end) in areas {
+            for (link, start, end) in ld.areas {
                 if let Some(elem) = self.link_elem(link) {
                     let rect = [
                         start + dx,
@@ -455,6 +175,364 @@ impl<'d> Layout<'d, '_> {
             }
         }
         baseline
+    }
+
+    fn draw_run_group(
+        &mut self,
+        line: &Line,
+        ordered: &[(usize, Range<usize>, Direction)],
+        pos: usize,
+        sd: &SegDraw<'_>,
+        ld: &mut LineDraw,
+    ) -> Option<usize> {
+        let SegDraw {
+            seg,
+            style,
+            size,
+            y,
+            want_tz,
+            mark,
+            ..
+        } = *sd;
+        let (baseline, pill_z) = (ld.baseline, ld.pill_z);
+        let mut end_pos = pos + 1;
+        while let Some(&(n_idx, _, n_dir)) = ordered.get(end_pos) {
+            let Some(n_seg) = line.segs.get(n_idx) else {
+                break;
+            };
+            if n_seg.boxed.is_some()
+                || n_seg.discretionary_hyphen
+                || n_dir != Direction::Ltr
+                || n_seg.style != seg.style
+                || n_seg.expandable != seg.expandable
+                || n_seg.prefer_cjk_font != seg.prefer_cjk_font
+            {
+                break;
+            }
+            end_pos += 1;
+        }
+        if end_pos <= pos + 1 {
+            return None;
+        }
+        if (want_tz - ld.active_tz).abs() >= 0.005 {
+            let fg = self.fg(mark);
+            push_pdf_op(fg, &[want_tz], "Tz");
+            ld.active_tz = want_tz;
+        }
+        let start_cursor = ld.cursor;
+        let mut group_total = 0.0;
+        let mut pieces_to_show: Vec<(&str, f64, f64, f64, f64)> = Vec::with_capacity(end_pos - pos);
+        let tz_scale = want_tz / 100.0;
+        for &(g_idx, ref g_range, _) in ordered.get(pos..end_pos).unwrap_or(&[]) {
+            let Some(g_seg) = line.segs.get(g_idx) else {
+                continue;
+            };
+            let g_part = str_range(&g_seg.text, g_range.start, g_range.end);
+            let full_range = g_range.len() == g_seg.text.len();
+            let g_width = if full_range {
+                g_seg.width
+            } else if g_seg.prefer_cjk_font {
+                self.ts.measure_prefer_cjk(g_part, g_seg.style)
+            } else {
+                self.ts.measure(g_part, g_seg.style)
+            };
+            let g_raw_width = if full_range { g_seg.raw_width } else { g_width };
+            let g_lead = if g_range.start == 0 {
+                g_seg.lead_shift
+            } else {
+                0.0
+            };
+            let g_scaled = if g_seg.expandable {
+                g_width * tz_scale
+            } else {
+                g_width
+            };
+            let g_raw_scaled = if g_seg.expandable {
+                g_raw_width * tz_scale
+            } else {
+                g_raw_width
+            };
+            let g_extra = if g_range.end == g_seg.text.len() {
+                g_seg.extra_advance
+            } else {
+                0.0
+            };
+            pieces_to_show.push((g_part, ld.cursor, g_lead, g_raw_scaled, g_extra));
+            ld.cursor += g_scaled + g_extra;
+            group_total += g_scaled + g_extra;
+        }
+        if let Some(fill_color) = style.bg {
+            let out = self.bg(pill_z);
+            fill(
+                out,
+                fill_color,
+                start_cursor - 1.5,
+                baseline - 0.28 * size,
+                group_total + 3.0,
+                size * 1.12,
+            );
+        }
+        self.show_justified_text(
+            mark,
+            &pieces_to_show,
+            style.font(),
+            size,
+            style.color,
+            y,
+            want_tz,
+            line.has_cjk_spacing,
+            seg.prefer_cjk_font,
+            style.family,
+        );
+        if let Some(emphasis) = style.emphasis {
+            let mut em_ops = String::new();
+            for (g_part, gx, g_lead, _, _) in &pieces_to_show {
+                cjk::draw_emphasis_marks(
+                    &mut em_ops,
+                    g_part,
+                    &emphasis,
+                    *gx + *g_lead,
+                    y,
+                    size,
+                    want_tz,
+                    style.color,
+                    style.font(),
+                    &mut self.ts.fonts,
+                );
+            }
+            self.fg(Mark::Artifact).push_str(&em_ops);
+        }
+        let thickness = (size * 0.06).max(0.5);
+        if style.underline {
+            let fg = self.fg(mark);
+            line_to(
+                fg,
+                style.color,
+                thickness,
+                start_cursor,
+                y - size * 0.12,
+                start_cursor + group_total,
+            );
+        }
+        if style.strike {
+            let fg = self.fg(mark);
+            line_to(
+                fg,
+                style.color,
+                thickness,
+                start_cursor,
+                y + size * 0.28,
+                start_cursor + group_total,
+            );
+        }
+        if !self.tags.is_artifact()
+            && let Some(link) = style.link
+        {
+            match ld.areas.last_mut() {
+                Some((last, _, end)) if *last == link && (*end - start_cursor).abs() < 0.01 => {
+                    *end = start_cursor + group_total;
+                }
+                _ => ld
+                    .areas
+                    .push((link, start_cursor, start_cursor + group_total)),
+            }
+        }
+        Some(end_pos)
+    }
+
+    fn draw_seg(
+        &mut self,
+        sd: &SegDraw<'_>,
+        ld: &LineDraw,
+        part: &str,
+        range: &Range<usize>,
+        advance: f64,
+    ) {
+        let SegDraw {
+            seg,
+            style,
+            size,
+            y,
+            link_elem,
+            mark,
+            ..
+        } = *sd;
+        let (baseline, lh, cursor) = (ld.baseline, ld.lh, ld.cursor);
+        match &seg.boxed {
+            Some(SegBox::Image(image)) => {
+                let bottom = baseline + image.edges(size, lh).0;
+                let parent = link_elem.unwrap_or_else(|| self.tags.top());
+                let rect = [cursor, bottom, cursor + advance, bottom + image.height];
+                self.draw_image(image.index, rect, &image.alt, parent);
+            }
+            Some(SegBox::Math(piece)) => {
+                let parent = link_elem.unwrap_or_else(|| self.tags.top());
+                self.draw_formula(piece, (cursor, baseline), style.color, parent);
+            }
+            Some(SegBox::Checkbox(kind)) => {
+                self.draw_checkbox(mark, *kind, size, advance, style.color, (cursor, y));
+                let thickness = (size * 0.06).max(0.5);
+                if style.underline {
+                    let fg = self.fg(mark);
+                    line_to(
+                        fg,
+                        style.color,
+                        thickness,
+                        cursor,
+                        y - size * 0.12,
+                        cursor + advance,
+                    );
+                }
+                if style.strike {
+                    let fg = self.fg(mark);
+                    line_to(
+                        fg,
+                        style.color,
+                        thickness,
+                        cursor,
+                        y + size * 0.28,
+                        cursor + advance,
+                    );
+                }
+            }
+            Some(SegBox::Ruby(ruby)) => {
+                let half_excess = ((ruby.ruby_width - ruby.base_width) * 0.5).max(0.0);
+                let base_x = cursor + (half_excess - ruby.left_overhang).max(0.0);
+                let ruby_x = if ruby.ruby_width >= ruby.base_width {
+                    cursor - ruby.left_overhang
+                } else {
+                    cursor + (ruby.base_width - ruby.ruby_width) * 0.5
+                };
+                let ruby_y = y + size * 0.84;
+                self.show_text(
+                    mark,
+                    &ruby.base,
+                    style.font(),
+                    size,
+                    style.color,
+                    (base_x, y),
+                    Direction::Ltr,
+                );
+                self.show_text(
+                    mark,
+                    &ruby.annotation,
+                    style.font(),
+                    ruby.ruby_size,
+                    style.color,
+                    (ruby_x, ruby_y),
+                    Direction::Ltr,
+                );
+            }
+            None => self.draw_text_seg(sd, cursor, part, range, advance),
+        }
+    }
+
+    fn draw_text_seg(
+        &mut self,
+        sd: &SegDraw<'_>,
+        cursor: f64,
+        part: &str,
+        range: &Range<usize>,
+        advance: f64,
+    ) {
+        let SegDraw {
+            seg,
+            style,
+            size,
+            y,
+            want_tz,
+            mark,
+            dir,
+            ..
+        } = *sd;
+        let draw_x = cursor
+            + if range.start == 0 {
+                seg.lead_shift
+            } else {
+                0.0
+            };
+        if seg.discretionary_hyphen {
+            self.show_text_with_actual(
+                mark,
+                part,
+                "\u{00AD}",
+                style.font(),
+                size,
+                style.color,
+                (draw_x, y),
+                dir,
+            );
+        } else if style.family.is_some() {
+            self.show_text_in_family(
+                mark,
+                part,
+                style.font(),
+                size,
+                style.color,
+                (draw_x, y),
+                dir,
+                style.family,
+            );
+        } else if seg.prefer_cjk_font {
+            self.show_text_prefer_cjk(
+                mark,
+                part,
+                style.font(),
+                size,
+                style.color,
+                (draw_x, y),
+                dir,
+            );
+        } else {
+            self.show_text(
+                mark,
+                part,
+                style.font(),
+                size,
+                style.color,
+                (draw_x, y),
+                dir,
+            );
+        }
+        if let Some(emphasis) = style.emphasis {
+            let mut em_ops = String::new();
+            cjk::draw_emphasis_marks(
+                &mut em_ops,
+                part,
+                &emphasis,
+                draw_x,
+                y,
+                size,
+                want_tz,
+                style.color,
+                style.font(),
+                &mut self.ts.fonts,
+            );
+            self.fg(Mark::Artifact).push_str(&em_ops);
+        }
+        let thickness = (size * 0.06).max(0.5);
+        if style.underline {
+            let fg = self.fg(mark);
+            line_to(
+                fg,
+                style.color,
+                thickness,
+                cursor,
+                y - size * 0.12,
+                cursor + advance,
+            );
+        }
+        if style.strike {
+            let fg = self.fg(mark);
+            line_to(
+                fg,
+                style.color,
+                thickness,
+                cursor,
+                y + size * 0.28,
+                cursor + advance,
+            );
+        }
     }
 
     /// Places one line in the flow, with a page break first when needed.
@@ -556,4 +634,27 @@ impl<'d> Layout<'d, '_> {
         self.draw_marker(&marker, baseline);
         Ok(())
     }
+}
+
+/// The values of one segment that the line drawing steps share.
+#[derive(Clone, Copy)]
+struct SegDraw<'a> {
+    seg: &'a Seg,
+    style: &'a RunStyle,
+    size: f64,
+    y: f64,
+    want_tz: f64,
+    link_elem: Option<usize>,
+    mark: Mark,
+    dir: Direction,
+}
+
+/// The pen state of one line: the cursor, the text scale and the link areas.
+struct LineDraw {
+    baseline: f64,
+    lh: f64,
+    pill_z: usize,
+    cursor: f64,
+    active_tz: f64,
+    areas: Vec<(usize, f64, f64)>,
 }
