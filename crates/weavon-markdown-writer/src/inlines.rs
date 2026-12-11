@@ -821,7 +821,7 @@ impl W<'_> {
             let inner = self.inline_list(content, false)?;
             return Ok(literal("==") + inner + literal("=="));
         }
-        if attr.is_empty() {
+        if attr.is_empty() && self.variant != Variant::Markua {
             return self.inline_list(content, false);
         }
         let inner = self.inline_list(content, false)?;

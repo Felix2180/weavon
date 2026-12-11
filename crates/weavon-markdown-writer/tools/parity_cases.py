@@ -204,6 +204,18 @@ WIDTHS = ('<table><colgroup><col width="10%"><col><col></colgroup><tr><td><p>x</
 for columns in (72, 40):
     case(f"MW-2-7 widths {columns}", WIDTHS, "markdown", frm="html", columns=columns)
 
+MARKUA_SPANS = {
+    "empty": '[Para [Span ("",[],[]) []]]',
+    "between words": '[Para [Str "a", Span ("",[],[]) [Str "x"], Str "b", Space, Span ("",[],[]) [], Space, Str "c"]]',
+    "with markup": '[Para [Span ("",[],[]) [Emph [Str "e"], Space, Strong [Str "s"]]]]',
+    "nested": '[Para [Span ("",[],[]) [Str "o", Span ("",[],[]) [Str "i"]], Span ("i",[],[]) [Span ("",[],[]) []]]]',
+    "in a heading": '[Header 2 ("",[],[]) [Span ("",[],[]) [Str "h"]]]',
+    "in a line block": '[LineBlock [[], [Span ("",[],[]) [Str "l"]]]]',
+    "emoji": '[Para [Span ("",["emoji"],[("data-emoji","smile")]) [Str "\\128516"]]]',
+}
+for shape, src in MARKUA_SPANS.items():
+    case(f"markua span {shape}", src, "markua")
+
 
 def oracle(args, data):
     out = subprocess.run([P, *args], input=data, capture_output=True, timeout=60)
