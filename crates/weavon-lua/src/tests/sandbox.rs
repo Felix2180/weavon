@@ -595,6 +595,24 @@ fn each_warning_counts_against_the_memory_limit() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
+/// `pandoc.template.compile` reads a partial through the policy of the
+/// conversion.
+#[test]
+fn a_template_reads_its_partials_through_the_policy() {
+    let compile = |path: &str| {
+        run(&format!(
+            "local ok, t = pcall(pandoc.template.compile, '${{a()}}', '{path}/main.txt') \
+             return tostring(ok) .. ' ' .. (ok and pandoc.template.apply(t, {{}}):render() or tostring(t))"
+        ))
+    };
+    assert_eq!(compile("/srv/in"), "true line one\nline two\n42 3.5");
+    let secret = compile("");
+    assert!(
+        secret.starts_with("false ") && !secret.contains("top secret"),
+        "{secret}"
+    );
+}
+
 #[test]
 fn a_script_cannot_register_a_finalizer() {
     // Lua runs no hook in a `__gc` function, so an endless finalizer would

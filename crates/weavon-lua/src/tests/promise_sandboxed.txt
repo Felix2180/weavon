@@ -1,4 +1,5 @@
-# Each function that a script of sandboxed mode reaches from _G and from the metatables.
+# Each function that a script of sandboxed mode reaches from _G, through the keys and values of tables and
+# from the metatables, while its filter runs.
 # A note after "#" names the check in front of each function that reaches the host.
 <string>.__add
 <string>.__div
@@ -100,6 +101,8 @@ _G.package.loaded.pandoc.scaffolding.Writer.Pandoc
 _G.package.loaded.pandoc.scaffolding.Writer<mt>.__call
 _G.package.loaded.pandoc.scaffolding.Writer<mt>.__index
 _G.package.searchpath  # Host::file_exists of the conversion (sandbox.lua, vfs.rs)
+_G.package.searchers[1]
+_G.package.searchers[2]  # Host::file_exists and Host::read_file of the conversion (sandbox.lua, vfs.rs)
 _G.pairs
 _G.pandoc.Attr
 _G.pandoc.AttributeList
@@ -281,10 +284,6 @@ _G.pandoc.path.split_search_path
 _G.pandoc.path.treat_strings_as_paths
 _G.pandoc.pipe  # refused, the prelude stub of the modes without system functions
 _G.pandoc.read  # the host of the conversion
-_G.pandoc.readers<mt>.__call
-_G.pandoc.readers<mt>.__index
-_G.pandoc.readers<mt>.__newindex
-_G.pandoc.readers<mt>.__pairs
 _G.pandoc.sha1
 _G.pandoc.structure.make_sections
 _G.pandoc.structure.slide_level
@@ -292,6 +291,7 @@ _G.pandoc.structure.split_into_chunks
 _G.pandoc.structure.table_of_contents
 _G.pandoc.structure.unique_identifier
 _G.pandoc.template.apply
+_G.pandoc.template.compile  # the host of the conversion
 _G.pandoc.template.default  # the host of the conversion
 _G.pandoc.template.get  # the host of the conversion
 _G.pandoc.template.meta_to_context
@@ -308,6 +308,7 @@ _G.pandoc.types.Sources
 _G.pandoc.types.Version
 _G.pandoc.utils.Version
 _G.pandoc.utils.blocks_to_inlines
+_G.pandoc.utils.citeproc  # the host of the conversion
 _G.pandoc.utils.documentation
 _G.pandoc.utils.equals
 _G.pandoc.utils.from_simple_table
@@ -326,10 +327,6 @@ _G.pandoc.walk_inline
 _G.pandoc.with_state
 _G.pandoc.write  # the host of the conversion
 _G.pandoc.write_classic
-_G.pandoc.writers<mt>.__call
-_G.pandoc.writers<mt>.__index
-_G.pandoc.writers<mt>.__newindex
-_G.pandoc.writers<mt>.__pairs
 _G.pandoc.zip.Archive
 _G.pandoc.zip.Entry  # Host::current_time of the conversion when modtime is missing
 _G.pandoc.zip.read_entry  # refused by require_full in host.rs

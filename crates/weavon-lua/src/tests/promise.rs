@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use mlua::{Function, Table};
+use mlua::{Lua, Table};
 use weavon_ast::{Block, Inline, Pandoc, Text};
 use weavon_core::{Context, Host, LogMessage, StandardStream};
 
 use super::{binary_chunk, environment, eval};
-use crate::filter::{Globals, new_state};
+use crate::filter::{Globals, in_scope, new_state};
 use crate::{
     LuaFilter, LuaRuntime, Mode, apply_filter, enable_thread_pool, pool_stats, reset_pool_stats,
 };
@@ -30,8 +30,20 @@ fn filter_state(mode: Mode) -> LuaRuntime {
     new_state(&environment, globals, &Context::pure().limits).unwrap()
 }
 
+/// Runs `body` in a state of `mode` while a filter runs, with the functions
+/// that use the context of the conversion in place.
+fn in_filter<T>(mode: Mode, body: impl FnOnce(&Lua) -> mlua::Result<T>) -> T {
+    let runtime = filter_state(mode);
+    let mut environment = environment();
+    environment.mode = mode;
+    in_scope(&runtime, &environment, &mut Context::pure(), |cx| {
+        Ok(body(cx.lua)?)
+    })
+    .unwrap()
+}
+
 /// Lists the path of each function that a script reaches from `_G` with
-/// plain Lua, through string keys and `getmetatable`.
+/// plain Lua, through the keys and values of tables and `getmetatable`.
 const LIST_FUNCTIONS: &str = r#"
 local seen, paths = { [_G] = true }, {}
 local queue, head = { { _G, '_G' } }, 1
@@ -41,21 +53,29 @@ local function add(value, path)
     queue[#queue + 1] = { value, path }
   end
 end
+local function label(key)
+  if type(key) == 'string' then return '.' .. key end
+  if math.type(key) == 'integer' then return '[' .. key .. ']' end
+  return '[' .. type(key) .. ']'
+end
 add(getmetatable(''), '<string>')
 while queue[head] do
   local t, path = queue[head][1], queue[head][2]
   head = head + 1
   local keys = {}
-  for key in next, t do
-    if type(key) == 'string' then keys[#keys + 1] = key end
-  end
-  table.sort(keys)
+  for key in next, t do keys[#keys + 1] = key end
+  table.sort(keys, function(a, b) return label(a) < label(b) end)
   for _, key in ipairs(keys) do
     local value = rawget(t, key)
     if type(value) == 'function' then
-      paths[#paths + 1] = path .. '.' .. key
+      paths[#paths + 1] = path .. label(key)
     else
-      add(value, path .. '.' .. key)
+      add(value, path .. label(key))
+    end
+    if type(key) == 'function' then
+      paths[#paths + 1] = path .. '[key]'
+    else
+      add(key, path .. '[key]')
     end
   end
   add(getmetatable(t), path .. '<mt>')
@@ -76,14 +96,15 @@ fn allow_list(mode: Mode) -> BTreeSet<&'static str> {
 }
 
 /// A change to the functions that a script of a restricted mode reaches
-/// must change the allow list of that mode. A reviewer then sees each new
-/// function. In the allow list, a note after `#` names the check of the host
-/// policy in front of each function that reaches the host.
+/// while its filter runs must change the allow list of that mode. A
+/// reviewer then sees each new function. In the allow list, a note after `#`
+/// names the check of the host policy in front of each function that
+/// reaches the host.
 #[test]
 fn a_script_of_a_restricted_mode_reaches_only_the_functions_of_the_allow_list() {
     let mut differences = String::new();
     for mode in PROMISE_MODES {
-        let listed = eval(&filter_state(mode), LIST_FUNCTIONS);
+        let listed: String = in_filter(mode, |lua| lua.load(LIST_FUNCTIONS).eval());
         let reached: BTreeSet<&str> = listed.lines().collect();
         let allowed = allow_list(mode);
         for path in reached.difference(&allowed) {
@@ -100,69 +121,142 @@ fn a_script_of_a_restricted_mode_reaches_only_the_functions_of_the_allow_list() 
     assert!(differences.is_empty(), "{differences}");
 }
 
-/// Walks each value that the registry reaches through table keys and
-/// values, metatables, user values and upvalues. Returns each userdata with
-/// a metatable that has no `__metatable` field, and each pattern that has
-/// the pattern metatable as user value 1.
-const WALK_REGISTRY: &str = r#"
-local debug = ...
+/// Makes one value of each userdata type that a script of a restricted mode
+/// can get, and keeps them in `KEEP`. `SOURCES` holds the `Source` values,
+/// which only a custom reader gets.
+const MAKE_USERDATA: &str = r#"
 local re = rawget(_G, 're') or require('re')
-KEEP = { lpeg.C(lpeg.P'a'), re.compile('{[a-z]+}'), lpeg.P'a' / 'b', lpeg.Ct(lpeg.C(1)^0) }
-for _, p in ipairs(KEEP) do p:match('abc') end
-local pattern_mt = debug.getmetatable(lpeg.P(0))
-local registry = debug.getregistry()
-local seen, stack, problems = { [registry] = true }, { registry }, {}
-local function push(value)
-  local kind = type(value)
-  if (kind == 'table' or kind == 'function' or kind == 'userdata') and not seen[value] then
-    seen[value] = true
-    stack[#stack + 1] = value
-  end
+local doc = pandoc.Pandoc({ pandoc.Header(1, 'a'), pandoc.Para('b') })
+local chunked = pandoc.structure.split_into_chunks(doc)
+KEEP = {
+  lpeg.C(lpeg.P'a'), re.compile('{[a-z]+}'), lpeg.P'a' / 'b', lpeg.Ct(lpeg.C(1)^0),
+  pandoc.template.compile('$x$'),
+  pandoc.zip.Archive(), pandoc.zip.Entry('a.txt', 'a'),
+  pandoc.layout.literal('a'),
+  chunked, chunked.chunks[1],
+  pandoc.SimpleTable('', {}, {}, {}, {}),
+  pandoc.ReaderOptions{}, pandoc.WriterOptions{},
+  pandoc.log.silence(function() pandoc.log.warn('a') end)[1],
+  select(2, pcall(pandoc.read, 'a', 'no-such-format')),
+  SOURCES[1],
+}
+for _, p in ipairs(KEEP) do
+  if lpeg.type(p) == 'pattern' then p:match('abc') end
 end
-local walked = 0
-while #stack > 0 do
-  local value = table.remove(stack)
-  walked = walked + 1
-  local kind = type(value)
-  if kind == 'table' then
-    for key, item in next, value do push(key) push(item) end
-  elseif kind == 'function' then
-    for i = 1, 255 do
-      local name, item = debug.getupvalue(value, i)
-      if name == nil then break end
-      push(item)
-    end
-  else
-    local mt = debug.getmetatable(value)
-    if mt ~= nil and rawget(mt, '__metatable') == nil then
-      problems[#problems + 1] = 'open metatable: ' .. tostring(rawget(mt, '__name'))
-    end
-    for n = 1, 8 do
-      local item, present = debug.getuservalue(value, n)
-      if not present then break end
-      if n == 1 and item == pattern_mt and lpeg.type(value) == 'pattern' then
-        problems[#problems + 1] = 'a pattern has the pattern metatable as user value 1'
-      end
-      push(item)
-    end
-  end
-  push(debug.getmetatable(value))
-end
-return (walked > 1000 and 'walked' or 'walked ' .. walked) .. '\n' .. table.concat(problems, '\n')
+local types = {}
+for _, value in ipairs(KEEP) do types[#types + 1] = type(value) end
+return table.concat(types, ' ')
 "#;
 
-/// The registry of a state of a restricted mode reaches no userdata with a
-/// metatable that a script could change. The test reads the registry with
-/// the `debug` library, which the script of these modes does not have.
+/// Walks each value that the registry and the stack of each thread reach
+/// through table keys and values, metatables, user values, upvalues and
+/// locals. Returns each userdata whose metatable a script gets from
+/// `getmetatable`, and each pattern that has the pattern metatable as user
+/// value 1. The walk runs inside a match with many captures, so the capture
+/// list of LPeg is on the stack.
+const WALK_REGISTRY: &str = r#"
+local debug = ...
+local pattern_mt = debug.getmetatable(lpeg.P(0))
+local function walk()
+  local registry = debug.getregistry()
+  local seen, stack, problems = { [registry] = true }, { registry }, {}
+  local function push(value)
+    local kind = type(value)
+    if (kind == 'table' or kind == 'function' or kind == 'userdata' or kind == 'thread')
+        and not seen[value] then
+      seen[value] = true
+      stack[#stack + 1] = value
+    end
+  end
+  push(coroutine.running())
+  local walked, names = 0, {}
+  while #stack > 0 do
+    local value = table.remove(stack)
+    walked = walked + 1
+    local kind = type(value)
+    if kind == 'table' then
+      for key, item in next, value do push(key) push(item) end
+    elseif kind == 'function' then
+      for i = 1, 255 do
+        local name, item = debug.getupvalue(value, i)
+        if name == nil then break end
+        push(item)
+      end
+    elseif kind == 'thread' then
+      local level = 0
+      while debug.getinfo(value, level, 'l') do
+        for i = 1, 255 do
+          local name, item = debug.getlocal(value, level, i)
+          if name == nil then break end
+          local mt = type(item) == 'userdata' and debug.getmetatable(item)
+          if mt then
+            local gc = rawget(mt, '__gc') ~= nil and ' gc' or ''
+            names['stack ' .. tostring(rawget(mt, '__name')) .. gc] = true
+          end
+          push(item)
+        end
+        level = level + 1
+      end
+    else
+      local mt = debug.getmetatable(value)
+      if mt ~= nil then names[tostring(rawget(mt, '__name'))] = true end
+      if mt ~= nil and getmetatable(value) == mt then
+        problems[#problems + 1] = 'open metatable: ' .. tostring(rawget(mt, '__name'))
+      end
+      for n = 1, 8 do
+        local item, present = debug.getuservalue(value, n)
+        if not present then break end
+        if n == 1 and item == pattern_mt and lpeg.type(value) == 'pattern' then
+          problems[#problems + 1] = 'a pattern has the pattern metatable as user value 1'
+        end
+        push(item)
+      end
+    end
+    push(debug.getmetatable(value))
+  end
+  local seen_names = {}
+  for name in next, names do seen_names[#seen_names + 1] = name end
+  table.sort(seen_names)
+  return (walked > 1000 and 'walked' or 'walked ' .. walked) .. '\n' .. table.concat(problems, '\n'),
+    table.concat(seen_names, ' ')
+end
+local report, names
+local inside = lpeg.Cmt(lpeg.P(0), function() report, names = walk() return true end)
+assert((lpeg.C(1)^40 * inside):match(('a'):rep(40)))
+return report, names
+"#;
+
+/// The `__name` of the metatable of each userdata type that the walk
+/// reaches. `stack` marks a userdata on the stack of a thread, and `gc` a
+/// metatable with `__gc`. `stack nil gc` is the capture list of LPeg.
+const WALKED_TYPES: &str = "Chunk ChunkedDoc Doc LogMessage PandocError ReaderOptions \
+    ReaderOptions (read-only) SimpleTable Source Template Version WriterOptions lpeg-pattern \
+    nil stack lpeg-pattern stack nil stack nil gc zip.Archive zip.Entry";
+
+/// The state of a restricted mode reaches no userdata with a metatable that
+/// a script could change. The test reads the state with the `debug`
+/// library, which the script of these modes does not have.
 #[test]
 fn no_userdata_of_a_restricted_mode_has_an_open_metatable() {
     for mode in PROMISE_MODES {
-        let runtime = filter_state(mode);
-        let lua = runtime.lua();
-        let debug: Table = crate::bridge::debug_library(lua).unwrap();
-        let walk: Function = lua.load(WALK_REGISTRY).into_function().unwrap();
-        let report: String = walk.call(debug).unwrap();
+        let (types, report, names) = in_filter(mode, |lua| {
+            let sources = weavon_core::Sources(vec![weavon_core::Source {
+                name: Text::from("a.txt"),
+                text: Text::from("a"),
+            }]);
+            lua.globals()
+                .set("SOURCES", crate::source::push_sources(lua, &sources)?)?;
+            let types: String = lua.load(MAKE_USERDATA).eval()?;
+            let debug: Table = crate::bridge::debug_library(lua)?;
+            let (report, names): (String, String) = lua.load(WALK_REGISTRY).call(debug)?;
+            Ok((types, report, names))
+        });
+        assert!(
+            types.split(' ').all(|kind| kind == "userdata") && types.split(' ').count() == 16,
+            "{mode:?}: {types}"
+        );
         assert_eq!(report, "walked\n", "{mode:?}");
+        assert_eq!(names, WALKED_TYPES, "{mode:?}");
     }
 }
 

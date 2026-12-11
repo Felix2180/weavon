@@ -1,4 +1,5 @@
-# Each function that a script of restricted mode reaches from _G and from the metatables.
+# Each function that a script of restricted mode reaches from _G, through the keys and values of tables and
+# from the metatables, while its filter runs.
 # A note after "#" names the check in front of each function that reaches the host.
 <string>.__add
 <string>.__div
@@ -250,10 +251,6 @@ _G.pandoc.path.split_search_path
 _G.pandoc.path.treat_strings_as_paths
 _G.pandoc.pipe  # refused, the prelude stub of the modes without system functions
 _G.pandoc.read  # PureHost of without_system_access in convert.rs
-_G.pandoc.readers<mt>.__call
-_G.pandoc.readers<mt>.__index
-_G.pandoc.readers<mt>.__newindex
-_G.pandoc.readers<mt>.__pairs
 _G.pandoc.scaffolding.Writer.Block<mt>.__call
 _G.pandoc.scaffolding.Writer.Blocks
 _G.pandoc.scaffolding.Writer.Inline<mt>.__call
@@ -268,6 +265,7 @@ _G.pandoc.structure.split_into_chunks
 _G.pandoc.structure.table_of_contents
 _G.pandoc.structure.unique_identifier
 _G.pandoc.template.apply
+_G.pandoc.template.compile  # PureHost of without_system_access in convert.rs
 _G.pandoc.template.default  # PureHost of without_system_access in convert.rs
 _G.pandoc.template.get  # PureHost of without_system_access in convert.rs
 _G.pandoc.template.meta_to_context
@@ -284,6 +282,7 @@ _G.pandoc.types.Sources
 _G.pandoc.types.Version
 _G.pandoc.utils.Version
 _G.pandoc.utils.blocks_to_inlines
+_G.pandoc.utils.citeproc  # PureHost of without_system_access in convert.rs
 _G.pandoc.utils.documentation
 _G.pandoc.utils.equals
 _G.pandoc.utils.from_simple_table
@@ -302,10 +301,6 @@ _G.pandoc.walk_inline
 _G.pandoc.with_state
 _G.pandoc.write  # PureHost of without_system_access in convert.rs
 _G.pandoc.write_classic
-_G.pandoc.writers<mt>.__call
-_G.pandoc.writers<mt>.__index
-_G.pandoc.writers<mt>.__newindex
-_G.pandoc.writers<mt>.__pairs
 _G.pandoc.zip.Archive
 _G.pandoc.zip.Entry  # the time of PureHost when modtime is missing
 _G.pandoc.zip.read_entry  # refused by require_full in host.rs
