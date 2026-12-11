@@ -304,3 +304,25 @@ fn a_request_larger_than_the_memory_limit_gets_413() {
     );
     assert_eq!(status, 413, "{body}");
 }
+
+#[test]
+fn a_body_over_the_size_limit_gets_413_and_not_a_reset() {
+    let (_server, address) = start(&[]);
+    let body = vec![b'a'; 36_000_000];
+    for round in 0..8 {
+        let mut stream = TcpStream::connect(&address).unwrap();
+        let sent = write!(
+            stream,
+            "POST /v1/convert?from=markdown&to=html HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/markdown\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .and_then(|()| stream.write_all(&body));
+        let mut reply = Vec::new();
+        let read = stream.read_to_end(&mut reply);
+        let reply = String::from_utf8_lossy(&reply);
+        assert!(
+            sent.is_ok() && reply.starts_with("HTTP/1.1 413 "),
+            "round {round}: sent {sent:?}, read {read:?}, reply {reply:?}"
+        );
+    }
+}
