@@ -109,19 +109,38 @@ fn nested_c_calls_of_lua_stop_before_the_stack_of_the_thread_ends() {
 #[ignore = "runs only as the child of the test below"]
 fn child_calls_host_functions_at_the_end_of_a_small_stack() {
     const SCRIPT: &str = r#"
+        local shapes = {
+          {'emph', pandoc.Str('x'), function(x) return pandoc.Emph({x}) end},
+          {'note', pandoc.Str('x'), function(x) return pandoc.Note({pandoc.Para({x})}) end},
+          {'div', pandoc.Plain({pandoc.Str('x')}), function(x) return pandoc.Div({x}) end},
+          {'list', pandoc.Plain({pandoc.Str('x')}), function(x) return pandoc.BulletList({{x}}) end},
+          {'table', pandoc.Plain({pandoc.Str('x')}), function(x)
+            return pandoc.utils.from_simple_table(pandoc.SimpleTable({}, {'AlignDefault'}, {0}, {{}}, {{{x}}}))
+          end},
+        }
         function Pandoc(doc)
-          local deep = pandoc.Str('x')
-          for _ = 1, DEPTH do deep = pandoc.Emph({deep}) end
-          local copy = deep:clone()
-          local calls = {
-            {'stringify', function() return pandoc.utils.stringify(deep) end},
-            {'walk', function() return pandoc.walk_inline(deep, {Str = function(s) return s end}) end},
-            {'clone', function() return deep:clone() end},
-            {'equal', function() return deep == copy end},
-            {'json', function() return pandoc.json.encode(deep) end},
-            {'para', function() return pandoc.Para({deep}) end},
-            {'show', function() return #tostring(deep) end},
-          }
+          local calls = {}
+          local depths = {}
+          for _, shape in ipairs(shapes) do
+            local name, deep, wrap = shape[1], shape[2], shape[3]
+            local depth = 0
+            while depth < 4096 do
+              local ok, next = pcall(wrap, deep)
+              if not ok then break end
+              deep, depth = next, depth + 1
+            end
+            depths[#depths + 1] = name .. ' ' .. depth
+            local copy = deep:clone()
+            local encoded = pandoc.json.encode(deep)
+            local add = function(call, f) calls[#calls + 1] = {name .. ' ' .. call, f} end
+            add('stringify', function() return pandoc.utils.stringify(deep) end)
+            add('walk', function() return deep:walk({Str = function(s) return s end}) end)
+            add('clone', function() return deep:clone() end)
+            add('equal', function() return deep == copy end)
+            add('encode', function() return pandoc.json.encode(deep) end)
+            add('decode', function() return pandoc.json.decode(encoded) end)
+            add('show', function() return #tostring(deep) end)
+          end
           local outcomes = {}
           local nest
           local cmt = lpeg.Cmt(lpeg.P(true), function()
@@ -139,28 +158,23 @@ fn child_calls_host_functions_at_the_end_of_a_small_stack() {
           local lines = {}
           for line in pairs(outcomes) do lines[#lines + 1] = line end
           table.sort(lines)
-          return pandoc.Pandoc({pandoc.Para({pandoc.Str(table.concat(lines, ', '))})})
+          return pandoc.Pandoc({pandoc.Para({pandoc.Str(table.concat(depths, ', ') .. '; ' .. table.concat(lines, ', '))})})
         end
         "#;
     if !super::host::in_child() {
         return;
     }
     let stack = super::thread_stack(2 << 20, 8 << 20);
-    for (mode, depth) in [
-        (Mode::Full, 120),
-        (Mode::Restricted, 60),
-        (Mode::Sandboxed, 60),
-    ] {
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
         let mut environment = super::environment();
         environment.mode = mode;
-        let source = SCRIPT.replace("DEPTH", &depth.to_string());
         let result = std::thread::Builder::new()
             .stack_size(stack)
             .spawn(move || {
                 let mut doc = weavon_ast::Pandoc::default();
                 let filter = crate::LuaFilter {
                     path: "deep.lua",
-                    source: source.as_bytes(),
+                    source: SCRIPT.as_bytes(),
                 };
                 crate::apply_filter(
                     &mut doc,
@@ -194,6 +208,18 @@ fn host_functions_at_the_end_of_a_small_stack_give_a_result_or_a_lua_error() {
             .lines()
             .find(|line| line.contains(&format!("{mode} Ok(")))
             .unwrap_or_else(|| panic!("{mode}: {stdout}"));
-        assert!(line.contains("show ok"), "{line}");
+        for shape in ["emph", "note", "div", "list", "table"] {
+            for call in [
+                "stringify",
+                "walk",
+                "clone",
+                "equal",
+                "encode",
+                "decode",
+                "show",
+            ] {
+                assert!(line.contains(&format!("{shape} {call} ok")), "{line}");
+            }
+        }
     }
 }
