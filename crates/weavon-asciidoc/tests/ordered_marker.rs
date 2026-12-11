@@ -81,6 +81,36 @@ fn native_mode_escapes_what_asciidoctor_reads_as_a_list() {
 }
 
 #[test]
+fn native_mode_escapes_a_dash_that_asciidoctor_reads_as_a_bullet() {
+    for (inlines, compat) in [
+        (r#"Str "-",Space,Str "x""#, "- x\n"),
+        (
+            r#"Str "-",Space,Str "[x]",Space,Str "x""#,
+            "- ++[++x++]++ x\n",
+        ),
+    ] {
+        check_modes(&from_native(inlines), compat, &format!("{{empty}}{compat}"));
+    }
+    check_modes(
+        &from_html("<ul><li>a<div>- x</div></li></ul>"),
+        "* a\n+\n- x\n",
+        "* a\n+\n{empty}- x\n",
+    );
+    for (doc, expected) in [
+        (from_native(r#"Str "--",Space,Str "x""#), "-- x\n"),
+        (from_native(r#"Str "-x""#), "-x\n"),
+        (from_native(r#"Str "-""#), "-\n"),
+        (from_html("<ul><li>- x</li></ul>"), "* - x\n"),
+        (
+            from_html("<table><tr><td>- x</td></tr></table>"),
+            "[cols=\"\",]\n|===\n|- x\n|===\n",
+        ),
+    ] {
+        check_modes(&doc, expected, expected);
+    }
+}
+
+#[test]
 fn simple_table_cells_and_tight_items_keep_their_text() {
     check(
         &from_html("<table><tr><td>1. Sing.</td><td>a. b</td></tr></table>"),

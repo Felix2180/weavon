@@ -2,7 +2,7 @@ use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, 
 use weavon_core::{Extension, shared};
 use weavon_layout::{Doc, Parts, blankline, cr, empty, hcat, literal, nest, nowrap, vcat};
 
-use super::ordered::{asciidoctor_ordered, may_start_ordered, starts_ordered};
+use super::ordered::{asciidoctor_list, may_start_ordered, starts_ordered};
 use super::{Dialect, Renderer};
 
 /// Where a paragraph stands, which decides whether it gets `{empty}` when its
@@ -65,7 +65,7 @@ impl Renderer<'_> {
     /// Puts `{empty}` before a paragraph whose text starts like an ordered
     /// list item. Compat mode escapes a `Para` as Pandoc does. Native mode
     /// also escapes a `Plain` block on its own lines, and any text that
-    /// Asciidoctor reads as an ordered list, such as `A. x`.
+    /// Asciidoctor reads as a list, such as `A. x` or `- x`.
     fn guard_ordered(&self, place: Place, inlines: &[Inline], body: Doc) -> Doc {
         let native = self.options.native_features;
         let escapes = match place {
@@ -75,7 +75,7 @@ impl Renderer<'_> {
         };
         if escapes && may_start_ordered(inlines) && {
             let text = body.render(None);
-            starts_ordered(&text) || native && asciidoctor_ordered(&text)
+            starts_ordered(&text) || native && asciidoctor_list(&text)
         } {
             hcat([literal("{empty}"), body])
         } else {

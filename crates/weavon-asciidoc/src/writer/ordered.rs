@@ -11,7 +11,9 @@
 //! Asciidoctor reads some of those as lists all the same, and native mode
 //! escapes them too. Its ordered list line starts with one to five dots, a
 //! number of any length with `.`, one letter with `.`, or the letters
-//! `IVXivx` with `)`, and a blank follows.
+//! `IVXivx` with `)`, and a blank follows. Its bullet list line starts with
+//! `-` and a blank, which Pandoc does not escape either. The writer already
+//! escapes a `*` bullet as `++*++`.
 
 use weavon_ast::Inline;
 
@@ -90,14 +92,16 @@ pub(super) fn starts_ordered(text: &str) -> bool {
 }
 
 /// Whether Asciidoctor reads the first line of `text`, the rendered paragraph,
-/// as an ordered list item.
-pub(super) fn asciidoctor_ordered(text: &str) -> bool {
+/// as an ordered list item or a `-` bullet list item.
+pub(super) fn asciidoctor_list(text: &str) -> bool {
     let line = text.split('\n').next().unwrap_or_default();
     let line = line.trim_start_matches([' ', '\t']);
     let bytes = line.as_bytes();
     let dots = bytes.iter().take_while(|ch| **ch == b'.').count();
     let marker = if dots > 0 {
         (dots <= 5).then_some(dots)
+    } else if bytes.first() == Some(&b'-') {
+        Some(1)
     } else {
         let run = bytes
             .iter()
@@ -153,7 +157,7 @@ fn roman(text: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asciidoctor_ordered, may_start_ordered, roman, starts_ordered};
+    use super::{asciidoctor_list, may_start_ordered, roman, starts_ordered};
     use weavon_ast::Inline;
 
     #[test]
@@ -234,13 +238,16 @@ mod tests {
             "..... x",
             "  1. x",
             "1. x\n2. y",
+            "- x",
+            "-\tx",
         ] {
-            assert!(asciidoctor_ordered(text), "{text:?}");
+            assert!(asciidoctor_list(text), "{text:?}");
         }
         for text in [
-            "1.x", "1.", "ab. x", "iv. x", "(a) x", "A) x", "1) x", "...... x", ".x", "x\n1. y", "",
+            "1.x", "1.", "ab. x", "iv. x", "(a) x", "A) x", "1) x", "...... x", ".x", "x\n1. y",
+            "", "-", "-x", "-- x", "x\n- y",
         ] {
-            assert!(!asciidoctor_ordered(text), "{text:?}");
+            assert!(!asciidoctor_list(text), "{text:?}");
         }
     }
 }
