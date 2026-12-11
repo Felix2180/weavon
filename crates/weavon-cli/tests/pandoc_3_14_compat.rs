@@ -793,6 +793,10 @@ fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
             r#"[RawBlock (Format "rst") ".. r", Para [Str "a"]]"#,
             ".. r\na\n",
         ),
+        (
+            r#"[Div ("",["admonition"],[]) [Div ("",["title"],[]) [Para [Str "T"]], Para [Str "n"]]]"#,
+            ".. admonition::\n\n   n\n",
+        ),
     ] {
         let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
         assert_eq!(run.code, 0, "{input}: {}", run.stderr);
