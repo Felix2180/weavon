@@ -654,26 +654,42 @@ fn the_libraries_need_a_conversion() {
     );
 }
 
-/// Lua runs no hook during a finalizer (`GCTM` in `lgc.c`).
 #[test]
-fn the_finalizer_of_a_file_counts_against_the_instruction_limit() {
+fn a_script_cannot_change_the_state_of_a_file() {
     let limits = RuntimeLimits {
         max_instructions: Some(5_000_000),
         max_memory: Some(128 << 20),
     };
-    let error = sandboxed_with(
-        "local tail = {} for i = 1, 99999 do tail[i] = '' end tail[100000] = 1 \
+    let mut context = sandbox_context();
+    let result = sandboxed_with(
+        "io.stdout.std = 'nonexistent_op' \
+         local ok = pcall(io.stdout.write, io.stdout, 'x') \
+         local f = io.open('/srv/out/kept.txt', 'w') \
+         f.path, f.data, f.pos, f.length = '/srv/out/other.txt', 'stolen', 99, 99 \
+         f.writable, f.closed = false, true \
+         f:write('kept') f:close() \
+         local tail = {} for i = 1, 99999 do tail[i] = '' end tail[100000] = 1 \
          for _ = 1, 100 do \
-           local f = io.open('/srv/out/x.txt', 'w') f.dirty = true f.tail = tail \
+           local g = io.open('/srv/out/x.txt', 'w') g.dirty = true g.tail = tail \
          end \
          collectgarbage() \
-         for i = #tail, 1, -1 do tail[i] = nil end \
-         return 'collected'",
-        &mut sandbox_context(),
+         local h = io.open('/srv/out/h.txt', 'w') \
+         local same = h:write('h') == h and h:flush() == h and io.output(h) == h \
+           and io.output() == h and io.write('') == h \
+         return tostring(ok) .. ' ' .. io.type(f) .. ' ' .. tostring(same)",
+        &mut context,
         limits,
     );
-    let text = format!("{error:?}");
-    assert!(text.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{text}");
+    assert_eq!(
+        result.as_deref().ok(),
+        Some("true closed file true"),
+        "{result:?}"
+    );
+    assert_eq!(
+        context.host().read_file("/srv/out/kept.txt").unwrap(),
+        b"kept".to_vec()
+    );
+    assert!(!context.host().file_exists("/srv/out/other.txt"));
 }
 
 #[test]
@@ -897,23 +913,26 @@ fn a_script_cannot_change_the_metatable_of_a_file() {
         error.contains("cannot change a protected metatable"),
         "{error}"
     );
-    // A script can change the fields of a file table, but the finalizer
-    // reads only raw fields and calls no metamethod: it leaves the file to
-    // the end of the conversion, where the limits apply.
-    let error = sandboxed_with(
+}
+
+#[test]
+fn the_finalizer_of_a_file_writes_the_bytes_of_the_file() {
+    let mut context = sandbox_context();
+    let result = sandboxed_with(
         "local f = io.open('/srv/out/n.txt', 'w') f:write('x') \
          f.tail = setmetatable({}, { __index = function() while true do end end }) \
          f = nil collectgarbage() collectgarbage() return 'done'",
-        &mut sandbox_context(),
+        &mut context,
         RuntimeLimits {
             max_instructions: Some(5_000_000),
             max_memory: Some(16 << 20),
         },
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{error}");
-    // A file that the collector finds is written.
+    );
+    assert_eq!(result.as_deref().ok(), Some("done"), "{result:?}");
+    assert_eq!(
+        context.host().read_file("/srv/out/n.txt").unwrap(),
+        b"x".to_vec()
+    );
     let mut context = sandbox_context();
     sandboxed(
         "local f = io.open('/srv/out/gc.txt', 'w') f:write('a', 'b') f = nil \
