@@ -387,6 +387,14 @@ mod unix {
         assert_eq!(own, vec![Principal::Group("everyone".into())]);
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn an_entry_on_a_volume_that_is_not_local_gives_no_facts() {
+        assert!(entry_access(&["/"]).is_ok());
+        let error = entry_access(&["/home/"]).expect_err("the automounter volume is not local");
+        assert!(error.to_string().contains("network"), "{error}");
+    }
+
     pub(crate) fn accounts() -> io::Result<Accounts> {
         use nix::unistd::{Group as NixGroup, User};
         let uid = nix::unistd::geteuid();
