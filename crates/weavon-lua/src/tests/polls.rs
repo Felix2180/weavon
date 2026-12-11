@@ -312,3 +312,29 @@ fn the_work_inside_one_instruction_stops_at_the_instruction_limit() {
         .collect();
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
+
+#[test]
+fn a_loop_that_pays_work_at_each_step_keeps_the_size_of_its_stack() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(2_000_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    let grown = runtime
+        .lua()
+        .load(
+            r#"
+            local a, b = ('x'):rep(1 << 16), ('x'):rep(1 << 16)
+            collectgarbage() collectgarbage()
+            local before = collectgarbage('count')
+            for _ = 1, 550000 do local _ = a == b end
+            collectgarbage() collectgarbage()
+            return math.floor(collectgarbage('count') - before)
+            "#,
+        )
+        .eval::<i64>();
+    match grown {
+        Ok(kib) => assert!(kib < 256, "the loop kept {kib} KiB"),
+        Err(error) => panic!("the loop stopped: {error}"),
+    }
+}
