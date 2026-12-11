@@ -7,6 +7,16 @@ use std::rc::Rc;
 use weavon_ast::{Format, Inline, MathType, QuoteType, Text};
 use weavon_core::{Extension, Extensions};
 
+mod math;
+mod scan;
+
+use math::{MATH_ENVIRONMENTS, MATH_KINDS, MAX_GROUP_FAILURES, MathEnd};
+use scan::{
+    brace_ends, count_tex_step, group_breaks, next_closes, number_end, skip_spaces,
+    starts_blank_line,
+};
+pub use scan::{read_decimal, read_integer};
+
 /// How a text token becomes inlines.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TextMode {
@@ -227,25 +237,6 @@ struct ArgumentScans {
     tails: HashMap<usize, Option<usize>>,
 }
 
-/// The math delimiter kinds: `$`, `$$`, then `(` and `[` with one and with two
-/// backslashes.
-const MATH_KINDS: usize = 6;
-
-/// The `\text` groups that can fail in one text before the math search of a
-/// kind stops: a failed group cannot be skipped by a later search.
-const MAX_GROUP_FAILURES: usize = 16;
-
-/// The result of a search for the end of math content.
-#[derive(Clone, Copy)]
-enum MathEnd {
-    /// The content ends at the first index; the closer ends at the second.
-    Found(usize, usize),
-    /// No content here, and no content that starts before the index.
-    FailedUntil(usize),
-    /// No content here.
-    Rejected,
-}
-
 impl Special {
     fn new(extensions: Extensions, full: Rc<[char]>, offset: usize) -> Self {
         Special {
@@ -302,82 +293,6 @@ impl Special {
                 found
             }
             _ => self.smart_punctuation(chars, index, depth),
-        }
-    }
-
-    /// `$x$` and `$$x$$`.
-    fn dollar_math(&mut self, chars: &[char], index: usize) -> Option<(Inline, usize)> {
-        if chars.get(index + 1) == Some(&'$') {
-            let (body, next) = self.math_content(chars, index + 2, &['$', '$'], 1)?;
-            return Some((Inline::Math(MathType::DisplayMath, trim_math(&body)), next));
-        }
-        let first = *chars.get(index + 1)?;
-        if is_haskell_space(first) || first == '$' {
-            return None;
-        }
-        let (body, next) = self.math_content(chars, index + 1, &['$'], 0)?;
-        Some((Inline::Math(MathType::InlineMath, body), next))
-    }
-
-    /// `\(x\)` and `\[x\]`, with `slashes` backslashes before each bracket.
-    fn backslash_math(
-        &mut self,
-        chars: &[char],
-        index: usize,
-        slashes: usize,
-    ) -> Option<(Inline, usize)> {
-        if !(0..slashes).all(|offset| chars.get(index + offset) == Some(&'\\')) {
-            return None;
-        }
-        let (close, kind, slot) = match chars.get(index + slashes)? {
-            '(' => (')', MathType::InlineMath, 2),
-            '[' => (']', MathType::DisplayMath, 3),
-            _ => return None,
-        };
-        let mut closer = vec!['\\'; slashes];
-        closer.push(close);
-        let slot = slot + 2 * (slashes - 1);
-        let (body, next) = self.math_content(chars, index + slashes + 1, &closer, slot)?;
-        Some((Inline::Math(kind, trim_math(&body)), next))
-    }
-
-    /// Returns the math content from `start` to `closer`, and the index after
-    /// the closer. `kind` is the delimiter kind. The content has at least one
-    /// character, no blank line and no carriage return. A backslash escapes
-    /// the next character. `\text` with letters takes a balanced brace group,
-    /// in which a closer is text.
-    fn math_content(
-        &mut self,
-        chars: &[char],
-        start: usize,
-        closer: &[char],
-        kind: usize,
-    ) -> Option<(Text, usize)> {
-        if self
-            .math_failed_until
-            .get(kind)
-            .is_none_or(|until| start < *until)
-        {
-            return None;
-        }
-        match self.find_math_end(chars, start, closer, kind) {
-            MathEnd::Found(end, next) => Some((collect(chars, start, end), next)),
-            MathEnd::Rejected => None,
-            MathEnd::FailedUntil(until) => {
-                let in_group = until < chars.len() && chars.get(until) == Some(&'\\');
-                if in_group {
-                    self.group_failures += 1;
-                }
-                let until = if self.group_failures > MAX_GROUP_FAILURES {
-                    usize::MAX
-                } else {
-                    until
-                };
-                if let Some(slot) = self.math_failed_until.get_mut(kind) {
-                    *slot = until;
-                }
-                None
-            }
         }
     }
 
@@ -490,80 +405,6 @@ impl Special {
     fn brace_end(&mut self, chars: &[char], at: usize) -> Option<usize> {
         let ends = self.brace_ends.get_or_insert_with(|| brace_ends(chars));
         ends.get(at).copied().flatten().map(|end| end + 1)
-    }
-
-    /// Searches the end of math content of the delimiter kind `kind`. The
-    /// kind `$` adds its rules: the closer has no unescaped space before it
-    /// and no ASCII digit after it.
-    fn find_math_end(
-        &mut self,
-        chars: &[char],
-        start: usize,
-        closer: &[char],
-        kind: usize,
-    ) -> MathEnd {
-        let inline_dollar = kind == 0;
-        let mut at = start;
-        let mut escaped = false;
-        let mut visited = Vec::new();
-        let end = loop {
-            // The start has its own rule (a closer there is no content), so
-            // only a later state has an end that other searches share.
-            if at != start {
-                if let Some(end) = self.math_ends.get(&(kind, at, escaped)) {
-                    break *end;
-                }
-                visited.push((at, escaped));
-            }
-            #[cfg(test)]
-            MATH_STEPS.with(|steps| steps.set(steps.get() + 1));
-            let Some(&c) = chars.get(at) else {
-                break MathEnd::FailedUntil(at);
-            };
-            if chars.get(at..at + closer.len()) == Some(closer) {
-                if at == start {
-                    break MathEnd::Rejected;
-                }
-                if inline_dollar {
-                    let space_before = chars.get(at - 1).is_some_and(|c| is_space(*c));
-                    let digit_after = chars
-                        .get(at + closer.len())
-                        .is_some_and(char::is_ascii_digit);
-                    if (space_before && !escaped) || digit_after {
-                        break MathEnd::Rejected;
-                    }
-                }
-                break MathEnd::Found(at, at + closer.len());
-            }
-            escaped = false;
-            match c {
-                '\r' => break MathEnd::FailedUntil(at),
-                '\n' => {
-                    if starts_blank_line(chars, at) {
-                        break MathEnd::FailedUntil(at);
-                    }
-                    at += 1;
-                }
-                '\\' if chars.get(at + 1..at + 5) == Some(&['t', 'e', 'x', 't']) => {
-                    match self.text_group_end(chars, at + 5) {
-                        Some(end) => at = end,
-                        None => break MathEnd::FailedUntil(at),
-                    }
-                }
-                '\\' => {
-                    if chars.get(at + 1).is_none_or(|c| *c == '\r') {
-                        break MathEnd::FailedUntil(at);
-                    }
-                    at += 2;
-                    escaped = true;
-                }
-                _ => at += 1,
-            }
-        };
-        for (at, escaped) in visited {
-            self.math_ends.insert((kind, at, escaped), end);
-        }
-        end
     }
 
     /// Returns the index after the letters, the white space and the adjacent
@@ -876,178 +717,12 @@ impl QuoteCloses {
     }
 }
 
-/// The environments that `raw_tex` reads. Found with the oracle.
-const MATH_ENVIRONMENTS: &[&str] = &[
-    "align",
-    "align*",
-    "alignat",
-    "alignat*",
-    "darray",
-    "darray*",
-    "dgroup",
-    "dgroup*",
-    "displaymath",
-    "dmath",
-    "dmath*",
-    "eqnarray",
-    "eqnarray*",
-    "equation",
-    "equation*",
-    "flalign",
-    "flalign*",
-    "gather",
-    "gather*",
-    "math",
-    "multline",
-    "multline*",
-    "subequations",
-];
-
-/// Returns the index after the spaces and tabs at `at`.
-fn skip_spaces(chars: &[char], mut at: usize) -> usize {
-    while matches!(chars.get(at), Some(' ' | '\t')) {
-        at += 1;
-    }
-    at
-}
-
-/// Returns the end of a number argument of a TeX command at `at`: an
-/// optional `-`, then ASCII digits with an optional `.` and digits, or a `.`
-/// and digits. The digits are a whole word: a letter or a digit that is not
-/// ASCII after them fails the number. A `.` that no word follows ends the
-/// number before it.
-fn number_end(chars: &[char], start: usize) -> Option<usize> {
-    let word_end = |from: usize| {
-        let mut at = from;
-        while chars.get(at).is_some_and(|c| c.is_alphanumeric()) {
-            at += 1;
-        }
-        at
-    };
-    let digits = |from: usize| {
-        let end = word_end(from);
-        let all_digits = chars
-            .get(from..end)
-            .is_some_and(|word| word.iter().all(char::is_ascii_digit));
-        (end > from && all_digits).then_some(end)
-    };
-    let mut at = start;
-    if chars.get(at) == Some(&'-') {
-        at += 1;
-    }
-    if chars.get(at) == Some(&'.') {
-        return digits(at + 1);
-    }
-    let end = digits(at)?;
-    if chars.get(end) != Some(&'.') || word_end(end + 1) == end + 1 {
-        return Some(end);
-    }
-    digits(end + 1)
-}
-
-/// For each index of the text, the index of the first `}` at or after it.
-fn next_closes(chars: &[char]) -> Vec<Option<usize>> {
-    let mut closes = vec![None; chars.len()];
-    let mut next = None;
-    for (at, c) in chars.iter().enumerate().rev() {
-        if *c == '}' {
-            next = Some(at);
-        }
-        count_tex_step();
-        if let Some(slot) = closes.get_mut(at) {
-            *slot = next;
-        }
-    }
-    closes
-}
-
-/// Returns, for each `{` of the text, the index of the `}` that closes it.
-/// A backslash escapes the next character.
-fn brace_ends(chars: &[char]) -> Vec<Option<usize>> {
-    let mut ends = vec![None; chars.len()];
-    let mut open: Vec<usize> = Vec::new();
-    let mut at = 0;
-    while let Some(&c) = chars.get(at) {
-        match c {
-            '\\' => at += 1,
-            '{' => open.push(at),
-            '}' => {
-                if let Some(start) = open.pop()
-                    && let Some(slot) = ends.get_mut(start)
-                {
-                    *slot = Some(at);
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-    ends
-}
-
-/// Whether the newline at `at` starts a blank line: only spaces and tabs
-/// follow it before the next line break.
-fn starts_blank_line(chars: &[char], at: usize) -> bool {
-    let mut next = at + 1;
-    while chars.get(next).is_some_and(|c| matches!(c, ' ' | '\t')) {
-        next += 1;
-    }
-    matches!(chars.get(next), Some('\n' | '\r'))
-}
-
-/// For each index of the text, the number of characters before it that end
-/// a `\text` group: a carriage return, a backslash before a carriage return
-/// or at the end, and a newline that starts a blank line. A backslash escapes
-/// the next character, as in `brace_ends`.
-fn group_breaks(chars: &[char]) -> Vec<usize> {
-    let mut breaks = Vec::with_capacity(chars.len() + 1);
-    let mut count = 0;
-    let mut at = 0;
-    while let Some(&c) = chars.get(at) {
-        breaks.push(count);
-        let breaks_group = match c {
-            '\r' => true,
-            '\n' => starts_blank_line(chars, at),
-            '\\' => chars.get(at + 1).is_none_or(|c| *c == '\r'),
-            _ => false,
-        };
-        count += usize::from(breaks_group);
-        if c == '\\' && at + 1 < chars.len() {
-            at += 1;
-            breaks.push(count);
-        }
-        at += 1;
-    }
-    breaks.push(count);
-    breaks
-}
-
 #[cfg(test)]
 thread_local! {
     /// The steps of the math searches on this thread.
     pub(crate) static MATH_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The steps of the raw TeX argument scans on this thread.
     pub(crate) static TEX_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-fn count_tex_step() {
-    #[cfg(test)]
-    TEX_STEPS.with(|steps| steps.set(steps.get() + 1));
-}
-
-/// Removes the white space at both ends of math content. A space that a
-/// backslash escapes stays.
-fn trim_math(body: &str) -> Text {
-    let body = body.trim_start();
-    let mut end = body.len();
-    while let Some(c) = body[..end].chars().next_back() {
-        let before = body[..end - c.len_utf8()].chars().next_back();
-        if !c.is_whitespace() || before == Some('\\') {
-            break;
-        }
-        end -= c.len_utf8();
-    }
-    Text::new(&body[..end])
 }
 
 fn collect(chars: &[char], from: usize, to: usize) -> Text {
@@ -1096,84 +771,6 @@ pub fn escape_uri_cold(url: &str) -> Text {
 pub fn is_haskell_space(c: char) -> bool {
     matches!(c, ' ' | '\t'..='\r' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}')
         || matches!(c, '\u{202f}' | '\u{205f}' | '\u{3000}')
-}
-
-/// Reads a whole attribute value as an integer, as Pandoc does for `start`,
-/// `rowspan` and `colspan`. The oracle accepts white space around the value,
-/// parentheses, a minus sign before the digits (also after white space),
-/// decimal digits and the prefixes `0x` and `0o`. A value outside 64 bits
-/// wraps. Each other value, also one with a plus sign, gives `None`.
-pub fn read_integer(text: &str) -> Option<i64> {
-    let mut chars = text.chars().peekable();
-    let skip_space = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-        while chars.next_if(|c| is_haskell_space(*c)).is_some() {}
-    };
-    let mut open = 0usize;
-    skip_space(&mut chars);
-    while chars.next_if_eq(&'(').is_some() {
-        open += 1;
-        skip_space(&mut chars);
-    }
-    let negative = chars.next_if_eq(&'-').is_some();
-    if negative {
-        skip_space(&mut chars);
-    }
-    let mut radix = 10;
-    let mut value: i64 = 0;
-    let mut digits = 0usize;
-    if chars.next_if_eq(&'0').is_some() {
-        digits = 1;
-        if let Some(prefix) = chars.next_if(|c| matches!(c, 'x' | 'X' | 'o' | 'O')) {
-            radix = if matches!(prefix, 'x' | 'X') { 16 } else { 8 };
-            digits = 0;
-        }
-    }
-    while let Some(digit) = chars.peek().and_then(|c| c.to_digit(radix)) {
-        chars.next();
-        digits += 1;
-        value = value
-            .wrapping_mul(i64::from(radix))
-            .wrapping_add(i64::from(digit));
-    }
-    if digits == 0 {
-        return None;
-    }
-    skip_space(&mut chars);
-    while open > 0 && chars.next_if_eq(&')').is_some() {
-        open -= 1;
-        skip_space(&mut chars);
-    }
-    (open == 0 && chars.next().is_none()).then(|| {
-        if negative {
-            value.wrapping_neg()
-        } else {
-            value
-        }
-    })
-}
-
-/// Reads a whole value as a decimal number, as the oracle reads a width in
-/// percent: white space around it, an optional minus sign, digits, an
-/// optional fraction with digits on both sides of the point, and an optional
-/// exponent.
-pub fn read_decimal(text: &str) -> Option<f64> {
-    let text = text.trim_matches(is_haskell_space);
-    let unsigned = text.strip_prefix('-').unwrap_or(text);
-    let mantissa_end = unsigned.find(['e', 'E']).unwrap_or(unsigned.len());
-    let (mantissa, exponent) = unsigned.split_at(mantissa_end);
-    let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
-    let mantissa_ok = match mantissa.split_once('.') {
-        Some((whole, fraction)) => digits(whole) && digits(fraction),
-        None => digits(mantissa),
-    };
-    let exponent_ok = exponent.is_empty() || {
-        let rest = &exponent[1..];
-        digits(rest.strip_prefix(['+', '-']).unwrap_or(rest))
-    };
-    if !(mantissa_ok && exponent_ok) {
-        return None;
-    }
-    text.parse::<f64>().ok()
 }
 
 /// Returns the value of one property of a `style` attribute.
