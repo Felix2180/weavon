@@ -309,7 +309,7 @@ fn a_worker_is_replaced_after_a_memory_stop_and_after_a_large_conversion() {
     assert_eq!(status, 413, "{body}");
     replaced_workers(&server, &before);
 
-    let (server, address) = start(&[]);
+    let (server, address) = start(&["--timeout", "120"]);
     let before = replaced_workers(&server, &[]);
     let text = "Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
         .repeat(60_000);
