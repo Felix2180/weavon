@@ -522,256 +522,231 @@ fn prefer_pipe_tables(
     reader_options: &ReaderOptions,
     context: &Context,
 ) -> Result<Vec<usize>> {
+    let mut pass = PipeTablePass {
+        original_tables,
+        body_source,
+        body_spans,
+        writer_options,
+        reader_options,
+        context,
+        rebalanced: Vec::new(),
+        used_ref_defs: HashMap::new(),
+        table_ordinal: 0,
+    };
     let mut failure = None;
-    let mut rebalanced = Vec::new();
-    let mut used_ref_defs: HashMap<String, String> = HashMap::new();
-    let mut table_ordinal = 0usize;
     let mut path = Vec::new();
     walk_blocks_with_paths(
         &mut doc.blocks,
         &mut path,
         0,
         &mut |node_path, quote_depth, block| {
-            if failure.is_some() {
-                return;
-            }
-            let Block::Table(table) = block else {
-                return;
-            };
-            let current_ordinal = table_ordinal;
-            table_ordinal += 1;
-            let slice = body_spans
-                .get(node_path)
-                .and_then(|span| span.slice(body_source));
-            if slice.is_some_and(is_pipe_table_source) && is_pipe_table_compatible(table) {
-                for spec in &mut table.col_specs {
-                    spec.width = ColWidth::ColWidthDefault;
-                }
-                return;
-            }
-            // Preserve explicit grid tables verbatim when the writer's column width
-            // or wrapping would alter their explicit column widths or soft breaks.
-            if let Some(raw) = slice.filter(|s| is_grid_table_source(s)) {
-                let orig_block = original_tables
-                    .get(current_ordinal)
-                    .cloned()
-                    .unwrap_or_else(|| block.clone());
-                let sub = Pandoc {
-                    meta: Meta::default(),
-                    blocks: vec![block.clone()],
-                };
-                let mut trial = child_context(context);
-                let written = match weavon_markdown_writer::write_round_trip_markdown(
-                    &sub,
-                    writer_options,
-                    &mut trial,
-                ) {
-                    Ok(text) => text,
-                    Err(err) => {
-                        failure = Some(err);
-                        return;
-                    }
-                };
-                let mut re_read_ctx = child_context(context);
-                let round_tripped =
-                    weavon_markdown::read_markdown(&written, "", reader_options, &mut re_read_ctx);
-                let normalize_breaks = writer_options.wrap_text != WrapOption::WrapPreserve;
-                let expected = normalized(
-                    Pandoc {
-                        meta: Meta::default(),
-                        blocks: vec![orig_block],
-                    },
-                    normalize_breaks,
-                );
-                let matches = match round_tripped {
-                    Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
-                    Err(err @ (Error::Cancelled | Error::Timeout)) => {
-                        failure = Some(err);
-                        return;
-                    }
-                    Err(_) => false,
-                };
-                if !matches {
-                    let preserved = strip_grid_table_prefixes(raw, quote_depth);
-                    let mut verify_ctx = child_context(context);
-                    let preserved_ok = match weavon_markdown::read_markdown(
-                        &preserved,
-                        "",
-                        reader_options,
-                        &mut verify_ctx,
-                    ) {
-                        Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
-                        Err(err @ (Error::Cancelled | Error::Timeout)) => {
-                            failure = Some(err);
-                            return;
-                        }
-                        Err(_) => false,
-                    };
-                    if preserved_ok {
-                        *block = Block::raw_block(Format::new("markdown"), preserved.into());
-                    } else {
-                        // Raw preservation failed (for example, the table contains
-                        // footnotes or reference links defined outside the table).
-                        // First try writing the grid table with local reference
-                        // links so explicit column widths stay exact.
-                        let mut kept_with_ref_links = false;
-                        if !block_has_note(block) {
-                            let mut ref_opts = writer_options.clone();
-                            ref_opts.reference_links = true;
-                            ref_opts.reference_location = ReferenceLocation::EndOfBlock;
-                            let mut ref_trial = child_context(context);
-                            let ref_written =
-                                match weavon_markdown_writer::write_round_trip_markdown(
-                                    &sub,
-                                    &ref_opts,
-                                    &mut ref_trial,
-                                ) {
-                                    Ok(text) => text,
-                                    Err(err) => {
-                                        failure = Some(err);
-                                        return;
-                                    }
-                                };
-                            let defs = extract_reference_link_defs(&ref_written);
-                            let no_collision = defs.iter().all(|(label, target)| {
-                                used_ref_defs
-                                    .get(label)
-                                    .is_none_or(|existing| existing == target)
-                            });
-                            if no_collision {
-                                let mut ref_read_ctx = child_context(context);
-                                let ref_ok = match weavon_markdown::read_markdown(
-                                    &ref_written,
-                                    "",
-                                    reader_options,
-                                    &mut ref_read_ctx,
-                                ) {
-                                    Ok(parsed) => normalized(parsed, normalize_breaks) == expected,
-                                    Err(err @ (Error::Cancelled | Error::Timeout)) => {
-                                        failure = Some(err);
-                                        return;
-                                    }
-                                    Err(_) => false,
-                                };
-                                if ref_ok {
-                                    for (label, target) in defs {
-                                        used_ref_defs.insert(label, target);
-                                    }
-                                    *block = Block::raw_block(
-                                        Format::new("markdown"),
-                                        ref_written.trim_end_matches('\n').into(),
-                                    );
-                                    kept_with_ref_links = true;
-                                }
-                            }
-                        }
-                        if kept_with_ref_links {
-                            return;
-                        }
-                        // Fallback when local reference links still cannot keep
-                        // the original widths (for example, footnotes or long
-                        // unbreakable code lines): rebalance to natural widths
-                        // and verify exact AST equivalence modulo widths.
-                        let mut default_block = block.clone();
-                        if let Block::Table(default_table) = &mut default_block {
-                            for spec in &mut default_table.col_specs {
-                                spec.width = ColWidth::ColWidthDefault;
-                            }
-                        }
-                        let default_sub = Pandoc {
-                            meta: Meta::default(),
-                            blocks: vec![default_block],
-                        };
-                        let mut default_trial = child_context(context);
-                        let default_written =
-                            match weavon_markdown_writer::write_round_trip_markdown(
-                                &default_sub,
-                                writer_options,
-                                &mut default_trial,
-                            ) {
-                                Ok(text) => text,
-                                Err(err) => {
-                                    failure = Some(err);
-                                    return;
-                                }
-                            };
-                        let expected_no_widths = clear_doc_table_widths(expected);
-                        let mut default_read_ctx = child_context(context);
-                        let default_ok = match weavon_markdown::read_markdown(
-                            &default_written,
-                            "",
-                            reader_options,
-                            &mut default_read_ctx,
-                        ) {
-                            Ok(parsed) => {
-                                clear_doc_table_widths(normalized(parsed, normalize_breaks))
-                                    == expected_no_widths
-                            }
-                            Err(err @ (Error::Cancelled | Error::Timeout)) => {
-                                failure = Some(err);
-                                return;
-                            }
-                            Err(_) => false,
-                        };
-                        if default_ok {
-                            if let Block::Table(table) = block {
-                                for spec in &mut table.col_specs {
-                                    spec.width = ColWidth::ColWidthDefault;
-                                }
-                            }
-                            rebalanced.push(current_ordinal);
-                        } else if !block_has_note(block) {
-                            // Under `wrap=preserve`, widening the column budget for
-                            // this grid table prevents spurious line wrapping of
-                            // expanded inline links alongside wide code blocks.
-                            let mut wide_opts = writer_options.clone();
-                            wide_opts.columns = wide_opts.columns.max(10_000);
-                            let mut wide_trial = child_context(context);
-                            let wide_written =
-                                match weavon_markdown_writer::write_round_trip_markdown(
-                                    &default_sub,
-                                    &wide_opts,
-                                    &mut wide_trial,
-                                ) {
-                                    Ok(text) => text,
-                                    Err(err) => {
-                                        failure = Some(err);
-                                        return;
-                                    }
-                                };
-                            let mut wide_read_ctx = child_context(context);
-                            let wide_ok = match weavon_markdown::read_markdown(
-                                &wide_written,
-                                "",
-                                reader_options,
-                                &mut wide_read_ctx,
-                            ) {
-                                Ok(parsed) => {
-                                    clear_doc_table_widths(normalized(parsed, normalize_breaks))
-                                        == expected_no_widths
-                                }
-                                Err(err @ (Error::Cancelled | Error::Timeout)) => {
-                                    failure = Some(err);
-                                    return;
-                                }
-                                Err(_) => false,
-                            };
-                            if wide_ok {
-                                *block = Block::raw_block(
-                                    Format::new("markdown"),
-                                    wide_written.trim_end_matches('\n').into(),
-                                );
-                                rebalanced.push(current_ordinal);
-                            }
-                        }
-                    }
-                }
+            if failure.is_none()
+                && let Err(err) = pass.visit_table(node_path, quote_depth, block)
+            {
+                failure = Some(err);
             }
         },
     );
     match failure {
         Some(err) => Err(err),
-        None => Ok(rebalanced),
+        None => Ok(pass.rebalanced),
+    }
+}
+
+/// The inputs and the state of [`prefer_pipe_tables`].
+struct PipeTablePass<'a> {
+    original_tables: &'a [Block],
+    body_source: &'a str,
+    body_spans: &'a weavon_core::SpanTable,
+    writer_options: &'a WriterOptions,
+    reader_options: &'a ReaderOptions,
+    context: &'a Context,
+    /// The ordinal of each table that the pass wrote with natural widths.
+    rebalanced: Vec<usize>,
+    /// The reference link definitions that preserved tables use.
+    used_ref_defs: HashMap<String, String>,
+    /// The ordinal of the next table.
+    table_ordinal: usize,
+}
+
+impl PipeTablePass<'_> {
+    /// Writes `doc` as Markdown for a round trip.
+    fn write(&self, doc: &Pandoc, options: &WriterOptions) -> Result<weavon_ast::Text> {
+        let mut trial = child_context(self.context);
+        weavon_markdown_writer::write_round_trip_markdown(doc, options, &mut trial)
+    }
+
+    /// Reads `text` as Markdown and returns whether `matches` accepts the
+    /// document. A cancel or a timeout is an error, and another read error
+    /// is no match.
+    fn reads_as(&self, text: &str, matches: impl Fn(Pandoc) -> bool) -> Result<bool> {
+        let mut read_ctx = child_context(self.context);
+        match weavon_markdown::read_markdown(text, "", self.reader_options, &mut read_ctx) {
+            Ok(parsed) => Ok(matches(parsed)),
+            Err(err @ (Error::Cancelled | Error::Timeout)) => Err(err),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Clears the widths of a table whose source is a pipe table, so that
+    /// it stays a pipe table, or keeps the source of a grid table.
+    fn visit_table(
+        &mut self,
+        node_path: &NodePath,
+        quote_depth: usize,
+        block: &mut Block,
+    ) -> Result<()> {
+        let Block::Table(table) = block else {
+            return Ok(());
+        };
+        let current_ordinal = self.table_ordinal;
+        self.table_ordinal += 1;
+        let (source, spans) = (self.body_source, self.body_spans);
+        let slice = spans.get(node_path).and_then(|span| span.slice(source));
+        if slice.is_some_and(is_pipe_table_source) && is_pipe_table_compatible(table) {
+            for spec in &mut table.col_specs {
+                spec.width = ColWidth::ColWidthDefault;
+            }
+            return Ok(());
+        }
+        // Preserve explicit grid tables verbatim when the writer's column width
+        // or wrapping would alter their explicit column widths or soft breaks.
+        match slice.filter(|s| is_grid_table_source(s)) {
+            Some(raw) => self.preserve_grid_source(raw, quote_depth, current_ordinal, block),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps a grid table when the writer cannot write it again with the
+    /// same document.
+    fn preserve_grid_source(
+        &mut self,
+        raw: &str,
+        quote_depth: usize,
+        ordinal: usize,
+        block: &mut Block,
+    ) -> Result<()> {
+        let orig_block = self
+            .original_tables
+            .get(ordinal)
+            .cloned()
+            .unwrap_or_else(|| block.clone());
+        let sub = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![block.clone()],
+        };
+        let written = self.write(&sub, self.writer_options)?;
+        let normalize_breaks = self.writer_options.wrap_text != WrapOption::WrapPreserve;
+        let expected = normalized(
+            Pandoc {
+                meta: Meta::default(),
+                blocks: vec![orig_block],
+            },
+            normalize_breaks,
+        );
+        let matches = |parsed| normalized(parsed, normalize_breaks) == expected;
+        if self.reads_as(&written, matches)? {
+            return Ok(());
+        }
+        let preserved = strip_grid_table_prefixes(raw, quote_depth);
+        if self.reads_as(&preserved, matches)? {
+            *block = Block::raw_block(Format::new("markdown"), preserved.into());
+            return Ok(());
+        }
+        // Raw preservation failed (for example, the table contains
+        // footnotes or reference links defined outside the table).
+        // First try writing the grid table with local reference
+        // links so explicit column widths stay exact.
+        if !block_has_note(block) && self.keep_with_reference_links(&sub, matches, block)? {
+            return Ok(());
+        }
+        self.rebalance(expected, normalize_breaks, ordinal, block)
+    }
+
+    /// Writes the table with reference links at the end of the block, when
+    /// the result reads back as the original and its link definitions do
+    /// not collide with the definitions of earlier tables.
+    fn keep_with_reference_links(
+        &mut self,
+        sub: &Pandoc,
+        matches: impl Fn(Pandoc) -> bool,
+        block: &mut Block,
+    ) -> Result<bool> {
+        let mut ref_opts = self.writer_options.clone();
+        ref_opts.reference_links = true;
+        ref_opts.reference_location = ReferenceLocation::EndOfBlock;
+        let ref_written = self.write(sub, &ref_opts)?;
+        let defs = extract_reference_link_defs(&ref_written);
+        let no_collision = defs.iter().all(|(label, target)| {
+            self.used_ref_defs
+                .get(label)
+                .is_none_or(|existing| existing == target)
+        });
+        if !no_collision || !self.reads_as(&ref_written, matches)? {
+            return Ok(false);
+        }
+        for (label, target) in defs {
+            self.used_ref_defs.insert(label, target);
+        }
+        *block = Block::raw_block(
+            Format::new("markdown"),
+            ref_written.trim_end_matches('\n').into(),
+        );
+        Ok(true)
+    }
+
+    /// The fallback when local reference links still cannot keep the
+    /// original widths (for example, footnotes or long unbreakable code
+    /// lines): rebalance to natural widths and verify exact AST equivalence
+    /// modulo widths.
+    fn rebalance(
+        &mut self,
+        expected: Pandoc,
+        normalize_breaks: bool,
+        ordinal: usize,
+        block: &mut Block,
+    ) -> Result<()> {
+        let mut default_block = block.clone();
+        if let Block::Table(default_table) = &mut default_block {
+            for spec in &mut default_table.col_specs {
+                spec.width = ColWidth::ColWidthDefault;
+            }
+        }
+        let default_sub = Pandoc {
+            meta: Meta::default(),
+            blocks: vec![default_block],
+        };
+        let default_written = self.write(&default_sub, self.writer_options)?;
+        let expected_no_widths = clear_doc_table_widths(expected);
+        let matches = |parsed| {
+            clear_doc_table_widths(normalized(parsed, normalize_breaks)) == expected_no_widths
+        };
+        if self.reads_as(&default_written, matches)? {
+            if let Block::Table(table) = block {
+                for spec in &mut table.col_specs {
+                    spec.width = ColWidth::ColWidthDefault;
+                }
+            }
+            self.rebalanced.push(ordinal);
+            return Ok(());
+        }
+        if block_has_note(block) {
+            return Ok(());
+        }
+        // Under `wrap=preserve`, widening the column budget for
+        // this grid table prevents spurious line wrapping of
+        // expanded inline links alongside wide code blocks.
+        let mut wide_opts = self.writer_options.clone();
+        wide_opts.columns = wide_opts.columns.max(10_000);
+        let wide_written = self.write(&default_sub, &wide_opts)?;
+        if self.reads_as(&wide_written, matches)? {
+            *block = Block::raw_block(
+                Format::new("markdown"),
+                wide_written.trim_end_matches('\n').into(),
+            );
+            self.rebalanced.push(ordinal);
+        }
+        Ok(())
     }
 }
 
