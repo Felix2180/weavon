@@ -510,7 +510,7 @@ pub(super) fn annotate_headings_fallback(
     source: &str,
 ) -> (String, Vec<SourceMapEntry>) {
     let index = LineIndex::new(source);
-    let heads = crate::lsp::headings(source);
+    let heads = crate::lsp::references::headings(source);
     let mut out = String::with_capacity(html.len() + 48 * heads.len());
     let mut entries = Vec::with_capacity(heads.len());
     let mut rest = html;
