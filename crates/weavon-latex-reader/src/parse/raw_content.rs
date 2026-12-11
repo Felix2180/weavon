@@ -189,7 +189,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
                 self.bump();
                 if raw_tex {
-                    let recorded = self.recorders.iter().map(Text::len).collect::<Vec<_>>();
+                    let recorded = self.recorders.mark();
                     let (body, closed) = self.tokens_until_close_or_end();
                     if !closed {
                         self.ends_inside("unexpected end of input")?;
@@ -197,12 +197,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     if body.iter().any(|tok| self.expands_raw_token(tok)) {
                         let body = self.expand_tokens(body)?;
                         let body = self.tokens_text(&body);
-                        for (recorder, length) in self.recorders.iter_mut().zip(recorded) {
-                            recorder.truncate(length);
-                            recorder.push_str(&body);
-                            if closed {
-                                recorder.push('}');
-                            }
+                        self.recorders.truncate(recorded);
+                        self.recorders.push_str(&body);
+                        if closed {
+                            self.recorders.push_str("}");
                         }
                     }
                 } else if !self.skip_until_close_or_end() {

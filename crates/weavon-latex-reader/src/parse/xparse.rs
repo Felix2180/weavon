@@ -476,14 +476,12 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         definition: &Macro,
         signature: &Signature,
     ) -> R<()> {
-        let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
+        let recorded = self.recorders.mark();
         let call = self.take_call_origin();
         self.bump();
         self.skip_word_spaces();
         let arguments = self.document_arguments(signature, None)?;
-        for (record, len) in self.recorders.iter_mut().zip(recorded) {
-            record.truncate(len);
-        }
+        self.recorders.truncate(recorded);
         if let Some(arguments) = arguments {
             self.push_macro(name, depth, &definition.body, &arguments, call)?;
         }
