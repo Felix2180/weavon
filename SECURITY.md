@@ -9,6 +9,25 @@ API, and the steps that reproduce the problem. Remove credentials and private
 data from attachments. Keep the report private while the maintainers assess
 it.
 
+## Response times
+
+The maintainers answer a private report in these times. Each time is in
+calendar days from the day that GitHub delivers the report.
+
+| Step                                                | Time    |
+|-----------------------------------------------------|---------|
+| Confirm that the report arrived                     | 3 days  |
+| Send a first assessment with the severity           | 7 days  |
+| Release a correction for a critical or high finding | 30 days |
+| Release a correction for a medium or low finding    | 90 days |
+
+The severity levels are the levels of the
+[contributing guide](docs/CONTRIBUTING.md#quality-bar-and-merge-gate). If the
+maintainers cannot meet a time, they tell the reporter the cause and a new
+date. The maintainers publish a GitHub security advisory when the corrected
+release is available. Tell the maintainers in the report if you want your
+name in the advisory.
+
 ## Security boundaries
 
 Weavon treats document input as untrusted. Conversion limits bound nesting,

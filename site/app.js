@@ -142,6 +142,7 @@ const PALETTE_PAGES = [
   ["./playground.html", "Playground"],
   ["./benchmarks.html", "Benchmarks"],
   ["./dashboard.html", "Compatibility"],
+  ["./proof.html", "Proof"],
   ["./install.html", "Install"],
   ["./pandoc-rust.html", "Pandoc in Rust"],
   ["./weavon-vs-carta.html", "Weavon vs Carta"],

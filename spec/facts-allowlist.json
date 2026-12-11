@@ -115,6 +115,12 @@
       "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
     },
     {
+      "path": ".github/workflows/validate.yml",
+      "text": "EPUBCHECK_URL: https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip",
+      "class": "not-a-fact",
+      "reason": "pinned third-party EPUBCheck v5.4.0 download URL of the validate job, checked by SHA-256"
+    },
+    {
       "path": ".github/workflows/docker.yml",
       "text": "echo \"::error::the release $TAG has no Linux archives after 90 minutes.\"",
       "class": "not-a-fact",
@@ -1803,18 +1809,6 @@
     {
       "path": "crates/weavon-highlight/src/regex.rs",
       "text": "// `r+` is `r` followed by zero or more `r`s; for the first 2 bytes,",
-      "class": "not-a-fact",
-      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
-    },
-    {
-      "path": "crates/weavon-highlight/src/regex.rs",
-      "text": "/// Summary of the first two bytes of a pattern, used to derive a fast 2nd-byte",
-      "class": "not-a-fact",
-      "reason": "Rust code comment describing algorithm, limit, offset, or unit test (two bytes)"
-    },
-    {
-      "path": "crates/weavon-highlight/src/regex.rs",
-      "text": "/// filter for patterns that always match >= 2 bytes starting with an ASCII byte.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -6692,7 +6686,7 @@
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "text": "| MediaWiki syntax-highlight language names (`mediawiki-highlight-languages.txt`: 542 accepted language names observed from black-box Pandoc 3.14 output; candidate names come from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer alias names only; no Pygments code is copied) | Weavon contributors (oracle output); optional candidate names from Pygments (BSD-2-Clause) | MIT OR Apache-2.0 | `crates/weavon-wiki/src/mediawiki-highlight-languages.txt`, `crates/weavon-wiki/tools/probe_mediawiki_languages.py` | Not applicable: names observed from oracle output |",
+      "text": "| MediaWiki syntax-highlight language names (`wiki_highlight_languages.txt`: 542 accepted language names observed from black-box Pandoc 3.14 output; candidate names come from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer alias names only; no Pygments code is copied) | Weavon contributors (oracle output); optional candidate names from Pygments (BSD-2-Clause) | MIT OR Apache-2.0 | `crates/weavon-data/data/cold/wiki_highlight_languages.txt`, `crates/weavon-wiki/tools/probe_mediawiki_languages.py` | Not applicable: names observed from oracle output |",
       "class": "record",
       "reason": "the Pandoc version that the oracle proof of the data covers; it stays fixed when the oracle changes"
     },
@@ -6767,6 +6761,72 @@
       "text": "self.assertIn(\"Pandoc 3.14 rejects 15 documents\", text)",
       "class": "record",
       "reason": "result of the Pandoc 3.14 oracle on each corpus document, recorded in the branch notes"
+    },
+    {
+      "path": "docs/recipes/hot-folder.md",
+      "text": "| `--settle SECONDS` | `2` | The time that the size and the modification time of a file must stay the same |",
+      "class": "not-a-fact",
+      "reason": "default value of an option of tools/recipes/hot_folder.py"
+    },
+    {
+      "path": "docs/recipes/hot-folder.md",
+      "text": "| `--poll SECONDS` | `0.5` | The time between two scans of the inbox |",
+      "class": "not-a-fact",
+      "reason": "default value of an option of tools/recipes/hot_folder.py"
+    },
+    {
+      "path": "docs/recipes/hot-folder.md",
+      "text": "| `--timeout SECONDS` | `600` | The time limit of one conversion |",
+      "class": "not-a-fact",
+      "reason": "default value of an option of tools/recipes/hot_folder.py"
+    },
+    {
+      "path": "docs/recipes/writing-tools.md",
+      "text": "| One | 300 | 2 |",
+      "class": "not-a-fact",
+      "reason": "example output of tools/recipes/chapter_report.lua for a test book"
+    },
+    {
+      "path": "docs/recipes/writing-tools.md",
+      "text": "| Two | 10 | 1 |",
+      "class": "not-a-fact",
+      "reason": "example output of tools/recipes/chapter_report.lua for a test book"
+    },
+    {
+      "path": "docs/recipes/writing-tools.md",
+      "text": "| Total | 310 | 2 |",
+      "class": "not-a-fact",
+      "reason": "example output of tools/recipes/chapter_report.lua for a test book"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "VERSION = \"import sys\\nprint('weavon 9.9.9 (stub)')\\n\"",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"broken: fail (1 tests, 1 failed)\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"good: pass (1 tests)\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"skipped: fail (1 tests, 1 skipped)\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "tools/recipes/tests/test_run_recipes.py",
+      "text": "\"run_recipes: 1 of 4 recipes pass\",",
+      "class": "not-a-fact",
+      "reason": "planted output of a stub program and of stub recipe tests"
     }
   ],
   "classes": [

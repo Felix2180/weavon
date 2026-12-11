@@ -2,9 +2,7 @@
 //! for small packages whose XML parts hold many nodes.
 //!
 //! Each input goes to a new server, because the macOS allocator keeps the
-//! freed large blocks of one request. Each test file is a separate program,
-//! so the peak of the children of this program is the largest peak of one
-//! input.
+//! freed large blocks of one request.
 #![cfg(all(unix, feature = "server"))]
 #![allow(
     clippy::expect_used,
@@ -14,13 +12,14 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
-use nix::sys::resource::{UsageWho, getrusage};
 use weavon_archive::zip::ArchiveWriter;
 
 const PEAK_LIMIT: u64 = 64 << 20;
 const BUDGET_REFUSAL: &str = "XML DOM allocation exceeded limit";
+
+type BuildInput = fn(&str) -> Vec<u8>;
 
 fn package(parts: &[(&str, String)]) -> Vec<u8> {
     let mut zip = ArchiveWriter::new();
@@ -125,103 +124,111 @@ fn post(addr: &str, from: &str, input: &[u8]) -> Reply {
     Reply { status, body }
 }
 
-fn peak_memory_of_children() -> u64 {
-    let usage = getrusage(UsageWho::RUSAGE_CHILDREN).expect("usage of the children");
-    let max_rss = u64::try_from(usage.max_rss()).unwrap_or(0);
-    if cfg!(target_vendor = "apple") {
-        max_rss
-    } else {
-        max_rss * 1024
-    }
+fn stop_and_read_peak(mut child: Child) -> u64 {
+    // On Linux, the children value of `getrusage` keeps the peak of this test
+    // program, because each server starts as a copy of it.
+    #[cfg(target_os = "linux")]
+    let peak = {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))
+            .expect("the status of the server");
+        let kib = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| value.trim().strip_suffix("kB"))
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .expect("a VmHWM line in kB");
+        kib * 1024
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    // This value is the largest peak of one server so far.
+    #[cfg(not(target_os = "linux"))]
+    let peak = {
+        use nix::sys::resource::{UsageWho, getrusage};
+        let usage = getrusage(UsageWho::RUSAGE_CHILDREN).expect("usage of the children");
+        let max_rss = u64::try_from(usage.max_rss()).unwrap_or(0);
+        if cfg!(target_vendor = "apple") {
+            max_rss
+        } else {
+            max_rss * 1024
+        }
+    };
+    peak
 }
 
 #[test]
 fn many_small_xml_nodes_stay_below_64_mib_or_get_the_budget_refusal() {
     let noise = noise();
-    let paragraphs = "<text:p>x</text:p>".repeat(49_000);
-    let hostile = [
-        (
-            "two ODT parts of empty elements",
-            "odt",
+    let hostile: [(&str, &str, BuildInput); 7] = [
+        ("two ODT parts of empty elements", "odt", |noise| {
             odt(
                 &format!("{}{noise}", "<a/>".repeat(995_000)),
                 &format!("{}{noise}", "<a/>".repeat(995_000)),
-            ),
-        ),
-        (
-            "ODT styles and paragraphs",
-            "odt",
+            )
+        }),
+        ("ODT styles and paragraphs", "odt", |noise| {
             odt(
                 &format!("{}{noise}", "<a/>".repeat(995_000)),
                 &format!("{}{noise}", "<text:p>x</text:p>".repeat(495_000)),
-            ),
-        ),
-        (
-            "ODT empty paragraphs",
-            "odt",
-            odt("", &format!("{}{noise}", "<text:p/>".repeat(995_000))),
-        ),
-        (
-            "DOCX with a DOCTYPE and empty elements",
-            "docx",
+            )
+        }),
+        ("ODT empty paragraphs", "odt", |noise| {
+            odt("", &format!("{}{noise}", "<text:p/>".repeat(995_000)))
+        }),
+        ("DOCX with a DOCTYPE and empty elements", "docx", |noise| {
             docx(
                 "<!DOCTYPE w:document>",
                 &format!("{}{noise}", "<a/>".repeat(995_000)),
-            ),
-        ),
-        (
-            "DOCX with a DOCTYPE and paragraphs",
-            "docx",
+            )
+        }),
+        ("DOCX with a DOCTYPE and paragraphs", "docx", |_| {
             docx(
                 "<!DOCTYPE w:document>",
                 &"<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(245_000),
-            ),
-        ),
-        (
-            "DOCX paragraphs",
-            "docx",
-            docx("", &"<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(245_000)),
-        ),
-        (
-            "EPUB package of empty elements",
-            "epub",
-            epub(&format!("{}{noise}", "<a/>".repeat(995_000))),
-        ),
+            )
+        }),
+        ("DOCX paragraphs", "docx", |_| {
+            docx("", &"<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(245_000))
+        }),
+        ("EPUB package of empty elements", "epub", |noise| {
+            epub(&format!("{}{noise}", "<a/>".repeat(995_000)))
+        }),
     ];
-    let reference = odt("", &paragraphs);
 
-    let converted = serve_one("odt", &reference);
-    let mut outcomes = vec![format!(
-        "49,000 ODT paragraphs: status {} with {} bytes",
+    let mut outcomes = Vec::new();
+    let mut wrong = Vec::new();
+    let (converted, peak) = serve_one("odt", &odt("", &"<text:p>x</text:p>".repeat(49_000)));
+    outcomes.push(format!(
+        "49,000 ODT paragraphs: status {} with {} bytes, peak {peak} bytes",
         converted.status,
         converted.body.len()
-    )];
-    let mut wrong = Vec::new();
+    ));
+    wrong.extend(over_limit("49,000 ODT paragraphs", peak));
     if converted.status != 200 || converted.body.matches('x').count() != 49_000 {
         wrong.push("49,000 ODT paragraphs did not convert".to_owned());
     }
-    for (label, from, input) in &hostile {
-        let reply = serve_one(from, input);
+    for (label, from, build) in hostile {
+        let (reply, peak) = serve_one(from, &build(&noise));
         outcomes.push(format!(
-            "{label}: status {} {:?}",
+            "{label}: status {} {:?}, peak {peak} bytes",
             reply.status,
             reply.body.chars().take(80).collect::<String>()
         ));
+        wrong.extend(over_limit(label, peak));
         if reply.status != 200 && !reply.body.contains(BUDGET_REFUSAL) {
             wrong.push(format!("{label}: a refusal that does not name the budget"));
         }
     }
-    let peak = peak_memory_of_children();
-    if peak > PEAK_LIMIT {
-        wrong.push(format!(
-            "peak memory {peak} bytes, limit {PEAK_LIMIT} bytes"
-        ));
-    }
+    println!("{outcomes:#?}");
     assert!(wrong.is_empty(), "{wrong:#?}\n{outcomes:#?}");
 }
 
-/// Starts a new server, converts `input` with it and stops it.
-fn serve_one(from: &str, input: &[u8]) -> Reply {
+fn over_limit(label: &str, peak: u64) -> Option<String> {
+    (peak > PEAK_LIMIT)
+        .then(|| format!("{label}: peak memory {peak} bytes, limit {PEAK_LIMIT} bytes"))
+}
+
+fn serve_one(from: &str, input: &[u8]) -> (Reply, u64) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_weavon"))
         .args(["server", "--port", "0", "--timeout", "300"])
         .stdin(Stdio::null())
@@ -240,7 +247,5 @@ fn serve_one(from: &str, input: &[u8]) -> Reply {
         .trim_end_matches("...")
         .to_owned();
     let reply = post(&addr, from, input);
-    let _ = child.kill();
-    let _ = child.wait();
-    reply
+    (reply, stop_and_read_peak(child))
 }

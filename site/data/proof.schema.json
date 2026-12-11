@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weavon.org/data/proof.schema.json",
+  "title": "Weavon proof receipt",
+  "description": "The result of one check of weavon.org/proof. Put the file at spec/proof/GATE.json. For word-ssim, passed counts the DOCX pages that Microsoft Word renders with an SSIM (structural similarity index) at or above the threshold. For w3c-i18n, passed counts the tests of the W3C internationalization test suite that pass. For verapdf, passed counts the PDF/A-2u and PDF/UA-1 files that veraPDF accepts. For visual, passed counts the rendered pages that match their reference images.",
+  "type": "object",
+  "required": [
+    "schema",
+    "gate",
+    "command",
+    "commit",
+    "measured_utc",
+    "passed",
+    "total"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "gate": {
+      "enum": [
+        "word-ssim",
+        "w3c-i18n",
+        "verapdf",
+        "visual"
+      ]
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The command that wrote this file."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "The Weavon commit that the check ran on."
+    },
+    "measured_utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?Z$",
+      "description": "The time of the run, ISO 8601 in UTC."
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The checking tool and its version."
+    },
+    "passed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "threshold": {
+      "type": "number",
+      "description": "The lowest score that passes, when the check has a score."
+    }
+  }
+}

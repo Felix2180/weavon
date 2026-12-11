@@ -316,20 +316,24 @@ impl Renderer<'_> {
     }
 
     fn item(&mut self, blocks: &[Block], level: ListDepth, table: usize) -> Doc {
-        let starts_inline = matches!(
-            blocks.first(),
-            Some(Block::Plain(inlines) | Block::Para(inlines))
-                if !matches!(inlines.as_slice(), [Inline::Math(MathType::DisplayMath, _)])
-        );
+        let opens_item = |block: &Block| {
+            matches!(
+                block,
+                Block::Plain(inlines) | Block::Para(inlines)
+                    if !matches!(inlines.as_slice(), [Inline::Math(MathType::DisplayMath, _)])
+            )
+        };
+        let starts_inline = blocks.first().is_some_and(opens_item);
         let offset = usize::from(!starts_inline);
         let mut docs = Vec::with_capacity(blocks.len() + offset);
         if !starts_inline {
             docs.push(literal("{blank}"));
         }
+        let mut written = offset;
         for (index, block) in blocks.iter().enumerate() {
-            let position = index + offset;
+            let opens = written == 0 && opens_item(block);
             let block_doc = match block {
-                Block::Plain(inlines) | Block::Para(inlines) if position == 0 => {
+                Block::Plain(inlines) | Block::Para(inlines) if opens => {
                     if let Some(split) = inlines
                         .iter()
                         .position(|inline| matches!(inline, Inline::Math(MathType::DisplayMath, _)))
@@ -340,7 +344,8 @@ impl Renderer<'_> {
                             literal("+"),
                             self.paragraph(inlines.get(split..).unwrap_or_default(), table > 0),
                         ])
-                    } else if self.dialect != Dialect::Legacy
+                    } else if index == 0
+                        && self.dialect != Dialect::Legacy
                         && let Some(Inline::Str(mark)) = inlines.first()
                         && matches!(mark.as_str(), "☒" | "☐")
                     {
@@ -359,7 +364,8 @@ impl Renderer<'_> {
                 }
                 _ => self.block(block, level, table),
             };
-            if position == 0 {
+            if opens {
+                written += usize::from(!block_doc.is_empty());
                 docs.push(block_doc);
                 continue;
             }
@@ -373,7 +379,7 @@ impl Renderer<'_> {
                         _ => true,
                     };
                     hcat([
-                        if position > 1 && plain {
+                        if written > 1 && plain {
                             blankline()
                         } else {
                             cr()
@@ -388,10 +394,12 @@ impl Renderer<'_> {
                 }
                 Block::HorizontalRule => hcat([cr(), literal("+"), blankline(), block_doc]),
                 Block::Plain(_) | Block::Para(_) => hcat([cr(), literal("+"), cr(), block_doc]),
+                // Asciidoctor prints a second `+` before a paragraph as text, so
+                // native mode adds a blank line.
                 _ => hcat([
                     cr(),
                     literal("+"),
-                    if block_doc.is_empty() {
+                    if block_doc.is_empty() && self.options.native_features {
                         blankline()
                     } else {
                         cr()
@@ -399,6 +407,7 @@ impl Renderer<'_> {
                     block_doc,
                 ]),
             });
+            written += 1;
         }
         hcat(docs)
     }

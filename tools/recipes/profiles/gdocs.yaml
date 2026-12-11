@@ -1,0 +1,3 @@
+# Google Docs: an OpenDocument text file, which Google Drive opens as a Google Doc.
+from: markdown-raw_html-raw_tex-raw_attribute-native_divs-native_spans
+to: odt

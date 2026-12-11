@@ -1,0 +1,4 @@
+# Strict Word: a DOCX file with only built-in Word styles. Raw HTML and raw TeX
+# in the source stay visible as text, so no content disappears.
+from: markdown-raw_html-raw_tex-raw_attribute-native_divs-native_spans
+to: docx
