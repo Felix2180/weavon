@@ -561,9 +561,24 @@ fn spend_kept(bytes: usize) {
     }
 }
 
+/// Whether `node` can have nodes below it. A drop that frees nothing below
+/// its node returns after this check.
+#[inline(always)]
+fn has_children(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Concat(..)
+            | Node::Prefixed(..)
+            | Node::BeforeNonBlank(..)
+            | Node::Flush(..)
+            | Node::Styled(..)
+            | Node::Linked(..)
+    )
+}
+
 impl Drop for Doc {
     fn drop(&mut self) {
-        if children(&self.0).is_empty() {
+        if !has_children(&self.0) {
             return;
         }
         if KEEP_BYTES.load(Ordering::Relaxed) > 0 {
@@ -579,7 +594,7 @@ impl Drop for Doc {
                 Node::Concat(items, _) => nodes.extend(
                     items
                         .iter_mut()
-                        .filter(|item| !children(&item.0).is_empty())
+                        .filter(|item| has_children(&item.0))
                         .map(Doc::take_node),
                 ),
                 Node::Prefixed(_, inner)
