@@ -1,6 +1,7 @@
 //! The validator. It type-checks each function body and compiles it to a
 //! list of operations with resolved branch targets.
 
+use crate::decode::ValType::{F32, F64, FuncRef, I32, I64};
 use crate::decode::{
     ConstExpr, FuncType, Module, Reader, Res, ValType, invalid, le_u32, le_u64, malformed,
     memory_op, unsupported,
@@ -525,274 +526,36 @@ impl<'m, 'a, 'b> Validator<'m, 'a, 'b> {
     }
 
     fn instruction(&mut self, r: &mut Reader<'_>) -> Res<()> {
-        use ValType::{F32, F64, FuncRef, I32, I64};
         let op = r.byte()?;
         match op {
-            0x00 => {
-                self.emit(Op::Unreachable);
-                self.set_unreachable();
-            }
+            0x00 => self.unreachable(),
             0x01 => {}
-            0x02 | 0x03 => {
-                let (params, results) = self.block_type(r)?;
-                self.pop_all(params)?;
-                let kind = if op == 0x02 { Kind::Block } else { Kind::Loop };
-                self.push_ctrl(kind, params, results)?;
-            }
-            0x04 => {
-                let (params, results) = self.block_type(r)?;
-                self.pop_expect(I32)?;
-                self.pop_all(params)?;
-                self.push_ctrl(Kind::If, params, results)?;
-                self.emit(Op::JumpIfZero(0));
-            }
-            0x05 => {
-                let ctrl = self.pop_ctrl()?;
-                if ctrl.kind != Kind::If {
-                    return Err(malformed("else without if"));
-                }
-                let jump = self.ops.len();
-                self.emit(Op::Jump(0));
-                let pc = self.pc();
-                self.patch(ctrl.jump, pc);
-                let params = ctrl.params;
-                self.ctrls.push(Ctrl {
-                    kind: Kind::Else,
-                    unreachable: false,
-                    jump,
-                    ..ctrl
-                });
-                self.push_all(params);
-            }
-            0x0B => {
-                let ctrl = self.pop_ctrl()?;
-                if ctrl.kind == Kind::If && ctrl.params != ctrl.results {
-                    return Err(invalid("type mismatch: if without else"));
-                }
-                let pc = self.pc();
-                if matches!(ctrl.kind, Kind::If | Kind::Else) {
-                    self.patch(ctrl.jump, pc);
-                }
-                for &index in &ctrl.fixups {
-                    if let Some(branch) = self.branches.get_mut(index as usize) {
-                        branch.pc = pc;
-                    }
-                }
-                if self.ctrls.is_empty() {
-                    self.emit(Op::Return);
-                } else {
-                    self.push_all(ctrl.results);
-                }
-            }
-            0x0C => {
-                let depth = r.u32()?;
-                let labels = self.label_types(depth)?;
-                self.pop_all(labels)?;
-                let index = self.branch(depth)?;
-                self.emit(Op::Br(index));
-                self.set_unreachable();
-            }
-            0x0D => {
-                let depth = r.u32()?;
-                self.pop_expect(I32)?;
-                let labels = self.label_types(depth)?;
-                self.pop_all(labels)?;
-                self.push_all(labels);
-                let index = self.branch(depth)?;
-                self.emit(Op::BrIf(index));
-            }
+            0x02 | 0x03 => self.block(r, op)?,
+            0x04 => self.if_block(r)?,
+            0x05 => self.else_block()?,
+            0x0B => self.end()?,
+            0x0C => self.br(r)?,
+            0x0D => self.br_if(r)?,
             0x0E => self.br_table(r)?,
-            0x0F => {
-                let results = self.ctrls.first().map_or(&[][..], |c| c.results);
-                self.pop_all(results)?;
-                self.emit(Op::Return);
-                self.set_unreachable();
-            }
-            0x10 => {
-                let func = r.u32()?;
-                if func as usize >= self.module.funcs.len() {
-                    return Err(invalid("unknown function"));
-                }
-                let module: &'m Module<'a> = self.module;
-                let ty = module.func_type(func);
-                self.pop_all(&ty.params)?;
-                self.push_all(&ty.results);
-                self.emit(Op::Call(func));
-            }
-            0x11 => {
-                let ty_index = r.u32()?;
-                let table = r.u32()?;
-                if self.table(table)? != FuncRef {
-                    return Err(invalid("type mismatch: call_indirect table"));
-                }
-                let module: &'m Module<'a> = self.module;
-                let Some(ty) = module.types.get(ty_index as usize) else {
-                    return Err(invalid("unknown type"));
-                };
-                self.pop_expect(I32)?;
-                self.pop_all(&ty.params)?;
-                self.push_all(&ty.results);
-                self.emit(Op::CallIndirect(ty_index, table));
-            }
-            0x1A => {
-                self.pop()?;
-                self.emit(Op::Drop);
-            }
-            0x1B | 0x1C => {
-                let typed = if op == 0x1C {
-                    if r.u32()? != 1 {
-                        return Err(invalid("invalid result arity"));
-                    }
-                    Some(ValType::from_byte(r.byte()?)?)
-                } else {
-                    None
-                };
-                self.pop_expect(I32)?;
-                let b = self.pop()?;
-                let a = self.pop()?;
-                let ty = match (typed, a, b) {
-                    (Some(t), _, _) if a.is_some_and(|a| a != t) || b.is_some_and(|b| b != t) => {
-                        return Err(invalid("type mismatch"));
-                    }
-                    (Some(t), _, _) => Some(t),
-                    (None, Some(a), Some(b)) if a != b => return Err(invalid("type mismatch")),
-                    (None, a, b) => a.or(b),
-                };
-                if typed.is_none() && ty.is_some_and(ValType::is_ref) {
-                    return Err(invalid("type mismatch"));
-                }
-                self.push(ty);
-                self.emit(Op::Select);
-            }
-            0x20..=0x22 => {
-                let index = r.u32()?;
-                let ty = self.local(index)?;
-                if op != 0x20 {
-                    self.pop_expect(ty)?;
-                }
-                if op != 0x21 {
-                    self.push(Some(ty));
-                }
-                self.emit(match op {
-                    0x20 => Op::LocalGet(index),
-                    0x21 => Op::LocalSet(index),
-                    _ => Op::LocalTee(index),
-                });
-            }
-            0x23 => {
-                let index = r.u32()?;
-                let (ty, _) = self.global(index)?;
-                self.push(Some(ty));
-                self.emit(Op::GlobalGet(index));
-            }
-            0x24 => {
-                let index = r.u32()?;
-                let (ty, mutable) = self.global(index)?;
-                if !mutable {
-                    return Err(invalid("global is immutable"));
-                }
-                self.pop_expect(ty)?;
-                self.emit(Op::GlobalSet(index));
-            }
-            0x25 | 0x26 => {
-                let table = r.u32()?;
-                let ty = self.table(table)?;
-                if op == 0x25 {
-                    self.pop_expect(I32)?;
-                    self.push(Some(ty));
-                    self.emit(Op::TableGet(table));
-                } else {
-                    self.pop_expect(ty)?;
-                    self.pop_expect(I32)?;
-                    self.emit(Op::TableSet(table));
-                }
-            }
-            0x28..=0x3E => {
-                self.memory()?;
-                let align = r.u32()?;
-                if align & 0x40 != 0 {
-                    return Err(unsupported("multiple memories"));
-                }
-                let offset = r.u32()?;
-                let (ty, natural) = memory_op(op);
-                if align > natural {
-                    return Err(invalid("alignment must not be larger than natural"));
-                }
-                if op <= 0x35 {
-                    self.pop_expect(I32)?;
-                    self.push(Some(ty));
-                    self.emit(Op::Load(op, offset));
-                } else {
-                    self.pop_expect(ty)?;
-                    self.pop_expect(I32)?;
-                    self.emit(Op::Store(op, offset));
-                }
-            }
-            0x3F | 0x40 => {
-                self.memory()?;
-                Self::zero_byte(r)?;
-                if op == 0x40 {
-                    self.pop_expect(I32)?;
-                }
-                self.push(Some(I32));
-                self.emit(if op == 0x3F {
-                    Op::MemorySize
-                } else {
-                    Op::MemoryGrow
-                });
-            }
-            0x41 => {
-                let value = r.sleb(32)? as u32;
-                self.push(Some(I32));
-                self.emit(Op::Const(u64::from(value)));
-            }
-            0x42 => {
-                let value = r.sleb(64)? as u64;
-                self.push(Some(I64));
-                self.emit(Op::Const(value));
-            }
-            0x43 => {
-                let bits = le_u32(r.bytes(4)?);
-                self.push(Some(F32));
-                self.emit(Op::Const(u64::from(bits)));
-            }
-            0x44 => {
-                let bits = le_u64(r.bytes(8)?);
-                self.push(Some(F64));
-                self.emit(Op::Const(bits));
-            }
-            0x45..=0xC4 => {
-                let Some((params, result)) = numeric(op) else {
-                    return Err(malformed("illegal opcode"));
-                };
-                self.pop_all(params)?;
-                self.push(Some(result));
-                self.emit(Op::Num(op));
-            }
-            0xD0 => {
-                let ty = ValType::from_byte(r.byte()?)?;
-                if !ty.is_ref() {
-                    return Err(malformed("malformed reference type"));
-                }
-                self.push(Some(ty));
-                self.emit(Op::Const(0));
-            }
-            0xD1 => {
-                self.pop_ref()?;
-                self.push(Some(I32));
-                self.emit(Op::Num(op));
-            }
-            0xD2 => {
-                let func = r.u32()?;
-                if func as usize >= self.module.funcs.len() {
-                    return Err(invalid("unknown function"));
-                }
-                if !self.declared.get(func as usize).copied().unwrap_or(false) {
-                    return Err(invalid("undeclared function reference"));
-                }
-                self.push(Some(FuncRef));
-                self.emit(Op::Const(u64::from(func) + 1));
-            }
+            0x0F => self.return_()?,
+            0x10 => self.call(r)?,
+            0x11 => self.call_indirect(r)?,
+            0x1A => self.drop_operand()?,
+            0x1B | 0x1C => self.select(r, op)?,
+            0x20..=0x22 => self.local_access(r, op)?,
+            0x23 => self.global_get(r)?,
+            0x24 => self.global_set(r)?,
+            0x25 | 0x26 => self.table_access(r, op)?,
+            0x28..=0x3E => self.memory_access(r, op)?,
+            0x3F | 0x40 => self.memory_size_grow(r, op)?,
+            0x41 => self.i32_const(r)?,
+            0x42 => self.i64_const(r)?,
+            0x43 => self.f32_const(r)?,
+            0x44 => self.f64_const(r)?,
+            0x45..=0xC4 => self.numeric_op(op)?,
+            0xD0 => self.ref_null(r)?,
+            0xD1 => self.ref_is_null(op)?,
+            0xD2 => self.ref_func(r)?,
             0xFC => self.misc(r)?,
             0xFD => return Err(unsupported("SIMD (0xFD instructions)")),
             0xFE => return Err(unsupported("threads (atomic instructions)")),
@@ -803,6 +566,320 @@ impl<'m, 'a, 'b> Validator<'m, 'a, 'b> {
             }
             _ => return Err(malformed("illegal opcode")),
         }
+        Ok(())
+    }
+
+    fn unreachable(&mut self) {
+        self.emit(Op::Unreachable);
+        self.set_unreachable();
+    }
+
+    fn block(&mut self, r: &mut Reader<'_>, op: u8) -> Res<()> {
+        let (params, results) = self.block_type(r)?;
+        self.pop_all(params)?;
+        let kind = if op == 0x02 { Kind::Block } else { Kind::Loop };
+        self.push_ctrl(kind, params, results)?;
+        Ok(())
+    }
+
+    fn if_block(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let (params, results) = self.block_type(r)?;
+        self.pop_expect(I32)?;
+        self.pop_all(params)?;
+        self.push_ctrl(Kind::If, params, results)?;
+        self.emit(Op::JumpIfZero(0));
+        Ok(())
+    }
+
+    fn else_block(&mut self) -> Res<()> {
+        let ctrl = self.pop_ctrl()?;
+        if ctrl.kind != Kind::If {
+            return Err(malformed("else without if"));
+        }
+        let jump = self.ops.len();
+        self.emit(Op::Jump(0));
+        let pc = self.pc();
+        self.patch(ctrl.jump, pc);
+        let params = ctrl.params;
+        self.ctrls.push(Ctrl {
+            kind: Kind::Else,
+            unreachable: false,
+            jump,
+            ..ctrl
+        });
+        self.push_all(params);
+        Ok(())
+    }
+
+    fn end(&mut self) -> Res<()> {
+        let ctrl = self.pop_ctrl()?;
+        if ctrl.kind == Kind::If && ctrl.params != ctrl.results {
+            return Err(invalid("type mismatch: if without else"));
+        }
+        let pc = self.pc();
+        if matches!(ctrl.kind, Kind::If | Kind::Else) {
+            self.patch(ctrl.jump, pc);
+        }
+        for &index in &ctrl.fixups {
+            if let Some(branch) = self.branches.get_mut(index as usize) {
+                branch.pc = pc;
+            }
+        }
+        if self.ctrls.is_empty() {
+            self.emit(Op::Return);
+        } else {
+            self.push_all(ctrl.results);
+        }
+        Ok(())
+    }
+
+    fn br(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let depth = r.u32()?;
+        let labels = self.label_types(depth)?;
+        self.pop_all(labels)?;
+        let index = self.branch(depth)?;
+        self.emit(Op::Br(index));
+        self.set_unreachable();
+        Ok(())
+    }
+
+    fn br_if(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let depth = r.u32()?;
+        self.pop_expect(I32)?;
+        let labels = self.label_types(depth)?;
+        self.pop_all(labels)?;
+        self.push_all(labels);
+        let index = self.branch(depth)?;
+        self.emit(Op::BrIf(index));
+        Ok(())
+    }
+
+    fn return_(&mut self) -> Res<()> {
+        let results = self.ctrls.first().map_or(&[][..], |c| c.results);
+        self.pop_all(results)?;
+        self.emit(Op::Return);
+        self.set_unreachable();
+        Ok(())
+    }
+
+    fn call(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let func = r.u32()?;
+        if func as usize >= self.module.funcs.len() {
+            return Err(invalid("unknown function"));
+        }
+        let module: &'m Module<'a> = self.module;
+        let ty = module.func_type(func);
+        self.pop_all(&ty.params)?;
+        self.push_all(&ty.results);
+        self.emit(Op::Call(func));
+        Ok(())
+    }
+
+    fn call_indirect(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let ty_index = r.u32()?;
+        let table = r.u32()?;
+        if self.table(table)? != FuncRef {
+            return Err(invalid("type mismatch: call_indirect table"));
+        }
+        let module: &'m Module<'a> = self.module;
+        let Some(ty) = module.types.get(ty_index as usize) else {
+            return Err(invalid("unknown type"));
+        };
+        self.pop_expect(I32)?;
+        self.pop_all(&ty.params)?;
+        self.push_all(&ty.results);
+        self.emit(Op::CallIndirect(ty_index, table));
+        Ok(())
+    }
+
+    fn drop_operand(&mut self) -> Res<()> {
+        self.pop()?;
+        self.emit(Op::Drop);
+        Ok(())
+    }
+
+    fn select(&mut self, r: &mut Reader<'_>, op: u8) -> Res<()> {
+        let typed = if op == 0x1C {
+            if r.u32()? != 1 {
+                return Err(invalid("invalid result arity"));
+            }
+            Some(ValType::from_byte(r.byte()?)?)
+        } else {
+            None
+        };
+        self.pop_expect(I32)?;
+        let b = self.pop()?;
+        let a = self.pop()?;
+        let ty = match (typed, a, b) {
+            (Some(t), _, _) if a.is_some_and(|a| a != t) || b.is_some_and(|b| b != t) => {
+                return Err(invalid("type mismatch"));
+            }
+            (Some(t), _, _) => Some(t),
+            (None, Some(a), Some(b)) if a != b => return Err(invalid("type mismatch")),
+            (None, a, b) => a.or(b),
+        };
+        if typed.is_none() && ty.is_some_and(ValType::is_ref) {
+            return Err(invalid("type mismatch"));
+        }
+        self.push(ty);
+        self.emit(Op::Select);
+        Ok(())
+    }
+
+    fn local_access(&mut self, r: &mut Reader<'_>, op: u8) -> Res<()> {
+        let index = r.u32()?;
+        let ty = self.local(index)?;
+        if op != 0x20 {
+            self.pop_expect(ty)?;
+        }
+        if op != 0x21 {
+            self.push(Some(ty));
+        }
+        self.emit(match op {
+            0x20 => Op::LocalGet(index),
+            0x21 => Op::LocalSet(index),
+            _ => Op::LocalTee(index),
+        });
+        Ok(())
+    }
+
+    fn global_get(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let index = r.u32()?;
+        let (ty, _) = self.global(index)?;
+        self.push(Some(ty));
+        self.emit(Op::GlobalGet(index));
+        Ok(())
+    }
+
+    fn global_set(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let index = r.u32()?;
+        let (ty, mutable) = self.global(index)?;
+        if !mutable {
+            return Err(invalid("global is immutable"));
+        }
+        self.pop_expect(ty)?;
+        self.emit(Op::GlobalSet(index));
+        Ok(())
+    }
+
+    fn table_access(&mut self, r: &mut Reader<'_>, op: u8) -> Res<()> {
+        let table = r.u32()?;
+        let ty = self.table(table)?;
+        if op == 0x25 {
+            self.pop_expect(I32)?;
+            self.push(Some(ty));
+            self.emit(Op::TableGet(table));
+        } else {
+            self.pop_expect(ty)?;
+            self.pop_expect(I32)?;
+            self.emit(Op::TableSet(table));
+        }
+        Ok(())
+    }
+
+    fn memory_access(&mut self, r: &mut Reader<'_>, op: u8) -> Res<()> {
+        self.memory()?;
+        let align = r.u32()?;
+        if align & 0x40 != 0 {
+            return Err(unsupported("multiple memories"));
+        }
+        let offset = r.u32()?;
+        let (ty, natural) = memory_op(op);
+        if align > natural {
+            return Err(invalid("alignment must not be larger than natural"));
+        }
+        if op <= 0x35 {
+            self.pop_expect(I32)?;
+            self.push(Some(ty));
+            self.emit(Op::Load(op, offset));
+        } else {
+            self.pop_expect(ty)?;
+            self.pop_expect(I32)?;
+            self.emit(Op::Store(op, offset));
+        }
+        Ok(())
+    }
+
+    fn memory_size_grow(&mut self, r: &mut Reader<'_>, op: u8) -> Res<()> {
+        self.memory()?;
+        Self::zero_byte(r)?;
+        if op == 0x40 {
+            self.pop_expect(I32)?;
+        }
+        self.push(Some(I32));
+        self.emit(if op == 0x3F {
+            Op::MemorySize
+        } else {
+            Op::MemoryGrow
+        });
+        Ok(())
+    }
+
+    fn i32_const(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let value = r.sleb(32)? as u32;
+        self.push(Some(I32));
+        self.emit(Op::Const(u64::from(value)));
+        Ok(())
+    }
+
+    fn i64_const(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let value = r.sleb(64)? as u64;
+        self.push(Some(I64));
+        self.emit(Op::Const(value));
+        Ok(())
+    }
+
+    fn f32_const(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let bits = le_u32(r.bytes(4)?);
+        self.push(Some(F32));
+        self.emit(Op::Const(u64::from(bits)));
+        Ok(())
+    }
+
+    fn f64_const(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let bits = le_u64(r.bytes(8)?);
+        self.push(Some(F64));
+        self.emit(Op::Const(bits));
+        Ok(())
+    }
+
+    fn numeric_op(&mut self, op: u8) -> Res<()> {
+        let Some((params, result)) = numeric(op) else {
+            return Err(malformed("illegal opcode"));
+        };
+        self.pop_all(params)?;
+        self.push(Some(result));
+        self.emit(Op::Num(op));
+        Ok(())
+    }
+
+    fn ref_null(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let ty = ValType::from_byte(r.byte()?)?;
+        if !ty.is_ref() {
+            return Err(malformed("malformed reference type"));
+        }
+        self.push(Some(ty));
+        self.emit(Op::Const(0));
+        Ok(())
+    }
+
+    fn ref_is_null(&mut self, op: u8) -> Res<()> {
+        self.pop_ref()?;
+        self.push(Some(I32));
+        self.emit(Op::Num(op));
+        Ok(())
+    }
+
+    fn ref_func(&mut self, r: &mut Reader<'_>) -> Res<()> {
+        let func = r.u32()?;
+        if func as usize >= self.module.funcs.len() {
+            return Err(invalid("unknown function"));
+        }
+        if !self.declared.get(func as usize).copied().unwrap_or(false) {
+            return Err(invalid("undeclared function reference"));
+        }
+        self.push(Some(FuncRef));
+        self.emit(Op::Const(u64::from(func) + 1));
         Ok(())
     }
 
@@ -849,7 +926,6 @@ impl<'m, 'a, 'b> Validator<'m, 'a, 'b> {
     }
 
     fn misc(&mut self, r: &mut Reader<'_>) -> Res<()> {
-        use ValType::{F32, F64, I32, I64};
         let sub = r.u32()?;
         match sub {
             0..=7 => {
@@ -937,7 +1013,6 @@ impl<'m, 'a, 'b> Validator<'m, 'a, 'b> {
 
 /// The parameter and result types of a numeric opcode in `0x45..=0xC4`.
 fn numeric(op: u8) -> Option<(&'static [ValType], ValType)> {
-    use ValType::{F32, F64, I32, I64};
     Some(match op {
         0x45 | 0x67..=0x69 | 0xC0 | 0xC1 => (&[I32], I32),
         0x46..=0x4F | 0x6A..=0x78 => (&[I32, I32], I32),
