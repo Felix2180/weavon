@@ -1063,15 +1063,28 @@ impl Parser<'_> {
     ) -> Result<(Block, usize)> {
         self.depth(depth)?;
         let mut at = start;
-        let mut text = String::new();
+        let mut lines = Vec::new();
+        let mut single_lines = true;
         while at < end && scan.text.as_bytes().get(at).copied().unwrap_or(0) == b'>' {
             let stop = self.logical_line(scan, at, end);
             let line = weavon_core::shared::str_range(scan.text, at + 1, stop);
-            text.push_str(line.strip_prefix(' ').unwrap_or(line));
-            text.push('\n');
+            single_lines &= !line.contains('\n');
+            lines.push(line.strip_prefix(' ').unwrap_or(line));
             at = stop.saturating_add(1).min(end);
         }
-        let mut blocks = self.blocks(&text, depth)?;
+        // A quote whose lines all start with `>` holds only a deeper quote. Strip
+        // those levels here, so the text is not copied and scanned once per level.
+        let mut levels = 0;
+        while single_lines && lines.iter().all(|line| line.starts_with('>')) {
+            levels += 1;
+            self.depth(depth + levels)?;
+            for line in &mut lines {
+                let rest = weavon_core::shared::str_from(line, 1);
+                *line = rest.strip_prefix(' ').unwrap_or(rest);
+            }
+        }
+        let text: String = lines.iter().flat_map(|line| [*line, "\n"]).collect();
+        let mut blocks = self.blocks(&text, depth + levels)?;
         for block in &mut blocks {
             if let Block::Para(items) = block {
                 let mut items = std::mem::take(items);
@@ -1083,7 +1096,11 @@ impl Parser<'_> {
                 *block = Block::Plain(items);
             }
         }
-        Ok((Block::BlockQuote(blocks), at))
+        let mut quote = Block::BlockQuote(blocks);
+        for _ in 0..levels {
+            quote = Block::BlockQuote(vec![quote]);
+        }
+        Ok((quote, at))
     }
 }
 
