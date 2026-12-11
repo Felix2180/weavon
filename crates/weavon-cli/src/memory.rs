@@ -180,9 +180,23 @@ pub(crate) fn end_watch_before_output() {
     }
 }
 
+/// Returns the path that starts a new process of this program. On Linux it
+/// is `/proc/self/exe`, which names the running program also after an
+/// upgrade moves or replaces its file.
+pub(crate) fn this_program() -> io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let running = std::path::Path::new("/proc/self/exe");
+        if running.exists() {
+            return Ok(running.to_path_buf());
+        }
+    }
+    std::env::current_exe()
+}
+
 #[cfg(feature = "server")]
 pub(crate) fn child_isolation() -> weavon::Result<weavon_server::worker::Isolation> {
-    std::env::current_exe()
+    this_program()
         .map(weavon_server::worker::Isolation::Children)
         .map_err(|error| {
             crate::app_err_fmt(format_args!(

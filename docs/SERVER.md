@@ -42,7 +42,7 @@ Compat mode serves the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> HTT
 | `POST /v1/diff` | Native only | Accepts a JSON request body (`{"old": "...", "new": "...", "to": "html"}`, plus optional `old_from`, `new_from`, `author`, and `date`) and returns DOCX tracked changes, PDF redlines, HTML, CriticMarkup, Markdown, or JSON directly. |
 | `POST /v1/chunk` | Native only | Splits an uploaded document into JSON Lines chunks for retrieval pipelines. |
 | `POST /v1/lint` | Native only | Checks accessibility and DocOps rules and returns human text, JSON, or SARIF 2.1.0. |
-| `GET /healthz` | Native only | Lightweight readiness probe returning HTTP 200. |
+| `GET /healthz` | Native only | Readiness probe. It returns HTTP 200, or HTTP 503 when no conversion process can start. |
 | `GET /metrics` | Native only | Prometheus counters (`weavon_requests_total`, `weavon_conversions_total`, `weavon_errors_total`, `weavon_timeouts_total`, and `weavon_in_flight`). |
 
 ```sh
@@ -71,6 +71,8 @@ Each request runs with a cooperative `CancelToken` tied to the `--timeout` deadl
 | `weavon mcp` | 32 times `--max-input` | `--max-memory MIB` | A tool error. The session continues. |
 
 The server keeps 4 child processes ready for requests. It replaces a child after a memory stop, a timeout, a failure, or a conversion that used much memory. Thus the memory of a large conversion goes back to the system. `weavon mcp` starts a new child for each call of a document tool.
+
+A child must have the same version as its parent. On Linux, the parent starts each child from the program that runs, also after an upgrade replaces the file of the program. On other systems, a parent refuses a child from a new program at the same path. Each child that does not start gives a line in the log of the parent, and `/healthz` gives HTTP 503 when no child is left. Restart the server after an upgrade.
 
 Each child checks its live heap at short intervals and stops above the limit. Between two checks, the allocator refuses an allocation that takes the heap above two times the limit. When two threads of a child allocate at the same time, for example the readers of a network fetch with `--allow-network`, one allocation can pass two times the limit, and the next check stops the child.
 

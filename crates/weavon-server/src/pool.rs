@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use weavon::memory::{LimitOptions, MemoryLimit};
@@ -186,6 +187,8 @@ pub(crate) struct Pool {
     native: bool,
     settings: Vec<u8>,
     idle: Mutex<Vec<Child>>,
+    /// The children that run a job.
+    busy: AtomicUsize,
 }
 
 impl Pool {
@@ -206,7 +209,21 @@ impl Pool {
             native: config.compat.is_native(),
             settings,
             idle: Mutex::new(idle),
+            busy: AtomicUsize::new(0),
         })
+    }
+
+    /// Returns `true` when a child can take a job: an idle child runs, a
+    /// child runs a job, or a new child starts now.
+    pub(crate) fn ready(&self) -> bool {
+        let Ok(mut idle) = self.idle.lock() else {
+            return false;
+        };
+        idle.retain_mut(Child::is_running);
+        if !idle.is_empty() || self.busy.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        self.start_child().map(|child| idle.push(child)).is_ok()
     }
 
     fn start_child(&self) -> io::Result<Child> {
@@ -235,6 +252,7 @@ impl Pool {
             respond(error_response(500, structured));
             return;
         };
+        self.busy.fetch_add(1, Ordering::AcqRel);
         let kill_at = deadline
             .instant()
             .and_then(|instant| instant.checked_add(KILL_GRACE));
@@ -250,6 +268,7 @@ impl Pool {
         if let (Some(next), Ok(mut idle)) = (next, self.idle.lock()) {
             idle.push(next);
         }
+        self.busy.fetch_sub(1, Ordering::AcqRel);
     }
 
     fn response(&self, outcome: Outcome, structured: bool) -> Response {

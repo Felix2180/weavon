@@ -138,7 +138,7 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
         std::process::id(),
         RandomState::new().hash_one(0_u8)
     ));
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut child = Command::new(super::this_program()?)
         .args([CHILD_ARGUMENT, program, stderr])
         .args(args.get(1..).unwrap_or_default())
         .env(RECORD_VARIABLE, &record)

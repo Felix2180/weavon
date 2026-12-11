@@ -174,10 +174,12 @@ struct Shared {
     active: AtomicUsize,
     /// The connections that keep their worker for a next request.
     keep_alive: AtomicUsize,
+    /// The child processes of the conversions, with [`Isolation::Children`].
+    pool: Option<Arc<Pool>>,
 }
 
 impl Shared {
-    fn new(limits: ServerLimits, config: &ServerConfig) -> Self {
+    fn new(limits: ServerLimits, config: &ServerConfig, pool: Option<Arc<Pool>>) -> Self {
         Self {
             limits,
             compat: config.compat,
@@ -187,7 +189,13 @@ impl Shared {
             stopping: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             keep_alive: AtomicUsize::new(0),
+            pool,
         }
+    }
+
+    /// Returns `true` when a conversion can start.
+    fn ready(&self) -> bool {
+        self.pool.as_ref().is_none_or(|pool| pool.ready())
     }
 
     /// Counts one connection that has a worker, until the guard drops.
@@ -229,10 +237,20 @@ struct Service {
 impl Service {
     fn new(limits: ServerLimits, timeout: Duration, config: &ServerConfig) -> io::Result<Self> {
         let limits = v1::lua_limits(limits, config)?;
-        let shared = Arc::new(Shared::new(limits, config));
+        let pool = match &config.isolation {
+            Isolation::InProcess => None,
+            Isolation::Children(program) => {
+                let limit = config
+                    .max_memory
+                    .unwrap_or_else(|| MemoryLimit::for_input(limits.max_body_bytes as u64));
+                let pool = Pool::start(program, limit, config, limits, CONVERSION_WORKERS)?;
+                Some(Arc::new(pool))
+            }
+        };
+        let shared = Arc::new(Shared::new(limits, config, pool.clone()));
         let is_native = config.compat.is_native();
-        let (conversions, preparation) = match &config.isolation {
-            Isolation::InProcess => {
+        let (conversions, preparation) = match pool {
+            None => {
                 let preparation = Preparation::start(timeout)?;
                 let config = config.clone();
                 let conversions = Workers::start(
@@ -253,11 +271,7 @@ impl Service {
                 )?;
                 (conversions, preparation)
             }
-            Isolation::Children(program) => {
-                let limit = config
-                    .max_memory
-                    .unwrap_or_else(|| MemoryLimit::for_input(limits.max_body_bytes as u64));
-                let pool = Pool::start(program, limit, config, limits, CONVERSION_WORKERS)?;
+            Some(pool) => {
                 let conversions = Workers::start(
                     "weavon-conversion",
                     CONVERSION_WORKERS,
@@ -752,7 +766,7 @@ fn serve_health_connection(connection: Connection, shared: &Shared) {
         return;
     };
     let is_head = request.method == "HEAD";
-    if let Some(response) = metrics::route(&request, &shared.metrics) {
+    if let Some(response) = metrics::route(&request, &shared.metrics, || shared.ready()) {
         shared.metrics.respond(response.status);
         send(&stream, response, is_head, short, conn_deadline, false);
         return;
@@ -927,7 +941,7 @@ fn serve_request<'a>(
             *place = shared.reserve_keep_alive();
             place.is_some()
         };
-    if native && let Some(response) = metrics::route(&request, &shared.metrics) {
+    if native && let Some(response) = metrics::route(&request, &shared.metrics, || shared.ready()) {
         respond(response.status);
         return send_reply(
             stream,
@@ -1334,7 +1348,7 @@ mod tests {
             });
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
@@ -1360,7 +1374,7 @@ mod tests {
 
     #[test]
     fn keep_alive_places_are_limited_and_come_back() {
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
         let places: Vec<_> = (0..MAX_KEEP_ALIVE)
             .map(|_| shared.reserve_keep_alive())
             .collect();
@@ -1384,7 +1398,7 @@ mod tests {
             run_conversion(job, |_, _, _| Response::empty(200));
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default());
+        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
@@ -1450,6 +1464,7 @@ mod tests {
         let shared = Shared::new(
             ServerLimits::default(),
             &ServerConfig::default().with_compat(CompatMode::Native),
+            None,
         );
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

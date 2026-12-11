@@ -26,6 +26,13 @@ pub fn is_worker_start(first: &str) -> bool {
 /// parent and the key that the child sends first.
 pub const CHANNEL_VARIABLE: &str = "WEAVON_WORKER_CHANNEL";
 
+/// The version that a child sends after its key. A parent ends a child of a
+/// different version, for example a new program at the same path after an
+/// upgrade. Change the protocol number with each change of a frame.
+const VERSION: &str = concat!("weavon ", env!("CARGO_PKG_VERSION"), " (worker protocol 1)");
+
+const MAX_VERSION: usize = 256;
+
 const CONNECT_TIME: Duration = Duration::from_secs(10);
 
 const KEY_TIME: Duration = Duration::from_secs(1);
@@ -119,6 +126,7 @@ fn connect() -> io::Result<TcpStream> {
     let mut channel = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     channel.set_nodelay(true)?;
     channel.write_all(key.as_bytes())?;
+    write_frame(&mut channel, &[VERSION.as_bytes()])?;
     Ok(channel)
 }
 
@@ -130,6 +138,7 @@ fn new_key() -> String {
 fn accept(
     listener: &TcpListener,
     key: &str,
+    program: &Path,
     process: &mut process::Child,
 ) -> io::Result<TcpStream> {
     listener.set_nonblocking(true)?;
@@ -141,6 +150,14 @@ fn accept(
                 channel.set_read_timeout(Some(KEY_TIME))?;
                 let mut sent = vec![0_u8; key.len()];
                 if channel.read_exact(&mut sent).is_ok() && sent == key.as_bytes() {
+                    let version = read_version(&mut channel)?;
+                    if version != VERSION.as_bytes() {
+                        return Err(io::Error::other(format!(
+                            "{} is {}, not {VERSION}",
+                            program.display(),
+                            String::from_utf8_lossy(&version)
+                        )));
+                    }
                     channel.set_read_timeout(None)?;
                     channel.set_nodelay(true)?;
                     return Ok(channel);
@@ -160,6 +177,18 @@ fn accept(
             Err(error) => return Err(error),
         }
     }
+}
+
+fn read_version(channel: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let mut length = [0_u8; 8];
+    channel.read_exact(&mut length)?;
+    let length = usize::try_from(u64::from_le_bytes(length))
+        .ok()
+        .filter(|length| *length <= MAX_VERSION)
+        .ok_or_else(|| invalid("the version of the conversion process is too long"))?;
+    let mut version = vec![0_u8; length];
+    channel.read_exact(&mut version)?;
+    Ok(version)
 }
 
 /// Where a server runs the conversion of a request.
@@ -206,12 +235,24 @@ pub(crate) struct Child {
 }
 
 impl Child {
+    /// Starts a child and sends it `settings`. A failed start goes to the
+    /// standard error of this process, because a caller can only refuse a
+    /// request with it.
     pub(crate) fn start(
         program: &Path,
         limit: MemoryLimit,
         kind: &str,
         settings: &[u8],
     ) -> io::Result<Self> {
+        Self::spawn(program, limit, kind, settings).inspect_err(|error| {
+            let _ = writeln!(
+                io::stderr(),
+                "weavon: a conversion process did not start: {error}"
+            );
+        })
+    }
+
+    fn spawn(program: &Path, limit: MemoryLimit, kind: &str, settings: &[u8]) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let key = new_key();
         let port = listener.local_addr()?.port();
@@ -238,7 +279,7 @@ impl Child {
                 .stack_size(64 << 10)
                 .spawn(move || read_tail(stderr))?,
         );
-        let channel = accept(&listener, &key, &mut child.process)?;
+        let channel = accept(&listener, &key, program, &mut child.process)?;
         drop(listener);
         let mut reader = BufReader::new(channel.try_clone()?);
         let max_reply = limit.ceiling();
@@ -259,6 +300,10 @@ impl Child {
         child.channel = Some(BufWriter::new(channel));
         child.write(&[settings])?;
         Ok(child)
+    }
+
+    pub(crate) fn is_running(&mut self) -> bool {
+        matches!(self.process.try_wait(), Ok(None))
     }
 
     fn write(&mut self, parts: &[&[u8]]) -> io::Result<()> {

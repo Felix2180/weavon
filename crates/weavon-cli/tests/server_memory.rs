@@ -374,6 +374,25 @@ fn a_request_larger_than_the_memory_limit_keeps_each_worker() {
     assert_eq!(workers(&server), before);
 }
 
+/// Waits until the process `pid` ends: it is gone, or it is a zombie that
+/// its parent did not read yet.
+#[cfg(unix)]
+fn wait_for_end(pid: u32) {
+    let started = std::time::Instant::now();
+    while started.elapsed().as_secs() < 10 {
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&output.stdout);
+        if state.trim().is_empty() || state.trim_start().starts_with('Z') {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the process {pid} did not end");
+}
+
 fn get(address: &str, target: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(address).expect("the server accepts");
     write!(
@@ -414,6 +433,9 @@ fn a_server_whose_program_moved_reports_its_workers() {
     for pid in &before {
         let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
         assert!(killed.unwrap().success());
+    }
+    for pid in &before {
+        wait_for_end(*pid);
     }
     let (status, body) = get(&address, "/healthz");
     if cfg!(target_os = "linux") {

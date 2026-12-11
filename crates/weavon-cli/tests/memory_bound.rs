@@ -176,6 +176,11 @@ fn child(limit: u64) -> (std::process::Child, TcpStream) {
     let mut key = [0_u8; 3];
     channel.read_exact(&mut key).unwrap();
     assert_eq!(&key, b"key");
+    let mut length = [0_u8; 8];
+    channel.read_exact(&mut length).unwrap();
+    let mut version = vec![0_u8; u64::from_le_bytes(length) as usize];
+    channel.read_exact(&mut version).unwrap();
+    assert!(version.starts_with(b"weavon "), "{version:?}");
     (child, channel)
 }
 
