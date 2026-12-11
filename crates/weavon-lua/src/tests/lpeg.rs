@@ -287,8 +287,7 @@ fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
             .join()
             .unwrap();
         assert_eq!(
-            result,
-            "3000 true nil\n3999 true nil\n20000 true nil",
+            result, "3000 true nil\n3999 true nil\n20000 true nil",
             "{mode:?}"
         );
     }

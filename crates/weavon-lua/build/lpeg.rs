@@ -40,23 +40,41 @@ pub(super) fn generate(lpeg_dir: &Path, out: &Path) -> std::io::Result<()> {
 }
 
 /// The bound of each recursive walk of a pattern tree, which `lptree.c`
-/// implements. A walk of a tree that is too deep gives a Lua error in place
-/// of a C stack overflow.
+/// implements. A walk of a tree that is too deep for the C stack gives a Lua
+/// error in place of a C stack overflow.
 const WEAVON_LPEG_H: &str = r#"/*
 ** The bound of each recursive walk of a pattern tree. Each recursive
-** walker adds its cost to the depth of the walk that runs on its thread,
-** and charges its work to the state that began the walk. A walker with a
-** state raises a Lua error at a limit. A walker with no state stops, and
-** the function that began the walk raises the error.
+** walker stops when the C stack of its thread has less than
+** WEAVON_LPEG_RESERVE bytes left, and charges its work to the state that
+** began the walk. A walker with a state raises a Lua error at a limit. A
+** walker with no state stops, and the function that began the walk raises
+** the error.
 */
 
 #ifndef weavon_lpeg_h
 #define weavon_lpeg_h
 
+#include <stdint.h>
+
 #include "lua.h"
 #include "weavon_poll.h"
 
-/* maximum depth of a walk, from the smallest C stack that runs Lua */
+/*
+** The stack that a walker leaves for the frames after it: the largest
+** walker frame, a Lua error, and the LUAI_MAXCCALLS levels of C calls that
+** a message handler or a finalizer can make during that error.
+*/
+#if defined(__OPTIMIZE__)
+#define WEAVON_LPEG_RESERVE	(256 * 1024)
+#else
+#define WEAVON_LPEG_RESERVE	(1024 * 1024)
+#endif
+
+/*
+** The maximum depth of a walk when the thread gives no limits of its
+** stack. 3000 levels fit a stack of 2 MiB in a build with no
+** optimization, under 180 levels of C calls of Lua.
+*/
 #define WEAVON_LPEG_MAXDEPTH	3000
 
 /* the depth of one call of 'codegrammar', which keeps MAXRULES positions */
@@ -74,6 +92,7 @@ typedef struct WeavonLpegWalk {
 } WeavonLpegWalk;
 
 extern int weavon_in_finalizer (lua_State *L);
+extern int weavon_stack_limits (uintptr_t *low, uintptr_t *high);
 extern int weavon_charge_work_quiet (lua_State *L, unsigned int steps);
 
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L);
@@ -593,6 +612,38 @@ static Instruction *getcode (lua_State *L, Pattern *p, int idx) {
 /* the walk that runs on this thread */
 static WEAVON_TLS WeavonLpegWalk weavon_walk;
 
+/*
+** The stack of this thread, from 'weavon_stack_low' to 'weavon_stack_high'.
+** Both are 0 when the thread gives no limits.
+*/
+static WEAVON_TLS int weavon_stack_read;
+static WEAVON_TLS uintptr_t weavon_stack_low;
+static WEAVON_TLS uintptr_t weavon_stack_high;
+
+
+static void readstack (void) {
+  uintptr_t low, high;
+  weavon_stack_read = 1;
+  if (weavon_stack_limits(&low, &high) && low < high) {
+    weavon_stack_low = low;
+    weavon_stack_high = high;
+  }
+}
+
+
+/*
+** Return true when a walker of 'cost' must not enter. A frame that is not
+** on the stack of the thread, as in a coroutine of the host, uses the
+** depth of the walk.
+*/
+static int toodeep (int cost) {
+  volatile char here = 0;
+  uintptr_t at = (uintptr_t)&here;
+  if (weavon_stack_low < at && at <= weavon_stack_high)
+    return at - weavon_stack_low < WEAVON_LPEG_RESERVE;
+  return weavon_walk.depth > WEAVON_LPEG_MAXDEPTH - cost;
+}
+
 
 /*
 ** Begin a walk. A finalizer can begin a walk inside another walk, so its
@@ -601,6 +652,8 @@ static WEAVON_TLS WeavonLpegWalk weavon_walk;
 */
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L) {
   WeavonLpegWalk saved = {NULL, 0, WEAVON_LPEG_GO};
+  if (!weavon_stack_read)
+    readstack();
   if (weavon_in_finalizer(L))
     saved = weavon_walk;
   weavon_walk.L = L;
@@ -635,7 +688,7 @@ void weavon_lpeg_end (lua_State *L, WeavonLpegWalk saved) {
 int weavon_lpeg_enter (void) {
   if (weavon_walk.stop != WEAVON_LPEG_GO)
     return 0;
-  if (weavon_walk.depth >= WEAVON_LPEG_MAXDEPTH)
+  if (toodeep(1))
     weavon_walk.stop = WEAVON_LPEG_DEEP;
   else if (((++weavon_poll_counter) & 1023u) == 0u &&
            weavon_charge_work_quiet(weavon_walk.L, 1024u))
@@ -649,7 +702,7 @@ int weavon_lpeg_enter (void) {
 
 
 void weavon_lpeg_enter_or_raise (lua_State *L, int cost) {
-  if (weavon_walk.depth > WEAVON_LPEG_MAXDEPTH - cost)
+  if (toodeep(cost))
     weavon_walk.stop = WEAVON_LPEG_DEEP;
   weavon_lpeg_check(L);
   WEAVON_POLL(L);

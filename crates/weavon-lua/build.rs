@@ -845,7 +845,9 @@ fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=src/bridge.c");
     println!("cargo:rerun-if-changed=src/debug_guard.c");
     println!("cargo:rerun-if-changed=src/weavon_finalizer.c");
+    println!("cargo:rerun-if-changed=src/weavon_stack.c");
     build.file("src/bridge.c");
+    build.file("src/weavon_stack.c");
     optimize_for_size(&mut build);
     // rustc puts the archive directly after the rlib of this crate, before
     // the rlib of `mlua-sys`. A single-pass linker such as GNU `ld` then
