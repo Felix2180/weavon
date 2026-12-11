@@ -472,370 +472,269 @@ pub(super) fn lzma_compress(raw: &[u8], optimal: bool) -> io::Result<Vec<u8>> {
         return Ok(out);
     }
 
-    let mut m = ProbModel::new();
     let mut rc = RangeEnc::new(n / 3);
-    let mut state = 0usize;
-    let mut reps = [0usize; 4];
+    if optimal {
+        compress_optimal(raw, &mut rc);
+    } else {
+        compress_greedy(raw, &mut rc);
+    }
+    let coded = rc.finish();
+    if let Some(p) = coded.get(1..) {
+        out.extend_from_slice(p);
+    }
+    Ok(out)
+}
 
-    const HASH_BITS: usize = 17;
-    const HASH_MASK: usize = (1 << HASH_BITS) - 1;
-    let mut head3 = vec![u32::MAX; 1 << HASH_BITS];
-    let mut prev3 = vec![u32::MAX; n];
-    let mut head2 = [u32::MAX; 1 << 16];
-    let hash3 = |i: usize| -> usize {
-        if i + 2 >= n {
+const HASH_BITS: usize = 17;
+const HASH_MASK: usize = (1 << HASH_BITS) - 1;
+const WIN: usize = 128;
+const MAX_CHAIN: usize = 128;
+
+/// Hash chains of the 2-byte and 3-byte prefixes of the input.
+struct MatchFinder<'a> {
+    raw: &'a [u8],
+    head2: Vec<u32>,
+    head3: Vec<u32>,
+    prev3: Vec<u32>,
+}
+
+impl<'a> MatchFinder<'a> {
+    fn new(raw: &'a [u8]) -> Self {
+        Self {
+            raw,
+            head2: vec![u32::MAX; 1 << 16],
+            head3: vec![u32::MAX; 1 << HASH_BITS],
+            prev3: vec![u32::MAX; raw.len()],
+        }
+    }
+
+    fn hash2(&self, i: usize) -> usize {
+        usize::from(self.raw[i]) | (usize::from(self.raw[i + 1]) << 8)
+    }
+
+    fn hash3(&self, i: usize) -> usize {
+        let raw = self.raw;
+        if i + 2 >= raw.len() {
             return 0;
         }
         let v = u32::from(raw[i]) | (u32::from(raw[i + 1]) << 8) | (u32::from(raw[i + 2]) << 16);
         ((v.wrapping_mul(0x1E35_A7BD)) >> (32 - HASH_BITS)) as usize & HASH_MASK
-    };
-    let hash2 = |i: usize| -> usize { usize::from(raw[i]) | (usize::from(raw[i + 1]) << 8) };
-    let insert = |i: usize, head3: &mut [u32], prev3: &mut [u32], head2: &mut [u32; 65536]| {
+    }
+
+    fn insert(&mut self, i: usize) {
+        let n = self.raw.len();
         if i + 1 < n {
-            head2[hash2(i)] = i as u32;
+            let h = self.hash2(i);
+            self.head2[h] = i as u32;
         }
         if i + 2 < n {
-            let h = hash3(i);
-            prev3[i] = head3[h];
-            head3[h] = i as u32;
+            let h = self.hash3(i);
+            self.prev3[i] = self.head3[h];
+            self.head3[h] = i as u32;
         }
-    };
+    }
 
-    if !optimal {
-        // Fast greedy encoder for unoptimized dev/test builds (~0.1s).
-        let mut pos = 0usize;
-        while pos < n {
-            let max_len = (n - pos).min(MAX_MATCH_LEN);
-            let mut best_len = 0usize;
-            let mut best_dist = 0usize;
-            let mut best_rep: i8 = -1;
-            for (ri, &d) in reps.iter().enumerate() {
-                let dist = d + 1;
-                if dist <= pos {
-                    let s = pos - dist;
-                    let mut l = 0usize;
-                    while l < max_len && raw[s + l] == raw[pos + l] {
+    /// Pushes each match at `p` that is longer than the matches before it
+    /// on `matches`, and returns the longest length.
+    fn find_matches(&self, p: usize, max_len: usize, matches: &mut Vec<(usize, usize)>) -> usize {
+        let raw = self.raw;
+        matches.clear();
+        let mut best_ml = 1usize;
+        if max_len >= 2 {
+            let c2 = self.head2[self.hash2(p)];
+            if c2 != u32::MAX {
+                let c = c2 as usize;
+                let dist = p - c - 1;
+                if dist < 256 && raw[c] == raw[p] && raw[c + 1] == raw[p + 1] {
+                    matches.push((2, dist));
+                    best_ml = 2;
+                }
+            }
+        }
+        if max_len >= 3 {
+            let mut c_idx = self.head3[self.hash3(p)];
+            let mut steps = 0usize;
+            while c_idx != u32::MAX && steps < MAX_CHAIN {
+                let c = c_idx as usize;
+                let dist = p - c - 1;
+                if dist >= (1 << 20) {
+                    break;
+                }
+                if raw[c + best_ml] == raw[p + best_ml]
+                    && raw[c] == raw[p]
+                    && raw[c + 1] == raw[p + 1]
+                    && raw[c + 2] == raw[p + 2]
+                {
+                    let mut l = 3usize;
+                    while l < max_len && raw[c + l] == raw[p + l] {
                         l += 1;
                     }
-                    if l >= 2 && l > best_len {
-                        best_len = l;
-                        best_dist = d;
-                        best_rep = ri as i8;
+                    if l > best_ml {
+                        matches.push((l, dist));
+                        best_ml = l;
                         if l == max_len {
                             break;
                         }
                     }
                 }
+                c_idx = self.prev3[c];
+                steps += 1;
             }
-            if max_len >= 3 && best_len < max_len {
-                let mut cur = head3[hash3(pos)];
-                let mut steps = 0usize;
-                while cur != u32::MAX && steps < 8 {
-                    let c = cur as usize;
-                    let dist = pos - c - 1;
-                    if dist >= (1 << 20) {
+        }
+        best_ml
+    }
+}
+
+/// Fast greedy encoder for unoptimized dev/test builds (~0.1s).
+fn compress_greedy(raw: &[u8], rc: &mut RangeEnc) {
+    let n = raw.len();
+    let mut m = ProbModel::new();
+    let mut mf = MatchFinder::new(raw);
+    let mut state = 0usize;
+    let mut reps = [0usize; 4];
+    let mut pos = 0usize;
+    while pos < n {
+        let max_len = (n - pos).min(MAX_MATCH_LEN);
+        let mut best_len = 0usize;
+        let mut best_dist = 0usize;
+        let mut best_rep: i8 = -1;
+        for (ri, &d) in reps.iter().enumerate() {
+            let dist = d + 1;
+            if dist <= pos {
+                let s = pos - dist;
+                let mut l = 0usize;
+                while l < max_len && raw[s + l] == raw[pos + l] {
+                    l += 1;
+                }
+                if l >= 2 && l > best_len {
+                    best_len = l;
+                    best_dist = d;
+                    best_rep = ri as i8;
+                    if l == max_len {
                         break;
                     }
-                    if raw[c] == raw[pos]
-                        && raw[c + 1] == raw[pos + 1]
-                        && raw[c + 2] == raw[pos + 2]
-                    {
-                        let mut l = 3usize;
-                        while l < max_len && raw[c + l] == raw[pos + l] {
-                            l += 1;
-                        }
-                        if l > best_len + usize::from(best_rep >= 0) {
-                            best_len = l;
-                            best_dist = dist;
-                            best_rep = 4;
-                            if l == max_len {
-                                break;
-                            }
-                        }
-                    }
-                    cur = prev3[c];
-                    steps += 1;
                 }
             }
-            insert(pos, &mut head3, &mut prev3, &mut head2);
-            if best_len < 2 {
-                let short_rep0 = pos > reps[0] && raw[pos - reps[0] - 1] == raw[pos];
-                rc.emit_op(
-                    &mut m,
-                    raw,
-                    pos,
-                    &mut state,
-                    &mut reps,
-                    1,
-                    0,
-                    if short_rep0 { 0 } else { -1 },
-                );
-                pos += 1;
-            } else {
-                rc.emit_op(
-                    &mut m, raw, pos, &mut state, &mut reps, best_len, best_dist, best_rep,
-                );
-                for k in 1..best_len {
-                    if pos + k < n {
-                        insert(pos + k, &mut head3, &mut prev3, &mut head2);
-                    }
+        }
+        if max_len >= 3 && best_len < max_len {
+            let mut cur = mf.head3[mf.hash3(pos)];
+            let mut steps = 0usize;
+            while cur != u32::MAX && steps < 8 {
+                let c = cur as usize;
+                let dist = pos - c - 1;
+                if dist >= (1 << 20) {
+                    break;
                 }
-                pos += best_len;
-            }
-        }
-        let coded = rc.finish();
-        if let Some(p) = coded.get(1..) {
-            out.extend_from_slice(p);
-        }
-        return Ok(out);
-    }
-
-    // DP optimal parser over 128-byte windows for release/dist builds.
-    let pt = PriceTable::new();
-    #[derive(Clone, Copy)]
-    struct Opt {
-        price: u32,
-        prev_idx: u16,
-        len: u16,
-        dist: u32,
-        rep: i8,
-        state: u8,
-        reps: [usize; 4],
-    }
-
-    const WIN: usize = 128;
-    const MAX_CHAIN: usize = 128;
-    let mut opts = [Opt {
-        price: u32::MAX,
-        prev_idx: 0,
-        len: 0,
-        dist: 0,
-        rep: -1,
-        state: 0,
-        reps: [0; 4],
-    }; WIN + MAX_MATCH_LEN + 2];
-    let mut pos = 0usize;
-    let mut inserted_up_to = 0usize;
-    let mut matches: Vec<(usize, usize)> = Vec::with_capacity(64);
-    let mut ops: Vec<(u16, u32, i8)> = Vec::with_capacity(WIN);
-
-    while pos < n {
-        let win_end = (pos + WIN).min(n);
-        let win_len = win_end - pos;
-        let reset_end = (win_len + MAX_MATCH_LEN.min(n - pos)).min(opts.len() - 1);
-        for slot in &mut opts[..=reset_end] {
-            slot.price = u32::MAX;
-        }
-        opts[0].price = 0;
-        opts[0].state = state as u8;
-        opts[0].reps = reps;
-        let mut furthest = 0usize;
-
-        for cur in 0..win_len {
-            let p = pos + cur;
-            let base_price = opts[cur].price;
-            if base_price == u32::MAX {
-                if p >= inserted_up_to {
-                    insert(p, &mut head3, &mut prev3, &mut head2);
-                    inserted_up_to = p + 1;
-                }
-                continue;
-            }
-            let st = usize::from(opts[cur].state);
-            let rp = opts[cur].reps;
-            let max_len = (n - p).min(MAX_MATCH_LEN);
-
-            // 1. Literal
-            let prev_b = if p == 0 { 0 } else { raw[p - 1] };
-            let match_b = if p > rp[0] { raw[p - rp[0] - 1] } else { 0 };
-            let lit_p = base_price + pt.lit(&m, st, prev_b, raw[p], match_b);
-            if lit_p < opts[cur + 1].price {
-                opts[cur + 1] = Opt {
-                    price: lit_p,
-                    prev_idx: cur as u16,
-                    len: 1,
-                    dist: 0,
-                    rep: -1,
-                    state: match st {
-                        0..=3 => 0,
-                        4..=9 => (st - 3) as u8,
-                        _ => (st - 6) as u8,
-                    },
-                    reps: rp,
-                };
-                furthest = furthest.max(cur + 1);
-            }
-
-            // 2. Short rep0 & full rep matches
-            let mut max_rep_len = 0usize;
-            for (ri, &d) in rp.iter().enumerate() {
-                let dist = d + 1;
-                if dist <= p {
-                    let s = p - dist;
-                    let mut l = 0usize;
-                    while l < max_len && raw[s + l] == raw[p + l] {
+                if raw[c] == raw[pos] && raw[c + 1] == raw[pos + 1] && raw[c + 2] == raw[pos + 2] {
+                    let mut l = 3usize;
+                    while l < max_len && raw[c + l] == raw[pos + l] {
                         l += 1;
                     }
-                    if l >= 1 {
-                        if ri == 0 {
-                            let sp = base_price + pt.rep_price(&m, st, 0, 1);
-                            if sp < opts[cur + 1].price {
-                                opts[cur + 1] = Opt {
-                                    price: sp,
-                                    prev_idx: cur as u16,
-                                    len: 1,
-                                    dist: 0,
-                                    rep: 0,
-                                    state: if st < 7 { 9 } else { 11 },
-                                    reps: rp,
-                                };
-                                furthest = furthest.max(cur + 1);
-                            }
-                        }
-                        if l >= 2 {
-                            max_rep_len = max_rep_len.max(l);
-                            let mut nr = rp;
-                            if ri == 1 {
-                                nr.swap(0, 1);
-                            } else if ri == 2 {
-                                nr[2] = rp[1];
-                                nr[1] = rp[0];
-                                nr[0] = d;
-                            } else if ri == 3 {
-                                nr[3] = rp[2];
-                                nr[2] = rp[1];
-                                nr[1] = rp[0];
-                                nr[0] = d;
-                            }
-                            let nst = if st < 7 { 8 } else { 11 };
-                            let mut try_rep = |try_l: usize| {
-                                let pr = base_price + pt.rep_price(&m, st, ri, try_l);
-                                if pr < opts[cur + try_l].price {
-                                    opts[cur + try_l] = Opt {
-                                        price: pr,
-                                        prev_idx: cur as u16,
-                                        len: try_l as u16,
-                                        dist: d as u32,
-                                        rep: ri as i8,
-                                        state: nst,
-                                        reps: nr,
-                                    };
-                                    furthest = furthest.max(cur + try_l);
-                                }
-                            };
-                            for try_l in 2..=l.min(8) {
-                                try_rep(try_l);
-                            }
-                            if l > 8 {
-                                try_rep(l);
-                            }
+                    if l > best_len + usize::from(best_rep >= 0) {
+                        best_len = l;
+                        best_dist = dist;
+                        best_rep = 4;
+                        if l == max_len {
+                            break;
                         }
                     }
                 }
-            }
-
-            // 3. Normal matches via hash2 + hash3
-            matches.clear();
-            let mut best_ml = 1usize;
-            if max_len >= 2 {
-                let c2 = head2[hash2(p)];
-                if c2 != u32::MAX {
-                    let c = c2 as usize;
-                    let dist = p - c - 1;
-                    if dist < 256 && raw[c] == raw[p] && raw[c + 1] == raw[p + 1] {
-                        matches.push((2, dist));
-                        best_ml = 2;
-                    }
-                }
-            }
-            if max_len >= 3 {
-                let mut c_idx = head3[hash3(p)];
-                let mut steps = 0usize;
-                while c_idx != u32::MAX && steps < MAX_CHAIN {
-                    let c = c_idx as usize;
-                    let dist = p - c - 1;
-                    if dist >= (1 << 20) {
-                        break;
-                    }
-                    if raw[c + best_ml] == raw[p + best_ml]
-                        && raw[c] == raw[p]
-                        && raw[c + 1] == raw[p + 1]
-                        && raw[c + 2] == raw[p + 2]
-                    {
-                        let mut l = 3usize;
-                        while l < max_len && raw[c + l] == raw[p + l] {
-                            l += 1;
-                        }
-                        if l > best_ml {
-                            matches.push((l, dist));
-                            best_ml = l;
-                            if l == max_len {
-                                break;
-                            }
-                        }
-                    }
-                    c_idx = prev3[c];
-                    steps += 1;
-                }
-            }
-            if p >= inserted_up_to {
-                insert(p, &mut head3, &mut prev3, &mut head2);
-                inserted_up_to = p + 1;
-            }
-
-            let nst = if st < 7 { 7 } else { 10 };
-            for &(ml, dist) in &matches {
-                let nr = [dist, rp[0], rp[1], rp[2]];
-                let start_l = if ml >= 4 { ml - 1 } else { ml };
-                for try_l in start_l..=ml {
-                    let pr = base_price + pt.match_price(&m, st, try_l, dist);
-                    if pr < opts[cur + try_l].price {
-                        opts[cur + try_l] = Opt {
-                            price: pr,
-                            prev_idx: cur as u16,
-                            len: try_l as u16,
-                            dist: dist as u32,
-                            rep: 4,
-                            state: nst,
-                            reps: nr,
-                        };
-                        furthest = furthest.max(cur + try_l);
-                    }
-                }
-            }
-
-            if cur == 0 && (best_ml >= 64 || max_rep_len >= 64) {
-                break;
+                cur = mf.prev3[c];
+                steps += 1;
             }
         }
-
-        let mut end = furthest;
-        if end > win_len {
-            let mut best_end = win_len;
-            let mut best_ratio = u64::MAX;
-            for (e, opt) in opts.iter().enumerate().take(furthest + 1).skip(win_len) {
-                if opt.price != u32::MAX {
-                    let ratio = (u64::from(opt.price) << 16) / (e as u64);
-                    if ratio < best_ratio {
-                        best_ratio = ratio;
-                        best_end = e;
-                    }
+        mf.insert(pos);
+        if best_len < 2 {
+            let short_rep0 = pos > reps[0] && raw[pos - reps[0] - 1] == raw[pos];
+            rc.emit_op(
+                &mut m,
+                raw,
+                pos,
+                &mut state,
+                &mut reps,
+                1,
+                0,
+                if short_rep0 { 0 } else { -1 },
+            );
+            pos += 1;
+        } else {
+            rc.emit_op(
+                &mut m, raw, pos, &mut state, &mut reps, best_len, best_dist, best_rep,
+            );
+            for k in 1..best_len {
+                if pos + k < n {
+                    mf.insert(pos + k);
                 }
             }
-            end = best_end;
+            pos += best_len;
         }
+    }
+}
 
-        ops.clear();
-        let mut k = end;
-        while k > 0 {
-            let o = opts[k];
-            ops.push((o.len, o.dist, o.rep));
-            k = usize::from(o.prev_idx);
+/// The cheapest known way to reach one position of a window: the
+/// operation that ends there and the encoder state after it.
+#[derive(Clone, Copy)]
+struct Opt {
+    price: u32,
+    prev_idx: u16,
+    len: u16,
+    dist: u32,
+    rep: i8,
+    state: u8,
+    reps: [usize; 4],
+}
+
+struct Window {
+    opts: [Opt; WIN + MAX_MATCH_LEN + 2],
+    furthest: usize,
+}
+
+impl Window {
+    fn offer(&mut self, at: usize, opt: Opt) {
+        if opt.price < self.opts[at].price {
+            self.opts[at] = opt;
+            self.furthest = self.furthest.max(at);
         }
-        ops.reverse();
+    }
 
+    /// The end of the operations to emit: the furthest reached position
+    /// in the window, or past the window the position of the lowest price
+    /// for each byte.
+    fn end(&self, win_len: usize) -> usize {
+        if self.furthest <= win_len {
+            return self.furthest;
+        }
+        let mut best_end = win_len;
+        let mut best_ratio = u64::MAX;
+        for (e, opt) in self
+            .opts
+            .iter()
+            .enumerate()
+            .take(self.furthest + 1)
+            .skip(win_len)
+        {
+            if opt.price != u32::MAX {
+                let ratio = (u64::from(opt.price) << 16) / (e as u64);
+                if ratio < best_ratio {
+                    best_ratio = ratio;
+                    best_end = e;
+                }
+            }
+        }
+        best_end
+    }
+}
+
+/// DP optimal parser over 128-byte windows for release/dist builds.
+fn compress_optimal(raw: &[u8], rc: &mut RangeEnc) {
+    let mut m = ProbModel::new();
+    let mut parser = OptimalParser::new(raw);
+    let mut state = 0usize;
+    let mut reps = [0usize; 4];
+    let mut pos = 0usize;
+    while pos < raw.len() {
         let mut cur_p = pos;
-        for &(len, dist, rep) in &ops {
+        for &(len, dist, rep) in parser.parse_window(&m, pos, state, reps) {
             rc.emit_op(
                 &mut m,
                 raw,
@@ -848,16 +747,229 @@ pub(super) fn lzma_compress(raw: &[u8], optimal: bool) -> io::Result<Vec<u8>> {
             );
             cur_p += usize::from(len);
         }
-        while inserted_up_to < cur_p {
-            insert(inserted_up_to, &mut head3, &mut prev3, &mut head2);
-            inserted_up_to += 1;
+        while parser.inserted_up_to < cur_p {
+            parser.mf.insert(parser.inserted_up_to);
+            parser.inserted_up_to += 1;
         }
         pos = cur_p;
     }
+}
 
-    let coded = rc.finish();
-    if let Some(p) = coded.get(1..) {
-        out.extend_from_slice(p);
+struct OptimalParser<'a> {
+    raw: &'a [u8],
+    pt: PriceTable,
+    mf: MatchFinder<'a>,
+    inserted_up_to: usize,
+    window: Window,
+    matches: Vec<(usize, usize)>,
+    ops: Vec<(u16, u32, i8)>,
+}
+
+impl<'a> OptimalParser<'a> {
+    fn new(raw: &'a [u8]) -> Self {
+        Self {
+            raw,
+            pt: PriceTable::new(),
+            mf: MatchFinder::new(raw),
+            inserted_up_to: 0,
+            window: Window {
+                opts: [Opt {
+                    price: u32::MAX,
+                    prev_idx: 0,
+                    len: 0,
+                    dist: 0,
+                    rep: -1,
+                    state: 0,
+                    reps: [0; 4],
+                }; WIN + MAX_MATCH_LEN + 2],
+                furthest: 0,
+            },
+            matches: Vec::with_capacity(64),
+            ops: Vec::with_capacity(WIN),
+        }
     }
-    Ok(out)
+
+    /// The cheapest operations from `pos` to the end of its window.
+    fn parse_window(
+        &mut self,
+        m: &ProbModel,
+        pos: usize,
+        state: usize,
+        reps: [usize; 4],
+    ) -> &[(u16, u32, i8)] {
+        let n = self.raw.len();
+        let win_end = (pos + WIN).min(n);
+        let win_len = win_end - pos;
+        let opts = &mut self.window.opts;
+        let reset_end = (win_len + MAX_MATCH_LEN.min(n - pos)).min(opts.len() - 1);
+        for slot in &mut opts[..=reset_end] {
+            slot.price = u32::MAX;
+        }
+        opts[0].price = 0;
+        opts[0].state = state as u8;
+        opts[0].reps = reps;
+        self.window.furthest = 0;
+
+        for cur in 0..win_len {
+            if !self.relax(m, pos + cur, cur) {
+                break;
+            }
+        }
+
+        self.ops.clear();
+        let mut k = self.window.end(win_len);
+        while k > 0 {
+            let o = self.window.opts[k];
+            self.ops.push((o.len, o.dist, o.rep));
+            k = usize::from(o.prev_idx);
+        }
+        self.ops.reverse();
+        &self.ops
+    }
+
+    fn insert_once(&mut self, p: usize) {
+        if p >= self.inserted_up_to {
+            self.mf.insert(p);
+            self.inserted_up_to = p + 1;
+        }
+    }
+
+    /// Offers each operation that starts at window offset `cur`. Returns
+    /// false when a long match at the window start ends the window.
+    fn relax(&mut self, m: &ProbModel, p: usize, cur: usize) -> bool {
+        let from = self.window.opts[cur];
+        if from.price == u32::MAX {
+            self.insert_once(p);
+            return true;
+        }
+        let max_len = (self.raw.len() - p).min(MAX_MATCH_LEN);
+        self.relax_literal(m, p, cur, &from);
+        let max_rep_len = self.relax_reps(m, p, cur, max_len, &from);
+        let best_ml = self.mf.find_matches(p, max_len, &mut self.matches);
+        self.insert_once(p);
+        self.relax_matches(m, cur, &from);
+        !(cur == 0 && (best_ml >= 64 || max_rep_len >= 64))
+    }
+
+    fn relax_literal(&mut self, m: &ProbModel, p: usize, cur: usize, from: &Opt) {
+        let raw = self.raw;
+        let st = usize::from(from.state);
+        let rp = from.reps;
+        let prev_b = if p == 0 { 0 } else { raw[p - 1] };
+        let match_b = if p > rp[0] { raw[p - rp[0] - 1] } else { 0 };
+        self.window.offer(
+            cur + 1,
+            Opt {
+                price: from.price + self.pt.lit(m, st, prev_b, raw[p], match_b),
+                prev_idx: cur as u16,
+                len: 1,
+                dist: 0,
+                rep: -1,
+                state: match st {
+                    0..=3 => 0,
+                    4..=9 => (st - 3) as u8,
+                    _ => (st - 6) as u8,
+                },
+                reps: rp,
+            },
+        );
+    }
+
+    /// Offers the short rep0 and the full rep matches, and returns the
+    /// longest rep match.
+    fn relax_reps(
+        &mut self,
+        m: &ProbModel,
+        p: usize,
+        cur: usize,
+        max_len: usize,
+        from: &Opt,
+    ) -> usize {
+        let raw = self.raw;
+        let st = usize::from(from.state);
+        let rp = from.reps;
+        let mut max_rep_len = 0usize;
+        for (ri, &d) in rp.iter().enumerate() {
+            let dist = d + 1;
+            if dist > p {
+                continue;
+            }
+            let s = p - dist;
+            let mut l = 0usize;
+            while l < max_len && raw[s + l] == raw[p + l] {
+                l += 1;
+            }
+            if l >= 1 && ri == 0 {
+                self.window.offer(
+                    cur + 1,
+                    Opt {
+                        price: from.price + self.pt.rep_price(m, st, 0, 1),
+                        prev_idx: cur as u16,
+                        len: 1,
+                        dist: 0,
+                        rep: 0,
+                        state: if st < 7 { 9 } else { 11 },
+                        reps: rp,
+                    },
+                );
+            }
+            if l < 2 {
+                continue;
+            }
+            max_rep_len = max_rep_len.max(l);
+            let mut nr = rp;
+            if ri == 1 {
+                nr.swap(0, 1);
+            } else if ri == 2 {
+                nr[2] = rp[1];
+                nr[1] = rp[0];
+                nr[0] = d;
+            } else if ri == 3 {
+                nr[3] = rp[2];
+                nr[2] = rp[1];
+                nr[1] = rp[0];
+                nr[0] = d;
+            }
+            let nst = if st < 7 { 8 } else { 11 };
+            for try_l in (2..=l.min(8)).chain((l > 8).then_some(l)) {
+                self.window.offer(
+                    cur + try_l,
+                    Opt {
+                        price: from.price + self.pt.rep_price(m, st, ri, try_l),
+                        prev_idx: cur as u16,
+                        len: try_l as u16,
+                        dist: d as u32,
+                        rep: ri as i8,
+                        state: nst,
+                        reps: nr,
+                    },
+                );
+            }
+        }
+        max_rep_len
+    }
+
+    fn relax_matches(&mut self, m: &ProbModel, cur: usize, from: &Opt) {
+        let st = usize::from(from.state);
+        let rp = from.reps;
+        let nst = if st < 7 { 7 } else { 10 };
+        for &(ml, dist) in &self.matches {
+            let nr = [dist, rp[0], rp[1], rp[2]];
+            let start_l = if ml >= 4 { ml - 1 } else { ml };
+            for try_l in start_l..=ml {
+                self.window.offer(
+                    cur + try_l,
+                    Opt {
+                        price: from.price + self.pt.match_price(m, st, try_l, dist),
+                        prev_idx: cur as u16,
+                        len: try_l as u16,
+                        dist: dist as u32,
+                        rep: 4,
+                        state: nst,
+                        reps: nr,
+                    },
+                );
+            }
+        }
+    }
 }
