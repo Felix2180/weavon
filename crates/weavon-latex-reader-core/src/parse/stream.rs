@@ -189,9 +189,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         if !self.recorders.is_empty() {
             let text = tok.text(self.input, &self.pool);
-            for record in &mut self.recorders {
-                record.push_str(text);
-            }
+            self.recorders.push_str(text);
         }
         Some(tok)
     }

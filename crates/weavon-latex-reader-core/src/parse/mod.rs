@@ -127,6 +127,65 @@ pub enum Until {
 /// Pandoc reads an environment as raw TeX when its body fails before the
 /// first element of the body is complete. An option or a space is such an
 /// element. A failure after it stops the document.
+/// The text of the tokens read since each open recording started. The
+/// recordings share one log, so a token is copied once however many are open.
+#[derive(Debug, Default)]
+pub struct Recorders {
+    log: Text,
+    /// The start in `log` and the prefix of each open recording.
+    open: Vec<(usize, Text)>,
+}
+
+/// The state of [`Recorders`] that [`Recorders::truncate`] goes back to.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordMark {
+    open: usize,
+    len: usize,
+}
+
+impl Recorders {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// Adds `text` to every open recording.
+    #[inline]
+    pub fn push_str(&mut self, text: &str) {
+        if !self.open.is_empty() {
+            self.log.push_str(text);
+        }
+    }
+
+    pub fn mark(&self) -> RecordMark {
+        RecordMark {
+            open: self.open.len(),
+            len: self.log.len(),
+        }
+    }
+
+    /// Drops the recordings and the text added since `mark`.
+    pub fn truncate(&mut self, mark: RecordMark) {
+        self.open.truncate(mark.open);
+        self.log.truncate(mark.len);
+    }
+
+    fn start(&mut self, prefix: &str) {
+        self.open.push((self.log.len(), Text::from(prefix)));
+    }
+
+    fn stop(&mut self) -> Text {
+        let Some((start, mut text)) = self.open.pop() else {
+            return Text::default();
+        };
+        text.push_str(self.log.get(start..).unwrap_or_default());
+        if self.open.is_empty() {
+            self.log.clear();
+        }
+        text
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Body {
     /// The count of consumed tokens at the start of the body.
@@ -394,7 +453,7 @@ pub struct Parser<'a, 'c> {
     pub expanded: usize,
     pub max_expanded: usize,
     pub budget_spent: std::cell::Cell<bool>,
-    pub recorders: Vec<Text>,
+    pub recorders: Recorders,
     pub floats: Vec<Float>,
     pub level_offset: i64,
     pub identifiers: IdentifierSet,
@@ -516,7 +575,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             expanded: 0,
             max_expanded: context.limits.max_macro_expansions,
             budget_spent: std::cell::Cell::new(false),
-            recorders: Vec::new(),
+            recorders: Recorders::default(),
             floats: Vec::new(),
             level_offset,
             identifiers: IdentifierSet::new(),
@@ -612,17 +671,17 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     #[inline]
     pub fn start_record(&mut self) {
-        self.recorders.push(Text::default());
+        self.recorders.start("");
     }
 
     #[inline]
     pub fn start_record_with(&mut self, prefix: &str) {
-        self.recorders.push(Text::from(prefix));
+        self.recorders.start(prefix);
     }
 
     #[inline]
     pub fn stop_record(&mut self) -> Text {
-        self.recorders.pop().unwrap_or_default()
+        self.recorders.stop()
     }
 
     #[inline]
