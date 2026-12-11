@@ -418,14 +418,36 @@ impl Program {
     }
 }
 
-fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    fs::write(path, contents)?;
+pub(crate) fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     if contents.starts_with(b"#!") || path.extension().is_some_and(|ext| ext == "sh") {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        return stage_program(path, contents);
     }
-    Ok(())
+    fs::write(path, contents)
+}
+
+/// Writes a program through `tee`, so that this process never holds it open
+/// for writing. A child that another thread starts at that time inherits each
+/// open file until its `exec`, and Linux refuses to start a program that a
+/// process holds open for writing (`ETXTBSY`).
+#[cfg(unix)]
+fn stage_program(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut tee = Command::new(system_tool("tee", "/usr/bin/tee"))
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let written = tee
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(contents));
+    let status = tee.wait()?;
+    written?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("tee: {status}")));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 /// Calls `work` for each item on `jobs` threads and returns the results in item order.
