@@ -413,96 +413,18 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             return self.unknown_inline(source, out);
         }
         match name {
-            "centering" | "noindent" if !self.raw_tex() => {
-                self.star();
-                self.skip_options()?;
-                self.skip_group();
-            }
-            "footnotemark" => {
-                let key = self
-                    .bracket_tokens()
-                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
-                if self.field.is_some() {
-                    out.push(Inline::Str(Text::default()));
-                } else {
-                    let index = self.footnote_text.len();
-                    self.footnote_text.push(None);
-                    self.footnote_marks.insert(key, index);
-                    let mut idx_text = Text::default();
-                    let _ = std::fmt::Write::write_fmt(&mut idx_text, format_args!("{index}"));
-                    out.push(Inline::raw_inline(Format::new(FOOTNOTE_MARK), idx_text));
-                }
-            }
-            "footnotetext" => {
-                let key = self
-                    .bracket_tokens()
-                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
-                let content = self.argument_blocks()?;
-                if let Some(&index) = self.footnote_marks.get(&key) {
-                    self.footnote_text[index] = Some(content);
-                }
-            }
-            "pandocfootnotemark" => {
-                let key = self
-                    .argument_tokens()
-                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
-                if self.field.is_some() {
-                    out.push(Inline::Str(Text::default()));
-                } else {
-                    let index = if let Some(&existing) = self.footnote_marks.get(&key) {
-                        existing
-                    } else {
-                        let index = self.footnote_text.len();
-                        self.footnote_text.push(None);
-                        self.footnote_marks.insert(key, index);
-                        index
-                    };
-                    let mut idx_text = Text::default();
-                    let _ = std::fmt::Write::write_fmt(&mut idx_text, format_args!("{index}"));
-                    out.push(Inline::raw_inline(Format::new(FOOTNOTE_MARK), idx_text));
-                }
-            }
-            "pandocfootnotetext" => {
-                let key = self
-                    .argument_tokens()
-                    .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
-                let content = self.argument_blocks()?;
-                if let Some(&index) = self.footnote_marks.get(&key) {
-                    self.footnote_text[index] = Some(content);
-                } else {
-                    let index = self.footnote_text.len();
-                    self.footnote_text.push(Some(content));
-                    self.footnote_marks.insert(key, index);
-                }
-            }
+            "centering" | "noindent" if !self.raw_tex() => self.centering_command()?,
+            "footnotemark" => self.footnotemark_command(out)?,
+            "footnotetext" => self.footnotetext_command()?,
+            "pandocfootnotemark" => self.pandoc_footnotemark_command(out)?,
+            "pandocfootnotetext" => self.pandoc_footnotetext_command()?,
             "c" | "v" | "u" | "H" | "r" | "k" | "d" | "b" | "t" => {
                 let accent = name.chars().next().unwrap_or('b');
                 self.accent(accent, out)?;
             }
             "verb" if depth > 0 && self.expanded_verb(out)? => {}
-            "verb" => match self.peek_raw() {
-                Some(tok) if matches!(tok.kind(), Kind::Verb { .. }) => {}
-                Some(tok)
-                    if matches!(tok.kind(), Kind::Newline | Kind::Par)
-                        && self.tok_text(tok).starts_with('\n') =>
-                {
-                    return Err(self.error_at(tok, "unexpected \n"));
-                }
-                Some(tok) => {
-                    let (line, _) = self.tok_position(tok);
-                    self.stop_at(line + 1, 1, "unexpected ()")?;
-                }
-                None => self.ends_inside("unexpected ()")?,
-            },
-            "lstinline" | "mintinline" => {
-                self.commit_body();
-                if !self
-                    .peek_raw()
-                    .is_some_and(|tok| matches!(tok.kind(), Kind::InlineCode(_)))
-                {
-                    self.malformed_inline_listing(name)?;
-                }
-            }
+            "verb" => self.verb_command()?,
+            "lstinline" | "mintinline" => self.inline_listing_command(name)?,
             "hskip" | "vskip" | "kern" => self.skip_dimension(name, source, out)?,
             "include" if self.field.is_some() => self.include_file(depth, false)?,
             "today" if self.field.is_some() => self.unknown_inline(source, out)?,
@@ -511,105 +433,230 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.skip_options()?;
                 self.include_file(depth, false)?;
             }
-            "today" => {
-                self.skip_word_spaces();
-                let fixed = self
-                    .context
-                    .host()
-                    .environment_variable("SOURCE_DATE_EPOCH")
-                    .and_then(|text| text.trim().parse::<i64>().ok());
-                let seconds = fixed.unwrap_or_else(|| {
-                    let time = self.context.host().current_time();
-                    time.unix_seconds + i64::from(time.utc_offset_minutes) * 60
-                });
-                out.push_str(&iso_date(seconds));
-            }
-            "nocite" => {
-                let mut cite = Inlines::default();
-                self.citation(source, CitationMode::NormalCitation, false, &mut cite)?;
-                let mut inlines = match self.meta.0.remove("nocite") {
-                    Some(MetaValue::MetaInlines(inlines)) => Inlines(inlines),
-                    _ => Inlines::default(),
-                };
-                inlines.append(cite);
-                self.meta
-                    .insert(Text::from("nocite"), MetaValue::MetaInlines(inlines.0));
-            }
-            "texorpdfstring" => {
-                let content = self.argument_inlines()?;
-                self.require_text_argument()?;
-                self.argument_tokens();
-                out.append(Inlines(content));
-            }
-            "char" if self.raw_tex() => {
-                self.start_record();
-                self.char_code();
-                let rest = self.stop_record();
-                let mut raw = Text::with_capacity(source.len() + rest.len());
-                raw.push_str(source);
-                raw.push_str(&rest);
-                out.push(Inline::raw_inline(Format::new("latex"), raw));
-            }
+            "today" => self.today_command(out)?,
+            "nocite" => self.nocite_command(source)?,
+            "texorpdfstring" => self.texorpdfstring_command(out)?,
+            "char" if self.raw_tex() => self.raw_char_command(source, out)?,
             "char" => {
                 self.skip_options()?;
                 self.char_code();
             }
-            "ifdim" => {
-                self.skip_word_spaces();
-                let mut raw = Text::from(source);
-                let mut rounds = Rounds::default();
-                loop {
-                    self.round(&mut rounds)?;
-                    self.expand()?;
-                    let Some(tok) = self.bump() else {
-                        self.ends_inside("unexpected end of input")?;
-                        break;
-                    };
-                    raw.push_str(self.tok_text(&tok));
-                    if self.is_word(&tok, "fi") {
-                        self.skip_word_spaces();
-                        break;
-                    }
-                }
-                out.push(Inline::raw_inline(Format::new("latex"), raw));
-            }
+            "ifdim" => self.ifdim_command(source, out)?,
             "citetext" => self.citetext(source, out)?,
-            "footcite" => {
-                let mut cite = Inlines::default();
-                self.citation(source, CitationMode::NormalCitation, true, &mut cite)?;
-                cite.push_str(".");
-                out.push(Inline::Note(vec![Block::Para(cite.0)]));
+            "footcite" => self.footcite_command(source, out)?,
+            "begin" => self.begin_inline_command(source, out)?,
+            _ => self.unknown_inline_command(name, source, out)?,
+        }
+        Ok(())
+    }
+
+    fn centering_command(&mut self) -> R<()> {
+        self.star();
+        self.skip_options()?;
+        self.skip_group();
+        Ok(())
+    }
+
+    fn footnotemark_command(&mut self, out: &mut Inlines) -> R<()> {
+        let key = self
+            .bracket_tokens()
+            .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
+        if self.field.is_some() {
+            out.push(Inline::Str(Text::default()));
+        } else {
+            let index = self.footnote_text.len();
+            self.footnote_text.push(None);
+            self.footnote_marks.insert(key, index);
+            let mut idx_text = Text::default();
+            let _ = std::fmt::Write::write_fmt(&mut idx_text, format_args!("{index}"));
+            out.push(Inline::raw_inline(Format::new(FOOTNOTE_MARK), idx_text));
+        }
+        Ok(())
+    }
+
+    fn footnotetext_command(&mut self) -> R<()> {
+        let key = self
+            .bracket_tokens()
+            .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
+        let content = self.argument_blocks()?;
+        if let Some(&index) = self.footnote_marks.get(&key) {
+            self.footnote_text[index] = Some(content);
+        }
+        Ok(())
+    }
+
+    fn pandoc_footnotemark_command(&mut self, out: &mut Inlines) -> R<()> {
+        let key = self
+            .argument_tokens()
+            .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
+        if self.field.is_some() {
+            out.push(Inline::Str(Text::default()));
+        } else {
+            let index = if let Some(&existing) = self.footnote_marks.get(&key) {
+                existing
+            } else {
+                let index = self.footnote_text.len();
+                self.footnote_text.push(None);
+                self.footnote_marks.insert(key, index);
+                index
+            };
+            let mut idx_text = Text::default();
+            let _ = std::fmt::Write::write_fmt(&mut idx_text, format_args!("{index}"));
+            out.push(Inline::raw_inline(Format::new(FOOTNOTE_MARK), idx_text));
+        }
+        Ok(())
+    }
+
+    fn pandoc_footnotetext_command(&mut self) -> R<()> {
+        let key = self
+            .argument_tokens()
+            .map_or_else(Text::default, |tokens| self.tokens_text(&tokens));
+        let content = self.argument_blocks()?;
+        if let Some(&index) = self.footnote_marks.get(&key) {
+            self.footnote_text[index] = Some(content);
+        } else {
+            let index = self.footnote_text.len();
+            self.footnote_text.push(Some(content));
+            self.footnote_marks.insert(key, index);
+        }
+        Ok(())
+    }
+
+    fn verb_command(&mut self) -> R<()> {
+        match self.peek_raw() {
+            Some(tok) if matches!(tok.kind(), Kind::Verb { .. }) => {}
+            Some(tok)
+                if matches!(tok.kind(), Kind::Newline | Kind::Par)
+                    && self.tok_text(tok).starts_with('\n') =>
+            {
+                return Err(self.error_at(tok, "unexpected \n"));
             }
-            "begin" => {
-                let environment = self.argument_text()?;
-                let class = self.classify_environment(&environment);
-                if class.kind == EnvironmentKind::Math {
-                    self.group(|parser| parser.inline_environment(&environment, out))?;
-                } else {
-                    self.block_environment_in_inlines(source, &environment, class, out)?;
-                }
+            Some(tok) => {
+                let (line, _) = self.tok_position(tok);
+                self.stop_at(line + 1, 1, "unexpected ()")?;
             }
-            _ => {
-                if let Some(text) = letter_symbol(name) {
-                    self.skip_word_spaces();
-                    out.push_str(text);
-                } else if let Some(mode) = citation_mode(name) {
-                    let starred = self
-                        .peek_raw()
-                        .is_some_and(|tok| tok.kind() == Kind::Other('*'));
-                    let star = citation_star(name);
-                    let mode = if starred && star == Star::SuppressAuthor {
-                        CitationMode::SuppressAuthor
-                    } else {
-                        mode
-                    };
-                    self.citation(source, mode, star == Star::NotInRaw, out)?;
-                } else if let Some(first_mode) = multi_citation_mode(name) {
-                    self.multi_citation(source, name, first_mode, out)?;
-                } else {
-                    self.unknown_inline(source, out)?;
-                }
+            None => self.ends_inside("unexpected ()")?,
+        }
+        Ok(())
+    }
+
+    fn inline_listing_command(&mut self, name: &str) -> R<()> {
+        self.commit_body();
+        if !self
+            .peek_raw()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::InlineCode(_)))
+        {
+            self.malformed_inline_listing(name)?;
+        }
+        Ok(())
+    }
+
+    fn today_command(&mut self, out: &mut Inlines) -> R<()> {
+        self.skip_word_spaces();
+        let fixed = self
+            .context
+            .host()
+            .environment_variable("SOURCE_DATE_EPOCH")
+            .and_then(|text| text.trim().parse::<i64>().ok());
+        let seconds = fixed.unwrap_or_else(|| {
+            let time = self.context.host().current_time();
+            time.unix_seconds + i64::from(time.utc_offset_minutes) * 60
+        });
+        out.push_str(&iso_date(seconds));
+        Ok(())
+    }
+
+    fn nocite_command(&mut self, source: &str) -> R<()> {
+        let mut cite = Inlines::default();
+        self.citation(source, CitationMode::NormalCitation, false, &mut cite)?;
+        let mut inlines = match self.meta.0.remove("nocite") {
+            Some(MetaValue::MetaInlines(inlines)) => Inlines(inlines),
+            _ => Inlines::default(),
+        };
+        inlines.append(cite);
+        self.meta
+            .insert(Text::from("nocite"), MetaValue::MetaInlines(inlines.0));
+        Ok(())
+    }
+
+    fn texorpdfstring_command(&mut self, out: &mut Inlines) -> R<()> {
+        let content = self.argument_inlines()?;
+        self.require_text_argument()?;
+        self.argument_tokens();
+        out.append(Inlines(content));
+        Ok(())
+    }
+
+    fn raw_char_command(&mut self, source: &str, out: &mut Inlines) -> R<()> {
+        self.start_record();
+        self.char_code();
+        let rest = self.stop_record();
+        let mut raw = Text::with_capacity(source.len() + rest.len());
+        raw.push_str(source);
+        raw.push_str(&rest);
+        out.push(Inline::raw_inline(Format::new("latex"), raw));
+        Ok(())
+    }
+
+    fn ifdim_command(&mut self, source: &str, out: &mut Inlines) -> R<()> {
+        self.skip_word_spaces();
+        let mut raw = Text::from(source);
+        let mut rounds = Rounds::default();
+        loop {
+            self.round(&mut rounds)?;
+            self.expand()?;
+            let Some(tok) = self.bump() else {
+                self.ends_inside("unexpected end of input")?;
+                break;
+            };
+            raw.push_str(self.tok_text(&tok));
+            if self.is_word(&tok, "fi") {
+                self.skip_word_spaces();
+                break;
             }
+        }
+        out.push(Inline::raw_inline(Format::new("latex"), raw));
+        Ok(())
+    }
+
+    fn footcite_command(&mut self, source: &str, out: &mut Inlines) -> R<()> {
+        let mut cite = Inlines::default();
+        self.citation(source, CitationMode::NormalCitation, true, &mut cite)?;
+        cite.push_str(".");
+        out.push(Inline::Note(vec![Block::Para(cite.0)]));
+        Ok(())
+    }
+
+    fn begin_inline_command(&mut self, source: &str, out: &mut Inlines) -> R<()> {
+        let environment = self.argument_text()?;
+        let class = self.classify_environment(&environment);
+        if class.kind == EnvironmentKind::Math {
+            self.group(|parser| parser.inline_environment(&environment, out))?;
+        } else {
+            self.block_environment_in_inlines(source, &environment, class, out)?;
+        }
+        Ok(())
+    }
+
+    fn unknown_inline_command(&mut self, name: &str, source: &str, out: &mut Inlines) -> R<()> {
+        if let Some(text) = letter_symbol(name) {
+            self.skip_word_spaces();
+            out.push_str(text);
+        } else if let Some(mode) = citation_mode(name) {
+            let starred = self
+                .peek_raw()
+                .is_some_and(|tok| tok.kind() == Kind::Other('*'));
+            let star = citation_star(name);
+            let mode = if starred && star == Star::SuppressAuthor {
+                CitationMode::SuppressAuthor
+            } else {
+                mode
+            };
+            self.citation(source, mode, star == Star::NotInRaw, out)?;
+        } else if let Some(first_mode) = multi_citation_mode(name) {
+            self.multi_citation(source, name, first_mode, out)?;
+        } else {
+            self.unknown_inline(source, out)?;
         }
         Ok(())
     }
