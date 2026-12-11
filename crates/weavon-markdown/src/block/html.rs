@@ -283,6 +283,96 @@ impl Container {
 /// there, and whether that block is a raw block.
 type Literal = (Pos, LiteralEnd);
 
+impl Frame {
+    /// Tells whether the scan gives the answer of the element to `found`.
+    /// The indentation inside a container differs, so an element that opens
+    /// before the last indented line has an answer only for this scan.
+    fn reported(&self, last_indented: usize) -> bool {
+        !self.quoted && (self.open.0 == 0 || last_indented <= self.open.0)
+    }
+}
+
+/// The state of a `CloserScan::run` that lives across the bytes and the
+/// lines of the scan.
+#[derive(Default)]
+struct RunState {
+    stack: Vec<Frame>,
+    fence: Option<(char, usize)>,
+    literal_until: Option<Literal>,
+    code_may_start: bool,
+    /// The last line with four spaces or more.
+    last_indented: usize,
+    /// A block can start at the line: the line before it is blank or
+    /// holds only a tag of the element.
+    block_start: bool,
+    /// The end of the list item or the block quote of the line.
+    container: Option<usize>,
+    /// The container is a block quote. The parse reads its lines without
+    /// the markers, so the answers of the scan there do not go into the
+    /// memos of the parse (oracle: with `markdown_attribute`, `<div>`,
+    /// `> <section>`, `> <p`, `> title="</section>">` holds the closer in
+    /// the value).
+    quoted: bool,
+    quote_ends: RawEnds,
+    /// The last search for the end of a CDATA section: its start, the
+    /// element around it, and its answer.
+    cdata: Option<(Pos, Text, std::result::Result<Pos, usize>)>,
+    /// Earliest position from which no `>` appears before the stored line
+    /// bound, so repeated unclosed `</name` tags never rescan.
+    no_close_gt: Option<(Pos, usize)>,
+    /// The byte of the line that the scan reads.
+    i: usize,
+    /// Only tags of the element precede position `i` on the line.
+    lead: bool,
+    /// Only spaces precede position `i` since the start of the line
+    /// or since the end of a block: `Some` tells whether a block that
+    /// a paragraph does not end can start there.
+    block_lead: Option<bool>,
+    comment_run: bool,
+    tag_ended: bool,
+    /// A raw block ends the line: an indented line can follow as code.
+    code_after: bool,
+    bare_open: bool,
+    /// The blocks of a list item or a block quote start after its markers.
+    container_lead: Option<usize>,
+}
+
+/// The line that a `CloserScan::run` reads.
+#[derive(Clone, Copy)]
+struct ScanLine<'l> {
+    lines: &'l [Ln],
+    /// The line of the token index that is the first of `lines`.
+    off: usize,
+    j: usize,
+    t: &'l str,
+    starts_block: bool,
+    /// The spaces that each content line of the innermost open element loses.
+    indent: usize,
+    /// The end of the list item or the block quote of the line.
+    scope: usize,
+}
+
+/// What holds before the byte at `RunState::i` of a line.
+#[derive(Clone, Copy)]
+struct ByteAt {
+    b: u8,
+    at_lead: bool,
+    at_block_lead: Option<bool>,
+    /// Only spaces follow a raw comment block on this line.
+    after_comment: bool,
+    prev_after_tag: bool,
+}
+
+/// What `CloserScan::run` does after it reads a byte.
+enum Step {
+    /// Read the byte at `RunState::i`.
+    Next,
+    /// Stop reading the line.
+    Break,
+    /// The closer of the element is at this position.
+    Found(Pos),
+}
+
 #[cfg(test)]
 thread_local! {
     /// The largest number of open elements of a scan since the last reset.
@@ -311,6 +401,12 @@ impl<'a> CloserScan<'a> {
 
     fn ext(self, extension: Extension) -> bool {
         self.exts.contains(extension)
+    }
+
+    /// With `markdown_in_html_blocks` or `markdown_attribute`, a block tag
+    /// that can be inline interrupts text.
+    fn interrupting(self) -> bool {
+        self.ext(Extension::MarkdownInHtmlBlocks) || self.ext(Extension::MarkdownAttribute)
     }
 
     /// Without `markdown_in_html_blocks`, a tag of a native div counts only
@@ -387,635 +483,607 @@ impl<'a> CloserScan<'a> {
         raw_ends: &mut RawEnds,
         mut found: impl FnMut(Pos, Option<Pos>, usize),
     ) -> Option<Pos> {
-        let mut stack: Vec<Frame> = Vec::new();
-        let mut fence: Option<(char, usize)> = None;
         let fences_rc = Rc::clone(tokens.ensure_fences());
         let index_rc = Rc::clone(tokens.ensure_index());
         let mut no_fence_closer = fences_rc.borrow_mut();
         let mut index = index_rc.borrow_mut();
         let off = tokens.offset;
-        let view = View { lines, at: off };
-        let local = |(line, byte): Pos| (line - off, byte);
-        let mut literal_until: Option<Literal> = None;
-        let mut code_may_start = false;
-        // The last line with four spaces or more. The indentation inside a
-        // container differs, so an element that opens before such a line
-        // has an answer only for this scan.
-        let mut last_indented = 0;
-        // A block can start at the line: the line before it is blank or
-        // holds only a tag of the element.
-        let mut block_start = true;
-        let interrupting =
-            self.ext(Extension::MarkdownInHtmlBlocks) || self.ext(Extension::MarkdownAttribute);
-        // The end of the list item or the block quote of the line.
-        let mut container: Option<usize> = None;
-        // The container is a block quote. The parse reads its lines without
-        // the markers, so the answers of the scan there do not go into the
-        // memos of the parse (oracle: with `markdown_attribute`, `<div>`,
-        // `> <section>`, `> <p`, `> title="</section>">` holds the closer in
-        // the value).
-        let mut quoted = false;
-        let mut quote_ends = RawEnds::default();
-        // The last search for the end of a CDATA section: its start, the
-        // element around it, and its answer.
-        let mut cdata: Option<(Pos, Text, std::result::Result<Pos, usize>)> = None;
-        // Earliest position from which no `>` appears before the stored line
-        // bound, so repeated unclosed `</name` tags never rescan.
-        let mut no_close_gt: Option<(Pos, usize)> = None;
+        let mut st = RunState {
+            block_start: true,
+            ..RunState::default()
+        };
         for (j, line) in lines.iter().enumerate() {
             let t = line.t();
             // The loop over the bytes below counts its own steps.
             crate::step(1);
-            let mut i = 0;
-            let starts_block = std::mem::replace(&mut block_start, line.is_blank());
+            st.i = 0;
+            let starts_block = std::mem::replace(&mut st.block_start, line.is_blank());
             // The elements of a container end with it.
-            let container_ended = container.is_some_and(|end| end <= j);
+            let container_ended = st.container.is_some_and(|end| end <= j);
             if container_ended {
-                container = None;
-                while let Some(frame) = stack.pop_if(|f| f.until <= j) {
-                    let open = frame.open;
-                    if frame.name == self.name
-                        && !frame.quoted
-                        && (open.0 == 0 || last_indented <= open.0)
-                    {
-                        found(open, None, frame.until - open.0);
-                    }
-                }
+                st.container = None;
+                self.close_ended_frames(&mut st, j, &mut found);
             }
             if j > 0 && line.indent() >= 4 {
-                last_indented = j;
+                st.last_indented = j;
             }
-            let indent = stack.last().map_or(self.content_indent, |f| f.indent);
-            let code_line = (code_may_start || self.first_line == Some(j))
+            let indent = st.stack.last().map_or(self.content_indent, |f| f.indent);
+            let code_line = (st.code_may_start || self.first_line == Some(j))
                 && !line.is_blank()
                 && line.indent() >= 4 + indent;
-            code_may_start = j > 0 && (line.is_blank() || code_line);
-            let mut bare_open = false;
-            // A raw block ends the line: an indented line can follow as code.
-            let mut code_after = false;
-            if code_line && fence.is_none() && literal_until.is_none() {
+            st.code_may_start = j > 0 && (line.is_blank() || code_line);
+            st.bare_open = false;
+            st.code_after = false;
+            if code_line && st.fence.is_none() && st.literal_until.is_none() {
                 continue;
             }
-            // Only spaces precede position `i` since the start of the line
-            // or since the end of a block: `Some` tells whether a block that
-            // a paragraph does not end can start there.
-            let mut block_lead = Some(starts_block || j == 0);
-            let mut comment_run = false;
-            let mut tag_ended = false;
-            if let Some(((end_line, end_byte), end_kind)) = literal_until {
+            st.block_lead = Some(starts_block || j == 0);
+            st.comment_run = false;
+            st.tag_ended = false;
+            if let Some(((end_line, end_byte), end_kind)) = st.literal_until {
                 if j < end_line {
                     continue;
                 }
-                literal_until = None;
-                i = end_byte;
-                match end_kind {
-                    LiteralEnd::Inline => {
-                        block_lead = None;
-                    }
-                    LiteralEnd::Tag { raw, eats_space } => {
-                        let tail = t.get(end_byte..).unwrap_or("");
-                        if !eats_space && !blank(tail) && super::indent(tail) >= 4 {
-                            code_after = true;
-                            i = t.len();
-                        } else {
-                            block_lead = Some(true);
-                            comment_run = eats_space;
-                            tag_ended = !eats_space;
-                            if blank(tail) {
-                                block_start = true;
-                                code_after = raw;
-                            }
-                        }
-                    }
-                    LiteralEnd::Comment => {
-                        block_lead = Some(true);
-                        comment_run = true;
-                        if t.get(end_byte..).is_some_and(blank) {
-                            block_start = true;
-                            code_after = true;
-                        }
-                    }
-                }
-            } else if let Some((c, n)) = fence {
+                st.literal_line(t, end_byte, end_kind);
+            } else if let Some((c, n)) = st.fence {
                 if closes_fence(t, c, n) {
-                    fence = None;
-                    block_start = true;
+                    st.fence = None;
+                    st.block_start = true;
                 }
                 continue;
             } else if j > 0
                 && let Some((c, n, _, _)) = fence_open(container_content(t))
+                && fence_closer_below(lines, off, j, (c, n), &mut no_fence_closer)
             {
-                let end = off + lines.len();
-                let closer_below = |count: bool| {
-                    lines.get(j + 1..).is_some_and(|rest| {
-                        rest.iter().any(|l| {
-                            if count {
-                                crate::step(1);
-                            }
-                            closes_fence(l.t(), c, n)
-                        })
-                    })
-                };
-                let known = no_fence_closer.covers(FenceSearch::Closer, c, off + j, n, end);
-                #[cfg(test)]
-                if known {
-                    crate::check_cache(&false, || closer_below(false));
-                }
-                if !known {
-                    if closer_below(true) {
-                        fence = Some((c, n));
-                        continue;
-                    }
-                    no_fence_closer.record(FenceSearch::Closer, c, off + j, n, end);
-                }
+                st.fence = Some((c, n));
+                continue;
             }
-            // The blocks of a list item or a block quote start after its
-            // markers.
-            let mut container_lead = None;
-            if container.is_none()
-                && i == 0
+            st.container_lead = None;
+            if st.container.is_none()
+                && st.i == 0
                 && j > 0
                 && (starts_block || container_ended)
                 && let Some(kind) = Container::at(parser, t, indent)
             {
-                let enclosing = stack.last().map_or(self.name, |f| f.name.as_str());
-                container = Some(kind.end(parser, lines, j, enclosing));
-                quoted = matches!(kind, Container::Quote);
-                container_lead = Some(t.len() - container_content(t).len());
+                let enclosing = st.stack.last().map_or(self.name, |f| f.name.as_str());
+                st.container = Some(kind.end(parser, lines, j, enclosing));
+                st.quoted = matches!(kind, Container::Quote);
+                st.container_lead = Some(t.len() - container_content(t).len());
             }
-            let scope = container.unwrap_or(usize::MAX);
+            let scan_line = ScanLine {
+                lines,
+                off,
+                j,
+                t,
+                starts_block,
+                indent,
+                scope: st.container.unwrap_or(usize::MAX),
+            };
             let bytes = t.as_bytes();
-            // Only tags of the element precede position `i` on the line.
-            let mut lead = i == 0;
-            while let Some(&b) = bytes.get(i) {
+            st.lead = st.i == 0;
+            while let Some(&b) = bytes.get(st.i) {
                 crate::step(1);
-                if container_lead == Some(i) {
-                    block_lead = Some(true);
+                if st.container_lead == Some(st.i) {
+                    st.block_lead = Some(true);
                 }
-                let at_lead = std::mem::replace(&mut lead, stack.is_empty() && b == b' ');
-                let at_block_lead = block_lead;
-                let prev_after_tag = std::mem::take(&mut tag_ended);
-                // Only spaces follow a raw comment block on this line.
-                let mut after_comment = comment_run;
+                let at_lead = std::mem::replace(&mut st.lead, st.stack.is_empty() && b == b' ');
+                let at_block_lead = st.block_lead;
+                let prev_after_tag = std::mem::take(&mut st.tag_ended);
+                let mut after_comment = st.comment_run;
                 if b != b' ' {
-                    block_lead = None;
-                    after_comment = std::mem::take(&mut comment_run);
+                    st.block_lead = None;
+                    after_comment = std::mem::take(&mut st.comment_run);
                 }
-                if let Some(end) = index.end(view, (off + j, i), self.rules).map(local) {
-                    // A comment where a block starts is a raw block: an
-                    // indented line after it is code (oracle: `<div>`,
-                    // `<!--x-->`, `    </div>`, `</div>` closes at line 4).
-                    let raw_comment = at_block_lead == Some(true)
-                        && (i <= indent
-                            || container_lead == Some(i)
-                            || after_comment
-                            || prev_after_tag)
-                        && t.get(i..).is_some_and(|r| r.starts_with("<!--"));
-                    if end.0 > j {
-                        literal_until = Some((
-                            end,
-                            if raw_comment {
-                                LiteralEnd::Comment
-                            } else {
-                                LiteralEnd::Inline
-                            },
-                        ));
-                        break;
-                    }
-                    i = end.1;
-                    if raw_comment {
-                        block_start = t.get(i..).is_some_and(blank);
-                        code_after = block_start;
-                        block_lead = Some(true);
-                        comment_run = true;
-                    }
-                    continue;
-                }
-                if b == b'\\' {
-                    if self.ext(Extension::RawTex)
-                        && let Some(end) = raw_tex_block_end(
-                            lines,
-                            (j, i),
-                            scope,
-                            at_block_lead == Some(true),
-                            if quoted && container.is_some() {
-                                &mut quote_ends
-                            } else {
-                                &mut *raw_ends
-                            },
-                        )
-                    {
-                        if end.0 > j {
-                            literal_until = Some((
-                                end,
-                                LiteralEnd::Tag {
-                                    raw: false,
-                                    eats_space: true,
-                                },
-                            ));
-                            break;
-                        }
-                        i = end.1;
-                        block_start = t.get(end.1..).is_some_and(blank);
-                        block_lead = Some(true);
-                        comment_run = true;
-                        continue;
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b != b'<' {
-                    i += 1;
-                    continue;
-                }
-                let rest = t.get(i..).unwrap_or("");
-                if rest.starts_with("<![CDATA[") {
-                    let from = (j, i + 9);
-                    let enclosing = stack.last().map_or(self.name, |f| f.name.as_str());
-                    let end = match &cdata {
-                        Some((start, name, cached))
-                            if *start <= from
-                                && name.as_str() == enclosing
-                                && match cached {
-                                    Ok(e) => *e >= from,
-                                    Err(limit) => from.0 < *limit,
-                                } =>
-                        {
-                            *cached
-                        }
-                        _ => {
-                            let res = cdata_end(lines, from, enclosing);
-                            cdata = Some((from, Text::new(enclosing), res));
-                            res
-                        }
-                    };
-                    match end {
-                        Ok(end) if end.0 > j => {
-                            literal_until = Some((end, LiteralEnd::Inline));
-                            break;
-                        }
-                        Ok(end) => i = end.1,
-                        Err(_) => i += 1,
-                    }
-                    continue;
-                }
-                let own = self.tag_at(rest).filter(|tag| {
-                    (!self.column_one_tags(self.name) || i == 0)
-                        && (!self.line_start_tags(self.name)
-                            || at_lead
-                                && (matches!(tag, Tag::Close) || j == 0 || starts_block || i > 0))
-                });
-                lead = own.is_some();
-                let top_is_own = stack.last().is_none_or(|f| f.name == self.name);
-                // In a container, only the tags of its own elements count.
-                let top_in_scope = stack.last().is_none_or(|f| f.until == scope);
-                // The end of the tag on this line, the end of a block after it.
-                let mut after_tag = |i: &mut usize, end: Pos| {
-                    *i = end.1;
-                    block_start = t.get(end.1..).is_some_and(blank);
-                    block_lead = Some(true);
-                    tag_ended = true;
+                let at = ByteAt {
+                    b,
+                    at_lead,
+                    at_block_lead,
+                    after_comment,
+                    prev_after_tag,
                 };
-                if matches!(own, Some(Tag::Close)) && top_is_own && top_in_scope {
-                    let close_end = closing_tag_end_cached(
-                        lines,
-                        (j, i),
-                        self.name.len(),
-                        scope,
-                        &mut no_close_gt,
-                    );
-                    if let Some(end) = close_end {
-                        if let Some(open) = stack.pop() {
-                            if !open.quoted && (open.open.0 == 0 || last_indented <= open.open.0) {
-                                found(open.open, Some((j, i)), lines.len() - open.open.0);
-                            }
-                            if stack.is_empty() {
-                                return Some((j, i));
-                            }
-                        }
-                        if end.0 > j {
-                            literal_until = Some((
-                                end,
-                                LiteralEnd::Tag {
-                                    raw: true,
-                                    eats_space: false,
-                                },
-                            ));
-                            break;
-                        }
-                        let tail = t.get(end.1..).unwrap_or("");
-                        if !blank(tail) && super::indent(tail) >= 4 {
-                            code_after = true;
-                            break;
-                        }
-                        code_after = blank(tail);
-                        after_tag(&mut i, end);
-                        continue;
-                    }
-                }
-                // A closing tag of a nested element ends it.
-                if !top_is_own
-                    && top_in_scope
-                    && let Some(top) = stack.last()
-                    && matches!(tag_of(top.name.as_str(), rest), Some(Tag::Close))
-                    && let Some(end) = closing_tag_end_cached(
-                        lines,
-                        (j, i),
-                        top.name.len(),
-                        scope,
-                        &mut no_close_gt,
-                    )
-                {
-                    stack.pop();
-                    if end.0 > j {
-                        literal_until = Some((
-                            end,
-                            LiteralEnd::Tag {
-                                raw: true,
-                                eats_space: false,
-                            },
-                        ));
-                        break;
-                    }
-                    let tail = t.get(end.1..).unwrap_or("");
-                    if !blank(tail) && super::indent(tail) >= 4 {
-                        code_after = true;
-                        break;
-                    }
-                    code_after = blank(tail);
-                    after_tag(&mut i, end);
-                    continue;
-                }
-                // A tag ends in its list item or block quote: the parse reads
-                // the lines of the container apart (oracle: `<div>`,
-                // `- <section x="`, `</div>` closes the div at line 3).
-                let tag_end = index
-                    .tag_end(view, (off + j, i))
-                    .map(local)
-                    .filter(|end| end.0 < scope);
-                // A block tag that can also be inline (such as `</script>`,
-                // `<video>`, or `<del>`) starts a raw block only where no
-                // leading space precedes it; other block tags also interrupt
-                // text, including when the tag spans multiple lines.
-                let block_tag_place = if is_mid_line_block_tag_name(rest) {
-                    at_block_lead == Some(true) || interrupting
-                } else {
-                    at_block_lead == Some(true)
-                        && (i <= indent
-                            || container_lead == Some(i)
-                            || after_comment
-                            || prev_after_tag)
-                };
-                // An opening tag of a block element that starts a block here.
-                let nested = match html_tag_name(rest) {
-                    Some((name, false)) if name == self.name => {
-                        matches!(own, Some(Tag::Open)).then_some(name)
-                    }
-                    Some((name, false)) => (block_tag_place
-                        && (!self.column_one_tags(&name) || i == 0))
-                        .then_some(name),
-                    _ => None,
-                };
-                let Some(name) = nested else {
-                    // An unmatched closing block tag (such as an orphan
-                    // `</section>`, `</pre>`, or `</p>`) is a raw block tag:
-                    // an indented line or comment (even after spaces) after it
-                    // starts a block (oracle: `<div>`, `</section> <!--x-->`,
-                    // `    </div>`, `</div>` puts `</div>` in a code block).
-                    let orphan_block_close = self.ext(Extension::RawHtml)
-                        && block_tag_place
-                        && html_tag_name(rest).is_some_and(|(n, closing)| {
-                            closing && BLOCK_TAGS.contains(&n.as_str())
-                        });
-                    match tag_end {
-                        Some(end) if orphan_block_close && end.0 > j => {
-                            literal_until = Some((
-                                end,
-                                LiteralEnd::Tag {
-                                    raw: true,
-                                    eats_space: true,
-                                },
-                            ));
-                            break;
-                        }
-                        Some(end) if orphan_block_close => {
-                            code_after = t.get(end.1..).is_some_and(blank);
-                            after_tag(&mut i, end);
-                            comment_run = true;
-                        }
-                        Some(end) if end.0 > j => {
-                            literal_until = Some((end, LiteralEnd::Inline));
-                            break;
-                        }
-                        Some(end) => i = end.1,
-                        None => i += 1,
-                    }
-                    continue;
-                };
-                // Only a complete tag that the block parser accepts starts a
-                // block (oracle: `<section` or `<section !>` on a line is
-                // text).
-                let Some(body) = tag_end else {
-                    i += 1;
-                    continue;
-                };
-                let tag_text = if body.0 > j {
-                    let mut text = rest.to_owned();
-                    for l in lines.get(j + 1..=body.0).unwrap_or(&[]) {
-                        text.push('\n');
-                        text.push_str(l.t());
-                    }
-                    let cut = text.len() - lines.get(body.0).map_or(0, |l| l.t().len()) + body.1;
-                    text.truncate(cut);
-                    crate::step(text.len());
-                    std::borrow::Cow::Owned(text)
-                } else {
-                    std::borrow::Cow::Borrowed(t.get(i..body.1).unwrap_or(""))
-                };
-                if html_tag_len(&tag_text) != Some(tag_text.len()) {
-                    i += 1;
-                    continue;
-                }
-                let inside = stack
-                    .last()
-                    .map_or(self.markdown_inside, |f| f.markdown_inside);
-                let kind = if stack.is_empty() {
-                    // The tag of the element itself.
-                    Some(Nested::Element {
-                        native_div: false,
-                        markdown_inside: self.markdown_inside,
-                    })
-                } else {
-                    self.nested(&name, &tag_text, inside)
-                };
-                // The end of a raw element. Without a closer, the raw block
-                // is the tag alone, but with `markdown_in_html_blocks` alone
-                // the content of `<pre>` and the like is Markdown up to the
-                // end (oracle: `<div>`, `<pre>`, `</div>` gives an unclosed
-                // div with a raw `</div>`). The search reads only the lines
-                // of the container.
-                let mut raw_end = None;
-                let kind = match kind {
-                    Some(Nested::Raw) => {
-                        let bound = scope.min(lines.len());
-                        let ends = if quoted && container.is_some() {
-                            &mut quote_ends
-                        } else {
-                            &mut *raw_ends
-                        };
-                        raw_end = ends.end(lines.get(..bound).unwrap_or(&[]), (j, i), body, &name);
-                        if raw_end.is_some() {
-                            kind
-                        } else if is_verbatim(&name)
-                            && self.ext(Extension::MarkdownInHtmlBlocks)
-                            && !self.ext(Extension::MarkdownAttribute)
-                        {
-                            Some(Nested::Element {
-                                native_div: false,
-                                markdown_inside: inside,
-                            })
-                        } else {
-                            Some(Nested::Tag { raw: true })
-                        }
-                    }
-                    _ => kind,
-                };
-                // The parse reads no element past its depth limit.
-                let kind = match kind {
-                    Some(Nested::Element { .. })
-                        if !stack.is_empty() && stack.len() >= self.depth_left =>
-                    {
-                        Some(Nested::Tag { raw: false })
-                    }
-                    kind => kind,
-                };
-                // A tag of a block precedes the rest of the line.
-                lead = kind.is_some();
-                match kind {
-                    Some(Nested::Element {
-                        native_div,
-                        markdown_inside,
-                    }) => {
-                        let is_div = name == "div" && self.ext(Extension::NativeDivs);
-                        bare_open = is_div && body.0 == j && t.get(body.1..).is_some_and(blank);
-                        let indent = if stack.is_empty() {
-                            self.content_indent
-                        } else if native_div {
-                            0
-                        } else {
-                            lines
-                                .get(body.0)
-                                .and_then(|l| l.t().get(body.1..))
-                                .filter(|rest| blank(rest))
-                                .and_then(|_| lines.get(body.0 + 1))
-                                .filter(|l| !l.is_blank())
-                                .map_or(0, Ln::indent)
-                        };
-                        stack.push(Frame {
-                            open: (j, i),
-                            name: name.clone(),
-                            indent,
-                            markdown_inside,
-                            until: scope,
-                            quoted: quoted && container.is_some(),
-                        });
-                        #[cfg(test)]
-                        MOST_FRAMES.with(|m| m.set(m.get().max(stack.len())));
-                        if body.0 > j {
-                            // As on one line, the content of an element that
-                            // is not a native div starts after the spaces
-                            // that follow its tag (oracle: `<section`, `>
-                            // </script>`, `    </section>` makes a code
-                            // block).
-                            literal_until = Some((
-                                body,
-                                LiteralEnd::Tag {
-                                    raw: false,
-                                    eats_space: !is_div,
-                                },
-                            ));
-                            break;
-                        }
-                        let tail = t.get(body.1..).unwrap_or("");
-                        if is_div && !blank(tail) && super::indent(tail) >= 4 {
-                            // The content of a native div starts with the
-                            // spaces after its tag, so four of them start a
-                            // code block (oracle: `<div>    x`, `    </div>`
-                            // holds the closer in the code).
-                            code_after = true;
-                            break;
-                        }
-                        after_tag(&mut i, body);
-                        // The content of another element starts after the
-                        // spaces that follow its tag (oracle: `<section>
-                        // </script>`, `    </section>` makes a code block).
-                        comment_run = !is_div;
-                    }
-                    Some(Nested::Raw) => match raw_end {
-                        Some(end) if end.0 > j => {
-                            literal_until = Some((
-                                end,
-                                LiteralEnd::Tag {
-                                    raw: true,
-                                    eats_space: !is_verbatim(&name),
-                                },
-                            ));
-                            break;
-                        }
-                        Some(end) => {
-                            let eats_space = !is_verbatim(&name);
-                            let tail = t.get(end.1..).unwrap_or("");
-                            if !eats_space && !blank(tail) && super::indent(tail) >= 4 {
-                                code_after = true;
-                                break;
-                            }
-                            code_after = blank(tail);
-                            after_tag(&mut i, end);
-                            if eats_space {
-                                comment_run = true;
-                            }
-                        }
-                        None => i += 1,
-                    },
-                    Some(Nested::Tag { raw }) => {
-                        let eats_space = !is_verbatim(&name);
-                        if body.0 > j {
-                            literal_until = Some((body, LiteralEnd::Tag { raw, eats_space }));
-                            break;
-                        }
-                        let tail = t.get(body.1..).unwrap_or("");
-                        if !eats_space && !blank(tail) && super::indent(tail) >= 4 {
-                            code_after = true;
-                            break;
-                        }
-                        code_after = raw && blank(tail);
-                        after_tag(&mut i, body);
-                        if eats_space {
-                            comment_run = true;
-                        }
-                    }
-                    None => {
-                        if body.0 > j {
-                            literal_until = Some((body, LiteralEnd::Inline));
-                            break;
-                        }
-                        i = body.1;
-                    }
+                match self.byte_at(&mut st, &scan_line, at, &mut index, raw_ends, &mut found) {
+                    Step::Next => {}
+                    Step::Break => break,
+                    Step::Found(closer) => return Some(closer),
                 }
             }
-            if stack.is_empty() {
+            if st.stack.is_empty() {
                 return None;
             }
-            code_may_start |= bare_open || code_after;
+            st.code_may_start |= st.bare_open || st.code_after;
         }
-        for frame in stack {
-            let open = frame.open;
-            if frame.name == self.name && !frame.quoted && (open.0 == 0 || last_indented <= open.0)
-            {
-                found(open, None, lines.len() - open.0);
+        for frame in st.stack {
+            if frame.name == self.name && frame.reported(st.last_indented) {
+                found(frame.open, None, lines.len() - frame.open.0);
             }
         }
         None
+    }
+
+    /// Ends the open elements of a list item or a block quote that ends
+    /// before the line `j`.
+    #[inline(always)]
+    fn close_ended_frames(
+        self,
+        st: &mut RunState,
+        j: usize,
+        found: &mut impl FnMut(Pos, Option<Pos>, usize),
+    ) {
+        while let Some(frame) = st.stack.pop_if(|f| f.until <= j) {
+            let open = frame.open;
+            if frame.name == self.name && frame.reported(st.last_indented) {
+                found(open, None, frame.until - open.0);
+            }
+        }
+    }
+
+    /// Reads the byte `at.b` at `st.i` of the line.
+    #[inline(always)]
+    fn byte_at(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        at: ByteAt,
+        index: &mut TokenIndex,
+        raw_ends: &mut RawEnds,
+        found: &mut impl FnMut(Pos, Option<Pos>, usize),
+    ) -> Step {
+        if let Some(step) = self.literal_token_at(st, line, at, index) {
+            return step;
+        }
+        if at.b == b'\\' {
+            return self.backslash_at(st, line, at, raw_ends);
+        }
+        if at.b != b'<' {
+            st.i += 1;
+            return Step::Next;
+        }
+        let (j, i, t) = (line.j, st.i, line.t);
+        let rest = t.get(i..).unwrap_or("");
+        if rest.starts_with("<![CDATA[") {
+            return self.cdata_at(st, line);
+        }
+        let own = self.tag_at(rest).filter(|tag| {
+            (!self.column_one_tags(self.name) || i == 0)
+                && (!self.line_start_tags(self.name)
+                    || at.at_lead
+                        && (matches!(tag, Tag::Close) || j == 0 || line.starts_block || i > 0))
+        });
+        st.lead = own.is_some();
+        let top_is_own = st.stack.last().is_none_or(|f| f.name == self.name);
+        // In a container, only the tags of its own elements count.
+        let top_in_scope = st.stack.last().is_none_or(|f| f.until == line.scope);
+        if matches!(own, Some(Tag::Close))
+            && top_is_own
+            && top_in_scope
+            && let Some(step) = self.own_close_tag_at(st, line, found)
+        {
+            return step;
+        }
+        // A closing tag of a nested element ends it.
+        if !top_is_own
+            && top_in_scope
+            && let Some(step) = st.nested_close_tag_at(line, rest)
+        {
+            return step;
+        }
+        // A tag ends in its list item or block quote: the parse reads
+        // the lines of the container apart (oracle: `<div>`,
+        // `- <section x="`, `</div>` closes the div at line 3).
+        let tag_end = index
+            .tag_end(line.view(), (line.off + j, i))
+            .map(|end| line.local(end))
+            .filter(|end| end.0 < line.scope);
+        // A block tag that can also be inline (such as `</script>`,
+        // `<video>`, or `<del>`) starts a raw block only where no
+        // leading space precedes it; other block tags also interrupt
+        // text, including when the tag spans multiple lines.
+        let block_tag_place = if is_mid_line_block_tag_name(rest) {
+            at.at_block_lead == Some(true) || self.interrupting()
+        } else {
+            at.block_place(st, line)
+        };
+        // An opening tag of a block element that starts a block here.
+        let nested = match html_tag_name(rest) {
+            Some((name, false)) if name == self.name => {
+                matches!(own, Some(Tag::Open)).then_some(name)
+            }
+            Some((name, false)) => {
+                (block_tag_place && (!self.column_one_tags(&name) || i == 0)).then_some(name)
+            }
+            _ => None,
+        };
+        let Some(name) = nested else {
+            return self.other_tag_at(st, line, rest, block_tag_place, tag_end);
+        };
+        // Only a complete tag that the block parser accepts starts a
+        // block (oracle: `<section` or `<section !>` on a line is
+        // text).
+        let Some(body) = tag_end else {
+            st.i += 1;
+            return Step::Next;
+        };
+        self.nested_open_tag(st, line, &name, rest, body, raw_ends)
+    }
+
+    /// Skips a token at `st.i` that holds literal text, such as a code span
+    /// or a comment.
+    #[inline(always)]
+    fn literal_token_at(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        at: ByteAt,
+        index: &mut TokenIndex,
+    ) -> Option<Step> {
+        let (j, i, t) = (line.j, st.i, line.t);
+        let end = line.local(index.end(line.view(), (line.off + j, i), self.rules)?);
+        // A comment where a block starts is a raw block: an
+        // indented line after it is code (oracle: `<div>`,
+        // `<!--x-->`, `    </div>`, `</div>` closes at line 4).
+        let raw_comment =
+            at.block_place(st, line) && t.get(i..).is_some_and(|r| r.starts_with("<!--"));
+        if end.0 > j {
+            st.literal_until = Some((
+                end,
+                if raw_comment {
+                    LiteralEnd::Comment
+                } else {
+                    LiteralEnd::Inline
+                },
+            ));
+            return Some(Step::Break);
+        }
+        st.i = end.1;
+        if raw_comment {
+            st.block_start = t.get(st.i..).is_some_and(blank);
+            st.code_after = st.block_start;
+            st.block_lead = Some(true);
+            st.comment_run = true;
+        }
+        Some(Step::Next)
+    }
+
+    /// Reads a backslash at `st.i`: the start of a raw TeX block, or an
+    /// escape.
+    #[inline(always)]
+    fn backslash_at(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        at: ByteAt,
+        raw_ends: &mut RawEnds,
+    ) -> Step {
+        let (j, i, t) = (line.j, st.i, line.t);
+        if self.ext(Extension::RawTex)
+            && let Some(end) = raw_tex_block_end(
+                line.lines,
+                (j, i),
+                line.scope,
+                at.at_block_lead == Some(true),
+                st.raw_ends(raw_ends),
+            )
+        {
+            if end.0 > j {
+                st.literal_until = Some((
+                    end,
+                    LiteralEnd::Tag {
+                        raw: false,
+                        eats_space: true,
+                    },
+                ));
+                return Step::Break;
+            }
+            st.i = end.1;
+            st.block_start = t.get(end.1..).is_some_and(blank);
+            st.block_lead = Some(true);
+            st.comment_run = true;
+            return Step::Next;
+        }
+        st.i += 2;
+        Step::Next
+    }
+
+    /// Skips a CDATA section at `st.i`.
+    #[inline(always)]
+    fn cdata_at(self, st: &mut RunState, line: &ScanLine<'_>) -> Step {
+        let (j, i) = (line.j, st.i);
+        let from = (j, i + 9);
+        let enclosing = st.stack.last().map_or(self.name, |f| f.name.as_str());
+        let end = match &st.cdata {
+            Some((start, name, cached))
+                if *start <= from
+                    && name.as_str() == enclosing
+                    && match cached {
+                        Ok(e) => *e >= from,
+                        Err(limit) => from.0 < *limit,
+                    } =>
+            {
+                *cached
+            }
+            _ => {
+                let res = cdata_end(line.lines, from, enclosing);
+                st.cdata = Some((from, Text::new(enclosing), res));
+                res
+            }
+        };
+        match end {
+            Ok(end) if end.0 > j => {
+                st.literal_until = Some((end, LiteralEnd::Inline));
+                return Step::Break;
+            }
+            Ok(end) => st.i = end.1,
+            Err(_) => st.i += 1,
+        }
+        Step::Next
+    }
+
+    /// Reads a closing tag of the element at `st.i`, inside an element of
+    /// its own: the tag ends the innermost one.
+    #[inline(always)]
+    fn own_close_tag_at(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        found: &mut impl FnMut(Pos, Option<Pos>, usize),
+    ) -> Option<Step> {
+        let (j, i) = (line.j, st.i);
+        let end = closing_tag_end_cached(
+            line.lines,
+            (j, i),
+            self.name.len(),
+            line.scope,
+            &mut st.no_close_gt,
+        )?;
+        if let Some(open) = st.stack.pop() {
+            if open.reported(st.last_indented) {
+                found(open.open, Some((j, i)), line.lines.len() - open.open.0);
+            }
+            if st.stack.is_empty() {
+                return Some(Step::Found((j, i)));
+            }
+        }
+        Some(st.block_tag_end(line, end, true, false))
+    }
+
+    /// Reads a tag at `st.i` that opens no element in the content.
+    #[inline(always)]
+    fn other_tag_at(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        rest: &str,
+        block_tag_place: bool,
+        tag_end: Option<Pos>,
+    ) -> Step {
+        let (j, t) = (line.j, line.t);
+        // An unmatched closing block tag (such as an orphan
+        // `</section>`, `</pre>`, or `</p>`) is a raw block tag:
+        // an indented line or comment (even after spaces) after it
+        // starts a block (oracle: `<div>`, `</section> <!--x-->`,
+        // `    </div>`, `</div>` puts `</div>` in a code block).
+        let orphan_block_close = self.ext(Extension::RawHtml)
+            && block_tag_place
+            && html_tag_name(rest)
+                .is_some_and(|(n, closing)| closing && BLOCK_TAGS.contains(&n.as_str()));
+        match tag_end {
+            Some(end) if orphan_block_close && end.0 > j => {
+                st.literal_until = Some((
+                    end,
+                    LiteralEnd::Tag {
+                        raw: true,
+                        eats_space: true,
+                    },
+                ));
+                return Step::Break;
+            }
+            Some(end) if orphan_block_close => {
+                st.code_after = t.get(end.1..).is_some_and(blank);
+                st.after_tag(t, end);
+                st.comment_run = true;
+            }
+            Some(end) if end.0 > j => {
+                st.literal_until = Some((end, LiteralEnd::Inline));
+                return Step::Break;
+            }
+            Some(end) => st.i = end.1,
+            None => st.i += 1,
+        }
+        Step::Next
+    }
+
+    /// Reads the opening tag of the block element `name` at `st.i`, which
+    /// ends at `body`.
+    #[inline(always)]
+    fn nested_open_tag(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        name: &Text,
+        rest: &str,
+        body: Pos,
+        raw_ends: &mut RawEnds,
+    ) -> Step {
+        let (j, i, t) = (line.j, st.i, line.t);
+        let tag_text = if body.0 > j {
+            let mut text = rest.to_owned();
+            for l in line.lines.get(j + 1..=body.0).unwrap_or(&[]) {
+                text.push('\n');
+                text.push_str(l.t());
+            }
+            let cut = text.len() - line.lines.get(body.0).map_or(0, |l| l.t().len()) + body.1;
+            text.truncate(cut);
+            crate::step(text.len());
+            std::borrow::Cow::Owned(text)
+        } else {
+            std::borrow::Cow::Borrowed(t.get(i..body.1).unwrap_or(""))
+        };
+        if html_tag_len(&tag_text) != Some(tag_text.len()) {
+            st.i += 1;
+            return Step::Next;
+        }
+        let (kind, raw_end) = self.nested_kind(st, line, name, &tag_text, body, raw_ends);
+        // A tag of a block precedes the rest of the line.
+        st.lead = kind.is_some();
+        match kind {
+            Some(Nested::Element {
+                native_div,
+                markdown_inside,
+            }) => self.open_element(st, line, name, body, native_div, markdown_inside),
+            Some(Nested::Raw) => match raw_end {
+                Some(end) => st.block_tag_end(line, end, true, !is_verbatim(name)),
+                None => {
+                    st.i += 1;
+                    Step::Next
+                }
+            },
+            Some(Nested::Tag { raw }) => st.block_tag_end(line, body, raw, !is_verbatim(name)),
+            None => {
+                if body.0 > j {
+                    st.literal_until = Some((body, LiteralEnd::Inline));
+                    return Step::Break;
+                }
+                st.i = body.1;
+                Step::Next
+            }
+        }
+    }
+
+    /// Tells what the opening tag `tag_text` of the element `name` at `st.i`
+    /// starts, and the end of a raw element.
+    #[inline(always)]
+    fn nested_kind(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        name: &str,
+        tag_text: &str,
+        body: Pos,
+        raw_ends: &mut RawEnds,
+    ) -> (Option<Nested>, Option<Pos>) {
+        let inside = st
+            .stack
+            .last()
+            .map_or(self.markdown_inside, |f| f.markdown_inside);
+        let kind = if st.stack.is_empty() {
+            // The tag of the element itself.
+            Some(Nested::Element {
+                native_div: false,
+                markdown_inside: self.markdown_inside,
+            })
+        } else {
+            self.nested(name, tag_text, inside)
+        };
+        // The end of a raw element. Without a closer, the raw block
+        // is the tag alone, but with `markdown_in_html_blocks` alone
+        // the content of `<pre>` and the like is Markdown up to the
+        // end (oracle: `<div>`, `<pre>`, `</div>` gives an unclosed
+        // div with a raw `</div>`). The search reads only the lines
+        // of the container.
+        let mut raw_end = None;
+        let kind = match kind {
+            Some(Nested::Raw) => {
+                let bound = line.scope.min(line.lines.len());
+                let open = (line.j, st.i);
+                let ends = st.raw_ends(raw_ends);
+                raw_end = ends.end(line.lines.get(..bound).unwrap_or(&[]), open, body, name);
+                if raw_end.is_some() {
+                    kind
+                } else if is_verbatim(name)
+                    && self.ext(Extension::MarkdownInHtmlBlocks)
+                    && !self.ext(Extension::MarkdownAttribute)
+                {
+                    Some(Nested::Element {
+                        native_div: false,
+                        markdown_inside: inside,
+                    })
+                } else {
+                    Some(Nested::Tag { raw: true })
+                }
+            }
+            _ => kind,
+        };
+        // The parse reads no element past its depth limit.
+        let kind = match kind {
+            Some(Nested::Element { .. })
+                if !st.stack.is_empty() && st.stack.len() >= self.depth_left =>
+            {
+                Some(Nested::Tag { raw: false })
+            }
+            kind => kind,
+        };
+        (kind, raw_end)
+    }
+
+    /// Opens the element `name` with Markdown content at `st.i`, whose tag
+    /// ends at `body`.
+    #[inline(always)]
+    fn open_element(
+        self,
+        st: &mut RunState,
+        line: &ScanLine<'_>,
+        name: &Text,
+        body: Pos,
+        native_div: bool,
+        markdown_inside: bool,
+    ) -> Step {
+        let (j, i, t) = (line.j, st.i, line.t);
+        let is_div = name == "div" && self.ext(Extension::NativeDivs);
+        st.bare_open = is_div && body.0 == j && t.get(body.1..).is_some_and(blank);
+        let indent = if st.stack.is_empty() {
+            self.content_indent
+        } else if native_div {
+            0
+        } else {
+            line.lines
+                .get(body.0)
+                .and_then(|l| l.t().get(body.1..))
+                .filter(|rest| blank(rest))
+                .and_then(|_| line.lines.get(body.0 + 1))
+                .filter(|l| !l.is_blank())
+                .map_or(0, Ln::indent)
+        };
+        let frame = Frame {
+            open: (j, i),
+            name: name.clone(),
+            indent,
+            markdown_inside,
+            until: line.scope,
+            quoted: st.in_quote(),
+        };
+        st.stack.push(frame);
+        #[cfg(test)]
+        MOST_FRAMES.with(|m| m.set(m.get().max(st.stack.len())));
+        if body.0 > j {
+            // As on one line, the content of an element that
+            // is not a native div starts after the spaces
+            // that follow its tag (oracle: `<section`, `>
+            // </script>`, `    </section>` makes a code
+            // block).
+            st.literal_until = Some((
+                body,
+                LiteralEnd::Tag {
+                    raw: false,
+                    eats_space: !is_div,
+                },
+            ));
+            return Step::Break;
+        }
+        let tail = t.get(body.1..).unwrap_or("");
+        if is_div && !blank(tail) && super::indent(tail) >= 4 {
+            // The content of a native div starts with the
+            // spaces after its tag, so four of them start a
+            // code block (oracle: `<div>    x`, `    </div>`
+            // holds the closer in the code).
+            st.code_after = true;
+            return Step::Break;
+        }
+        st.after_tag(t, body);
+        // The content of another element starts after the
+        // spaces that follow its tag (oracle: `<section>
+        // </script>`, `    </section>` makes a code block).
+        st.comment_run = !is_div;
+        Step::Next
     }
 
     /// Tells whether `s` starts with an opening or a closing tag of the
@@ -1028,6 +1096,177 @@ impl<'a> CloserScan<'a> {
 /// Returns the line and byte position right after the `>` that ends the
 /// closing tag of a name of `len` bytes starting at `from`, within
 /// `lines[..limit]`. Returns `None` if no `>` follows.
+impl ScanLine<'_> {
+    fn view(&self) -> View<'_> {
+        View {
+            lines: self.lines,
+            at: self.off,
+        }
+    }
+
+    /// Turns a position of the token index into a position in `lines`.
+    fn local(&self, (line, byte): Pos) -> Pos {
+        (line - self.off, byte)
+    }
+}
+
+impl ByteAt {
+    /// Tells whether a block that a paragraph does not end can start at the
+    /// byte.
+    fn block_place(self, st: &RunState, line: &ScanLine<'_>) -> bool {
+        self.at_block_lead == Some(true)
+            && (st.i <= line.indent
+                || st.container_lead == Some(st.i)
+                || self.after_comment
+                || self.prev_after_tag)
+    }
+}
+
+impl RunState {
+    /// The line is in a block quote, whose lines the parse reads without
+    /// the markers.
+    fn in_quote(&self) -> bool {
+        self.quoted && self.container.is_some()
+    }
+
+    /// The memo of raw elements for the line: a block quote has its own.
+    fn raw_ends<'r>(&'r mut self, raw_ends: &'r mut RawEnds) -> &'r mut RawEnds {
+        if self.in_quote() {
+            &mut self.quote_ends
+        } else {
+            raw_ends
+        }
+    }
+
+    /// Starts the line `t` at `end_byte`, the end of a token that began on
+    /// an earlier line.
+    #[inline(always)]
+    fn literal_line(&mut self, t: &str, end_byte: usize, end_kind: LiteralEnd) {
+        self.literal_until = None;
+        self.i = end_byte;
+        match end_kind {
+            LiteralEnd::Inline => {
+                self.block_lead = None;
+            }
+            LiteralEnd::Tag { raw, eats_space } => {
+                let tail = t.get(end_byte..).unwrap_or("");
+                if !eats_space && !blank(tail) && super::indent(tail) >= 4 {
+                    self.code_after = true;
+                    self.i = t.len();
+                } else {
+                    self.block_lead = Some(true);
+                    self.comment_run = eats_space;
+                    self.tag_ended = !eats_space;
+                    if blank(tail) {
+                        self.block_start = true;
+                        self.code_after = raw;
+                    }
+                }
+            }
+            LiteralEnd::Comment => {
+                self.block_lead = Some(true);
+                self.comment_run = true;
+                if t.get(end_byte..).is_some_and(blank) {
+                    self.block_start = true;
+                    self.code_after = true;
+                }
+            }
+        }
+    }
+
+    /// The end of the tag on this line, the end of a block after it.
+    #[inline(always)]
+    fn after_tag(&mut self, t: &str, end: Pos) {
+        self.i = end.1;
+        self.block_start = t.get(end.1..).is_some_and(blank);
+        self.block_lead = Some(true);
+        self.tag_ended = true;
+    }
+
+    /// Goes on after a block tag that ends at `end`. The line stops when the
+    /// tag continues on a later line, or when indented text follows a tag
+    /// whose block does not eat the spaces.
+    #[inline(always)]
+    fn block_tag_end(
+        &mut self,
+        line: &ScanLine<'_>,
+        end: Pos,
+        raw: bool,
+        eats_space: bool,
+    ) -> Step {
+        if end.0 > line.j {
+            self.literal_until = Some((end, LiteralEnd::Tag { raw, eats_space }));
+            return Step::Break;
+        }
+        let tail = line.t.get(end.1..).unwrap_or("");
+        if !eats_space && !blank(tail) && super::indent(tail) >= 4 {
+            self.code_after = true;
+            return Step::Break;
+        }
+        self.code_after = raw && blank(tail);
+        self.after_tag(line.t, end);
+        if eats_space {
+            self.comment_run = true;
+        }
+        Step::Next
+    }
+
+    /// Reads a closing tag at `i` of the innermost open element, which is
+    /// not one of the element of the scan: the tag ends it.
+    #[inline(always)]
+    fn nested_close_tag_at(&mut self, line: &ScanLine<'_>, rest: &str) -> Option<Step> {
+        let top = self.stack.last()?;
+        if !matches!(tag_of(top.name.as_str(), rest), Some(Tag::Close)) {
+            return None;
+        }
+        let end = closing_tag_end_cached(
+            line.lines,
+            (line.j, self.i),
+            top.name.len(),
+            line.scope,
+            &mut self.no_close_gt,
+        )?;
+        self.stack.pop();
+        Some(self.block_tag_end(line, end, true, false))
+    }
+}
+
+/// Tells whether the fence `(c, n)` that opens on the line `j` has a
+/// closer below it. `no_fence_closer` is the memo of the searches with no
+/// closer.
+#[inline(always)]
+fn fence_closer_below(
+    lines: &[Ln],
+    off: usize,
+    j: usize,
+    (c, n): (char, usize),
+    no_fence_closer: &mut weavon_markdown_core::block::lines::FenceFailures,
+) -> bool {
+    let end = off + lines.len();
+    let closer_below = |count: bool| {
+        lines.get(j + 1..).is_some_and(|rest| {
+            rest.iter().any(|l| {
+                if count {
+                    crate::step(1);
+                }
+                closes_fence(l.t(), c, n)
+            })
+        })
+    };
+    let known = no_fence_closer.covers(FenceSearch::Closer, c, off + j, n, end);
+    #[cfg(test)]
+    if known {
+        crate::check_cache(&false, || closer_below(false));
+    }
+    if !known {
+        if closer_below(true) {
+            return true;
+        }
+        no_fence_closer.record(FenceSearch::Closer, c, off + j, n, end);
+    }
+    false
+}
+
 pub(super) fn closing_tag_end_in(lines: &[Ln], from: Pos, len: usize, limit: usize) -> Option<Pos> {
     let start = from.1 + len + 2;
     let bound = limit.min(lines.len());
