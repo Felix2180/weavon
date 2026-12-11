@@ -196,7 +196,7 @@ mod unix {
         let volume = if link { parent(path) } else { path };
         if network_share(volume)? {
             return Err(io::Error::other(
-                "the entry is on an SMB network share, and only the server knows who can change it",
+                "the entry is on a network volume, and only its server knows who can change it",
             ));
         }
         let acl_writers = if link {
@@ -247,7 +247,17 @@ mod unix {
         Ok(SMB.contains(&(volume.filesystem_type().0 as u32)))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// `true` for an entry on a volume that macOS does not mark as local,
+    /// for example an SMB, NFS or WebDAV mount or a folder of the
+    /// automounter. The owner and the mode there do not show the access
+    /// rules of the server.
+    #[cfg(target_os = "macos")]
+    fn network_share(path: &str) -> io::Result<bool> {
+        let volume = nix::sys::statfs::statfs(path)?;
+        Ok(!volume.flags().contains(nix::mount::MntFlags::MNT_LOCAL))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn network_share(_path: &str) -> io::Result<bool> {
         Ok(false)
     }
