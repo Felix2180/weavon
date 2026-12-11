@@ -547,7 +547,9 @@ class LinuxPackageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
-        cls.crate = tomllib.loads(CLI_MANIFEST.read_text(encoding="utf-8"))["package"]
+        manifest = tomllib.loads(CLI_MANIFEST.read_text(encoding="utf-8"))
+        cls.crate = manifest["package"]
+        (cls.program,) = [binary["name"] for binary in manifest["bin"]]
         cls.deb = cls.crate["metadata"]["deb"]
         cls.rpm = cls.crate["metadata"]["generate-rpm"]
         jobs = load_yaml(RELEASE_WORKFLOW)["jobs"]
@@ -593,7 +595,7 @@ class LinuxPackageTest(unittest.TestCase):
         for kind, source, dest, mode in self.all_assets():
             if dest == "/usr/bin/weavon":
                 with self.subTest(package=kind):
-                    self.assertEqual((source, mode), ("target/release/weavon", "755"))
+                    self.assertEqual((source, mode), (f"target/release/{self.program}", "755"))
         installed = {(kind, dest) for kind, _, dest, _ in self.all_assets()}
         self.assertIn(("deb", "/usr/bin/weavon"), installed)
         self.assertIn(("rpm", "/usr/bin/weavon"), installed)
