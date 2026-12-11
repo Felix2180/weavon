@@ -29,10 +29,15 @@ the maintainers follow.
 ## Maintainer rules
 
 - Keep the black-box rule of [`AGENTS.md`](AGENTS.md). Never read, copy, or
-  translate the source code or the test files of Pandoc.
+  translate the source code or the test files of Pandoc to write Weavon code
+  or tests. The black-box runners of `AGENTS.md` can run the Pandoc tests in
+  `$WEAVON_PANDOC_SRC/test` at run time.
 - Run the licence scan before each merge, as the contributing guide describes.
 - Get an independent review for a major change. Do not merge your own major
-  change without that review.
+  change without that review. A major change adds or changes a public
+  interface, a file format, a security boundary, a licence, or a release
+  step. When the author and the reviewer do not agree that a change is major,
+  the maintainers decide as in [Decisions](#decisions).
 - Answer security reports in the times of [`SECURITY.md`](SECURITY.md).
 - Make releases with the steps of the
   [contributing guide](docs/CONTRIBUTING.md#releases).
@@ -47,8 +52,9 @@ maintainers must agree.
 ## Stop being a maintainer
 
 A maintainer can step down at any time. A maintainer who does no project work
-for one year loses write access. That person can become a maintainer again
-through the same steps as a new maintainer.
+for one year loses write access. The other maintainers check the activity of
+each maintainer before each release and remove the write access. That person
+can become a maintainer again through the same steps as a new maintainer.
 
 ## Change this document
 
