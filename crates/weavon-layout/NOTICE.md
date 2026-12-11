@@ -3,7 +3,7 @@
 This crate contains material from the projects below. Each one keeps its own
 licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
-- The layout engine (`src/operations.rs`, `src/render.rs`, `src/style.rs`, `src/text.rs`), ported from `doclayout` 0.6 (BSD-3-Clause). The streaming layout sink, width rules, character width table, and `emojis` 0.1.5 base emoji table live in `weavon-layout-core`, which carries its own `NOTICE.md`.
+- The layout engine (`src/operations.rs`, `src/render.rs`, `src/render/`, `src/style.rs`, `src/text.rs`), ported from `doclayout` 0.6 (BSD-3-Clause). The streaming layout sink, width rules, character width table, and `emojis` 0.1.5 base emoji table live in `weavon-layout-core`, which carries its own `NOTICE.md`.
 
 ## `doclayout` 0.6
 
