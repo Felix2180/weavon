@@ -27,7 +27,7 @@ impl Work {
         work
     }
 
-    fn write(&self, name: &str, text: &str) {
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
         let path = self.0.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -141,7 +141,7 @@ fn init_lua_comes_from_the_first_data_folder_that_has_it() {
     for folder in ["dd", "home/.local/share/pandoc", "xdg/pandoc", "extra"] {
         work.write(
             &format!("{folder}/init.lua"),
-            &format!("io.stderr:write('{folder}\\n')\n"),
+            format!("io.stderr:write('{folder}\\n')\n"),
         );
     }
     work.write("dir/init.lua/x", "");
@@ -190,6 +190,33 @@ fn an_error_in_init_lua_stops_the_script_that_runs_it() {
     assert_eq!(
         text(&output.stderr),
         "Error running Lua:\nCouldn't load 'init.lua':\n[string \"error(\"boom\")...\"]:1: boom\n"
+    );
+}
+
+#[test]
+fn a_binary_init_lua_runs_and_a_nul_byte_ends_the_chunk_name() {
+    let work = Work::new("bytes");
+    work.write("dd/init.lua", "");
+    work.write(
+        "dump.lua",
+        "local f = io.open(arg[1], 'wb') f:write(string.dump(load('INIT_RAN = \\'binary\\''))) f:close()\n",
+    );
+    work.write(
+        "peek.lua",
+        "function Pandoc(doc) doc.blocks:insert(pandoc.Para(tostring(INIT_RAN))) return doc end\n",
+    );
+    let output = work.compat(&["lua", "dump.lua", "dd/init.lua"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let args = ["--data-dir=dd", "in.md", "-L", "peek.lua", "-t", "plain"];
+    let output = work.compat(&args);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output.stdout), "Hi\n\nbinary\n");
+    work.write("dd/init.lua", b"INIT_RAN = 1 -- a\0b\nerror('boom')\n");
+    let output = work.compat(&args);
+    assert_eq!(output.status.code(), Some(83));
+    assert_eq!(
+        text(&output.stderr),
+        "Error running filter 'peek.lua':\nCouldn't load 'init.lua':\n[string \"INIT_RAN = 1 -- a\"]:2: boom\n"
     );
 }
 

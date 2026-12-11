@@ -5,9 +5,9 @@
 //! `Double`, the keys of an object are in order, and the document types use
 //! the JSON form of `pandoc-types`.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Table, Value};
 use weavon_ast::SortCold as _;
-use weavon_ast::json::{value_from_json, value_to_json};
+use weavon_ast::json::{value_from_json_with_limit, value_to_json};
 use weavon_ast::{Block, Inline, Pandoc};
 
 use crate::construct::Call;
@@ -18,6 +18,10 @@ use crate::peek::{
 use crate::push;
 use crate::runtime;
 pub(crate) use weavon_core::shared::meta_context::write_string;
+
+mod decode;
+
+use decode::{LuaParseErr, LuaParser};
 
 /// A JSON value with the keys of each object in order.
 enum Json {
@@ -77,7 +81,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             if typed && may_be_typed_json(text) {
                 crate::runtime::charge_host_work(lua, (text.len() as u64).min(100_000_000))?;
                 crate::tree::check_can_alloc_peek(cx, text.len().saturating_mul(4))?;
-                if let Some(value) = decode_typed(lua, text)? {
+                if let Some(value) = decode_typed(cx, text)? {
                     return Ok(vec![value]);
                 }
             }
@@ -169,11 +173,26 @@ impl EncodeTracker {
     }
 }
 
-/// Reads the JSON text of a document value into a [`Json`] value.
-fn document_json(text: &str, max_depth: usize) -> Result<Json, Fail> {
-    Parser::new(text, max_depth.saturating_mul(4))
-        .document()
-        .map_err(|()| Fail::Error(PeekError::throw("internal error: bad JSON".into())))
+/// In the JSON form of a document, a table body puts a block nine levels
+/// below its table.
+fn json_depth(max_depth: usize) -> usize {
+    max_depth.saturating_mul(9).saturating_add(2)
+}
+
+fn element_json<T: Sync>(
+    element: &T,
+    levels: usize,
+    max_depth: usize,
+    to_text: fn(&T) -> String,
+) -> Result<(usize, Json), Fail> {
+    let (bytes, json) = crate::bridge::on_enough_stack(levels, || {
+        let text = to_text(element);
+        let json = Parser::new(&text, json_depth(max_depth)).document();
+        (text.len(), json)
+    })?;
+    let json =
+        json.map_err(|()| Fail::Error(PeekError::throw("internal error: bad JSON".into())))?;
+    Ok((bytes, json))
 }
 
 fn to_json(
@@ -185,6 +204,7 @@ fn to_json(
     if depth > cx.max_depth {
         return Err(Fail::Error(PeekError::throw(depth_message(cx.max_depth))));
     }
+    crate::bridge::ensure_stack(0)?;
     tracker.account(cx, std::mem::size_of::<Json>())?;
     Ok(match value {
         Value::Nil => Json::Null,
@@ -204,23 +224,44 @@ fn to_json(
             }
             let thrown = |error: PeekError| Fail::Error(error.thrown());
             let type_name = node_type_name(value).unwrap_or("");
-            let text = match cx.object(type_name, value).map_err(thrown)? {
-                Node::Inline(inline) => value_to_json(&inline.to_ast()),
-                Node::Block(block) => value_to_json(&block.to_ast()),
-                Node::Pandoc(doc) => weavon_ast::json::to_json(&doc.to_ast()),
-                Node::Attr(attr) => value_to_json(attr.get()),
-                Node::Citation(citation) => value_to_json(&citation.to_ast()),
-                Node::Caption(caption) => value_to_json(&caption.to_ast()),
-                Node::Cell(cell) => value_to_json(&cell.to_ast()),
-                Node::Row(row) => value_to_json(&row.to_ast()),
-                Node::TableHead(head) => value_to_json(&head.to_ast()),
-                Node::TableFoot(foot) => value_to_json(&foot.to_ast()),
-                Node::TableBody(body) => value_to_json(&body.to_ast()),
-                Node::ListAttributes(attributes) => value_to_json(&attributes),
+            let node = cx.object(type_name, value).map_err(thrown)?;
+            let levels = node.stats().child_height as usize;
+            let max_depth = cx.max_depth;
+            let (bytes, json) = match node {
+                Node::Inline(inline) => {
+                    element_json(&inline.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Block(block) => {
+                    element_json(&block.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Pandoc(doc) => {
+                    element_json(&doc.to_ast(), levels, max_depth, weavon_ast::json::to_json)?
+                }
+                Node::Attr(attr) => element_json(attr.get(), levels, max_depth, value_to_json)?,
+                Node::Citation(citation) => {
+                    element_json(&citation.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Caption(caption) => {
+                    element_json(&caption.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::Cell(cell) => element_json(&cell.to_ast(), levels, max_depth, value_to_json)?,
+                Node::Row(row) => element_json(&row.to_ast(), levels, max_depth, value_to_json)?,
+                Node::TableHead(head) => {
+                    element_json(&head.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::TableFoot(foot) => {
+                    element_json(&foot.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::TableBody(body) => {
+                    element_json(&body.to_ast(), levels, max_depth, value_to_json)?
+                }
+                Node::ListAttributes(attributes) => {
+                    element_json(&attributes, levels, max_depth, value_to_json)?
+                }
                 Node::AttributeList(_) | Node::Version(_) => return Err(Fail::NoToJson),
             };
-            tracker.account(cx, text.len())?;
-            document_json(&text, cx.max_depth)?
+            tracker.account(cx, bytes)?;
+            json
         }
         Value::Table(table) => table_json(cx, table, depth, tracker)?,
         _ => return Err(Fail::NoToJson),
@@ -261,13 +302,15 @@ fn table_json(
                 let items: Vec<Inline> = cx
                     .inlines_fuzzy(&value)
                     .map_err(|e| Fail::Error(e.thrown()))?;
-                return document_json(&value_to_json(&items), cx.max_depth);
+                return element_json(&items, cx.max_depth, cx.max_depth, value_to_json)
+                    .map(|(_, json)| json);
             }
             Some("Blocks") => {
                 let items: Vec<Block> = cx
                     .blocks_fuzzy(&value)
                     .map_err(|e| Fail::Error(e.thrown()))?;
-                return document_json(&value_to_json(&items), cx.max_depth);
+                return element_json(&items, cx.max_depth, cx.max_depth, value_to_json)
+                    .map(|(_, json)| json);
             }
             _ => {}
         }
@@ -448,298 +491,43 @@ fn may_be_typed_json(text: &str) -> bool {
     }
 }
 
+enum Typed {
+    Inline(Inline),
+    Block(Block),
+    Pandoc(Pandoc),
+    Inlines(Vec<Inline>),
+    Blocks(Vec<Block>),
+}
+
 /// Tries the document types in the order of Pandoc.
-fn decode_typed(lua: &Lua, text: &str) -> Peek<Option<Value>> {
+fn decode_typed(cx: &Cx, text: &str) -> Peek<Option<Value>> {
+    let lua = cx.lua;
+    let limit = json_depth(cx.max_depth);
     let first = text.trim_start().as_bytes().first().copied();
-    if first == Some(b'{') {
-        if let Ok(inline) = value_from_json::<Inline>(text) {
-            return Ok(Some(push::inline(lua, &inline)?));
-        }
-        if let Ok(block) = value_from_json::<Block>(text) {
-            return Ok(Some(push::block(lua, &block)?));
-        }
-        if let Ok(doc) = value_from_json::<Pandoc>(text) {
-            return Ok(Some(push::pandoc(lua, &doc)?));
-        }
-    } else if first == Some(b'[') {
-        if let Ok(inlines) = value_from_json::<Vec<Inline>>(text) {
-            return Ok(Some(push::inlines(lua, &inlines)?));
-        }
-        if let Ok(blocks) = value_from_json::<Vec<Block>>(text) {
-            return Ok(Some(push::blocks(lua, &blocks)?));
-        }
-    }
-    Ok(None)
-}
-
-enum LuaParseErr {
-    Syntax,
-    Error(PeekError),
-}
-
-impl From<mlua::Error> for LuaParseErr {
-    fn from(err: mlua::Error) -> Self {
-        LuaParseErr::Error(err.into())
-    }
-}
-
-/// Direct-to-Lua JSON parser: streams JSON values straight into Lua tables and
-/// strings so Lua's own memory limit bounds memory without building a duplicate
-/// Rust `Json` tree.
-struct LuaParser<'a> {
-    lua: &'a Lua,
-    bytes: &'a [u8],
-    at: usize,
-    max_depth: usize,
-    steps: usize,
-    list_mt: Option<Table>,
-}
-
-impl<'a> LuaParser<'a> {
-    fn new(lua: &'a Lua, text: &'a str, max_depth: usize) -> Self {
-        Self {
-            lua,
-            bytes: text.as_bytes(),
-            at: 0,
-            max_depth,
-            steps: 0,
-            list_mt: None,
-        }
-    }
-
-    fn tick(&mut self) -> Result<(), LuaParseErr> {
-        self.steps = self.steps.saturating_add(1);
-        if self.steps.is_multiple_of(1024) {
-            crate::runtime::charge_host_work(self.lua, 1024).map_err(LuaParseErr::Error)?;
-        }
-        Ok(())
-    }
-
-    fn list_metatable(&mut self) -> Result<Table, LuaParseErr> {
-        if let Some(mt) = &self.list_mt {
-            return Ok(mt.clone());
-        }
-        let mt = push::metatable(self.lua, "List")?;
-        self.list_mt = Some(mt.clone());
-        Ok(mt)
-    }
-
-    fn document(&mut self) -> Result<Value, LuaParseErr> {
-        let value = self.value(0)?;
-        self.space();
-        if self.at == self.bytes.len() {
-            Ok(value)
+    let typed = crate::bridge::on_enough_stack(cx.max_depth, || {
+        if first == Some(b'{') {
+            value_from_json_with_limit(text, limit)
+                .map(Typed::Inline)
+                .or_else(|_| value_from_json_with_limit(text, limit).map(Typed::Block))
+                .or_else(|_| value_from_json_with_limit(text, limit).map(Typed::Pandoc))
+                .ok()
+        } else if first == Some(b'[') {
+            value_from_json_with_limit(text, limit)
+                .map(Typed::Inlines)
+                .or_else(|_| value_from_json_with_limit(text, limit).map(Typed::Blocks))
+                .ok()
         } else {
-            Err(LuaParseErr::Syntax)
+            None
         }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
-    }
-
-    fn space(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
-        }
-    }
-
-    fn literal(&mut self, word: &str, value: Value) -> Result<Value, LuaParseErr> {
-        if self.bytes.get(self.at..self.at + word.len()) == Some(word.as_bytes()) {
-            self.at += word.len();
-            Ok(value)
-        } else {
-            Err(LuaParseErr::Syntax)
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Value, LuaParseErr> {
-        if depth > self.max_depth {
-            return Err(LuaParseErr::Syntax);
-        }
-        self.tick()?;
-        self.space();
-        match self.peek().ok_or(LuaParseErr::Syntax)? {
-            b'n' => self.literal("null", null()),
-            b't' => self.literal("true", Value::Boolean(true)),
-            b'f' => self.literal("false", Value::Boolean(false)),
-            b'"' => {
-                let s = self.string_bytes()?;
-                Ok(Value::String(self.lua.create_string(&s)?))
-            }
-            b'[' => {
-                self.at += 1;
-                let table = self.lua.create_table()?;
-                table.set_metatable(Some(self.list_metatable()?))?;
-                self.space();
-                if self.peek() == Some(b']') {
-                    self.at += 1;
-                    return Ok(Value::Table(table));
-                }
-                let mut index = 0usize;
-                loop {
-                    let item = self.value(depth + 1)?;
-                    index = index.saturating_add(1);
-                    push::raw_set_index(&table, index, item)?;
-                    self.space();
-                    match self.peek() {
-                        Some(b',') => self.at += 1,
-                        Some(b']') => {
-                            self.at += 1;
-                            return Ok(Value::Table(table));
-                        }
-                        _ => return Err(LuaParseErr::Syntax),
-                    }
-                }
-            }
-            b'{' => {
-                self.at += 1;
-                let table = self.lua.create_table()?;
-                self.space();
-                if self.peek() == Some(b'}') {
-                    self.at += 1;
-                    return Ok(Value::Table(table));
-                }
-                loop {
-                    self.space();
-                    if self.peek() != Some(b'"') {
-                        return Err(LuaParseErr::Syntax);
-                    }
-                    let key_bytes = self.string_bytes()?;
-                    self.space();
-                    if self.peek() != Some(b':') {
-                        return Err(LuaParseErr::Syntax);
-                    }
-                    self.at += 1;
-                    let item = self.value(depth + 1)?;
-                    let lua_key = self.lua.create_string(&key_bytes)?;
-                    // Aeson rule: first of two equal keys wins. No JSON value
-                    // decodes to Lua `nil` (`null` is `pandoc.json.null`).
-                    if matches!(table.raw_get::<Value>(lua_key.clone())?, Value::Nil) {
-                        table.raw_set(lua_key, item)?;
-                    }
-                    self.space();
-                    match self.peek() {
-                        Some(b',') => self.at += 1,
-                        Some(b'}') => {
-                            self.at += 1;
-                            return Ok(Value::Table(table));
-                        }
-                        _ => return Err(LuaParseErr::Syntax),
-                    }
-                }
-            }
-            _ => self.number(),
-        }
-    }
-
-    fn number(&mut self) -> Result<Value, LuaParseErr> {
-        let start = self.at;
-        if self.peek() == Some(b'-') {
-            self.at += 1;
-        }
-        let digits = |parser: &mut Self| {
-            let begin = parser.at;
-            while matches!(parser.peek(), Some(b'0'..=b'9')) {
-                parser.at += 1;
-            }
-            parser.at - begin
-        };
-        let whole_start = self.at;
-        let whole = digits(self);
-        if whole == 0 || (whole > 1 && self.bytes.get(whole_start) == Some(&b'0')) {
-            return Err(LuaParseErr::Syntax);
-        }
-        if self.peek() == Some(b'.') {
-            self.at += 1;
-            if digits(self) == 0 {
-                return Err(LuaParseErr::Syntax);
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.at += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.at += 1;
-            }
-            if digits(self) == 0 {
-                return Err(LuaParseErr::Syntax);
-            }
-        }
-        let text = std::str::from_utf8(self.bytes.get(start..self.at).ok_or(LuaParseErr::Syntax)?)
-            .map_err(|_| LuaParseErr::Syntax)?;
-        text.parse::<f64>()
-            .map(|number| Value::Number(number + 0.0))
-            .map_err(|_| LuaParseErr::Syntax)
-    }
-
-    fn hex4(&mut self) -> Result<u32, LuaParseErr> {
-        let text = self
-            .bytes
-            .get(self.at..self.at + 4)
-            .ok_or(LuaParseErr::Syntax)?;
-        let text = std::str::from_utf8(text).map_err(|_| LuaParseErr::Syntax)?;
-        let value = u32::from_str_radix(text, 16).map_err(|_| LuaParseErr::Syntax)?;
-        self.at += 4;
-        Ok(value)
-    }
-
-    fn string_bytes(&mut self) -> Result<Vec<u8>, LuaParseErr> {
-        self.at += 1;
-        let mut out = Vec::new();
-        loop {
-            let byte = self.peek().ok_or(LuaParseErr::Syntax)?;
-            self.at += 1;
-            match byte {
-                b'"' => {
-                    if std::str::from_utf8(&out).is_err() {
-                        return Err(LuaParseErr::Syntax);
-                    }
-                    return Ok(out);
-                }
-                b'\\' => {
-                    let escape = self.peek().ok_or(LuaParseErr::Syntax)?;
-                    self.at += 1;
-                    let c = match escape {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            let first = self.hex4()?;
-                            let code = if (0xD800..0xDC00).contains(&first)
-                                && self.bytes.get(self.at..self.at + 2) == Some(b"\\u")
-                            {
-                                let save = self.at;
-                                self.at += 2;
-                                let second = self.hex4()?;
-                                if (0xDC00..0xE000).contains(&second) {
-                                    0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
-                                } else {
-                                    self.at = save;
-                                    return Err(LuaParseErr::Syntax);
-                                }
-                            } else {
-                                first
-                            };
-                            char::from_u32(code).ok_or(LuaParseErr::Syntax)?
-                        }
-                        _ => return Err(LuaParseErr::Syntax),
-                    };
-                    out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
-                }
-                0..0x20 => return Err(LuaParseErr::Syntax),
-                other => out.push(other),
-            }
-            if out.len().is_multiple_of(4096) {
-                self.tick()?;
-                crate::tree::check_can_alloc_lua(self.lua, out.capacity())?;
-            }
-        }
-    }
+    })?;
+    Ok(match typed {
+        Some(Typed::Inline(inline)) => Some(push::inline(lua, &inline)?),
+        Some(Typed::Block(block)) => Some(push::block(lua, &block)?),
+        Some(Typed::Pandoc(doc)) => Some(push::pandoc(lua, &doc)?),
+        Some(Typed::Inlines(inlines)) => Some(push::inlines(lua, &inlines)?),
+        Some(Typed::Blocks(blocks)) => Some(push::blocks(lua, &blocks)?),
+        None => None,
+    })
 }
 
 /// JSON parser used by `document_json` to normalize Pandoc AST JSON objects

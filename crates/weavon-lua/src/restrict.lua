@@ -100,3 +100,11 @@ load = function(chunk, chunkname, mode, ...)
   end
   return load_any_mode(chunk, chunkname, text_mode, ...)
 end
+
+local concat, pack, output = table.concat, table.pack, nil
+print = function(...)
+  local parts = pack(...)
+  for index = 1, parts.n do parts[index] = tostring(parts[index]) end
+  if output then output(concat(parts, '\t', 1, parts.n) .. '\n') end
+end
+return function(write) output = write end

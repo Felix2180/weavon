@@ -244,10 +244,9 @@ end
 -- function returns the results of the last input at the end of the input,
 -- or one nil when it ran no line.
 --
--- The REPL reads `io.stdin`, so restricted mode, which has no `io`, has no
--- REPL. A blocking read is not a Lua instruction, so the deadline and the
+-- A blocking read is not a Lua instruction, so the deadline and the
 -- instruction limit stop the REPL between two lines.
-local io_lib, debug_lib = io, debug
+local io_lib, debug_lib, full_mode = io, debug, native.full_mode
 local load, xpcall, tostring, type, error = load, xpcall, tostring, type, error
 local pack, unpack = table.pack, table.unpack
 local globals = _ENV
@@ -329,7 +328,7 @@ function cli.repl(...)
       .. '\n\twhile retrieving function argument env'
       .. '\n\twhile retrieving arguments for function repl', 0)
   end
-  if not io_lib then error('pandoc.cli.repl needs the io library of full mode', 2) end
+  if not full_mode then error('pandoc.cli.repl needs the io library of full mode', 2) end
   if env then
     for key, value in pairs(globals) do env[key] = value end
   else

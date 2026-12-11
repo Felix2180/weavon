@@ -266,6 +266,7 @@ fn inner_level(level: usize, max_depth: usize) -> mlua::Result<usize> {
     if level >= max_depth {
         return Err(mlua::Error::runtime(crate::peek::depth_message(max_depth)));
     }
+    crate::bridge::ensure_stack(0)?;
     Ok(level + 1)
 }
 

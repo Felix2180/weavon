@@ -48,12 +48,16 @@ pub enum Mode {
 /// when the caller set no deadline of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RuntimeLimits {
-    /// The largest number of Lua VM instructions and instrumented C loop
-    /// steps that the state can run.
+    /// The largest number of steps that the state can run.
     ///
-    /// Lua VM instructions are checked every 1000 instructions, and long C
-    /// loops in `string.*`, `table.*`, `lpeg`, and `re` are polled every 1024
-    /// iterations against the same budget, deadline, and cancel token.
+    /// A Lua VM instruction is one step. Lua VM instructions are checked
+    /// every 1000 instructions, and long C loops in `string.*`, `table.*`,
+    /// `lpeg`, and `re` are polled every 1024 iterations against the same
+    /// budget, deadline, and cancel token. The work inside one instruction
+    /// is steps too, for example a compare, a hash or a copy of a long
+    /// string, the conversion of a string to a number, a move of many
+    /// values, or the parse of a chunk. The next instruction, poll or token
+    /// of a parse charges it.
     pub max_instructions: Option<u64>,
     /// The largest number of bytes that the state (Lua heap plus shared Rust
     /// AST nodes) can allocate.
@@ -84,10 +88,6 @@ impl RuntimeLimits {
 /// The number of VM instructions between two checks of the budget.
 const HOOK_INTERVAL: u32 = 1000;
 
-/// The registry key of the functions of the `debug` library with no guard,
-/// for the code of the crate (`debug_guard.c`).
-pub(crate) const RAW_DEBUG: &str = "weavon.debug.raw";
-
 /// The message of the error that stops a script at the instruction limit.
 pub const INSTRUCTION_LIMIT_MESSAGE: &str = "the script reached the Lua instruction limit";
 
@@ -115,6 +115,7 @@ pub(crate) struct VmControl {
     fatal: RefCell<Option<String>>,
     max_memory: Cell<Option<usize>>,
     host_used: RefCell<Option<Rc<Cell<usize>>>>,
+    tainted: Cell<bool>,
     #[cfg(test)]
     steps_charged: Cell<u64>,
 }
@@ -129,6 +130,7 @@ impl VmControl {
             fatal: RefCell::new(None),
             max_memory: Cell::new(None),
             host_used: RefCell::new(None),
+            tainted: Cell::new(false),
             #[cfg(test)]
             steps_charged: Cell::new(0),
         }
@@ -243,6 +245,14 @@ impl VmControl {
         self.fatal.borrow_mut().take()
     }
 
+    pub(crate) fn taint(&self) {
+        self.tainted.set(true);
+    }
+
+    fn take_taint(&self) -> bool {
+        self.tainted.replace(false)
+    }
+
     pub(crate) fn reset(&self, budget: Option<u64>) {
         self.deadline.set(None);
         *self.cancel.borrow_mut() = None;
@@ -288,11 +298,11 @@ fn use_environment_locale() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // A failure keeps the C locale, as a program without the call has.
-        if let Ok(lua) = Lua::new_with(StdLib::OS, LuaOptions::default()) {
-            let _ = lua.load("os.setlocale('', 'ctype')").exec();
-        }
+        let _ = crate::c_os::setlocale(Some(""), "ctype");
     });
 }
+
+pub(crate) const PRINT_OUTPUT: &str = "weavon.print_output";
 
 /// One Lua 5.4.8 state.
 ///
@@ -308,6 +318,15 @@ pub struct LuaRuntime {
     /// `true` when the state has the hook that counts instructions and
     /// checks the interrupt.
     hooked: Cell<bool>,
+    host_hook: Cell<crate::bridge::HookState>,
+    locale: Option<String>,
+}
+
+impl Drop for LuaRuntime {
+    fn drop(&mut self) {
+        crate::bridge::close_finalizers(&self.lua);
+        self.restore_locale_if_changed();
+    }
 }
 
 impl LuaRuntime {
@@ -318,9 +337,12 @@ impl LuaRuntime {
 
     /// Makes a Lua state with the libraries of `mode` and the given limits.
     pub fn with_limits(mode: Mode, limits: RuntimeLimits) -> Result<Self, Error> {
-        if mode == Mode::Full {
-            use_environment_locale();
-        }
+        let locale = (mode == Mode::Full)
+            .then(|| {
+                use_environment_locale();
+                crate::c_os::setlocale(None, "all")
+            })
+            .flatten();
         let lua = match mode {
             Mode::Full => full_state(),
             Mode::Restricted | Mode::Sandboxed => {
@@ -333,18 +355,21 @@ impl LuaRuntime {
             }
         };
         if mode != Mode::Full {
-            lua.load(crate::chunks::restrict())
+            let set_output: mlua::Function = lua
+                .load(crate::chunks::restrict())
                 .set_name("=weavon setup")
-                .call::<()>(PATTERN_LIMIT_MESSAGE)
+                .call(PATTERN_LIMIT_MESSAGE)
+                .map_err(|e| to_error(&e))?;
+            lua.set_named_registry_value(PRINT_OUTPUT, set_output)
                 .map_err(|e| to_error(&e))?;
         }
-        if mode == Mode::Sandboxed {
-            crate::sandbox::install(&lua).map_err(|e| to_error(&e))?;
-        }
+        let file_metatable = if mode == Mode::Sandboxed {
+            Some(crate::sandbox::install(&lua).map_err(|e| to_error(&e))?)
+        } else {
+            None
+        };
         if mode != Mode::Full {
-            lua.load(crate::chunks::no_finalizers())
-                .set_name("=weavon finalizers")
-                .call::<()>(FINALIZER_MESSAGE)
+            crate::bridge::refuse_finalizers(&lua, FINALIZER_MESSAGE, file_metatable)
                 .map_err(|e| to_error(&e))?;
             lua.set_app_data(NoFinalizers);
         }
@@ -355,6 +380,7 @@ impl LuaRuntime {
         lua.set_app_data(Rc::clone(&control));
         crate::bridge::install_control(&lua, Rc::clone(&control)).map_err(|e| to_error(&e))?;
         lua.set_app_data(limits);
+        lua.set_app_data(mode);
         crate::lpeg::install(&lua, mode).map_err(|e| to_error(&e))?;
         if let Some(bytes) = limits.max_memory {
             lua.set_memory_limit(bytes).map_err(|e| to_error(&e))?;
@@ -363,12 +389,26 @@ impl LuaRuntime {
         if limits.max_instructions.is_some() {
             set_instruction_hook(&lua, Rc::clone(&control)).map_err(|e| to_error(&e))?;
         }
+        let host_hook = Cell::new(crate::bridge::hook_state(&lua));
         Ok(LuaRuntime {
             lua,
             mode,
             control,
             hooked: Cell::new(limits.max_instructions.is_some()),
+            host_hook,
+            locale,
         })
+    }
+
+    pub(crate) fn restore_locale_if_changed(&self) -> bool {
+        let Some(start) = &self.locale else {
+            return false;
+        };
+        if crate::c_os::setlocale(None, "all").as_ref() == Some(start) {
+            return false;
+        }
+        crate::c_os::setlocale(Some(start), "all");
+        true
     }
 
     /// Stops each running script of the state when `deadline` passes or
@@ -394,6 +434,7 @@ impl LuaRuntime {
         if !self.hooked.get() {
             set_instruction_hook(&self.lua, Rc::clone(&self.control)).map_err(|e| to_error(&e))?;
             self.hooked.set(true);
+            self.host_hook.set(crate::bridge::hook_state(&self.lua));
         }
         Ok(())
     }
@@ -411,6 +452,25 @@ impl LuaRuntime {
     /// Returns `true` when this state stopped on a limit, deadline, cancel, or fatal error.
     pub(crate) fn is_stopped(&self) -> bool {
         self.control.is_stopped()
+    }
+
+    pub(crate) fn take_taint(&self) -> bool {
+        self.control.take_taint()
+    }
+
+    pub(crate) fn clear_taint(&self) {
+        self.control.tainted.set(false);
+    }
+
+    pub(crate) fn keeps_host_hook(&self) -> bool {
+        crate::bridge::hook_state(&self.lua) == self.host_hook.get()
+    }
+
+    pub(crate) fn run_uncounted<T>(&self, setup: impl FnOnce() -> T) -> T {
+        let remaining = self.control.remaining_instructions.replace(None);
+        let result = setup();
+        self.control.set_max_instructions(remaining);
+        result
     }
 
     /// Resets per-run instruction, deadline, cancel, and memory counters for pool reuse.
@@ -457,22 +517,19 @@ pub(crate) fn load_code<'a>(lua: &'a Lua, mode: Mode, source: &'a [u8]) -> mlua:
 fn full_state() -> Lua {
     // SAFETY: `Lua::unsafe_new_with` is `unsafe` because the libraries
     // `debug` and `package` let Lua code break the invariants of `mlua`:
-    // `debug` can change the upvalue of a Rust function and the metatable
-    // of a userdata value, and `package.loadlib` loads C code. Pandoc gives
-    // each filter these libraries, and `Lua::new_with` refuses them, so no
-    // safe call gives the state of Pandoc. The argument for this call has
-    // four parts.
-    // 1. The `debug` library of this crate (`debug_guard.c`) refuses each
-    //    change of the upvalues of a C function, of the metatable or the
-    //    user values of a userdata, and of a local of a C frame. It gives a
-    //    script a table of its own in place of the registry.
-    // 2. The Lua code of full mode is a script that the user of the
-    //    program names on the command line. It has the trust of the
-    //    program, as a filter of Pandoc has. A document is data: no
-    //    function of this crate runs text of a document as Lua code.
-    // 3. A caller that runs scripts from another source must use
-    //    `Mode::Restricted`, which calls the safe `Lua::new_with`.
-    // 4. The call itself has no precondition on its arguments. The values
+    // `debug` can change the metatable of a userdata value, and
+    // `package.loadlib` loads C code. Pandoc gives each filter these
+    // libraries, and `Lua::new_with` refuses them, so no safe call gives
+    // the state of Pandoc. The argument for this call has three parts.
+    // 1. The Lua code of full mode is a script that the user of the
+    //    program names on the command line. It has the access of the
+    //    program, as a filter of Pandoc has. With `package.loadlib` it can
+    //    already run any C code. A document is data, and no function of
+    //    this crate runs text of a document as Lua code.
+    // 2. A caller that runs scripts from another source must use
+    //    `Mode::Restricted` or `Mode::Sandboxed`, which call the safe
+    //    `Lua::new_with`.
+    // 3. The call itself has no precondition on its arguments. The values
     //    `StdLib::ALL` and `LuaOptions::default()` are constants.
     unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) }
 }
@@ -485,8 +542,6 @@ fn full_state() -> Lua {
 /// without invoking `xpcall` message handlers, `__close` metamethods, or letting
 /// `pcall`/`coroutine.resume` swallow the stop. Neither this hook nor
 /// `weavon_poll_interrupt` ever calls `lua_sethook` on the running thread.
-/// A script hook of `debug.sethook` runs after this hook and does not
-/// replace it (`debug_guard.c`).
 fn set_instruction_hook(lua: &Lua, control: Rc<VmControl>) -> mlua::Result<()> {
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),

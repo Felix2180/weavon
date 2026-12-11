@@ -464,6 +464,10 @@ The `weavon` program runs the conversion on a thread with a 1 GiB stack and
 sets `max_nesting_depth` to 16384. A library user gets the default limit of 128
 levels, which is safe on a thread with a 2 MB stack.
 
+A C call of Lua, a recursive walk of an LPeg pattern and the captures of an
+LPeg match read the stack that is left on their thread. Each one stops with a
+Lua error before the stack ends.
+
 ## ADR. Hot and cold split crates
 
 [ADR 36](ADR.md#adr-36-hot-and-cold-split-crates) records this decision.

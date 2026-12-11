@@ -8,7 +8,7 @@
 //! - `getmetatable` and replaced `os.getenv` are C functions that preserve exact
 //!   Lua argument-error formatting on tail calls (I-LUA-02, I-LUA-26).
 
-use std::ffi::{c_char, c_uint, c_void};
+use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
 use mlua::{
@@ -29,10 +29,15 @@ mod ffi {
         -> std::ffi::c_int;
         pub(super) fn weavon_make_getenv(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
         pub(super) fn weavon_install_ctrl(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_refuse_finalizers(state: *mut mlua::ffi::lua_State)
+        -> std::ffi::c_int;
+        pub(super) fn weavon_track_files(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_close_finalizers(state: *mut mlua::ffi::lua_State);
     }
 
     unsafe extern "C" {
         pub(super) fn weavon_user_home(out: *mut std::ffi::c_char, cap: usize) -> std::ffi::c_int;
+        pub(super) fn weavon_stack_left(at: *const std::ffi::c_void) -> usize;
     }
 }
 
@@ -64,7 +69,7 @@ unsafe fn write_to_c_buf(msg: &str, buf: *mut c_char, cap: usize) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn weavon_check_interrupt_rs(
     ctrl: *mut c_void,
-    steps: c_uint,
+    steps: u64,
     buf: *mut c_char,
     cap: usize,
 ) -> usize {
@@ -75,7 +80,7 @@ pub extern "C" fn weavon_check_interrupt_rs(
         // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
         // registry userdata until `__gc` runs on `lua_close`.
         let control = unsafe { &*(ctrl as *const VmControl) };
-        match control.tick(u64::from(steps)) {
+        match control.tick(steps) {
             Some(msg) => unsafe { write_to_c_buf(&msg, buf, cap) },
             None => 0,
         }
@@ -153,6 +158,24 @@ pub extern "C" fn weavon_check_alloc_rs(
     result.unwrap_or(1)
 }
 
+/// Marks the state of `ctrl`, so the pool does not use it again.
+#[allow(
+    unsafe_code,
+    reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
+)]
+#[unsafe(no_mangle)]
+pub extern "C" fn weavon_taint_rs(ctrl: *mut c_void) {
+    if ctrl.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `ctrl` is an active `Rc<VmControl>` pointer owned by Lua's
+        // registry userdata until `__gc` runs on `lua_close`.
+        let control = unsafe { &*(ctrl as *const VmControl) };
+        control.taint();
+    }));
+}
+
 /// Releases the `Rc<VmControl>` reference owned by Lua's registry userdata on `lua_close`.
 #[allow(
     unsafe_code,
@@ -191,6 +214,131 @@ pub(crate) fn install_control(lua: &Lua, control: Rc<VmControl>) -> mlua::Result
         return Err(err);
     }
     Ok(())
+}
+
+pub(crate) fn refuse_finalizers(
+    lua: &Lua,
+    message: &str,
+    allowed: Option<Table>,
+) -> mlua::Result<()> {
+    let refuse = bridge_fn(lua, ffi::weavon_refuse_finalizers)?;
+    match allowed {
+        Some(metatable) => refuse.call((message, metatable)),
+        None => refuse.call(message),
+    }
+}
+
+pub(crate) fn track_files(lua: &Lua) -> mlua::Result<Table> {
+    bridge_fn(lua, ffi::weavon_track_files)?.call(())
+}
+
+#[allow(
+    unsafe_code,
+    reason = "calls the C function `weavon_close_finalizers` in `exec_raw`"
+)]
+pub(crate) fn close_finalizers(lua: &Lua) {
+    // SAFETY: `weavon_close_finalizers` runs in the protected call of
+    // `exec_raw` and changes no stack slot of the caller. It runs each
+    // finalizer in a protected call of its own, as `lua_close` does, so no
+    // error leaves it.
+    let _ = unsafe { lua.exec_raw::<()>((), |state| ffi::weavon_close_finalizers(state)) };
+}
+
+#[allow(unsafe_code, reason = "calls the C function `weavon_stack_left`")]
+fn stack_left() -> usize {
+    let here = 0u8;
+    // SAFETY: `weavon_stack_left` compares the address of `here` with the
+    // limits of the stack of the current thread and reads no memory there.
+    unsafe { ffi::weavon_stack_left(std::ptr::from_ref(&here).cast()) }
+}
+
+const HOST_LEVEL_STACK: usize = if cfg!(debug_assertions) {
+    12 << 10
+} else {
+    3 << 10
+};
+
+const FORMAT_LEVEL_STACK: usize = if cfg!(debug_assertions) {
+    32 << 10
+} else {
+    8 << 10
+};
+
+const SPARE_LEVELS: usize = 8;
+
+fn stack_for(levels: usize, level_stack: usize) -> usize {
+    levels
+        .saturating_add(SPARE_LEVELS)
+        .saturating_mul(level_stack)
+}
+
+pub(crate) fn ensure_stack(levels: usize) -> mlua::Result<()> {
+    if stack_left() > stack_for(levels, HOST_LEVEL_STACK) {
+        Ok(())
+    } else {
+        Err(mlua::Error::runtime("C stack overflow"))
+    }
+}
+
+pub(crate) fn on_enough_stack<R: Send>(
+    levels: usize,
+    work: impl FnOnce() -> R + Send,
+) -> mlua::Result<R> {
+    let need = stack_for(levels, FORMAT_LEVEL_STACK);
+    if stack_left() > need {
+        return Ok(work());
+    }
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .stack_size(need)
+            .spawn_scoped(scope, work)
+            .map_err(|_| mlua::Error::runtime("C stack overflow"))?;
+        thread
+            .join()
+            .map_err(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HookState {
+    function: usize,
+    mask: std::ffi::c_int,
+    count: std::ffi::c_int,
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reads the hook of a thread with the Lua C API in `exec_raw`"
+)]
+pub(crate) fn hook_state(lua: &Lua) -> HookState {
+    let mut hook = HookState::default();
+    // SAFETY: the closure only reads the hook fields of the thread with
+    // `lua_gethook`, `lua_gethookmask` and `lua_gethookcount`. These calls
+    // change no stack slot and raise no error.
+    let _ = unsafe {
+        lua.exec_raw::<()>((), |state| {
+            hook = HookState {
+                function: mlua::ffi::lua_gethook(state).map_or(0, |f| f as usize),
+                mask: mlua::ffi::lua_gethookmask(state),
+                count: mlua::ffi::lua_gethookcount(state),
+            };
+        })
+    };
+    hook
+}
+
+#[cfg(test)]
+#[allow(
+    unsafe_code,
+    reason = "makes a Lua function from `luaopen_debug` with `create_c_function`"
+)]
+pub(crate) fn debug_library(lua: &Lua) -> mlua::Result<Table> {
+    // SAFETY: `luaopen_debug` is the function of `ldblib.c` that this crate
+    // compiles with the Lua 5.4.8 headers. It takes no argument, pushes one
+    // new table with `luaL_newlib` and raises errors only with `lua_error`
+    // inside the protected call of `Function::call`.
+    let open = unsafe { lua.create_c_function(mlua::ffi::luaopen_debug) }?;
+    open.call(())
 }
 
 /// Resolves the current user's home directory from the OS user database when

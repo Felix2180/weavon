@@ -1,29 +1,39 @@
-//! The processor time of the process from the C function `clock`.
-
 use std::cell::OnceCell;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use mlua::{Function, Lua, LuaOptions, StdLib};
 
 thread_local! {
-    /// A small Lua state with the `os` library: its `os.clock` calls the C
-    /// function `clock`. Scripts never see this state.
-    static CLOCK: OnceCell<Option<(Lua, Function)>> = const { OnceCell::new() };
+    static OS: OnceCell<Option<(Lua, Function, Function)>> = const { OnceCell::new() };
 }
 
-/// Returns the processor time that the process used, from the C function
-/// `clock` of the Lua `os` library. The safe standard library of Rust has no
-/// processor clock. `None` when `clock` fails.
-pub(crate) fn processor_time() -> Option<Duration> {
-    CLOCK.with(|cell| {
-        let (_, clock) = cell
+fn with_os<T>(call: impl FnOnce(&Function, &Function) -> Option<T>) -> Option<T> {
+    OS.with(|cell| {
+        let (_, clock, setlocale) = cell
             .get_or_init(|| {
                 let lua = Lua::new_with(StdLib::OS, LuaOptions::default()).ok()?;
                 let os = crate::push::get_table(&lua.globals(), "os").ok()?;
                 let clock = crate::push::get_function(&os, "clock").ok()?;
-                Some((lua, clock))
+                let setlocale = crate::push::get_function(&os, "setlocale").ok()?;
+                Some((lua, clock, setlocale))
             })
             .as_ref()?;
+        call(clock, setlocale)
+    })
+}
+
+/// As in setlocale(3), `None` reads the locale, and the empty name takes the
+/// locale of the environment.
+pub(crate) fn setlocale(name: Option<&str>, category: &str) -> Option<String> {
+    // setlocale(3) returns a buffer that the next call can change.
+    static LOCALE: Mutex<()> = Mutex::new(());
+    let _lock = LOCALE.lock().unwrap_or_else(PoisonError::into_inner);
+    with_os(|_, setlocale| setlocale.call((name, category)).ok())
+}
+
+pub(crate) fn processor_time() -> Option<Duration> {
+    with_os(|clock, _| {
         let seconds = match clock.call::<mlua::Value>(mlua::Value::Nil).ok()? {
             mlua::Value::Number(n) => n,
             mlua::Value::Integer(n) => n as f64,
@@ -33,9 +43,7 @@ pub(crate) fn processor_time() -> Option<Duration> {
     })
 }
 
-/// Returns the processor time of `host`, or the time of [`processor_time`]
-/// when the host has no processor clock, as a positive number of
-/// picoseconds. Pandoc gives `getCPUTime` in picoseconds.
+/// Pandoc gives `getCPUTime` in picoseconds.
 pub(crate) fn picoseconds(host: &mut dyn weavon_core::Host) -> std::io::Result<i64> {
     let time = match host.processor_time() {
         Ok(time) => time,

@@ -65,7 +65,14 @@ impl Host for MemoryHost {
 /// `allowed.example`. `/secret.txt` and the variable `HIDDEN` exist outside
 /// the policy.
 fn sandbox_context() -> Context {
+    sandbox_context_with(Vec::new())
+}
+
+fn sandbox_context_with(files: Vec<(&str, Vec<u8>)>) -> Context {
     let mut pure = PureHost::default();
+    for (path, bytes) in files {
+        pure.files.insert(path.into(), bytes);
+    }
     for (path, text) in [
         ("/secret.txt", "top secret"),
         ("/srv/in/a.txt", "line one\nline two\n42 3.5\n"),
@@ -108,6 +115,15 @@ fn sandboxed_with(
     context: &mut Context,
     limits: RuntimeLimits,
 ) -> Result<String, Error> {
+    filtered_with(Mode::Sandboxed, body, context, limits)
+}
+
+fn filtered_with(
+    mode: Mode,
+    body: &str,
+    context: &mut Context,
+    limits: RuntimeLimits,
+) -> Result<String, Error> {
     let source = format!(
         "local function probe()\n{body}\nend\n\
          function Pandoc(d) d.meta.r = pandoc.MetaString(tostring(probe())) return d end"
@@ -117,7 +133,7 @@ fn sandboxed_with(
         source: source.as_bytes(),
     };
     let mut environment = environment();
-    environment.mode = Mode::Sandboxed;
+    environment.mode = mode;
     environment.limits = limits;
     let mut doc = Pandoc::default();
     apply_filter(&mut doc, &filter, &environment, context)?;
@@ -329,6 +345,25 @@ fn os_functions_use_the_host() {
 }
 
 #[test]
+fn os_clock_gives_zero_when_the_host_has_no_processor_clock() {
+    assert_eq!(run("return os.clock()"), "0.0");
+}
+
+#[test]
+fn os_tmpname_takes_its_folder_only_from_the_host() {
+    let policy = CapabilityPolicy::deny_all()
+        .allow_read_root("/tmp")
+        .allow_write_root("/tmp");
+    let mut context = Context::new(Box::new(PolicyHost::new(
+        MemoryHost(PureHost::default()),
+        policy,
+    )));
+    let name = sandboxed("return os.tmpname()", &mut context).unwrap();
+    assert!(name.starts_with("/tmp/lua_"), "{name}");
+    assert!(context.host().file_exists(&name));
+}
+
+#[test]
 fn no_function_escapes_the_host() {
     for (code, expected) in [
         ("return type(debug)", "nil"),
@@ -416,6 +451,158 @@ fn require_loads_modules_through_the_host() {
 }
 
 #[test]
+fn each_sandbox_function_takes_text_longer_than_the_pattern_limit() {
+    let result = run(r#"
+        local long = ('x'):rep(70000)
+        local results = {}
+        local f = assert(io.open('/srv/out/big.lua', 'w'))
+        f:write('#!' .. long .. '\nreturn 7')
+        f:close()
+        results[#results + 1] = tostring(loadfile('/srv/out/big.lua')())
+        package.path = '/srv/out/?.lua'
+        results[#results + 1] = tostring(require('big'))
+        local ok, message = pcall(os.date, '%Q' .. long)
+        results[#results + 1] = ok and 'dated'
+          or (message:find("invalid conversion specifier '%Q" .. long .. "'", 1, true)
+            and 'refused' or message:sub(1, 200))
+        local g = io.open('/srv/in/a.txt', 'r' .. ('b'):rep(70000))
+        results[#results + 1] = g and g:read('*' .. ('l'):rep(70000)) or 'not opened'
+        local found, tried = package.searchpath(('m.'):rep(40000) .. 'x', '/srv/out/?.lua')
+        results[#results + 1] = found == nil
+          and tried:find("no file '/srv/out/" .. ('m/'):rep(40000) .. "x.lua'", 1, true)
+          and 'searched' or tostring(found)
+        results[#results + 1] =
+          package.searchpath('big', ('/nowhere/?.lua;'):rep(5000) .. '/srv/out/?.lua')
+        return table.concat(results, ' ')
+        "#);
+    assert_eq!(result, "7 7 refused line one searched /srv/out/big.lua");
+}
+
+fn text_archive(mib: usize) -> Vec<u8> {
+    let mut text = Vec::with_capacity((mib + 1) << 20);
+    let mut line = 0u64;
+    while text.len() < mib << 20 {
+        line += 1;
+        text.extend_from_slice(format!("line {line}\n").as_bytes());
+    }
+    let mut writer = weavon_archive::zip::ArchiveWriter::with_input_limit(u64::MAX);
+    writer
+        .write_smallest_with_time("text.txt", &text, Some(0))
+        .unwrap();
+    writer.finish().unwrap()
+}
+
+fn big_archive() -> Vec<u8> {
+    static ARCHIVE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    ARCHIVE.get_or_init(|| text_archive(40)).clone()
+}
+
+const READ_BIG_ARCHIVE: &str = "local f = io.open('/srv/in/big.zip', 'rb') \
+    local bytes = f:read('a') f:close() f = nil collectgarbage() collectgarbage()";
+
+#[test]
+fn zip_work_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(256 << 20),
+    };
+    let mut missed = Vec::new();
+    for (name, work) in [
+        (
+            "read",
+            format!("{READ_BIG_ARCHIVE} pandoc.zip.Archive(bytes)"),
+        ),
+        (
+            "write",
+            "local lines = {} for n = 1, 100000 do lines[n] = 'line ' .. n end \
+             local text = table.concat(lines, '\\n'):rep(15) \
+             pandoc.zip.Archive({pandoc.zip.Entry('a.txt', text, 0)}):bytestring()"
+                .to_string(),
+        ),
+    ] {
+        let result = sandboxed_with(
+            &format!("{work} return 'done'"),
+            &mut sandbox_context_with(vec![("/srv/in/big.zip", big_archive())]),
+            limits,
+        );
+        let text = format!("{result:?}");
+        if !text.contains(crate::INSTRUCTION_LIMIT_MESSAGE) {
+            missed.push(format!("{name}: {text}"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+fn noise() -> Vec<u8> {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut bytes = Vec::with_capacity(8 << 20);
+    while bytes.len() < 8 << 20 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn zip_work_counts_its_buffers_against_the_memory_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let mut missed = Vec::new();
+    for (name, file, work) in [
+        (
+            "read",
+            "big.zip",
+            "local archive = pandoc.zip.Archive(bytes)",
+        ),
+        (
+            "write",
+            "noise.bin",
+            "local entries = {} \
+             for i = 1, 4 do entries[i] = pandoc.zip.Entry('e' .. i, bytes, 0) end \
+             local archive = pandoc.zip.Archive(entries):bytestring()",
+        ),
+    ] {
+        let result = sandboxed_with(
+            &format!(
+                "local f = io.open('/srv/in/{file}', 'rb') local bytes = f:read('a') \
+                 f:close() f = nil collectgarbage() collectgarbage() \
+                 local ok, message = pcall(function() {work} end) \
+                 return ok and 'done' or message"
+            ),
+            &mut sandbox_context_with(vec![
+                ("/srv/in/big.zip", big_archive()),
+                ("/srv/in/noise.bin", noise()),
+            ]),
+            limits,
+        );
+        if result.as_deref().ok() != Some("not enough memory") {
+            missed.push(format!("{name}: {result:?}"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn a_zip_read_collects_garbage_before_it_refuses() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let result = sandboxed_with(
+        "local f = io.open('/srv/in/text.zip', 'rb') local bytes = f:read('a') f:close() \
+         do local garbage = {} for i = 1, 36 do garbage[i] = ('x'):rep((1 << 20) + i) end end \
+         local archive = pandoc.zip.Archive(bytes) return 'done'",
+        &mut sandbox_context_with(vec![("/srv/in/text.zip", text_archive(16))]),
+        limits,
+    );
+    assert_eq!(result.as_deref(), Ok("done"));
+}
+
+#[test]
 fn the_limits_stop_an_endless_loop_and_a_memory_bomb() {
     let limits = RuntimeLimits {
         max_instructions: Some(5_000_000),
@@ -484,6 +671,225 @@ fn the_libraries_need_a_conversion() {
 }
 
 #[test]
+fn a_script_cannot_change_the_state_of_a_file() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(128 << 20),
+    };
+    let mut context = sandbox_context();
+    let result = sandboxed_with(
+        "io.stdout.std = 'nonexistent_op' \
+         local ok = pcall(io.stdout.write, io.stdout, 'x') \
+         local f = io.open('/srv/out/kept.txt', 'w') \
+         f.path, f.data, f.pos, f.length = '/srv/out/other.txt', 'stolen', 99, 99 \
+         f.writable, f.closed = false, true \
+         f:write('kept') f:close() \
+         local tail = {} for i = 1, 99999 do tail[i] = '' end tail[100000] = 1 \
+         for _ = 1, 100 do \
+           local g = io.open('/srv/out/x.txt', 'w') g.dirty = true g.tail = tail \
+         end \
+         collectgarbage() \
+         local h = io.open('/srv/out/h.txt', 'w') \
+         local same = h:write('h') == h and h:flush() == h and io.output(h) == h \
+           and io.output() == h and io.write('') == h \
+         return tostring(ok) .. ' ' .. io.type(f) .. ' ' .. tostring(same)",
+        &mut context,
+        limits,
+    );
+    assert_eq!(
+        result.as_deref().ok(),
+        Some("true closed file true"),
+        "{result:?}"
+    );
+    assert_eq!(
+        context.host().read_file("/srv/out/kept.txt").unwrap(),
+        b"kept".to_vec()
+    );
+    assert!(!context.host().file_exists("/srv/out/other.txt"));
+}
+
+#[test]
+fn each_write_to_the_host_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(128 << 20),
+    };
+    for write in [
+        "local f = io.open('/srv/out/x.txt', 'w') f:write(text) f:close()",
+        "io.write(text)",
+        "print(text)",
+    ] {
+        let error = sandboxed_with(
+            &format!(
+                "local text = ('x'):rep(1 << 22) \
+                 for _ = 1, 200 do {write} end \
+                 return 'written'"
+            ),
+            &mut sandbox_context(),
+            limits,
+        );
+        let text = format!("{error:?}");
+        assert!(
+            text.contains(crate::INSTRUCTION_LIMIT_MESSAGE),
+            "{write}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_call_with_many_values_stays_below_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(128 << 20),
+    };
+    for call in [
+        "print(table.unpack(numbers))",
+        "warn(table.unpack(words))",
+        "local f = io.open('/srv/out/x.txt', 'w') f:write(table.unpack(words)) f:close()",
+        "local f = io.open('/srv/out/y.txt', 'w') f:write(('l\\n'):rep(N)) f:close() \
+         f = io.open('/srv/out/y.txt') f:read(table.unpack(formats)) f:close()",
+    ] {
+        let result = sandboxed_with(
+            &format!(
+                "N = 5000 \
+                 numbers, words, formats = {{}}, {{}}, {{}} \
+                 for i = 1, N do numbers[i], words[i], formats[i] = i, 'w', 'l' end \
+                 {call} \
+                 return 'done'"
+            ),
+            &mut sandbox_context(),
+            limits,
+        );
+        assert_eq!(result.as_deref().ok(), Some("done"), "{call}: {result:?}");
+    }
+}
+
+#[test]
+fn a_sandboxed_date_gives_the_results_of_the_c_library() {
+    assert_eq!(
+        run("return os.date('!a\\255%Yb', 0) == 'a\\2551970b'"),
+        "true"
+    );
+    assert_eq!(run("return os.date('!*tx', 0)"), "*tx");
+    assert_eq!(run("return os.date('!*t\\0x', 0).year"), "1970");
+    let error = run(
+        "local ok, err = pcall(function() local d = os.date('!x%Qabc\\0y', 0) return d end) \
+         return type(err) .. ' ' .. err",
+    );
+    assert!(error.starts_with("string "), "{error}");
+    assert!(
+        error.ends_with(": bad argument #1 to 'date' (invalid conversion specifier '%Qabc')"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_sandboxed_date_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(64 << 20),
+    };
+    let error = sandboxed_with(
+        "os.date(('x'):rep(6 << 20)) return 'dated'",
+        &mut sandbox_context(),
+        limits,
+    );
+    let text = format!("{error:?}");
+    assert!(text.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{text}");
+}
+
+#[test]
+fn a_sandboxed_date_counts_against_the_memory_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let result = sandboxed_with(
+        "local ok, err = pcall(os.date, ('%c'):rep(2 << 20)) \
+         return ok and 'dated' or type(err) .. ' ' .. err",
+        &mut sandbox_context(),
+        limits,
+    );
+    assert_eq!(result.unwrap(), "string not enough memory");
+}
+
+#[test]
+fn each_warning_and_log_message_counts_against_the_memory_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: None,
+        max_memory: Some(64 << 20),
+    };
+    let mut missed = Vec::new();
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        for function in ["warn", "pandoc.log.info", "pandoc.log.warn"] {
+            for warnings in [
+                format!("local s = ('x'):rep(1 << 20) for _ = 1, 200 do {function}(s) end"),
+                format!("for _ = 1, 400000 do {function}('x') end"),
+                format!(
+                    "local f = load(\"{function}('x')\", '=' .. ('n'):rep(1 << 16)) \
+                     for _ = 1, 2000 do f() end"
+                ),
+            ] {
+                let result = filtered_with(
+                    mode,
+                    &format!("{warnings} return 'warned'"),
+                    &mut sandbox_context(),
+                    limits,
+                );
+                let text = format!("{result:?}");
+                if !text.contains("not enough memory") {
+                    missed.push(format!("{mode:?} {warnings}: {text}"));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn each_log_message_counts_against_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(1_000_000),
+        max_memory: None,
+    };
+    let mut missed = Vec::new();
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        for function in ["warn", "pandoc.log.info", "pandoc.log.warn"] {
+            let result = filtered_with(
+                mode,
+                &format!(
+                    "local s = ('x'):rep(1 << 20) for _ = 1, 200 do {function}(s) end \
+                     return 'logged'"
+                ),
+                &mut sandbox_context(),
+                limits,
+            );
+            let text = format!("{result:?}");
+            if !text.contains(crate::INSTRUCTION_LIMIT_MESSAGE) {
+                missed.push(format!("{mode:?} {function}: {text}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn a_template_reads_its_partials_through_the_policy() {
+    let compile = |path: &str| {
+        run(&format!(
+            "local ok, t = pcall(pandoc.template.compile, '${{a()}}', '{path}/main.txt') \
+             return tostring(ok) .. ' ' .. (ok and pandoc.template.apply(t, {{}}):render() or tostring(t))"
+        ))
+    };
+    assert_eq!(compile("/srv/in"), "true line one\nline two\n42 3.5");
+    let secret = compile("");
+    assert!(
+        secret.starts_with("false ") && !secret.contains("top secret"),
+        "{secret}"
+    );
+}
+
+#[test]
 fn a_script_cannot_register_a_finalizer() {
     // Lua runs no hook in a `__gc` function, so an endless finalizer would
     // hang the conversion at the next collection or at the end.
@@ -523,23 +929,26 @@ fn a_script_cannot_change_the_metatable_of_a_file() {
         error.contains("cannot change a protected metatable"),
         "{error}"
     );
-    // A script can change the fields of a file table, but the finalizer
-    // reads only raw fields and calls no metamethod: it leaves the file to
-    // the end of the conversion, where the limits apply.
-    let error = sandboxed_with(
+}
+
+#[test]
+fn the_finalizer_of_a_file_writes_the_bytes_of_the_file() {
+    let mut context = sandbox_context();
+    let result = sandboxed_with(
         "local f = io.open('/srv/out/n.txt', 'w') f:write('x') \
          f.tail = setmetatable({}, { __index = function() while true do end end }) \
          f = nil collectgarbage() collectgarbage() return 'done'",
-        &mut sandbox_context(),
+        &mut context,
         RuntimeLimits {
             max_instructions: Some(5_000_000),
             max_memory: Some(16 << 20),
         },
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains(crate::INSTRUCTION_LIMIT_MESSAGE), "{error}");
-    // A file that the collector finds is written.
+    );
+    assert_eq!(result.as_deref().ok(), Some("done"), "{result:?}");
+    assert_eq!(
+        context.host().read_file("/srv/out/n.txt").unwrap(),
+        b"x".to_vec()
+    );
     let mut context = sandbox_context();
     sandboxed(
         "local f = io.open('/srv/out/gc.txt', 'w') f:write('a', 'b') f = nil \

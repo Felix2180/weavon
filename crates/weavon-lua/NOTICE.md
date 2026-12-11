@@ -4,8 +4,11 @@ This crate contains material from the projects below. Each one keeps its own
 licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
 - `lua-5.4.8/`: the 59 source files of Lua 5.4.8, unchanged (MIT).
+  `build.rs` compiles a changed copy of some of the C files. The changes
+  are in the section "Changes to Lua 5.4.8".
 - `lpeg-1.1.0/`: the 13 C files and `re.lua` of LPeg 1.1.0, unchanged (MIT,
-  ADR 19).
+  ADR 19). `build.rs` compiles a changed copy of the C files. The changes
+  are in the section "Changes to LPeg 1.1.0".
 - The document types in Lua (`src/peek.rs`, `src/push.rs`,
   `src/properties.rs`, `src/construct.rs`, `src/object.rs`, `src/show.rs`,
   `src/prelude.lua`): a port of `pandoc-lua-marshal` 0.3.2.1,
@@ -28,6 +31,89 @@ licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
   rules, the names of the functions in argument errors, the name rule of
   `xdg`, and the steps of `with_environment` follow `HsLua.Module.System`
   of `hslua-module-system` 1.3.0 (MIT).
+
+## Changes to LPeg 1.1.0
+
+`build/lpeg.rs` writes a copy of each LPeg file to the build folder and changes
+the copy. The files in `lpeg-1.1.0/` stay unchanged.
+
+- `lpvm.c`, `lpcap.c` and `lptree.c` check the limits of the state in
+  their loops. The capture walks of `findopen`, `nextcap`, `findback` and
+  `substcap` charge their steps when they end, and `stringcap` charges the
+  length of its format (`lpcap.c`). `newtree` charges the size of each new
+  tree, and `correctassociativity` charges each node that it moves
+  (`lptree.c`). `runtimecap` removes the old values of a match-time
+  capture with one rotation (`lpcap.c`). The capture list of a match is a
+  userdata that the garbage collector owns (`src/bridge.c`).
+- `pushnestedvalues` and `numcap` check the Lua stack before they push a
+  value after the values of nested captures (`lpcap.c`).
+- The garbage collector owns the compiled code of a pattern. The code is a
+  userdata in user value 2 of the pattern, with a metatable that only
+  `lpcode.c` sets (`lpcode.c`, `lptree.c`). `Pattern` has no field `code`
+  (`lptree.h`). `freecode` and `lp_gc` are removed, so a pattern has no
+  `__gc` metamethod.
+- `lp_match` keeps the code of the pattern on its stack, above its
+  arguments, so the stack indexes of `lptypes.h` and `lpcap.c` move by
+  one. `lp_match` and `lp_printcode` read the code on each call and check
+  its metatable.
+- A new pattern shares one empty table as its `ktable`, in place of the
+  pattern metatable (`lptree.c`).
+- `newtree` refuses a tree with more nodes than `MAXTREESIZE` with the Lua
+  error "pattern too large". Each caller computes the number of nodes as a
+  `lua_Integer`, so the number cannot wrap before the check (`lptree.c`).
+  The size of a code block is a `lua_Integer` before its check, and
+  `fixedlen` gives `INT_MAX` for a length that does not fit in an `int`
+  (`lpcode.c`).
+- Each recursive walk of a pattern tree stops with the Lua error "pattern
+  nesting too deep" when the C stack of its thread has less than
+  `WEAVON_LPEG_RESERVE` bytes left. On a thread that gives no limits of its
+  stack, the walk stops at a depth of `WEAVON_LPEG_MAXDEPTH`
+  (`weavon_lpeg.h`). The walks are `finalfix`, `correctkeys`, `verifyrule`
+  and `checkloops` (`lptree.c`), and `hascaptures`, `checkaux`, `fixedlen`,
+  `getfirst`, `headfail`, `codegen` and `codegrammar` (`lpcode.c`). Each
+  walker also charges its work to the limits of the state. A walk with no
+  state stops, and the function of `lptree.c` that began the walk raises
+  the error. A walk with a state runs in a protected call in which no
+  finalizer runs, and its error comes again from the frame of the function
+  that began the walk.
+- `getfirst` adds no byte above `UCHAR_MAX` to the first set of an
+  `lpeg.utfR` range. For a negative code point, `codeutftree` can store such
+  a first byte (`lpcode.c`).
+- The captures of a match also stop with the Lua error "subcapture nesting
+  too deep" when the C stack of the thread has less than
+  `WEAVON_LPEG_RESERVE` bytes left (`lpcap.c`). String and substitution
+  captures do this check at each level of nesting. The check compares the
+  frame of the capture with the field `stacklow` of `CapState`, the lowest
+  address of the C stack, which the walk of the captures reads when it starts
+  (`lpcap.h`, `lpcap.c`, `lpvm.c`).
+
+## Changes to Lua 5.4.8
+
+`build.rs` writes a copy of each changed Lua file to the build folder and
+changes the copy. The files in `lua-5.4.8/` stay unchanged. The comments of
+`build.rs` give each change.
+
+- The long loops of `lstrlib.c`, `ltablib.c`, `lutf8lib.c`, `lbaselib.c`
+  and `loslib.c` check the limits of the state.
+- The work inside one instruction counts against the instruction limit.
+  This is the compare, the hash and the copy of a long string (`lstring.c`,
+  `lvm.c`), the conversion of a string to a number (`lobject.c`), a move
+  of many values (`ldo.c`, `ltm.c`, `lapi.c`, `lvm.c`) and the parse of a
+  chunk (`lzio.c`, `llex.c`). `ldebug.c` charges this work between two
+  instructions (`src/weavon_debt.c`).
+- `pcall`, `xpcall`, the functions of `coroutine`, a message handler, a
+  `__close` metamethod and `load` cannot catch a stop at a limit
+  (`lbaselib.c`, `lcorolib.c`, `ldebug.c`, `lfunc.c`).
+- A large growth of the Lua stack and a stack overflow count against the
+  instruction limit. A C call of Lua stops when the C stack of its thread
+  is short (`ldo.c`, `lstate.c`).
+- Restricted and sandboxed mode give no table a finalizer of a script
+  (`lgc.c`, `src/weavon_finalizer.c`).
+- The functions of `src/debug_guard.c` take the place of each function of
+  `debug` except `traceback` (`ldblib.c`).
+- The pool of `src/pool.rs` closes each file that a script opened
+  (`liolib.c`). A change of the locale marks the state, so the pool does
+  not use it again (`loslib.c`).
 
 ## Lua 5.4.8
 

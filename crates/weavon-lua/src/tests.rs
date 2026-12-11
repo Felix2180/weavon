@@ -1,10 +1,14 @@
 //! Tests of the Lua build, the two modes of the state and the depth limits.
 
 mod classic;
+mod cstack;
 mod debug;
 mod document_limits;
 mod host;
+mod lpeg;
+mod polls;
 mod pool;
+mod promise;
 mod sandbox;
 
 use mlua::{Function, Value};
@@ -130,6 +134,13 @@ fn eval(runtime: &LuaRuntime, code: &str) -> String {
         .eval()
         .unwrap();
     value.to_string().unwrap()
+}
+
+fn stack_or_rust_min_stack(default: usize, largest: usize) -> usize {
+    std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(default, |size: usize| size.clamp(default, largest))
 }
 
 fn error_text(result: Result<(), Error>) -> String {
@@ -427,6 +438,22 @@ fn a_filter_in_restricted_mode_runs_and_has_no_system_access() {
     );
 }
 
+#[test]
+fn the_instruction_limit_counts_only_the_work_of_the_filter() {
+    let filter = LuaFilter {
+        path: "count.lua",
+        source: b"function Pandoc(d) local s = 0 for i = 1, 3000 do s = s + i end return d end",
+    };
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        let mut environment = environment();
+        environment.mode = mode;
+        environment.limits.max_instructions = Some(20_000);
+        let mut doc = Pandoc::default();
+        let result = apply_filter(&mut doc, &filter, &environment, &mut Context::pure());
+        assert!(result.is_ok(), "{mode:?}: {result:?}");
+    }
+}
+
 /// A binary chunk of `string.dump`, made in full mode.
 fn binary_chunk(code: &str) -> Vec<u8> {
     let runtime = state(Mode::Full);
@@ -552,32 +579,6 @@ fn lpeg_and_re_load_in_both_modes() {
         ),
         "true"
     );
-}
-
-/// A script can reach the `__gc` function of a pattern through
-/// `getmetatable`, also in restricted mode. A call of it, also during a
-/// match of the same pattern, leaves the pattern usable.
-#[test]
-fn a_pattern_works_after_a_script_calls_its_finalizer() {
-    for mode in [Mode::Full, Mode::Restricted] {
-        let runtime = state(mode);
-        let result = eval(
-            &runtime,
-            r#"
-            local p = lpeg.C(lpeg.P'a' * lpeg.P'b'^0)
-            local gc = getmetatable(p).__gc
-            assert(p:match('abb') == 'abb')
-            gc(p) gc(p)
-            local first = p:match('ab')
-            local q
-            q = lpeg.Cmt(lpeg.P'a', function(_, i) gc(q) collectgarbage() return i end) * 'b'
-            local second = q:match('ab')
-            collectgarbage()
-            return first .. ' ' .. tostring(second) .. ' ' .. tostring(q:match('ab'))
-            "#,
-        );
-        assert_eq!(result, "ab 3 3", "{mode:?}");
-    }
 }
 
 /// The checks of the safety argument of `lpeg::lpeg_opener`: an error of

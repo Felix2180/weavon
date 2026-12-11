@@ -142,13 +142,18 @@ pub(crate) fn read(call: &Call, lookup: ReaderLookup, context: &mut Context) -> 
         let doc = (|| match reader {
             Reader::Text(reader) => {
                 let sources = build_text_sources(call, &format.name, &markup)?;
-                reader
-                    .read(&sources, &options, context)
-                    .map_err(|error| thrown(&error))
+                crate::bridge::on_enough_stack(cx.max_depth, || {
+                    reader.read(&sources, &options, context)
+                })?
+                .map_err(|error| thrown(&error))
             }
-            Reader::Binary(reader) => reader
-                .read(&markup.concat(), &options, context)
-                .map_err(|error| thrown(&error)),
+            Reader::Binary(reader) => {
+                let bytes = markup.concat();
+                crate::bridge::on_enough_stack(cx.max_depth, || {
+                    reader.read(&bytes, &options, context)
+                })?
+                .map_err(|error| thrown(&error))
+            }
         })();
         context.office_shadow = outer_shadow;
         if native {
@@ -267,13 +272,14 @@ pub(crate) fn write(call: &Call, lookup: WriterLookup, context: &mut Context) ->
     let Some(writer) = lookup(&format.name) else {
         return Err(thrown(&Error::UnknownWriter(format.name)));
     };
+    let levels = sdoc.stats().child_height as usize;
     let doc = sdoc.to_ast();
-    let bytes = match writer {
+    let bytes = crate::bridge::on_enough_stack(levels, || match writer {
         Writer::Text(writer) => writer
             .write(&doc, &options, context)
             .map(|text| text.into_string().into_bytes()),
         Writer::Binary(writer) => writer.write(&doc, &options, context),
-    }
+    })?
     .map_err(|error| thrown(&error))?;
     crate::runtime::charge_host_work(cx.lua, (bytes.len() as u64).saturating_mul(16))?;
     Ok(Value::String(cx.lua.create_string(bytes)?))
