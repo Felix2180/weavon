@@ -252,7 +252,7 @@ fn a_memory_stop_keeps_the_files_that_were_there_before() {
 }
 
 #[test]
-fn a_filter_that_exits_with_251_keeps_its_exit_and_its_files() {
+fn a_writer_that_exits_with_251_keeps_its_exit_and_its_files() {
     let dir = folder("filter-exit");
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     std::fs::write(
@@ -262,18 +262,11 @@ fn a_filter_that_exits_with_251_keeps_its_exit_and_its_files() {
     .unwrap();
     std::fs::write(
         dir.join("exit.lua"),
-        "io.stderr:write('the filter stops here\\n')\nos.exit(251)\n",
+        "function Writer()\n  io.stderr:write('the writer stops here\\n')\n  os.exit(251)\nend\n",
     )
     .unwrap();
     let run = |limit: &[&str], media: &str| {
-        let mut args = vec![
-            "in.md",
-            "--lua-filter=exit.lua",
-            "-t",
-            "html",
-            "-o",
-            "out.html",
-        ];
+        let mut args = vec!["in.md", "-t", "exit.lua", "-o", "out.txt"];
         let extract = format!("--extract-media={media}");
         args.push(&extract);
         args.extend_from_slice(limit);
@@ -287,10 +280,10 @@ fn a_filter_that_exits_with_251_keeps_its_exit_and_its_files() {
         String::from_utf8_lossy(&limited.stderr),
         String::from_utf8_lossy(&plain.stderr)
     );
-    assert_eq!(
-        dir.join("limited").exists(),
-        dir.join("plain").exists(),
-        "the media folder"
+    assert!(dir.join("plain").is_dir(), "{plain:?}");
+    assert!(
+        dir.join("limited").is_dir(),
+        "the media folder of the limited run"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

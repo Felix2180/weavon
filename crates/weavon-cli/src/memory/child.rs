@@ -151,11 +151,15 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
         .stderr(Stdio::piped())
         .spawn()?;
     let stderr = child.stderr.take().map(forward).unwrap_or_default();
-    let status = child.wait();
-    let code = status.map(|status| exit_code(status, &stderr, report));
-    if matches!(code, Ok(MEMORY_EXIT_CODE)) {
-        remove_recorded(&record);
-    }
+    let code = child.wait().map(|status| {
+        if memory_stop(status, &stderr) {
+            remove_recorded(&record);
+            let _ = crate::stderr::text(report);
+            return MEMORY_EXIT_CODE;
+        }
+        crate::stderr::child(&stderr.from_allocation_failure);
+        status.code().unwrap_or_else(|| signal_exit_code(status))
+    });
     let _ = fs::remove_file(&record);
     code
 }
@@ -188,14 +192,9 @@ fn forward(stderr: ChildStderr) -> Unforwarded {
     unforwarded
 }
 
-fn exit_code(status: ExitStatus, unforwarded: &Unforwarded, report: &str) -> i32 {
-    let watcher_stop = status.code() == Some(MEMORY_EXIT_CODE) && unforwarded.stop_marked;
-    if watcher_stop || (!unforwarded.from_allocation_failure.is_empty() && aborted(status)) {
-        let _ = crate::stderr::text(report);
-        return MEMORY_EXIT_CODE;
-    }
-    crate::stderr::child(&unforwarded.from_allocation_failure);
-    status.code().unwrap_or_else(|| signal_exit_code(status))
+fn memory_stop(status: ExitStatus, unforwarded: &Unforwarded) -> bool {
+    (status.code() == Some(MEMORY_EXIT_CODE) && unforwarded.stop_marked)
+        || (!unforwarded.from_allocation_failure.is_empty() && aborted(status))
 }
 
 #[cfg(unix)]
