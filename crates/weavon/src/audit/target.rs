@@ -1,6 +1,6 @@
 //! The losses of the document tree for one target format.
 
-use weavon_ast::source::{NodeKind, NodePath, NodeRef, SourceSpan, for_each_node};
+use weavon_ast::source::{NodeKind, NodePath, NodeRef, for_each_node};
 use weavon_ast::{Attr, Block, Inline, Pandoc, Table};
 use weavon_core::{ByteSpan, Context, FileId, PathKind, SourceMap, SpanTable};
 
@@ -86,7 +86,7 @@ impl Walker<'_> {
             .spans
             .entry(path)
             .filter(|entry| entry.kind.matches(kind))
-            .and_then(|entry| self.byte_span(entry.span));
+            .and_then(|entry| self.sources.map_reader_span(entry.span));
         if let Some(span) = exact {
             return self.location(span, true);
         }
@@ -98,20 +98,12 @@ impl Walker<'_> {
         let mut parent = path.parent();
         while let Some(ancestor) = parent {
             if let Some(entry) = self.spans.entry(&ancestor) {
-                let span = self.byte_span(entry.span)?;
+                let span = self.sources.map_reader_span(entry.span)?;
                 return self.location(span, false);
             }
             parent = ancestor.parent();
         }
         None
-    }
-
-    fn byte_span(&self, span: SourceSpan) -> Option<ByteSpan> {
-        self.sources
-            .map_concat_range(span.start, span.end)
-            .or_else(|| {
-                (!self.sources.is_empty()).then(|| ByteSpan::new(FileId(0), span.start, span.end))
-            })
     }
 
     /// Returns the range of the first match of the first line of `needle`
