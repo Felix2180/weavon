@@ -2053,7 +2053,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-latex-reader-core/src/tokens.rs",
+      "path": "crates/weavon-latex-reader-core/src/tokens/kind.rs",
       "text": "/// `span` rather than stored per token, keeping `Tok` to 16 bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
