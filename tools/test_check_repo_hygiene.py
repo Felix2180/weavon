@@ -433,6 +433,10 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-demo/data/table.rs", "fn f() {}\n" * 1500)
         self.assertEqual(self.counts("file-lines"), {})
 
+    def test_a_data_folder_under_src_is_source_and_counts(self) -> None:
+        write(self.root, "crates/weavon-demo/src/include/data/json.rs", "fn f() {}\n" * 1001)
+        self.assertEqual(self.counts("file-lines"), {"weavon-demo": 1})
+
     def test_a_formats_file_without_the_format_lists_stops_the_rule_with_one_line(self) -> None:
         write(self.root, "crates/weavon/src/formats.rs", "pub fn formats() {}\n")
         write(self.root, "crates/weavon-demo/src/lib.rs", 'fn f() -> bool {\n    name == "markdown"\n}\n')
