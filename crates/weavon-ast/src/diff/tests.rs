@@ -1,7 +1,7 @@
 //! Tests for the semantic diff.
 
 use super::*;
-use crate::{ColSpec, Format, ListAttributes};
+use crate::{Alignment, ColSpec, Format, ListAttributes};
 
 fn words(text: &str) -> Vec<Inline> {
     let mut inlines = Vec::new();
