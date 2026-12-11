@@ -1549,10 +1549,13 @@ def check_dup_blobs(ctx: GateContext) -> Result:
     if not binary.is_file():
         return failed(f"binary not found for the duplicated blob gate: {binary}")
     argv = [PYTHON, "-B", "tools/measure/dup_blobs.py", "binary", str(binary), "--min-bytes", str(DUP_BLOB_BYTES)]
-    code, _ = run_cmd([*argv, "--fail-above-wasted", "0"], ctx)
+    code, out = run_cmd([*argv, "--fail-above-wasted", "0"], ctx, capture=True)
     if code == 0:
         return PASSED
-    return failed(f"{binary} holds a duplicated blob of {DUP_BLOB_BYTES} B or more; run tools/measure/dup_blobs.py binary {binary} --source-root .")
+    if code == 1 and any(line.startswith("FAIL: ") for line in out.splitlines()):
+        return failed(f"{binary} holds a duplicated blob of {DUP_BLOB_BYTES} B or more; run tools/measure/dup_blobs.py binary {binary} --source-root .")
+    last = out.strip().splitlines()[-1:]
+    return failed(f"tools/measure/dup_blobs.py failed with exit code {code}" + (f": {last[0]}" if last else ""))
 
 
 def check_bindings_native(ctx: GateContext) -> Result:
