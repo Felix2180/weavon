@@ -17,10 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn trust_state() -> PathBuf {
-    std::env::temp_dir().join(format!("weavon-trust-state-{}", std::process::id()))
-}
-
 struct Work(PathBuf);
 
 impl Work {
@@ -63,8 +59,8 @@ impl Work {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_remove("WEAVON_COMPAT")
-            .env("XDG_STATE_HOME", trust_state())
-            .env("LOCALAPPDATA", trust_state());
+            .env("XDG_STATE_HOME", self.0.join(".state"))
+            .env("LOCALAPPDATA", self.0.join(".state"));
         edit(&mut cmd);
         let mut child = cmd.spawn().expect("spawn weavon");
         if let Some(input) = stdin {

@@ -18,7 +18,7 @@ use crate::convert::clipper::{ClippedPage, clip_html_article, fetch_page};
 use crate::convert::is_http_url;
 
 use super::args::{Arg, Args};
-use super::document::{LoadOptions, load_bytes, note, read_bytes, write_output};
+use super::document::{LoadOptions, load_bytes, note, note_diagnostics, read_bytes, write_output};
 
 const OPTIONS: &str =
     "from output to format max-tokens overlap clean main-content ocr allow-network timeout";
@@ -99,8 +99,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         _ => markdown(&doc, "markdown", load.clean, &mut context)?,
     };
     context.check_deadline()?;
-    if format != "json" && !context.diagnostics().is_empty() {
-        note(weavon::render_human(context.diagnostics(), context.source_map(), false).trim_end());
+    if format != "json" {
+        note_diagnostics(&context);
     }
     write_output(output.as_deref(), result.as_bytes())?;
     Ok(0)

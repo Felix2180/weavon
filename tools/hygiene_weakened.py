@@ -12,6 +12,8 @@ mark that had no id (a new reason text). A mark that loses its id fails.
 
 An ignore mark whose reason needs the oracle or the Pandoc test folder
 (`NEEDS_ORACLE_REASON`) needs no id. The weekly ignored-tests job runs it.
+An ignore mark whose reason names a check that `scripts/gate.py` registers
+(`GATE_CHECK_REASON`) needs no id either. That check runs the test.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ NEEDS_ORACLE_REASON = re.compile(
     re.IGNORECASE,
 )
 ORACLE_IGNORE_MARK_COUNT = 114
+GATE_CHECK_REASON = re.compile(r'\bignore\s*=\s*"[^"]*\bthe ([a-z0-9-]+) check of scripts/gate\.py\b')
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,12 @@ def first_line(entry: str) -> str:
     return entry.splitlines()[0].strip()
 
 
+def runs_in_gate(root: Path, first: str) -> bool:
+    match = GATE_CHECK_REASON.search(first)
+    gate = read_file(root, "scripts/gate.py", None)
+    return bool(match and gate and f'Check("{match[1]}",' in gate)
+
+
 def weakened_marks(root: Path, base: str) -> list[str]:
     findings: list[str] = []
     for kind in MARK_KINDS:
@@ -194,7 +203,7 @@ def weakened_marks(root: Path, base: str) -> list[str]:
                 first = first_line(entry)
                 if unmatched[first] > 0:
                     unmatched[first] -= 1
-                elif ID_RE.search(entry) or (kind is IGNORE and NEEDS_ORACLE_REASON.search(first)):
+                elif ID_RE.search(entry) or (kind is IGNORE and (NEEDS_ORACLE_REASON.search(first) or runs_in_gate(root, first))):
                     continue
                 elif removed_bare > 0:
                     removed_bare -= 1

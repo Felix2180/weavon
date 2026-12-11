@@ -700,7 +700,7 @@ pub(super) fn needs_engine(doc: &Pandoc, preamble: &Preamble) -> bool {
 /// Restricted to TeX engines that enforce `openin_any=p` / `openout_any=p`
 /// file isolation so untrusted document fragments cannot read outside the
 /// temporary working directory.
-const ENGINES: [&str; 3] = ["lualatex", "xelatex", "pdflatex"];
+pub const FRAGMENT_ENGINES: [&str; 3] = ["lualatex", "xelatex", "pdflatex"];
 
 /// Compiles raw LaTeX as a standalone document with the first engine that
 /// runs, and returns the PDF bytes or the reason of the failure.
@@ -749,7 +749,7 @@ pub(super) fn compile_fragment(
             (text_from("shell_escape"), Some(text_from("f"))),
         ];
         let mut reasons = Vec::new();
-        for program in ENGINES {
+        for program in FRAGMENT_ENGINES {
             let request = ProcessRequest {
                 program,
                 arguments: &tex_arguments,
@@ -779,7 +779,10 @@ pub(super) fn compile_fragment(
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     reasons.push(format!("{program} is not installed"));
                 }
-                Err(error) => reasons.push(format!("{program}: {error}")),
+                Err(error) => {
+                    let error = error.to_string();
+                    reasons.push(format!("{program}: {}", error.trim_end_matches('.')));
+                }
             }
         }
         Err(reasons.join("; "))

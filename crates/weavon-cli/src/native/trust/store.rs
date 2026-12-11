@@ -5,7 +5,7 @@ use weavon::Host;
 use weavon::config::ProjectFile;
 use weavon::shared::sha256_hex;
 
-use super::{MAX_SCRIPT_BYTES, Sha256};
+use super::{MAX_SCRIPT_BYTES, Sha256, rule};
 
 const HEADER: &str = "weavon-trust 1";
 
@@ -135,7 +135,8 @@ pub enum Lookup {
     /// The record file is damaged, or other users can change it. The text
     /// tells why Weavon ignores it.
     Ignored(String),
-    /// The record of the file.
+    /// A record that parses, that names the file, and that other users
+    /// cannot change.
     Found(Record),
 }
 
@@ -174,11 +175,6 @@ impl Store {
         })
     }
 
-    /// Returns the trust folder.
-    pub fn dir(&self) -> &str {
-        &self.dir
-    }
-
     fn file(&self, config: &str) -> String {
         let separator = if cfg!(windows) { '\\' } else { '/' };
         format!("{}{separator}{}", self.dir, record_name(config))
@@ -197,20 +193,23 @@ impl Store {
     }
 
     fn read(&self, name: &str) -> Result<Record, Unread> {
+        use std::io::Read;
         let separator = if cfg!(windows) { '\\' } else { '/' };
         let file = format!("{}{separator}{name}", self.dir);
-        let not_safe = |what: &str, path: &str, reason: &str| {
+        let opened = weavon::open_regular_nofollow(std::path::Path::new(&file))
+            .map_err(|_| Unread::Missing)?;
+        rule::check(&file, &mut weavon::NativeHost).map_err(|refusal| {
             Unread::Ignored(format!(
-                "the trust {what} {path} is not safe, because {reason}, so Weavon ignores the record. Run 'weavon trust' to write it again."
+                "the trust record {file} is not safe, because {}, so Weavon ignores the record. Run 'weavon trust' to write it again.",
+                refusal.fact()
             ))
-        };
-        let folder = owner_only::open_folder(&self.dir).map_err(|_| Unread::Missing)?;
-        let opened = owner_only::open(&folder, name).map_err(|_| Unread::Missing)?;
-        #[cfg(unix)]
-        if let Some(reason) = owner_only::folder_exposure(&folder) {
-            return Err(not_safe("folder", &self.dir, reason));
-        }
-        let bytes = owner_only::read(opened).map_err(|reason| not_safe("record", &file, reason))?;
+        })?;
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(MAX_RECORD_BYTES).unwrap_or(u64::MAX);
+        opened
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Unread::Ignored(format!("cannot read {file}: {error}")))?;
         Record::parse(&bytes).ok_or_else(|| Unread::Ignored(damaged(&file)))
     }
 
@@ -224,14 +223,8 @@ impl Store {
         let file = self.file(&record.config.path);
         let failed = |error: std::io::Error| format!("cannot write {file}: {error}");
         owner_only::create_folder(&self.dir, host).map_err(failed)?;
-        #[cfg(unix)]
-        if let Some(reason) = owner_only::open_folder(&self.dir)
-            .map_or(Some(owner_only::UNREAD), |folder| {
-                owner_only::folder_exposure(&folder)
-            })
-        {
-            return Err(format!("cannot write {file}, because {reason}"));
-        }
+        rule::check(&self.dir, host)
+            .map_err(|refusal| format!("cannot write {file}, because {}", refusal.fact()))?;
         let suffix: String = host
             .random_bytes(8)
             .iter()
@@ -239,6 +232,10 @@ impl Store {
             .collect();
         let temporary = format!("{file}.{suffix}.tmp");
         owner_only::write_file(&temporary, record.to_text().as_bytes(), host).map_err(failed)?;
+        if let Err(refusal) = rule::check(&temporary, host) {
+            let _ = host.remove_file(&temporary);
+            return Err(unsafe_record(&file, &temporary, &self.dir, &refusal));
+        }
         if let Err(error) = host.rename(&temporary, &file) {
             let _ = host.remove_file(&temporary);
             return Err(failed(error));
@@ -296,6 +293,24 @@ fn record_name(config: &str) -> String {
     format!("{}{EXTENSION}", sha256_hex(config.as_bytes()))
 }
 
+fn unsafe_record(file: &str, written: &str, dir: &str, refusal: &rule::Refusal) -> String {
+    match &refusal.cause {
+        rule::Cause::Acl(account) if refusal.entry == written => {
+            let example = if cfg!(target_os = "macos") {
+                format!(", for example with 'chmod -N {dir}',")
+            } else if cfg!(target_os = "linux") {
+                format!(", for example with 'setfacl -k {dir}',")
+            } else {
+                String::new()
+            };
+            format!(
+                "cannot write {file}, because the trust folder {dir} gives each new file an entry of its access control list that lets {account} write the file. Remove that entry from the folder{example} and run 'weavon trust' again."
+            )
+        }
+        _ => format!("cannot write {file}, because {}", refusal.fact()),
+    }
+}
+
 fn damaged(file: &str) -> String {
     format!(
         "the trust record {file} is damaged, so Weavon ignores it. Run 'weavon trust' to write it again."
@@ -308,93 +323,7 @@ enum Unread {
 }
 
 mod owner_only {
-    use std::io::Read;
-
     use weavon::Host;
-
-    use super::MAX_RECORD_BYTES;
-
-    #[cfg(unix)]
-    pub(super) const UNREAD: &str = "Weavon cannot read its owner and mode";
-
-    #[cfg(unix)]
-    pub(super) struct Folder(std::fs::File);
-
-    #[cfg(not(unix))]
-    pub(super) struct Folder(String);
-
-    #[cfg(unix)]
-    pub(super) fn open_folder(dir: &str) -> std::io::Result<Folder> {
-        let folder = std::fs::File::open(dir)?;
-        if folder.metadata()?.is_dir() {
-            Ok(Folder(folder))
-        } else {
-            Err(std::io::ErrorKind::NotADirectory.into())
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub(super) fn open_folder(dir: &str) -> std::io::Result<Folder> {
-        Ok(Folder(dir.to_owned()))
-    }
-
-    #[cfg(unix)]
-    pub(super) fn open(folder: &Folder, name: &str) -> std::io::Result<std::fs::File> {
-        use nix::fcntl::OFlag;
-        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-        let file = std::fs::File::from(nix::fcntl::openat(
-            &folder.0,
-            name,
-            flags,
-            nix::sys::stat::Mode::empty(),
-        )?);
-        if file.metadata()?.is_file() {
-            Ok(file)
-        } else {
-            Err(std::io::ErrorKind::InvalidInput.into())
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub(super) fn open(folder: &Folder, name: &str) -> std::io::Result<std::fs::File> {
-        weavon::open_regular_nofollow(&std::path::Path::new(&folder.0).join(name))
-    }
-
-    pub(super) fn read(file: std::fs::File) -> Result<Vec<u8>, &'static str> {
-        #[cfg(unix)]
-        {
-            let meta = file.metadata().map_err(|_| UNREAD)?;
-            if let Some(reason) = exposure(&meta) {
-                return Err(reason);
-            }
-        }
-        let mut bytes = Vec::new();
-        let limit = u64::try_from(MAX_RECORD_BYTES).unwrap_or(u64::MAX);
-        file.take(limit)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Weavon cannot read it")?;
-        Ok(bytes)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn folder_exposure(folder: &Folder) -> Option<&'static str> {
-        match folder.0.metadata() {
-            Ok(meta) => exposure(&meta),
-            Err(_) => Some(UNREAD),
-        }
-    }
-
-    #[cfg(unix)]
-    fn exposure(meta: &std::fs::Metadata) -> Option<&'static str> {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != nix::unistd::geteuid().as_raw() {
-            Some("another user owns it")
-        } else if meta.mode() & 0o022 != 0 {
-            Some("other users can write it")
-        } else {
-            None
-        }
-    }
 
     #[cfg(unix)]
     pub(super) fn create_folder(dir: &str, _host: &mut dyn Host) -> std::io::Result<()> {
@@ -430,57 +359,5 @@ mod owner_only {
     #[cfg(not(unix))]
     pub(super) fn write_file(path: &str, bytes: &[u8], host: &mut dyn Host) -> std::io::Result<()> {
         host.write_file(path, bytes)
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn the_folder_check_and_the_record_read_use_the_same_open_folder() {
-        let dir = std::env::temp_dir().join(format!("weavon-trust-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let trust = dir.join("trust");
-        std::fs::create_dir_all(&trust).expect("the folder is made");
-        std::fs::set_permissions(&trust, std::fs::Permissions::from_mode(0o700))
-            .expect("the mode is set");
-        std::fs::write(trust.join("a.trust"), "OPEN-FOLDER").expect("the file is written");
-        let folder =
-            super::owner_only::open_folder(&trust.to_string_lossy()).expect("the folder opens");
-        std::fs::rename(&trust, dir.join("old")).expect("the folder moves");
-        std::fs::create_dir_all(&trust).expect("the folder is made");
-        std::fs::set_permissions(&trust, std::fs::Permissions::from_mode(0o777))
-            .expect("the mode is set");
-        std::fs::write(trust.join("a.trust"), "REPLACEMENT").expect("the file is written");
-        let exposure = super::owner_only::folder_exposure(&folder);
-        let read = super::owner_only::open(&folder, "a.trust")
-            .map_err(|_| "no file")
-            .and_then(super::owner_only::read);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(exposure, None);
-        assert_eq!(read, Ok(b"OPEN-FOLDER".to_vec()));
-    }
-
-    #[test]
-    fn the_check_and_the_read_use_the_same_open_record_file() {
-        let dir = std::env::temp_dir().join(format!("weavon-trust-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the folder is made");
-        let record = dir.join("record.trust");
-        let replacement = dir.join("replacement.trust");
-        std::fs::write(&record, "OPEN-FILE").expect("the file is written");
-        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o666))
-            .expect("the mode is set");
-        std::fs::write(&replacement, "REPLACEMENT").expect("the file is written");
-        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))
-            .expect("the mode is set");
-        let folder =
-            super::owner_only::open_folder(&dir.to_string_lossy()).expect("the folder opens");
-        let opened = super::owner_only::open(&folder, "record.trust").expect("the file opens");
-        std::fs::rename(&replacement, &record).expect("the file is replaced");
-        let read = super::owner_only::read(opened);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(read, Err("other users can write it"));
     }
 }

@@ -38,7 +38,7 @@ const POOL_RESET: &str = "weavon.pool.reset";
 /// full mode, and returns a `reset()` function that restores every snapshotted
 /// structure and reports whether the state remains healthy for reuse.
 const POOL_CONTROL_LUA: &str = r###"
-local native, chunk, full_mode, sample_objects = ...
+local native, chunk, full_mode, sample_objects, raw_debug = ...
 
 local raw_next = next
 local raw_type = type
@@ -51,9 +51,9 @@ local raw_select = select
 local raw_collectgarbage = collectgarbage
 local raw_G = _G
 
-local raw_dbg_getmt = full_mode and debug and debug.getmetatable or nil
-local raw_dbg_setmt = full_mode and debug and debug.setmetatable or nil
-local raw_dbg_getreg = full_mode and debug and debug.getregistry or nil
+local raw_dbg_getmt = full_mode and raw_debug and raw_debug.getmetatable or nil
+local raw_dbg_setmt = full_mode and raw_debug and raw_debug.setmetatable or nil
+local raw_dbg_getreg = full_mode and raw_debug and raw_debug.getregistry or nil
 local raw_dbg_getup = full_mode and debug and debug.getupvalue or nil
 local raw_dbg_sethook = full_mode and debug and debug.sethook or nil
 local raw_io_open = full_mode and io and io.open or nil
@@ -608,10 +608,17 @@ fn create_pooled_state(
     lua.set_named_registry_value(POOL_CHUNK, chunk.clone())?;
 
     let native: Table = lua.named_registry_value(module::NATIVE)?;
+    let raw_debug: Value = lua.named_registry_value(crate::runtime::RAW_DEBUG)?;
     let reset_fn: Function = lua
         .load(POOL_CONTROL_LUA)
         .set_name("=[weavon pool]")
-        .call((native, chunk, key.mode == Mode::Full, sample_table))?;
+        .call((
+            native,
+            chunk,
+            key.mode == Mode::Full,
+            sample_table,
+            raw_debug,
+        ))?;
     lua.set_named_registry_value(POOL_RESET, reset_fn)?;
 
     // Reset limits so the setup/snapshot instructions do not count against doc 1.

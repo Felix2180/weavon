@@ -3,7 +3,7 @@
 //! model and the structured diagnostics. Compat mode does not call them.
 
 use std::collections::HashSet;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
@@ -19,7 +19,7 @@ use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
     Context, Diagnostic, DiagnosticFormat, Error, Extension, LogMessage, ReaderOptions, Result,
-    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_human, render_json, render_sarif,
+    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_json, render_sarif, render_terminal,
 };
 
 use crate::native::NativeSettings;
@@ -343,12 +343,12 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
                 *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(error.to_string());
             }
-            let text = render_human(
+            let text = render_terminal(
                 &shown,
                 context.source_map(),
                 std::io::stderr().is_terminal(),
             );
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = crate::stderr::styled(&text);
             return;
         }
     };
@@ -360,12 +360,12 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         {
             *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
         }
-        let text = render_human(
+        let text = render_terminal(
             diagnostics,
             context.source_map(),
             std::io::stderr().is_terminal(),
         );
-        let _ = std::io::stderr().write_all(text.as_bytes());
+        let _ = crate::stderr::styled(&text);
         return;
     }
     // One JSON document holds the log messages, the diagnostics and the
@@ -386,8 +386,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         }
         *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
     }
-    let text = render_machine(&all, context.source_map(), format);
-    let _ = std::io::stderr().write_all(text.as_bytes());
+    let _ = crate::stderr::text(&render_machine(&all, context.source_map(), format));
 }
 
 /// The `--diagnostics` form of the conversion of `weavon FILE...`, when it

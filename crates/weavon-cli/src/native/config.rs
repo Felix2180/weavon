@@ -10,7 +10,6 @@
 //! ([`weavon::config::DataConfig`]). `--config PATH` trusts a named file
 //! for one run.
 
-use std::io::Write;
 use std::sync::Arc;
 
 use weavon::config::{
@@ -64,7 +63,8 @@ pub struct Loaded {
 pub struct Applied {
     /// The name of the file for a message, for example `weavon.yaml`.
     pub name: String,
-    /// The settings.
+    /// All settings of a trusted file, or only the pure data of a file
+    /// without trust.
     pub config: ResolvedConfig,
     /// The keys that need trust and were skipped.
     pub skipped: Vec<&'static str>,
@@ -344,7 +344,7 @@ pub(crate) fn discover(start: &str, host: &mut dyn Host) -> Option<String> {
 }
 
 pub(crate) fn warn(text: &str) {
-    let _ = writeln!(std::io::stderr(), "[WARNING] {text}");
+    let _ = crate::stderr::text(&format!("[WARNING] {text}\n"));
 }
 
 /// Applies the values of a project file to the settings. A style sheet

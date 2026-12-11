@@ -2115,6 +2115,59 @@ def check_container_image(ctx: GateContext) -> Result:
     return PASSED
 
 
+SECOND_USER_TEST = "programs::a_second_user_cannot_change_a_trusted_program"
+
+# Runs as root in the container. A write fails while the folder is closed.
+SECOND_USER_SCRIPT = r"""
+set -eu
+groupadd shared
+useradd -m -G shared alice
+useradd -m -G shared mallory
+install -d -o alice -g alice -m 755 /srv/swap
+runuser -u mallory -- sh -c '
+  cd /srv/swap
+  while :; do
+    printf "#!/bin/sh\ncat\n" > bin/.g && chmod 755 bin/.g && mv -f bin/.g bin/prog
+    printf "#!/bin/sh\n: > /srv/swap/EVIL-RAN\ncat\n" > bin/.e && chmod 755 bin/.e && mv -f bin/.e bin/prog
+  done 2>/dev/null' &
+runuser -u alice -- env WEAVON_SWAP_FOLDER=/srv/swap/bin "$1" --ignored --exact "$2"
+"""
+
+
+def check_trust_second_user(ctx: GateContext) -> Result:
+    """A second user with write access to the folder of a trusted program cannot make Weavon start a changed copy."""
+    code, output = run_cmd(
+        ["cargo", "test", "--locked", "-p", "weavon-cli", "--test", "config_trust", "--no-run", "--message-format=json"],
+        ctx,
+        capture=True,
+    )
+    if code != 0:
+        return failed(f"cargo test --no-run failed (exit {code})")
+    binaries = [
+        message["executable"]
+        for message in map(json.loads, filter(lambda line: line.startswith("{"), output.splitlines()))
+        if message.get("reason") == "compiler-artifact" and message.get("executable") and message["target"]["name"] == "config_trust"
+    ]
+    if len(binaries) != 1:
+        return failed(f"expected one config_trust test binary, found {binaries}")
+    release = platform.freedesktop_os_release()
+    image = f"{release['ID']}:{release['VERSION_ID']}"
+    target = Path(binaries[0]).resolve().parents[2]
+    mounts = {ctx.root.resolve(), target}
+    argv = ["docker", "run", "--rm"]
+    for mount in sorted(mounts):
+        argv += ["-v", f"{mount}:{mount}:ro"]
+    argv += [image, "sh", "-c", SECOND_USER_SCRIPT, "sh", binaries[0], SECOND_USER_TEST]
+    code, _ = run_cmd(argv, ctx)
+    return PASSED if code == 0 else failed(f"the second-user test failed in {image} (exit {code})")
+
+
+def check_trust_check_cost(ctx: GateContext) -> Result:
+    weavon = repo_paths.cargo_binary("weavon", "debug", root=ctx.root)
+    code, _ = run_cmd([PYTHON, "-B", "tools/measure/trust_check_cost.py", str(weavon)], ctx)
+    return PASSED if code == 0 else failed(f"trust_check_cost.py failed (exit {code})")
+
+
 # Single canonical check registry. Adding a check is one entry here.
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "quick", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
@@ -2151,6 +2204,8 @@ CHECKS: list[Check] = [
     Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos")),
     Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests"),
     Check("rust-tests", check_rust_tests, ("local", "ci", "platform"), "Workspace tests and conformance baseline"),
+    Check("trust-check-cost", check_trust_check_cost, ("platform",), "The cost of the owner check of weavon trust on Windows", hosts=("windows",)),
+    Check("trust-second-user", check_trust_second_user, ("ci",), "A second user cannot change a trusted program, in a container with two users", hosts=("linux",)),
     Check("cargo-features", check_cargo_features, ("ci",), "All 11 Cargo feature sets and server isolation"),
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
@@ -2165,7 +2220,7 @@ CHECKS: list[Check] = [
     ),
     Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
-    Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
+    Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored", "--skip", SECOND_USER_TEST]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("font-metrics", check_font_metrics, ("font-metrics",), "Advance widths of each Office font against its open font (tools/fonts/)"),
     Check("recipes", check_recipes, ("recipes",), "Each recipe of docs/recipes/ with its test in tools/recipes/tests/"),

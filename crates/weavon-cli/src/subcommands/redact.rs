@@ -296,8 +296,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         if output.as_deref().is_some_and(|path| path != "-") {
             write_output(None, text.as_bytes())?;
         } else {
-            std::io::stderr()
-                .write_all(text.as_bytes())
+            crate::stderr::text(&text)
                 .map_err(|e| weavon::error::io_error("<stderr>", "hPutStr", &e))?;
         }
     } else if let Some(ver) = &verification {
@@ -305,8 +304,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         if output.as_deref().is_some_and(|path| path != "-") && ver.passed {
             write_output(None, text.as_bytes())?;
         } else {
-            std::io::stderr()
-                .write_all(text.as_bytes())
+            crate::stderr::text(&text)
                 .map_err(|e| weavon::error::io_error("<stderr>", "hPutStr", &e))?;
         }
     }

@@ -897,9 +897,6 @@ fn a_leading_dot_of_metadata_is_escaped_where_it_starts_an_output_line() {
 #[test]
 fn each_line_of_a_metadata_string_stays_a_text_line_in_the_default_ms_template() {
     use weavon_ast::{Meta, MetaValue};
-    // Each value and its lines come from the units of
-    // conformance/cases/writer-baseline/roff-metadata.toml, which use a
-    // small template. These lines are the same in the default template.
     let template = Template::compile::<()>(
         "ms",
         weavon_data::default_template("ms").unwrap(),
