@@ -117,25 +117,7 @@ impl<'d> Layout<'d, '_> {
         let lh = size * 1.38;
         let highlighted = self.highlight_code_lines(attr, text)?;
         let (frame_fill, frame_border, default_fg, line_num_fg, active_hl) =
-            match (&highlighted, &self.s.highlight_style) {
-                (Some(_), Some(hl)) => {
-                    let bg = hl
-                        .background_color
-                        .map(hl_color_to_rgb)
-                        .unwrap_or(CODE_FILL);
-                    let border = hl
-                        .background_color
-                        .map(|c| code_border_for_bg(hl_color_to_rgb(c)))
-                        .unwrap_or(CODE_BORDER);
-                    let fg = hl.default_color.map(hl_color_to_rgb).unwrap_or(CODE_TEXT);
-                    let num_fg = hl
-                        .line_number_color
-                        .map(hl_color_to_rgb)
-                        .unwrap_or_else(|| line_number_fallback_color(bg, fg));
-                    (bg, border, fg, num_fg, Some(hl))
-                }
-                _ => (CODE_FILL, CODE_BORDER, CODE_TEXT, MUTED, None),
-            };
+            code_frame_colors(highlighted.is_some(), self.s.highlight_style.as_ref());
         let frame_kind = FrameKind::Code {
             fill: frame_fill,
             border: frame_border,
@@ -151,8 +133,54 @@ impl<'d> Layout<'d, '_> {
         let char_width = self.ts.fonts.measure(" ", Font::MONO) * size;
         let base_id = self.ts.intern(&base_style)?;
 
+        let logical_lines =
+            self.code_logical_lines(highlighted, text, active_hl, &base_style, base_id)?;
+
+        let number_lines = has_number_lines(attr);
+        let start_from = code_start_from(attr);
+        let digits = if number_lines {
+            code_line_number_digits(start_from, logical_lines.len().max(1))
+        } else {
+            0
+        };
+        let raw_gutter = if number_lines {
+            (digits as f64 + 1.5) * char_width
+        } else {
+            0.0
+        };
+
+        let geom = CodeLineGeom {
+            x,
+            w,
+            pad,
+            lh,
+            size,
+            char_width,
+            raw_gutter,
+            number_lines,
+            start_from,
+            digits,
+            base_id,
+            line_num_fg,
+        };
+        let mut ascii_widths = [None; 128];
+        for (line_idx, tokens) in logical_lines.into_iter().enumerate() {
+            self.code_line(&geom, line_idx, tokens, &mut ascii_widths)?;
+        }
+        self.end_frame();
+        Ok(())
+    }
+
+    fn code_logical_lines(
+        &mut self,
+        highlighted: Option<Vec<SourceLine>>,
+        text: &str,
+        active_hl: Option<&HighlightStyle>,
+        base_style: &RunStyle,
+        base_id: StyleId,
+    ) -> Result<Vec<Vec<(StyleId, String)>>> {
         let mut token_ids = [None; TokenType::ALL.len()];
-        let logical_lines: Vec<Vec<(StyleId, String)>> = match highlighted {
+        Ok(match highlighted {
             Some(lines) if !lines.is_empty() => {
                 let mut out_lines = Vec::with_capacity(lines.len());
                 for source_line in lines {
@@ -163,7 +191,7 @@ impl<'d> Layout<'d, '_> {
                             match *slot {
                                 Some(id) => id,
                                 None => {
-                                    let styled = token_run_style(&base_style, hl, tt, None);
+                                    let styled = token_run_style(base_style, hl, tt, None);
                                     let id = self.ts.intern(&styled)?;
                                     *slot = Some(id);
                                     id
@@ -183,156 +211,204 @@ impl<'d> Layout<'d, '_> {
                 .split('\n')
                 .map(|raw| vec![(base_id, raw.to_owned())])
                 .collect(),
-        };
+        })
+    }
 
-        let number_lines = has_number_lines(attr);
-        let start_from = code_start_from(attr);
-        let digits = if number_lines {
-            code_line_number_digits(start_from, logical_lines.len().max(1))
-        } else {
-            0
-        };
-        let raw_gutter = if number_lines {
-            (digits as f64 + 1.5) * char_width
+    fn code_line(
+        &mut self,
+        g: &CodeLineGeom,
+        line_idx: usize,
+        tokens: Vec<(StyleId, String)>,
+        ascii_widths: &mut [Option<f64>; 128],
+    ) -> Result<()> {
+        let CodeLineGeom {
+            x,
+            w,
+            pad,
+            lh,
+            size,
+            char_width,
+            raw_gutter,
+            number_lines,
+            start_from,
+            digits,
+            base_id,
+            line_num_fg,
+        } = *g;
+        self.ensure(lh)?;
+        let cur_w = self.effective_width(x, w);
+        let inset = (pad + 2.0).min((cur_w - 1.0).max(0.0) / 2.0);
+        let inner_x = x + inset;
+        let inner_w = (cur_w - 2.0 * inset).max(1.0);
+        let mut gutter_w = if number_lines && raw_gutter < inner_w * 0.4 {
+            raw_gutter
         } else {
             0.0
         };
+        let mut code_x = inner_x + gutter_w;
+        let mut code_w = (inner_w - gutter_w).max(1.0);
+        let mut checkbox_w = char_width.min(code_w).max(0.01);
 
-        let mut ascii_widths = [None; 128];
-        for (line_idx, tokens) in logical_lines.into_iter().enumerate() {
-            self.ensure(lh)?;
-            let cur_w = self.effective_width(x, w);
-            let inset = (pad + 2.0).min((cur_w - 1.0).max(0.0) / 2.0);
-            let inner_x = x + inset;
-            let inner_w = (cur_w - 2.0 * inset).max(1.0);
-            let mut gutter_w = if number_lines && raw_gutter < inner_w * 0.4 {
-                raw_gutter
-            } else {
-                0.0
-            };
-            let mut code_x = inner_x + gutter_w;
-            let mut code_w = (inner_w - gutter_w).max(1.0);
-            let mut checkbox_w = char_width.min(code_w).max(0.01);
+        let line_label = if number_lines {
+            Some(format!(
+                "{:>width$}",
+                start_from.saturating_add(line_idx as i64),
+                width = digits
+            ))
+        } else {
+            None
+        };
+        let mut first_visual = true;
+        let mut emitted_visual = false;
 
-            let line_label = if number_lines {
-                Some(format!(
-                    "{:>width$}",
-                    start_from.saturating_add(line_idx as i64),
-                    width = digits
-                ))
-            } else {
-                None
-            };
-            let mut first_visual = true;
-            let mut emitted_visual = false;
+        let mut line = Line::default();
+        let mut run = String::new();
+        let mut run_id = base_id;
+        let mut line_w = 0.0;
+        let mut line_has_content = false;
 
-            let mut line = Line::default();
-            let mut run = String::new();
-            let mut run_id = base_id;
-            let mut line_w = 0.0;
-            let mut line_has_content = false;
-
-            for (tok_id, raw_tok) in tokens {
-                let expanded = raw_tok.trim_end_matches('\r').replace('\t', "    ");
-                for c in expanded.chars().filter(|c| !c.is_control()) {
-                    let cw = if Checkbox::from_char(c).is_some() {
-                        checkbox_w
-                    } else if (c as u32) < 128 {
-                        let slot = &mut ascii_widths[c as usize];
-                        if let Some(cached) = *slot {
-                            cached
-                        } else {
-                            let mut buf = [0u8; 4];
-                            let measured = self.ts.measure(c.encode_utf8(&mut buf), base_id);
-                            *slot = Some(measured);
-                            measured
-                        }
+        for (tok_id, raw_tok) in tokens {
+            let expanded = raw_tok.trim_end_matches('\r').replace('\t', "    ");
+            for c in expanded.chars().filter(|c| !c.is_control()) {
+                let cw = if Checkbox::from_char(c).is_some() {
+                    checkbox_w
+                } else if (c as u32) < 128 {
+                    let slot = &mut ascii_widths[c as usize];
+                    if let Some(cached) = *slot {
+                        cached
                     } else {
                         let mut buf = [0u8; 4];
-                        self.ts.measure(c.encode_utf8(&mut buf), tok_id)
-                    };
-                    if line_has_content && line_w + cw > code_w + 0.01 {
-                        if !run.is_empty() {
-                            line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
-                        }
-                        self.ensure(lh)?;
-                        let top = self.y;
-                        self.emit_line(&line, code_x, code_w, lh, size, Align::Left)?;
-                        if first_visual
-                            && gutter_w > 0.0
-                            && let Some(label) = line_label.as_deref()
-                        {
-                            let baseline = top - (lh - size) / 2.0 - 0.78 * size;
-                            let gx = self.shift_x(inner_x);
-                            self.show_text(
-                                Mark::Artifact,
-                                label,
-                                Font::MONO,
-                                size,
-                                line_num_fg,
-                                (gx, baseline),
-                                Direction::Ltr,
-                            );
-                        }
-                        first_visual = false;
-                        emitted_visual = true;
-                        self.ensure(lh)?;
-                        let updated_w = self.effective_width(x, w);
-                        let updated_inset = (pad + 2.0).min((updated_w - 1.0).max(0.0) / 2.0);
-                        let updated_inner_w = (updated_w - 2.0 * updated_inset).max(1.0);
-                        gutter_w = if number_lines && raw_gutter < updated_inner_w * 0.4 {
-                            raw_gutter
-                        } else {
-                            0.0
-                        };
-                        code_x = x + updated_inset + gutter_w;
-                        code_w = (updated_inner_w - gutter_w).max(1.0);
-                        checkbox_w = char_width.min(code_w).max(0.01);
-                        line = Line::default();
-                        line_w = 0.0;
+                        let measured = self.ts.measure(c.encode_utf8(&mut buf), base_id);
+                        *slot = Some(measured);
+                        measured
                     }
-                    if let Some(kind) = Checkbox::from_char(c) {
-                        if !run.is_empty() {
-                            line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
-                        }
-                        line.push(Seg::checkbox_with_width(kind, tok_id, checkbox_w));
+                } else {
+                    let mut buf = [0u8; 4];
+                    self.ts.measure(c.encode_utf8(&mut buf), tok_id)
+                };
+                if line_has_content && line_w + cw > code_w + 0.01 {
+                    if !run.is_empty() {
+                        line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
+                    }
+                    self.ensure(lh)?;
+                    let top = self.y;
+                    self.emit_line(&line, code_x, code_w, lh, size, Align::Left)?;
+                    if first_visual
+                        && gutter_w > 0.0
+                        && let Some(label) = line_label.as_deref()
+                    {
+                        self.code_line_number(label, top, inner_x, lh, size, line_num_fg);
+                    }
+                    first_visual = false;
+                    emitted_visual = true;
+                    self.ensure(lh)?;
+                    let updated_w = self.effective_width(x, w);
+                    let updated_inset = (pad + 2.0).min((updated_w - 1.0).max(0.0) / 2.0);
+                    let updated_inner_w = (updated_w - 2.0 * updated_inset).max(1.0);
+                    gutter_w = if number_lines && raw_gutter < updated_inner_w * 0.4 {
+                        raw_gutter
                     } else {
-                        if !run.is_empty() && run_id != tok_id {
-                            line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
-                        }
-                        run_id = tok_id;
-                        run.push(c);
+                        0.0
+                    };
+                    code_x = x + updated_inset + gutter_w;
+                    code_w = (updated_inner_w - gutter_w).max(1.0);
+                    checkbox_w = char_width.min(code_w).max(0.01);
+                    line = Line::default();
+                    line_w = 0.0;
+                }
+                if let Some(kind) = Checkbox::from_char(c) {
+                    if !run.is_empty() {
+                        line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
                     }
-                    line_w += cw;
-                    line_has_content = true;
+                    line.push(Seg::checkbox_with_width(kind, tok_id, checkbox_w));
+                } else {
+                    if !run.is_empty() && run_id != tok_id {
+                        line.push(Seg::text(std::mem::take(&mut run), run_id, &mut self.ts));
+                    }
+                    run_id = tok_id;
+                    run.push(c);
                 }
-            }
-            if !run.is_empty() {
-                line.push(Seg::text(run, run_id, &mut self.ts));
-            }
-            if line_has_content || !emitted_visual {
-                self.ensure(lh)?;
-                let top = self.y;
-                self.emit_line(&line, code_x, code_w, lh, size, Align::Left)?;
-                if first_visual
-                    && gutter_w > 0.0
-                    && let Some(label) = line_label.as_deref()
-                {
-                    let baseline = top - (lh - size) / 2.0 - 0.78 * size;
-                    let gx = self.shift_x(inner_x);
-                    self.show_text(
-                        Mark::Artifact,
-                        label,
-                        Font::MONO,
-                        size,
-                        line_num_fg,
-                        (gx, baseline),
-                        Direction::Ltr,
-                    );
-                }
+                line_w += cw;
+                line_has_content = true;
             }
         }
-        self.end_frame();
+        if !run.is_empty() {
+            line.push(Seg::text(run, run_id, &mut self.ts));
+        }
+        if line_has_content || !emitted_visual {
+            self.ensure(lh)?;
+            let top = self.y;
+            self.emit_line(&line, code_x, code_w, lh, size, Align::Left)?;
+            if first_visual
+                && gutter_w > 0.0
+                && let Some(label) = line_label.as_deref()
+            {
+                self.code_line_number(label, top, inner_x, lh, size, line_num_fg);
+            }
+        }
         Ok(())
     }
+
+    fn code_line_number(
+        &mut self,
+        label: &str,
+        top: f64,
+        inner_x: f64,
+        lh: f64,
+        size: f64,
+        fg: Rgb,
+    ) {
+        let baseline = top - (lh - size) / 2.0 - 0.78 * size;
+        let gx = self.shift_x(inner_x);
+        self.show_text(
+            Mark::Artifact,
+            label,
+            Font::MONO,
+            size,
+            fg,
+            (gx, baseline),
+            Direction::Ltr,
+        );
+    }
+}
+
+fn code_frame_colors(
+    highlighted: bool,
+    highlight_style: Option<&HighlightStyle>,
+) -> (Rgb, Rgb, Rgb, Rgb, Option<&HighlightStyle>) {
+    match (highlighted, highlight_style) {
+        (true, Some(hl)) => {
+            let bg = hl
+                .background_color
+                .map(hl_color_to_rgb)
+                .unwrap_or(CODE_FILL);
+            let border = hl
+                .background_color
+                .map(|c| code_border_for_bg(hl_color_to_rgb(c)))
+                .unwrap_or(CODE_BORDER);
+            let fg = hl.default_color.map(hl_color_to_rgb).unwrap_or(CODE_TEXT);
+            let num_fg = hl
+                .line_number_color
+                .map(hl_color_to_rgb)
+                .unwrap_or_else(|| line_number_fallback_color(bg, fg));
+            (bg, border, fg, num_fg, Some(hl))
+        }
+        _ => (CODE_FILL, CODE_BORDER, CODE_TEXT, MUTED, None),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CodeLineGeom {
+    x: f64,
+    w: f64,
+    pad: f64,
+    lh: f64,
+    size: f64,
+    char_width: f64,
+    raw_gutter: f64,
+    number_lines: bool,
+    start_from: i64,
+    digits: usize,
+    base_id: StyleId,
+    line_num_fg: Rgb,
 }
