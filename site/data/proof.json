@@ -3,9 +3,19 @@
   "receiptSchema": "https://weavon.org/data/proof.schema.json",
   "figures": [
     {
-      "text": "3.14",
+      "text": "pandoc 3.14",
       "file": "spec/inventory/oracle.json",
       "pointer": "/version"
+    },
+    {
+      "text": "v0.2.0",
+      "file": "spec/server-summary.json",
+      "pointer": "/recordedFor"
+    },
+    {
+      "text": "Pandoc 3.13",
+      "file": "spec/server-summary.json",
+      "pointer": "/oracle"
     },
     {
       "text": "66,997",
@@ -83,6 +93,11 @@
       "pointer": "/totals/run"
     },
     {
+      "text": "1,939",
+      "file": "spec/pandoc-testsuite.json",
+      "pointer": "/totals/unsupported"
+    },
+    {
       "text": "690",
       "file": "spec/corpus.json",
       "pointer": "/totals/pass"
@@ -101,16 +116,6 @@
       "text": "67,828",
       "file": "spec/server-summary.json",
       "pointer": "/matrixTotal"
-    },
-    {
-      "text": "v0.2.0",
-      "file": "spec/server-summary.json",
-      "pointer": "/recordedFor"
-    },
-    {
-      "text": "Pandoc 3.13",
-      "file": "spec/server-summary.json",
-      "pointer": "/oracle"
     },
     {
       "text": "macos15",

@@ -1926,12 +1926,11 @@ def render_dashboard(latest: dict) -> str:
 
 
 def render_proof() -> str:
-    spec = dict(site_proof.PAGE)
-    spec["body"] = site_proof.body(ROOT)
+    spec = site_proof.page(ROOT)
     spec["dataset"] = dataset(
         "proof.html",
         f"Weavon {D.WEAVON_VERSION} proof receipts",
-        "Each number of the Weavon proof page with the repository file and the JSON pointer that hold it, and the status of each pending check.",
+        "Each number of the Weavon proof page with the repository file and the JSON pointer that hold it, and the status of each check.",
         ["data/proof.json"],
         ["conformance units", "median wall time", "peak resident set size", "check status"],
     )

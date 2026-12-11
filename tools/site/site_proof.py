@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
@@ -31,7 +32,7 @@ PAGE = {
     "h1": "Each number and the file it comes from",
     "crumb": "Proof",
     "graph": ["TechArticle", "Dataset", "BreadcrumbList"],
-    "toc": {"conformance": "Conformance", "speed": "Speed and memory", "checks": "Pending checks", "seams": "Code homes", "method": "Check it"},
+    "toc": {"conformance": "Conformance", "speed": "Speed and memory", "checks": "Checks", "seams": "Code homes", "method": "Check it"},
 }
 
 CAPABILITIES = "spec/capabilities.json"
@@ -51,6 +52,7 @@ class ConformanceRow:
     passed_pointer: str
     total_pointer: str | None
     command: str
+    unsupported_pointer: str | None = None
 
 
 CONFORMANCE = (
@@ -61,7 +63,7 @@ CONFORMANCE = (
     ConformanceRow("Output formats that pass", CAPABILITIES, "/summary/output_formats/passing", "/output_formats", UPDATE_SPEC),
     ConformanceRow("Extensions that pass", CAPABILITIES, "/summary/extensions/passing", "/extensions", UPDATE_SPEC),
     ConformanceRow("Options that pass", CAPABILITIES, "/summary/options/passing", "/options", UPDATE_SPEC),
-    ConformanceRow("Pandoc test suite tests that pass", "spec/pandoc-testsuite.json", "/totals/pass", "/totals/run", TESTSUITE_RUN),
+    ConformanceRow("Pandoc test suite tests that pass", "spec/pandoc-testsuite.json", "/totals/pass", "/totals/run", TESTSUITE_RUN, "/totals/unsupported"),
     ConformanceRow("Real-document conversions that are equal", "spec/corpus.json", "/totals/pass", "/totals/units", CORPUS_RUN),
     ConformanceRow("Server matrix units that are equal", "spec/server-summary.json", "/matrixEqual", "/matrixTotal", SERVER_RUN),
 )
@@ -102,7 +104,7 @@ RECEIPT_SCHEMA = {
         "gate": {"enum": [g.key for g in GATES]},
         "command": {"type": "string", "minLength": 1, "description": "The command that wrote this file."},
         "commit": {"type": "string", "pattern": "^[0-9a-f]{7,40}$", "description": "The Weavon commit that the check ran on."},
-        "measured_utc": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T", "description": "The time of the run, ISO 8601 in UTC."},
+        "measured_utc": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?Z$", "description": "The time of the run, ISO 8601 in UTC."},
         "tool": {"type": "string", "minLength": 1, "description": "The checking tool and its version."},
         "passed": {"type": "integer", "minimum": 0},
         "total": {"type": "integer", "minimum": 1},
@@ -115,7 +117,7 @@ _TYPES = {"object": dict, "string": str, "integer": int, "number": (int, float)}
 
 def schema_problems(value: object, schema: dict, where: str = "$") -> list[str]:
     """Checks `value` against the keywords that `RECEIPT_SCHEMA` uses."""
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and (value != schema["const"] or type(value) is not type(schema["const"])):
         return [f"{where} must be {schema['const']!r}"]
     if "enum" in schema and value not in schema["enum"]:
         return [f"{where} must be one of {schema['enum']}"]
@@ -140,10 +142,17 @@ def schema_problems(value: object, schema: dict, where: str = "$") -> list[str]:
 
 def resolve(doc: object, pointer: str) -> object:
     """Returns the value at a JSON pointer (RFC 6901)."""
+    if pointer and not pointer.startswith("/"):
+        raise ValueError(f"JSON pointer {pointer!r} does not start with '/'")
     value = doc
     for token in pointer.split("/")[1:]:
         token = token.replace("~1", "/").replace("~0", "~")
-        value = value[int(token)] if isinstance(value, list) else value[token]
+        if isinstance(value, list):
+            if not re.fullmatch(r"0|[1-9][0-9]*", token):
+                raise ValueError(f"JSON pointer {pointer!r} has the array index {token!r}")
+            value = value[int(token)]
+        else:
+            value = value[token]
     return value
 
 
@@ -204,14 +213,15 @@ def conformance_section(r: Receipts) -> str:
     rows = []
     for c in CONFORMANCE:
         result = r.link(c.path, c.passed_pointer) + (f" of {r.link(c.path, c.total_pointer)}" if c.total_pointer else "")
+        if c.unsupported_pointer:
+            result += f" run, and {r.link(c.path, c.unsupported_pointer)} unsupported"
         rows.append([escape(c.label), result, file_link(c.path), code(c.command)])
     server = "spec/server-summary.json"
     oracle = "spec/inventory/oracle.json"
     return f"""<section id="conformance" aria-labelledby="conformance-title">
 <h2 id="conformance-title">Conformance against the Pandoc oracle</h2>
-<p class="prose">Each count compares Weavon with the output of Pandoc {r.link(oracle, "/version", excerpt=str(r.value(oracle, "/version")).removeprefix("pandoc "))} as a black-box oracle. The command in each row writes the result file again.</p>
+<p class="prose">Each count except the server row compares Weavon with the output of {r.link(oracle, "/version")} as a black-box oracle. The server row is the result of {r.link(server, "/recordedFor")} against {r.link(server, "/oracle")} until the next full server run.</p>
 {table("proof-conformance", "Conformance counts with their result files and commands.", [("Measure", False), ("Result", True), ("Result file", False), ("Command", False)], rows)}
-<p class="prose small muted">The server matrix was recorded for {r.link(server, "/recordedFor")} against {r.link(server, "/oracle")}. Its file does not record the run, so the server row shows an older result until the next full server run.</p>
 </section>"""
 
 
@@ -282,11 +292,22 @@ def gate_row(r: Receipts, gate: Gate) -> list[str]:
     return [escape(gate.name), status, f'{r.link(path, "/passed")} of {r.link(path, "/total")}', file_link(path), code(str(r.value(path, "/command")))]
 
 
+def pending(root: Path) -> list[Gate]:
+    return [g for g in GATES if not (root / RECEIPT_DIR / f"{g.key}.json").is_file()]
+
+
 def gates_section(r: Receipts) -> str:
     rows = [gate_row(r, gate) for gate in GATES]
+    left = len(pending(r.root))
+    if left == len(GATES):
+        intro = 'These checks have no result file yet. A row shows "Pending" until its receipt file is in the repository.'
+    elif left:
+        intro = 'Some checks have no result file yet. A row shows "Pending" until its receipt file is in the repository.'
+    else:
+        intro = "Each check has a receipt file in the repository."
     return f"""<section id="checks" aria-labelledby="checks-title">
 <h2 id="checks-title">Word, internationalization, and PDF checks</h2>
-<p class="prose">These checks have no result file yet. A row shows "Pending" until its receipt file is in the repository.</p>
+<p class="prose">{intro}</p>
 {table("proof-checks", "Status of the Word, W3C internationalization, veraPDF, and visual checks.", [("Check", False), ("Status", False), ("Result", True), ("Receipt", False), ("Command", False)], rows)}
 <p class="prose small muted">Each receipt follows the <a href="./data/proof.schema.json">proof receipt schema</a>. The page reads the counts from the receipt and links each count to it.</p>
 </section>"""
@@ -312,12 +333,12 @@ def seams_section() -> str:
 </section>"""
 
 
-def method_section() -> str:
+def method_section(root: Path) -> str:
     commands = "\n".join(
         [
             "python3 -B tools/site/build_site.py --check",
             "python3 -B -m unittest tools/site/test_site_proof.py",
-            "python3 tools/bench/verify_results.py benchmarks/results/*.json",
+            shlex.join(["python3", "tools/bench/verify_results.py", *D.bench_result_files(root).values()]),
         ]
     )
     return f"""<section id="method" aria-labelledby="method-title">
@@ -327,9 +348,10 @@ def method_section() -> str:
 </section>"""
 
 
-def body(root: Path) -> str:
+def page(root: Path) -> dict:
     r = Receipts(root)
-    return "\n".join([conformance_section(r), benchmarks_section(r), gates_section(r), seams_section(), method_section()])
+    toc = {**PAGE["toc"], "checks": "Pending checks" if pending(root) else "Checks"}
+    return {**PAGE, "toc": toc, "body": "\n".join([conformance_section(r), benchmarks_section(r), gates_section(r), seams_section(), method_section(root)])}
 
 
 def proof_data(html: str, root: Path) -> dict:
@@ -337,12 +359,13 @@ def proof_data(html: str, root: Path) -> dict:
     scan = _Scan()
     scan.feed(html)
     scan.close()
+    waiting = pending(root)
     return {
         "page": f"{D.ORIGIN}proof.html",
         "receiptSchema": SCHEMA_URL,
         "figures": [{"text": link["text"].strip(), "file": link["path"], "pointer": link["pointer"]} for link in scan.links],
         "checks": [
-            {"gate": g.key, "name": g.name, "receipt": f"{RECEIPT_DIR}/{g.key}.json", "status": "recorded" if (root / RECEIPT_DIR / f"{g.key}.json").is_file() else "pending"}
+            {"gate": g.key, "name": g.name, "receipt": f"{RECEIPT_DIR}/{g.key}.json", "status": "pending" if g in waiting else "recorded"}
             for g in GATES
         ],
     }
@@ -353,8 +376,9 @@ def proof_data(html: str, root: Path) -> dict:
 
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 _QUIET = {"code", "pre", "time", "script", "style", "svg", "head"}
-NUMBER = re.compile(r"(?<![\w/.\-])\d")
-_VALUE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+NUMBER = re.compile(r"(?<![\w/.\-])\d|(?<![\w/.])[-\u2212]\d")
+_VALUE = re.compile(r"[-\u2212]?\d[\d,]*(?:\.\d+)?")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 class _Scan(HTMLParser):
@@ -395,7 +419,6 @@ class _Scan(HTMLParser):
 
 
 def matches(value: object, text: str) -> bool:
-    """True when `text` shows `value`, rounded to the decimals that `text` shows."""
     if isinstance(value, bool):
         return text == shown(value)
     if isinstance(value, (list, dict)):
@@ -404,10 +427,12 @@ def matches(value: object, text: str) -> bool:
         found = _VALUE.findall(text)
         if len(found) != 1:
             return False
-        number = found[0].replace(",", "")
+        number = found[0].replace(",", "").replace("\u2212", "-")
         decimals = len(number.partition(".")[2])
         return abs(float(number) - value) <= 0.5 * 10**-decimals + 1e-9
-    return isinstance(value, str) and bool(text) and text in value
+    if not isinstance(value, str):
+        return False
+    return text == value or (_DATE.fullmatch(text) is not None and value.startswith(text + "T"))
 
 
 def check_receipts(html: str, root: Path) -> list[str]:

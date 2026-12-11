@@ -27,12 +27,20 @@ RECEIPT = {
 }
 
 
-def with_receipt(receipt: dict) -> tuple[tempfile.TemporaryDirectory, Path]:
+def with_receipt(*receipts: dict) -> tuple[tempfile.TemporaryDirectory, Path]:
     tmp = tempfile.TemporaryDirectory()
     root = Path(tmp.name)
     (root / site_proof.RECEIPT_DIR).mkdir(parents=True)
-    (root / site_proof.RECEIPT_DIR / f"{receipt['gate']}.json").write_text(json.dumps(receipt), encoding="utf-8")
+    for receipt in receipts:
+        (root / site_proof.RECEIPT_DIR / f"{receipt['gate']}.json").write_text(json.dumps(receipt), encoding="utf-8")
     return tmp, root
+
+
+def link_result_files(root: Path) -> None:
+    paths = set(re.findall(r'data-receipt="([^"]+)"', PAGE)) - {f"{site_proof.RECEIPT_DIR}/{g.key}.json" for g in site_proof.GATES}
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).symlink_to(ROOT / path)
 
 
 class PublishedPageTest(unittest.TestCase):
@@ -48,6 +56,15 @@ class PublishedPageTest(unittest.TestCase):
     def test_checks_with_no_receipt_are_pending(self) -> None:
         rows = re.findall(r'<tr><th scope="row">([^<]+)</th><td>(Pending|Pass|Fail)</td>', PAGE)
         self.assertEqual(rows, [(gate.name, "Pending") for gate in site_proof.GATES])
+
+    def test_the_benchmark_command_names_each_result_file(self) -> None:
+        command = next(line for line in PAGE.splitlines() if "verify_results.py" in line)
+        self.assertNotIn("*", command)
+        for path in site_proof.D.bench_result_files(ROOT).values():
+            self.assertIn(path, command)
+
+    def test_the_test_suite_row_shows_the_unsupported_tests(self) -> None:
+        self.assertIn('data-receipt="spec/pandoc-testsuite.json" data-pointer="/totals/unsupported">1,939</a> unsupported', PAGE)
 
 
 class PlantedFaultTest(unittest.TestCase):
@@ -86,6 +103,38 @@ class PlantedFaultTest(unittest.TestCase):
         html = "<main><p>W3C, SHA-256, PDF/UA-1, Apache-2.0, x86_64</p></main>"
         self.assertEqual(site_proof.check_receipts(html, ROOT), [])
 
+    def test_an_unlinked_negative_number_fails(self) -> None:
+        for text in ("Peak -40 MiB", "Peak \u221240 MiB", "-40 MiB"):
+            problems = site_proof.check_receipts(f"<main><p>{text}</p></main>", ROOT)
+            self.assertEqual(len(problems), 1, text)
+            self.assertIn("number without a receipt link", problems[0])
+
+    def test_a_dropped_or_added_minus_sign_fails(self) -> None:
+        self.assertIsNotNone(FIRST)
+        broken = PAGE.replace(FIRST.group(0), FIRST.group(0).replace(f">{FIRST.group(1)}<", f">-{FIRST.group(1)}<"), 1)
+        problems = site_proof.check_receipts(broken, ROOT)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("differs from", problems[0])
+        self.assertFalse(site_proof.matches(-40, "40"))
+        self.assertTrue(site_proof.matches(-40, "-40"))
+        self.assertTrue(site_proof.matches(-40, "\u221240"))
+
+    def test_a_part_of_a_string_does_not_match(self) -> None:
+        sha = "a3f1c2d4e5b6978812345678abcdef0123456789abcdef0123456789abcdef01"
+        self.assertFalse(site_proof.matches("tool 7.21", "21"))
+        self.assertFalse(site_proof.matches("tool 7.21", "7.21"))
+        self.assertFalse(site_proof.matches(f"/sha256/{sha}", "c2d4"))
+        self.assertFalse(site_proof.matches("2026-12-11T10:00:00Z", "12-11"))
+        self.assertTrue(site_proof.matches("tool 7.21", "tool 7.21"))
+        self.assertTrue(site_proof.matches("2026-12-11T10:00:00Z", "2026-12-11"))
+
+    def test_a_pointer_that_rfc_6901_refuses_fails(self) -> None:
+        for pointer in ("summary/units/passing", "/workloads/-1/label", "/workloads/01/label", "/workloads/-/label"):
+            broken = PAGE.replace('data-pointer="/workloads/1/label"', f'data-pointer="{pointer}"', 1)
+            problems = site_proof.check_receipts(broken, ROOT)
+            self.assertEqual(len(problems), 1, pointer)
+            self.assertIn(f"has no value at {pointer}", problems[0])
+
 
 class ReceiptHookTest(unittest.TestCase):
     def test_a_receipt_turns_a_pending_check_into_numbers(self) -> None:
@@ -101,6 +150,33 @@ class ReceiptHookTest(unittest.TestCase):
         tmp, root = with_receipt({key: value for key, value in RECEIPT.items() if key != "commit"})
         with tmp, self.assertRaisesRegex(ValueError, r"\$\.commit is missing"):
             site_proof.gates_section(site_proof.Receipts(root))
+
+    def test_four_receipts_leave_no_pending_text(self) -> None:
+        receipts = [{**RECEIPT, "gate": g.key, "passed": 42} for g in site_proof.GATES]
+        tmp, root = with_receipt(*receipts)
+        with tmp:
+            link_result_files(root)
+            spec = site_proof.page(root)
+            html = f"<main>{spec['body']}</main>"
+            self.assertEqual(site_proof.check_receipts(html, root), [])
+        checks = html[html.index('<section id="checks"') : html.index('<section id="seams"')]
+        self.assertNotIn("Pending", checks)
+        self.assertNotIn("no result file yet", checks)
+        self.assertEqual(checks.count("<td>Pass</td>"), len(site_proof.GATES))
+        self.assertEqual(spec["toc"]["checks"], "Checks")
+        self.assertEqual(site_proof.page(ROOT)["toc"]["checks"], "Pending checks")
+
+    def test_a_receipt_with_a_bool_schema_is_refused(self) -> None:
+        tmp, root = with_receipt({**RECEIPT, "schema": True})
+        with tmp, self.assertRaisesRegex(ValueError, r"\$\.schema must be 1"):
+            site_proof.gates_section(site_proof.Receipts(root))
+
+    def test_a_receipt_with_a_partial_timestamp_is_refused(self) -> None:
+        for stamp in ("2026-12-11T", "2026-12-11", "2026-13-11T10:00:00Z", "2026-12-11T10:00:00", "2026-12-11T25:00:00Z", "2026-12-11 10:00:00Z"):
+            problems = site_proof.schema_problems({**RECEIPT, "measured_utc": stamp}, site_proof.RECEIPT_SCHEMA)
+            self.assertEqual(len(problems), 1, stamp)
+            self.assertIn("$.measured_utc does not match", problems[0])
+        self.assertEqual(site_proof.schema_problems({**RECEIPT, "measured_utc": "2026-12-11T10:00:00.250Z"}, site_proof.RECEIPT_SCHEMA), [])
 
     def test_a_receipt_with_more_passed_than_total_is_refused(self) -> None:
         tmp, root = with_receipt({**RECEIPT, "passed": 43})
