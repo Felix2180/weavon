@@ -2593,7 +2593,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/css.rs",
+      "path": "crates/weavon-pdf/src/embedded/css/inline_style.rs",
       "text": "/// Reads a length or a relative size: `12pt`, `1.5em`, `120%`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
