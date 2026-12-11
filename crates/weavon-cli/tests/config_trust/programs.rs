@@ -6,7 +6,7 @@ use super::Work;
 use super::converts;
 
 #[cfg(unix)]
-fn executable(work: &Work, name: &str, text: &str) {
+pub(super) fn executable(work: &Work, name: &str, text: &str) {
     use std::os::unix::fs::PermissionsExt;
     work.write(name, text);
     std::fs::set_permissions(work.path(name), std::fs::Permissions::from_mode(0o755))

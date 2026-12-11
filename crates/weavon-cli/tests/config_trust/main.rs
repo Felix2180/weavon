@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+mod command_line;
 mod programs;
 mod refused;
 mod shown;
