@@ -467,10 +467,6 @@ fn draw_gantt(
     }
 
     // Build visual rows (section headers interleaved with tasks).
-    enum Row<'a> {
-        Section(&'a str),
-        Task(&'a Task),
-    }
     let mut rows: Vec<Row<'_>> = Vec::new();
     let mut last_sec: Option<usize> = None;
     for task in tasks {
@@ -509,6 +505,17 @@ fn draw_gantt(
         })
         .sum();
     let grid_bottom = grid_top + rows_h;
+    let timeline = Timeline {
+        min_day,
+        max_day,
+        span,
+        label_col_w,
+        timeline_w,
+        total_w,
+        top_y,
+        grid_top,
+        grid_bottom,
+    };
 
     let mut svg = Svg::new(ids);
 
@@ -543,8 +550,6 @@ fn draw_gantt(
         0.0, top_y, total_w, HEADER_H, 0.0, "#f1f5f9", "#cbd5e1", false,
     );
 
-    let day_to_x = |day: f64| label_col_w + ((day - min_day) / span) * timeline_w;
-
     // Alternating row and section backgrounds.
     let mut y = grid_top;
     let mut task_row_idx = 0usize;
@@ -565,14 +570,74 @@ fn draw_gantt(
         }
     }
 
-    // Vertical timeline gridlines & header tick labels.
+    draw_ticks(&mut svg, &timeline, is_calendar, axis_format);
+
+    // Left sidebar divider & outer border.
+    svg.line_styled(
+        (label_col_w, top_y),
+        (label_col_w, grid_bottom),
+        "#cbd5e1",
+        false,
+    );
+    svg.rect_styled(
+        0.0,
+        top_y,
+        total_w,
+        grid_bottom - top_y,
+        0.0,
+        "none",
+        "#cbd5e1",
+        false,
+    );
+
+    draw_rows(&mut svg, &rows, &timeline);
+
+    let aria = title.unwrap_or("Gantt chart");
+    svg.finish(aria)
+}
+
+enum Row<'a> {
+    Section(&'a str),
+    Task(&'a Task),
+}
+
+struct Timeline {
+    min_day: f64,
+    max_day: f64,
+    span: f64,
+    label_col_w: f64,
+    timeline_w: f64,
+    total_w: f64,
+    top_y: f64,
+    grid_top: f64,
+    grid_bottom: f64,
+}
+
+impl Timeline {
+    fn day_to_x(&self, day: f64) -> f64 {
+        self.label_col_w + ((day - self.min_day) / self.span) * self.timeline_w
+    }
+}
+
+fn draw_ticks(svg: &mut Svg, timeline: &Timeline, is_calendar: bool, axis_format: Option<&str>) {
+    let &Timeline {
+        min_day,
+        max_day,
+        span,
+        label_col_w,
+        total_w,
+        top_y,
+        grid_top,
+        grid_bottom,
+        ..
+    } = timeline;
     let step = pick_tick_step(span);
     let first_tick = (min_day / step).ceil() * step;
     let mut tick = first_tick;
     let mut tick_count = 0usize;
     let mut prev_label_right = label_col_w;
     while tick <= max_day + 1e-6 && tick_count < 32 {
-        let x = day_to_x(tick);
+        let x = timeline.day_to_x(tick);
         svg.line_styled((x, grid_top), (x, grid_bottom), "#e2e8f0", false);
         let text = format_tick_day(tick, is_calendar, axis_format);
         let label_w = text_width(&text) * (AXIS_FONT / FONT_SIZE);
@@ -601,28 +666,16 @@ fn draw_gantt(
         tick += step;
         tick_count += 1;
     }
+}
 
-    // Left sidebar divider & outer border.
-    svg.line_styled(
-        (label_col_w, top_y),
-        (label_col_w, grid_bottom),
-        "#cbd5e1",
-        false,
-    );
-    svg.rect_styled(
-        0.0,
-        top_y,
-        total_w,
-        grid_bottom - top_y,
-        0.0,
-        "none",
-        "#cbd5e1",
-        false,
-    );
-
-    // Draw section titles, task labels, and bars/milestones.
+fn draw_rows(svg: &mut Svg, rows: &[Row<'_>], timeline: &Timeline) {
+    let &Timeline {
+        label_col_w,
+        grid_top,
+        ..
+    } = timeline;
     let mut y = grid_top;
-    for row in &rows {
+    for row in rows {
         match row {
             Row::Section(name) => {
                 svg.text_styled(
@@ -650,7 +703,7 @@ fn draw_gantt(
                     false,
                 );
 
-                let x0 = day_to_x(task.start_day);
+                let x0 = timeline.day_to_x(task.start_day);
                 if task.flags.milestone {
                     let r = 7.5;
                     svg.polygon_styled(
@@ -664,7 +717,7 @@ fn draw_gantt(
                         "#92400e",
                     );
                 } else {
-                    let x1 = day_to_x(task.end_day);
+                    let x1 = timeline.day_to_x(task.end_day);
                     let bar_w = (x1 - x0).max(6.0);
                     let (fill, stroke) = task_colors(task.flags);
                     svg.rect_styled(
@@ -682,9 +735,6 @@ fn draw_gantt(
             }
         }
     }
-
-    let aria = title.unwrap_or("Gantt chart");
-    svg.finish(aria)
 }
 
 fn task_colors(flags: TaskFlags) -> (&'static str, &'static str) {
