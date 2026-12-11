@@ -482,15 +482,30 @@ fn a_second_user_cannot_change_a_trusted_program() {
         .expect("group shared can write the folder");
     let message = format!("{} is writable by group shared.", folder.display());
     let mut swapped = false;
+    let mut refused = 0;
     for _ in 0..200 {
         let run = work.run("p", &["doc.md"]);
-        assert_ne!(run.code, 0, "{}", run.stdout);
-        assert!(run.stderr.contains(&message), "{}", run.stderr);
+        if run.code == 0 {
+            assert!(
+                run.stderr.contains("changed after 'weavon trust'"),
+                "{}",
+                run.stderr
+            );
+            assert!(
+                run.stderr.contains("'filters' needs trust and was skipped"),
+                "{}",
+                run.stderr
+            );
+        } else {
+            assert!(run.stderr.contains(&message), "{}", run.stderr);
+            refused += 1;
+        }
+        assert!(!evil.exists(), "{}", run.stderr);
         swapped |= std::fs::read(&program).is_ok_and(|bytes| bytes != GOOD.as_bytes());
     }
     let trust = work.run("p", &["trust"]);
     assert!(trust.stderr.contains(&message), "{}", trust.stderr);
-    assert!(!evil.exists());
+    assert!(refused > 0, "no run reached the start of the program");
     assert!(swapped, "the second user did not replace the program");
 }
 
