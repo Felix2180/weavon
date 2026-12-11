@@ -409,6 +409,8 @@ enum Task<'a> {
     Cell(&'a Cell),
 }
 
+use Task as T;
+
 /// Maximum direct call-stack recursion depth before falling back to the heap `Task` stack.
 const DIRECT_DEPTH: usize = 4;
 
@@ -526,46 +528,14 @@ fn step<'a>(
     flush_limit: usize,
     legacy_1_22: bool,
 ) {
-    use Task as T;
     match task {
         T::Lit(text) => out.extend_from_slice(text),
         T::Str(text) => {
             text_then(stack, out, text, b"");
         }
-        T::StrPart(text, from) => {
-            let mut end = from.saturating_add(STRING_PART).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            write_escaped_bytes(out, text.get(from..end).unwrap_or_default());
-            if end < text.len() {
-                stack.push(T::StrPart(text, end));
-            }
-        }
-        T::Attr(attr) => {
-            if !attr_has_long_text(attr) {
-                attr.encode(out);
-            } else {
-                out.push(b'[');
-                push_seq(
-                    stack,
-                    b"]",
-                    &[
-                        T::Str(&attr.id),
-                        T::StrList(&attr.classes),
-                        T::KeyValues(&attr.attributes),
-                    ],
-                );
-            }
-        }
-        T::Target(target) => {
-            if target.url.len() <= STRING_PART && target.title.len() <= STRING_PART {
-                target.encode(out);
-            } else {
-                out.push(b'[');
-                push_seq(stack, b"]", &[T::Str(&target.url), T::Str(&target.title)]);
-            }
-        }
+        T::StrPart(text, from) => str_part(text, from, stack, out),
+        T::Attr(attr) => attr_task(attr, stack, out),
+        T::Target(target) => target_task(target, stack, out),
         T::PrefixedTarget(target) => {
             out.push(b'[');
             write_string_bytes(out, &target.url);
@@ -580,26 +550,7 @@ fn step<'a>(
                 stack.push(T::StrListFrom(items, 0));
             }
         }
-        T::StrListFrom(items, index) => {
-            for (offset, item) in items.iter().enumerate().skip(index) {
-                if offset > 0 {
-                    out.push(b',');
-                }
-                if text_then(stack, out, item.as_str(), b"") {
-                    if offset + 1 < items.len() {
-                        // Emit remaining items after the chunked string completes.
-                        // Insert below the string tasks that `text_then` pushed.
-                        let split = stack.len().saturating_sub(3);
-                        stack.insert(split, T::StrListFrom(items, offset + 1));
-                    }
-                    return;
-                }
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(T::StrListFrom(items, offset + 1));
-                    return;
-                }
-            }
-        }
+        T::StrListFrom(items, index) => str_list_from(items, index, stack, out, flush_limit),
         T::KeyValues(items) => {
             out.push(b'[');
             stack.push(T::Lit(b"]"));
@@ -607,30 +558,7 @@ fn step<'a>(
                 stack.push(T::KeyValuesFrom(items, 0));
             }
         }
-        T::KeyValuesFrom(items, index) => {
-            for (offset, kv) in items.iter().enumerate().skip(index) {
-                if offset > 0 {
-                    out.push(b',');
-                }
-                if kv.0.len() <= STRING_PART && kv.1.len() <= STRING_PART {
-                    out.push(b'[');
-                    write_string_bytes(out, kv.0.as_str());
-                    out.push(b',');
-                    write_string_bytes(out, kv.1.as_str());
-                    out.push(b']');
-                } else {
-                    if offset + 1 < items.len() {
-                        stack.push(T::KeyValuesFrom(items, offset + 1));
-                    }
-                    stack.push(T::KeyValue(kv));
-                    return;
-                }
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(T::KeyValuesFrom(items, offset + 1));
-                    return;
-                }
-            }
-        }
+        T::KeyValuesFrom(items, index) => key_values_from(items, index, stack, out, flush_limit),
         T::KeyValue(kv) => {
             out.push(b'[');
             push_seq(stack, b"]", &[T::Str(&kv.0), T::Str(&kv.1)]);
@@ -638,164 +566,41 @@ fn step<'a>(
         T::Leaf(value) => value.encode(out),
         T::Block(block) => block_step(block, stack, out, flush_limit, legacy_1_22),
         T::Inline(inline) => inline_step(inline, stack, out, flush_limit),
-        T::Meta(meta) => match meta {
-            MetaValue::MetaMap(map) => with_content(stack, out, "MetaMap", T::MetaMap(map)),
-            MetaValue::MetaList(items) => with_content(stack, out, "MetaList", T::Metas(items)),
-            MetaValue::MetaBool(flag) => tag_with(out, "MetaBool", flag),
-            MetaValue::MetaString(text) => {
-                open_tag(out, "MetaString");
-                out.extend_from_slice(b",\"c\":");
-                text_then(stack, out, text, b"}");
-            }
-            MetaValue::MetaInlines(inlines) => {
-                with_content(stack, out, "MetaInlines", T::Inlines(inlines))
-            }
-            MetaValue::MetaBlocks(blocks) => {
-                with_content(stack, out, "MetaBlocks", T::Blocks(blocks))
-            }
-        },
-        T::Blocks(items) => {
-            out.push(b'[');
-            let base = stack.len();
+        T::Meta(meta) => meta_task(meta, stack, out),
+        T::Blocks(items) => bracketed(stack, out, |stack, out| {
             blocks_from(items, 0, stack, out, flush_limit, 0, legacy_1_22);
-            if stack.len() == base {
-                out.push(b']');
-            } else {
-                stack.insert(base, T::Lit(b"]"));
-            }
-        }
-        T::Inlines(items) => {
-            out.push(b'[');
-            let base = stack.len();
+        }),
+        T::Inlines(items) => bracketed(stack, out, |stack, out| {
             inlines_from(items, 0, stack, out, flush_limit, 0);
-            if stack.len() == base {
-                out.push(b']');
-            } else {
-                stack.insert(base, T::Lit(b"]"));
-            }
-        }
+        }),
         T::BlocksFrom(items, index) => {
             blocks_from(items, index, stack, out, flush_limit, 0, legacy_1_22);
         }
         T::InlinesFrom(items, index) => inlines_from(items, index, stack, out, flush_limit, 0),
-        T::BlockLists(items) => {
-            out.push(b'[');
-            let base = stack.len();
+        T::BlockLists(items) => bracketed(stack, out, |stack, out| {
             block_lists_from(items, 0, stack, out, flush_limit, 0, legacy_1_22);
-            if stack.len() == base {
-                out.push(b']');
-            } else {
-                stack.insert(base, T::Lit(b"]"));
-            }
-        }
+        }),
         T::BlockListsFrom(items, index) => {
             block_lists_from(items, index, stack, out, flush_limit, 0, legacy_1_22);
         }
         T::InlineLists(items) => push_list(stack, out, items, |item| T::Inlines(item)),
         T::Metas(items) => push_list(stack, out, items, T::Meta),
         T::Citations(items) => push_list(stack, out, items, T::Citation),
-        T::Rows(rows) => {
-            out.push(b'[');
-            let base = stack.len();
+        T::Rows(rows) => bracketed(stack, out, |stack, out| {
             rows_from(rows, 0, stack, out, flush_limit);
-            if stack.len() == base {
-                out.push(b']');
-            } else {
-                stack.insert(base, T::Lit(b"]"));
-            }
-        }
+        }),
         T::RowsFrom(rows, index) => rows_from(rows, index, stack, out, flush_limit),
         T::Row(row) => {
             out.push(b'[');
             push_seq(stack, b"]", &[T::Attr(&row.attr), T::Cells(&row.cells)]);
         }
-        T::Cells(cells) => {
-            out.push(b'[');
-            let base = stack.len();
+        T::Cells(cells) => bracketed(stack, out, |stack, out| {
             cells_from(cells, 0, stack, out, flush_limit);
-            if stack.len() == base {
-                out.push(b']');
-            } else {
-                stack.insert(base, T::Lit(b"]"));
-            }
-        }
+        }),
         T::CellsFrom(cells, index) => cells_from(cells, index, stack, out, flush_limit),
-        T::Cell(cell) => {
-            if (flush_limit == usize::MAX || cell.attr.is_empty())
-                && !attr_has_long_text(&cell.attr)
-            {
-                out.push(b'[');
-                cell.attr.encode(out);
-                out.push(b',');
-                cell.align.encode(out);
-                out.push(b',');
-                cell.row_span.encode(out);
-                out.push(b',');
-                cell.col_span.encode(out);
-                out.extend_from_slice(b",[");
-                if cell.content.is_empty() {
-                    out.extend_from_slice(b"]]");
-                } else if let [block @ (Block::Plain(inlines) | Block::Para(inlines))] =
-                    cell.content.as_slice()
-                {
-                    out.extend_from_slice(if matches!(block, Block::Plain(_)) {
-                        b"{\"t\":\"Plain\",\"c\":["
-                    } else {
-                        b"{\"t\":\"Para\",\"c\":["
-                    });
-                    if let Some(next) = inlines_fast(inlines, 0, out, flush_limit) {
-                        stack.push(Task::Lit(b"]}]]"));
-                        stack.push(Task::InlinesFrom(inlines, next));
-                    } else {
-                        out.extend_from_slice(b"]}]]");
-                    }
-                } else {
-                    stack.push(Task::Lit(b"]]"));
-                    stack.push(Task::BlocksFrom(&cell.content, 0));
-                }
-            } else {
-                out.push(b'[');
-                push_seq(
-                    stack,
-                    b"]",
-                    &[
-                        T::Attr(&cell.attr),
-                        T::Leaf(&cell.align),
-                        T::Leaf(&cell.row_span),
-                        T::Leaf(&cell.col_span),
-                        T::Blocks(&cell.content),
-                    ],
-                );
-            }
-        }
-        T::MetaMap(map) => {
-            out.push(b'{');
-            stack.push(T::Lit(b"}"));
-            let len = map.len();
-            for (index, (key, value)) in map.iter().rev().enumerate() {
-                stack.push(T::Meta(value));
-                stack.push(T::Lit(b":"));
-                stack.push(T::Str(key));
-                if index + 1 < len {
-                    stack.push(T::Lit(b","));
-                }
-            }
-        }
-        T::Citation(citation) => {
-            out.extend_from_slice(b"{\"citationId\":");
-            stack.push(T::Lit(b"}"));
-            stack.push(T::Leaf(&citation.hash));
-            stack.push(T::Lit(b",\"citationHash\":"));
-            stack.push(T::Leaf(&citation.note_num));
-            stack.push(T::Lit(b",\"citationNoteNum\":"));
-            stack.push(T::Leaf(&citation.mode));
-            stack.push(T::Lit(b",\"citationMode\":"));
-            stack.push(T::Inlines(&citation.suffix));
-            stack.push(T::Lit(b",\"citationSuffix\":"));
-            stack.push(T::Inlines(&citation.prefix));
-            stack.push(T::Lit(b",\"citationPrefix\":"));
-            stack.push(T::Str(&citation.id));
-        }
+        T::Cell(cell) => cell_task(cell, stack, out, flush_limit),
+        T::MetaMap(map) => meta_map(map, stack, out),
+        T::Citation(citation) => citation_task(citation, stack, out),
         T::Definitions(items) => push_list(stack, out, items, T::Definition),
         T::Definition((term, definitions)) => {
             out.push(b'[');
@@ -823,18 +628,7 @@ fn step<'a>(
                 stack.push(T::ColSpecsFrom(specs, 0));
             }
         }
-        T::ColSpecsFrom(specs, index) => {
-            for (offset, spec) in specs.iter().enumerate().skip(index) {
-                if offset > 0 {
-                    out.push(b',');
-                }
-                spec.encode(out);
-                if out.len() >= flush_limit && offset + 1 < specs.len() {
-                    stack.push(T::ColSpecsFrom(specs, offset + 1));
-                    return;
-                }
-            }
-        }
+        T::ColSpecsFrom(specs, index) => col_specs_from(specs, index, stack, out, flush_limit),
         T::Caption(caption) => {
             out.push(b'[');
             let short = match &caption.short {
@@ -864,6 +658,237 @@ fn step<'a>(
                     T::Rows(&body.body),
                 ],
             );
+        }
+    }
+}
+
+/// Writes `[`, then the items that `fill` writes, then `]`. When `fill`
+/// puts steps on the stack, the `]` goes below them.
+#[inline(always)]
+fn bracketed<'a>(
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    fill: impl FnOnce(&mut Vec<Task<'a>>, &mut Vec<u8>),
+) {
+    out.push(b'[');
+    let base = stack.len();
+    fill(stack, out);
+    if stack.len() == base {
+        out.push(b']');
+    } else {
+        stack.insert(base, T::Lit(b"]"));
+    }
+}
+
+#[inline(always)]
+fn str_part<'a>(text: &'a str, from: usize, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+    let mut end = from.saturating_add(STRING_PART).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    write_escaped_bytes(out, text.get(from..end).unwrap_or_default());
+    if end < text.len() {
+        stack.push(T::StrPart(text, end));
+    }
+}
+
+#[inline(always)]
+fn attr_task<'a>(attr: &'a Attr, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+    if !attr_has_long_text(attr) {
+        attr.encode(out);
+    } else {
+        out.push(b'[');
+        push_seq(
+            stack,
+            b"]",
+            &[
+                T::Str(&attr.id),
+                T::StrList(&attr.classes),
+                T::KeyValues(&attr.attributes),
+            ],
+        );
+    }
+}
+
+#[inline(always)]
+fn target_task<'a>(target: &'a Target, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+    if target.url.len() <= STRING_PART && target.title.len() <= STRING_PART {
+        target.encode(out);
+    } else {
+        out.push(b'[');
+        push_seq(stack, b"]", &[T::Str(&target.url), T::Str(&target.title)]);
+    }
+}
+
+#[inline(always)]
+fn str_list_from<'a>(
+    items: &'a [Text],
+    index: usize,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) {
+    for (offset, item) in items.iter().enumerate().skip(index) {
+        if offset > 0 {
+            out.push(b',');
+        }
+        if text_then(stack, out, item.as_str(), b"") {
+            if offset + 1 < items.len() {
+                // Emit remaining items after the chunked string completes.
+                // Insert below the string tasks that `text_then` pushed.
+                let split = stack.len().saturating_sub(3);
+                stack.insert(split, T::StrListFrom(items, offset + 1));
+            }
+            return;
+        }
+        if out.len() >= flush_limit && offset + 1 < items.len() {
+            stack.push(T::StrListFrom(items, offset + 1));
+            return;
+        }
+    }
+}
+
+#[inline(always)]
+fn key_values_from<'a>(
+    items: &'a [(Text, Text)],
+    index: usize,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) {
+    for (offset, kv) in items.iter().enumerate().skip(index) {
+        if offset > 0 {
+            out.push(b',');
+        }
+        if kv.0.len() <= STRING_PART && kv.1.len() <= STRING_PART {
+            out.push(b'[');
+            write_string_bytes(out, kv.0.as_str());
+            out.push(b',');
+            write_string_bytes(out, kv.1.as_str());
+            out.push(b']');
+        } else {
+            if offset + 1 < items.len() {
+                stack.push(T::KeyValuesFrom(items, offset + 1));
+            }
+            stack.push(T::KeyValue(kv));
+            return;
+        }
+        if out.len() >= flush_limit && offset + 1 < items.len() {
+            stack.push(T::KeyValuesFrom(items, offset + 1));
+            return;
+        }
+    }
+}
+
+#[inline(always)]
+fn meta_task<'a>(meta: &'a MetaValue, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+    match meta {
+        MetaValue::MetaMap(map) => with_content(stack, out, "MetaMap", T::MetaMap(map)),
+        MetaValue::MetaList(items) => with_content(stack, out, "MetaList", T::Metas(items)),
+        MetaValue::MetaBool(flag) => tag_with(out, "MetaBool", flag),
+        MetaValue::MetaString(text) => {
+            open_tag(out, "MetaString");
+            out.extend_from_slice(b",\"c\":");
+            text_then(stack, out, text, b"}");
+        }
+        MetaValue::MetaInlines(inlines) => {
+            with_content(stack, out, "MetaInlines", T::Inlines(inlines))
+        }
+        MetaValue::MetaBlocks(blocks) => with_content(stack, out, "MetaBlocks", T::Blocks(blocks)),
+    }
+}
+
+#[inline(always)]
+fn cell_task<'a>(cell: &'a Cell, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>, flush_limit: usize) {
+    if (flush_limit == usize::MAX || cell.attr.is_empty()) && !attr_has_long_text(&cell.attr) {
+        out.push(b'[');
+        cell.attr.encode(out);
+        out.push(b',');
+        cell.align.encode(out);
+        out.push(b',');
+        cell.row_span.encode(out);
+        out.push(b',');
+        cell.col_span.encode(out);
+        out.extend_from_slice(b",[");
+        if cell.content.is_empty() {
+            out.extend_from_slice(b"]]");
+        } else if let [block @ (Block::Plain(inlines) | Block::Para(inlines))] =
+            cell.content.as_slice()
+        {
+            out.extend_from_slice(if matches!(block, Block::Plain(_)) {
+                b"{\"t\":\"Plain\",\"c\":["
+            } else {
+                b"{\"t\":\"Para\",\"c\":["
+            });
+            fast_inlines_then(inlines, b"]}]]", stack, out, flush_limit);
+        } else {
+            stack.push(T::Lit(b"]]"));
+            stack.push(T::BlocksFrom(&cell.content, 0));
+        }
+    } else {
+        out.push(b'[');
+        push_seq(
+            stack,
+            b"]",
+            &[
+                T::Attr(&cell.attr),
+                T::Leaf(&cell.align),
+                T::Leaf(&cell.row_span),
+                T::Leaf(&cell.col_span),
+                T::Blocks(&cell.content),
+            ],
+        );
+    }
+}
+
+#[inline(always)]
+fn meta_map<'a>(map: &'a BTreeMap<Text, MetaValue>, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+    out.push(b'{');
+    stack.push(T::Lit(b"}"));
+    let len = map.len();
+    for (index, (key, value)) in map.iter().rev().enumerate() {
+        stack.push(T::Meta(value));
+        stack.push(T::Lit(b":"));
+        stack.push(T::Str(key));
+        if index + 1 < len {
+            stack.push(T::Lit(b","));
+        }
+    }
+}
+
+#[inline(always)]
+fn citation_task<'a>(citation: &'a Citation, stack: &mut Vec<Task<'a>>, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"{\"citationId\":");
+    stack.push(T::Lit(b"}"));
+    stack.push(T::Leaf(&citation.hash));
+    stack.push(T::Lit(b",\"citationHash\":"));
+    stack.push(T::Leaf(&citation.note_num));
+    stack.push(T::Lit(b",\"citationNoteNum\":"));
+    stack.push(T::Leaf(&citation.mode));
+    stack.push(T::Lit(b",\"citationMode\":"));
+    stack.push(T::Inlines(&citation.suffix));
+    stack.push(T::Lit(b",\"citationSuffix\":"));
+    stack.push(T::Inlines(&citation.prefix));
+    stack.push(T::Lit(b",\"citationPrefix\":"));
+    stack.push(T::Str(&citation.id));
+}
+
+#[inline(always)]
+fn col_specs_from<'a>(
+    specs: &'a [ColSpec],
+    index: usize,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) {
+    for (offset, spec) in specs.iter().enumerate().skip(index) {
+        if offset > 0 {
+            out.push(b',');
+        }
+        spec.encode(out);
+        if out.len() >= flush_limit && offset + 1 < specs.len() {
+            stack.push(T::ColSpecsFrom(specs, offset + 1));
+            return;
         }
     }
 }
@@ -970,6 +995,56 @@ fn inlines_fast(
     None
 }
 
+/// What a direct arm of [`inlines_from`] or [`blocks_from`] did with its item.
+enum Flow {
+    /// The arm wrote the whole item.
+    Next,
+    /// The arm put the rest of the item on the stack. The rest of the list
+    /// goes below it, at the index that `Suspend` holds.
+    Suspend(usize),
+    /// The arm wrote nothing, so the general step writes the item.
+    Generic,
+}
+
+/// Closes the children that the caller wrote directly after `base`. Writes
+/// `close` when no child step is on the stack. Else puts `close` below the
+/// child steps.
+#[inline(always)]
+fn close_nested<'a>(
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    base: usize,
+    close: &'static [u8],
+) -> Flow {
+    if stack.len() == base {
+        out.extend_from_slice(close);
+        return Flow::Next;
+    }
+    stack.insert(base, Task::Lit(close));
+    Flow::Suspend(base)
+}
+
+/// Writes `inlines` with [`inlines_fast`], then `close`. When
+/// [`inlines_fast`] stops early, puts `close` and the other inlines on the
+/// stack.
+#[inline(always)]
+fn fast_inlines_then<'a>(
+    inlines: &'a [Inline],
+    close: &'static [u8],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) -> Flow {
+    if let Some(next) = inlines_fast(inlines, 0, out, flush_limit) {
+        let base = stack.len();
+        stack.push(Task::Lit(close));
+        stack.push(Task::InlinesFrom(inlines, next));
+        return Flow::Suspend(base);
+    }
+    out.extend_from_slice(close);
+    Flow::Next
+}
+
 /// Writes the items of an inline list from `offset`. Uses bounded direct
 /// recursion for common wrappers (`Emph`, `Strong`, `Link`, `Span`, etc.) and
 /// falls back to the explicit `stack` at `DIRECT_DEPTH` or when `out` reaches
@@ -993,7 +1068,7 @@ fn inlines_from<'a>(
         if offset > 0 {
             out.push(b',');
         }
-        if depth < DIRECT_DEPTH {
+        let flow = if depth < DIRECT_DEPTH {
             match item {
                 Inline::Emph(children)
                 | Inline::Strong(children)
@@ -1002,67 +1077,10 @@ fn inlines_from<'a>(
                 | Inline::Superscript(children)
                 | Inline::Subscript(children)
                 | Inline::SmallCaps(children) => {
-                    let prefix: &[u8] = match item {
-                        Inline::Emph(_) => b"{\"t\":\"Emph\",\"c\":[",
-                        Inline::Strong(_) => b"{\"t\":\"Strong\",\"c\":[",
-                        Inline::Underline(_) => b"{\"t\":\"Underline\",\"c\":[",
-                        Inline::Strikeout(_) => b"{\"t\":\"Strikeout\",\"c\":[",
-                        Inline::Superscript(_) => b"{\"t\":\"Superscript\",\"c\":[",
-                        Inline::Subscript(_) => b"{\"t\":\"Subscript\",\"c\":[",
-                        Inline::SmallCaps(_) => b"{\"t\":\"SmallCaps\",\"c\":[",
-                        _ => unreachable!(),
-                    };
-                    out.extend_from_slice(prefix);
-                    let base = stack.len();
-                    inlines_from(children, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]}");
-                        offset += 1;
-                        if out.len() >= flush_limit && offset < items.len() {
-                            stack.push(Task::InlinesFrom(items, offset));
-                            return;
-                        }
-                        continue;
-                    }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::InlinesFrom(items, offset + 1), Task::Lit(b"]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]}"));
-                    }
-                    return;
+                    emph_like_direct(item, children, stack, out, flush_limit, depth)
                 }
                 Inline::Quoted(kind, children) => {
-                    out.extend_from_slice(match kind {
-                        QuoteType::SingleQuote => {
-                            b"{\"t\":\"Quoted\",\"c\":[{\"t\":\"SingleQuote\"},["
-                        }
-                        QuoteType::DoubleQuote => {
-                            b"{\"t\":\"Quoted\",\"c\":[{\"t\":\"DoubleQuote\"},["
-                        }
-                    });
-                    let base = stack.len();
-                    inlines_from(children, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]]}");
-                        offset += 1;
-                        if out.len() >= flush_limit && offset < items.len() {
-                            stack.push(Task::InlinesFrom(items, offset));
-                            return;
-                        }
-                        continue;
-                    }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::InlinesFrom(items, offset + 1), Task::Lit(b"]]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]]}"));
-                    }
-                    return;
+                    quoted_direct(*kind, children, stack, out, flush_limit, depth)
                 }
                 Inline::Link(b) | Inline::Image(b)
                     if flush_limit == usize::MAX
@@ -1070,87 +1088,16 @@ fn inlines_from<'a>(
                         && b.2.url.len() <= STRING_PART
                         && b.2.title.len() <= STRING_PART =>
                 {
-                    out.extend_from_slice(if matches!(item, Inline::Link(_)) {
-                        b"{\"t\":\"Link\",\"c\":["
-                    } else {
-                        b"{\"t\":\"Image\",\"c\":["
-                    });
-                    b.0.encode(out);
-                    out.extend_from_slice(b",[");
-                    let base = stack.len();
-                    inlines_from(&b.1, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"],");
-                        b.2.encode(out);
-                        out.extend_from_slice(b"]}");
-                        offset += 1;
-                        if out.len() >= flush_limit && offset < items.len() {
-                            stack.push(Task::InlinesFrom(items, offset));
-                            return;
-                        }
-                        continue;
-                    }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [
-                                Task::InlinesFrom(items, offset + 1),
-                                Task::Lit(b"]}"),
-                                Task::Target(&b.2),
-                                Task::Lit(b"],"),
-                            ],
-                        );
-                    } else {
-                        stack.splice(
-                            base..base,
-                            [Task::Lit(b"]}"), Task::Target(&b.2), Task::Lit(b"],")],
-                        );
-                    }
-                    return;
+                    link_or_image_direct(item, b, stack, out, flush_limit, depth)
                 }
                 Inline::Span(b)
                     if (flush_limit == usize::MAX || b.0.is_empty())
                         && !attr_has_long_text(&b.0) =>
                 {
-                    out.extend_from_slice(b"{\"t\":\"Span\",\"c\":[");
-                    b.0.encode(out);
-                    out.extend_from_slice(b",[");
-                    let base = stack.len();
-                    inlines_from(&b.1, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]]}");
-                        offset += 1;
-                        if out.len() >= flush_limit && offset < items.len() {
-                            stack.push(Task::InlinesFrom(items, offset));
-                            return;
-                        }
-                        continue;
-                    }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::InlinesFrom(items, offset + 1), Task::Lit(b"]]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]]}"));
-                    }
-                    return;
+                    span_direct(b, stack, out, flush_limit, depth)
                 }
                 Inline::Math(kind, text) if text.len() <= STRING_PART => {
-                    out.extend_from_slice(match kind {
-                        MathType::InlineMath => b"{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"",
-                        MathType::DisplayMath => {
-                            b"{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\""
-                        }
-                    });
-                    write_escaped_bytes(out, text);
-                    out.extend_from_slice(b"\"]}");
-                    offset += 1;
-                    if out.len() >= flush_limit && offset < items.len() {
-                        stack.push(Task::InlinesFrom(items, offset));
-                        return;
-                    }
-                    continue;
+                    math_direct(*kind, text, out)
                 }
                 Inline::RawInline(b)
                     if b.0.0.len() <= STRING_PART
@@ -1158,17 +1105,7 @@ fn inlines_from<'a>(
                         && (flush_limit == usize::MAX
                             || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART) =>
                 {
-                    out.extend_from_slice(b"{\"t\":\"RawInline\",\"c\":[");
-                    write_string_bytes(out, &b.0.0);
-                    out.push(b',');
-                    write_string_bytes(out, &b.1);
-                    out.extend_from_slice(b"]}");
-                    offset += 1;
-                    if out.len() >= flush_limit && offset < items.len() {
-                        stack.push(Task::InlinesFrom(items, offset));
-                        return;
-                    }
-                    continue;
+                    raw_inline_direct(b, out)
                 }
                 Inline::Cite(b)
                     if flush_limit == usize::MAX
@@ -1176,93 +1113,46 @@ fn inlines_from<'a>(
                             c.id.len() <= STRING_PART && c.prefix.is_empty() && c.suffix.is_empty()
                         }) =>
                 {
-                    out.extend_from_slice(b"{\"t\":\"Cite\",\"c\":[[");
-                    for (ci, cit) in b.0.iter().enumerate() {
-                        if ci > 0 {
-                            out.push(b',');
-                        }
-                        out.extend_from_slice(b"{\"citationId\":");
-                        write_string_bytes(out, &cit.id);
-                        out.extend_from_slice(
-                            b",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":",
-                        );
-                        cit.mode.encode(out);
-                        out.extend_from_slice(b",\"citationNoteNum\":");
-                        cit.note_num.encode(out);
-                        out.extend_from_slice(b",\"citationHash\":");
-                        cit.hash.encode(out);
-                        out.push(b'}');
+                    cite_direct(b, stack, out, flush_limit, depth)
+                }
+                Inline::Note(blocks) if depth <= 1 => note_direct(blocks, stack, out, flush_limit),
+                _ => Flow::Generic,
+            }
+        } else {
+            Flow::Generic
+        };
+        match flow {
+            Flow::Next => {}
+            Flow::Suspend(base) => {
+                if offset + 1 < items.len() {
+                    stack.insert(base, Task::InlinesFrom(items, offset + 1));
+                }
+                return;
+            }
+            Flow::Generic => {
+                let leaf = match item {
+                    Inline::Str(text) | Inline::Math(_, text) => text.len() <= STRING_PART,
+                    Inline::Code(b) => {
+                        (flush_limit == usize::MAX || b.0.is_empty())
+                            && !attr_has_long_text(&b.0)
+                            && b.1.len() <= STRING_PART
                     }
-                    out.extend_from_slice(b"],[");
-                    let base = stack.len();
-                    inlines_from(&b.1, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]]}");
-                        offset += 1;
-                        if out.len() >= flush_limit && offset < items.len() {
-                            stack.push(Task::InlinesFrom(items, offset));
-                            return;
-                        }
-                        continue;
+                    Inline::RawInline(b) => {
+                        b.0.0.len() <= STRING_PART
+                            && b.1.len() <= STRING_PART
+                            && (flush_limit == usize::MAX
+                                || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
                     }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::InlinesFrom(items, offset + 1), Task::Lit(b"]]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]]}"));
-                    }
+                    _ => false,
+                };
+                if !leaf && offset + 1 < items.len() {
+                    stack.push(Task::InlinesFrom(items, offset + 1));
+                }
+                inline_step(item, stack, out, flush_limit);
+                if !leaf {
                     return;
                 }
-                Inline::Note(blocks) if depth <= 1 => {
-                    if let [block @ (Block::Para(xs) | Block::Plain(xs))] = blocks.as_slice() {
-                        out.extend_from_slice(if matches!(block, Block::Para(_)) {
-                            b"{\"t\":\"Note\",\"c\":[{\"t\":\"Para\",\"c\":["
-                        } else {
-                            b"{\"t\":\"Note\",\"c\":[{\"t\":\"Plain\",\"c\":["
-                        });
-                        if let Some(next) = inlines_fast(xs, 0, out, flush_limit) {
-                            if offset + 1 < items.len() {
-                                stack.push(Task::InlinesFrom(items, offset + 1));
-                            }
-                            stack.push(Task::Lit(b"]}]}"));
-                            stack.push(Task::InlinesFrom(xs, next));
-                            return;
-                        }
-                        out.extend_from_slice(b"]}]}");
-                        offset += 1;
-                        if out.len() >= flush_limit && offset < items.len() {
-                            stack.push(Task::InlinesFrom(items, offset));
-                            return;
-                        }
-                        continue;
-                    }
-                }
-                _ => {}
             }
-        }
-        let leaf = match item {
-            Inline::Str(text) | Inline::Math(_, text) => text.len() <= STRING_PART,
-            Inline::Code(b) => {
-                (flush_limit == usize::MAX || b.0.is_empty())
-                    && !attr_has_long_text(&b.0)
-                    && b.1.len() <= STRING_PART
-            }
-            Inline::RawInline(b) => {
-                b.0.0.len() <= STRING_PART
-                    && b.1.len() <= STRING_PART
-                    && (flush_limit == usize::MAX
-                        || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
-            }
-            _ => false,
-        };
-        if !leaf && offset + 1 < items.len() {
-            stack.push(Task::InlinesFrom(items, offset + 1));
-        }
-        inline_step(item, stack, out, flush_limit);
-        if !leaf {
-            return;
         }
         offset += 1;
         if out.len() >= flush_limit && offset < items.len() {
@@ -1270,6 +1160,164 @@ fn inlines_from<'a>(
             return;
         }
     }
+}
+
+#[inline(always)]
+fn emph_like_direct<'a>(
+    item: &Inline,
+    children: &'a [Inline],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    let prefix: &[u8] = match item {
+        Inline::Emph(_) => b"{\"t\":\"Emph\",\"c\":[",
+        Inline::Strong(_) => b"{\"t\":\"Strong\",\"c\":[",
+        Inline::Underline(_) => b"{\"t\":\"Underline\",\"c\":[",
+        Inline::Strikeout(_) => b"{\"t\":\"Strikeout\",\"c\":[",
+        Inline::Superscript(_) => b"{\"t\":\"Superscript\",\"c\":[",
+        Inline::Subscript(_) => b"{\"t\":\"Subscript\",\"c\":[",
+        Inline::SmallCaps(_) => b"{\"t\":\"SmallCaps\",\"c\":[",
+        _ => unreachable!(),
+    };
+    out.extend_from_slice(prefix);
+    let base = stack.len();
+    inlines_from(children, 0, stack, out, flush_limit, depth + 1);
+    close_nested(stack, out, base, b"]}")
+}
+
+#[inline(always)]
+fn quoted_direct<'a>(
+    kind: QuoteType,
+    children: &'a [Inline],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    out.extend_from_slice(match kind {
+        QuoteType::SingleQuote => b"{\"t\":\"Quoted\",\"c\":[{\"t\":\"SingleQuote\"},[",
+        QuoteType::DoubleQuote => b"{\"t\":\"Quoted\",\"c\":[{\"t\":\"DoubleQuote\"},[",
+    });
+    let base = stack.len();
+    inlines_from(children, 0, stack, out, flush_limit, depth + 1);
+    close_nested(stack, out, base, b"]]}")
+}
+
+#[inline(always)]
+fn link_or_image_direct<'a>(
+    item: &Inline,
+    b: &'a (Attr, Vec<Inline>, Target),
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    out.extend_from_slice(if matches!(item, Inline::Link(_)) {
+        b"{\"t\":\"Link\",\"c\":["
+    } else {
+        b"{\"t\":\"Image\",\"c\":["
+    });
+    b.0.encode(out);
+    out.extend_from_slice(b",[");
+    let base = stack.len();
+    inlines_from(&b.1, 0, stack, out, flush_limit, depth + 1);
+    if stack.len() == base {
+        out.extend_from_slice(b"],");
+        b.2.encode(out);
+        out.extend_from_slice(b"]}");
+        return Flow::Next;
+    }
+    let tail = [Task::Lit(b"]}"), Task::Target(&b.2), Task::Lit(b"],")];
+    stack.splice(base..base, tail);
+    Flow::Suspend(base)
+}
+
+#[inline(always)]
+fn span_direct<'a>(
+    b: &'a (Attr, Vec<Inline>),
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"Span\",\"c\":[");
+    b.0.encode(out);
+    out.extend_from_slice(b",[");
+    let base = stack.len();
+    inlines_from(&b.1, 0, stack, out, flush_limit, depth + 1);
+    close_nested(stack, out, base, b"]]}")
+}
+
+#[inline(always)]
+fn math_direct(kind: MathType, text: &str, out: &mut Vec<u8>) -> Flow {
+    out.extend_from_slice(match kind {
+        MathType::InlineMath => b"{\"t\":\"Math\",\"c\":[{\"t\":\"InlineMath\"},\"",
+        MathType::DisplayMath => b"{\"t\":\"Math\",\"c\":[{\"t\":\"DisplayMath\"},\"",
+    });
+    write_escaped_bytes(out, text);
+    out.extend_from_slice(b"\"]}");
+    Flow::Next
+}
+
+#[inline(always)]
+fn raw_inline_direct(b: &(Format, Text), out: &mut Vec<u8>) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"RawInline\",\"c\":[");
+    write_string_bytes(out, &b.0.0);
+    out.push(b',');
+    write_string_bytes(out, &b.1);
+    out.extend_from_slice(b"]}");
+    Flow::Next
+}
+
+#[inline(always)]
+fn cite_direct<'a>(
+    b: &'a (Vec<Citation>, Vec<Inline>),
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"Cite\",\"c\":[[");
+    for (ci, cit) in b.0.iter().enumerate() {
+        if ci > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"{\"citationId\":");
+        write_string_bytes(out, &cit.id);
+        out.extend_from_slice(b",\"citationPrefix\":[],\"citationSuffix\":[],\"citationMode\":");
+        cit.mode.encode(out);
+        out.extend_from_slice(b",\"citationNoteNum\":");
+        cit.note_num.encode(out);
+        out.extend_from_slice(b",\"citationHash\":");
+        cit.hash.encode(out);
+        out.push(b'}');
+    }
+    out.extend_from_slice(b"],[");
+    let base = stack.len();
+    inlines_from(&b.1, 0, stack, out, flush_limit, depth + 1);
+    close_nested(stack, out, base, b"]]}")
+}
+
+/// Writes a note with one `Para` or `Plain`. Another note goes to the
+/// general step.
+#[inline(always)]
+fn note_direct<'a>(
+    blocks: &'a [Block],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) -> Flow {
+    let [block @ (Block::Para(xs) | Block::Plain(xs))] = blocks else {
+        return Flow::Generic;
+    };
+    out.extend_from_slice(if matches!(block, Block::Para(_)) {
+        b"{\"t\":\"Note\",\"c\":[{\"t\":\"Para\",\"c\":["
+    } else {
+        b"{\"t\":\"Note\",\"c\":[{\"t\":\"Plain\",\"c\":["
+    });
+    fast_inlines_then(xs, b"]}]}", stack, out, flush_limit)
 }
 
 fn cells_from<'a>(
@@ -1438,240 +1486,45 @@ fn blocks_from<'a>(
     legacy_1_22: bool,
 ) {
     for (offset, item) in items.iter().enumerate().skip(index) {
-        let sep = offset > 0;
-        match item {
-            Block::Para(inlines) | Block::Plain(inlines) => {
-                if sep {
-                    out.push(b',');
-                }
-                if matches!(item, Block::Para(_)) {
-                    out.extend_from_slice(b"{\"t\":\"Para\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"Plain\",\"c\":[");
-                }
-                if depth < DIRECT_DEPTH {
-                    let base = stack.len();
-                    inlines_from(inlines, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]}");
-                        if out.len() >= flush_limit && offset + 1 < items.len() {
-                            stack.push(Task::BlocksFrom(items, offset + 1));
-                            return;
-                        }
-                        continue;
-                    }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::BlocksFrom(items, offset + 1), Task::Lit(b"]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]}"));
-                    }
-                    return;
-                }
-                if let Some(next) = inlines_fast(inlines, 0, out, flush_limit) {
-                    if offset + 1 < items.len() {
-                        stack.push(Task::BlocksFrom(items, offset + 1));
-                    }
-                    stack.push(Task::Lit(b"]}"));
-                    stack.push(Task::InlinesFrom(inlines, next));
-                    return;
-                }
-                out.extend_from_slice(b"]}");
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(Task::BlocksFrom(items, offset + 1));
-                    return;
-                }
-                continue;
+        if offset > 0 {
+            out.push(b',');
+        }
+        let flow = match item {
+            Block::Para(inlines) => {
+                out.extend_from_slice(b"{\"t\":\"Para\",\"c\":[");
+                block_inlines(inlines, b"]}", stack, out, flush_limit, depth)
+            }
+            Block::Plain(inlines) => {
+                out.extend_from_slice(b"{\"t\":\"Plain\",\"c\":[");
+                block_inlines(inlines, b"]}", stack, out, flush_limit, depth)
             }
             Block::Header(b)
                 if (flush_limit == usize::MAX || b.1.is_empty()) && !attr_has_long_text(&b.1) =>
             {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"Header\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"Header\",\"c\":[");
-                }
-                b.0.encode(out);
-                out.push(b',');
-                b.1.encode(out);
-                out.extend_from_slice(b",[");
-                if depth < DIRECT_DEPTH {
-                    let base = stack.len();
-                    inlines_from(&b.2, 0, stack, out, flush_limit, depth + 1);
-                    if stack.len() == base {
-                        out.extend_from_slice(b"]]}");
-                        if out.len() >= flush_limit && offset + 1 < items.len() {
-                            stack.push(Task::BlocksFrom(items, offset + 1));
-                            return;
-                        }
-                        continue;
-                    }
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [Task::BlocksFrom(items, offset + 1), Task::Lit(b"]]}")],
-                        );
-                    } else {
-                        stack.insert(base, Task::Lit(b"]]}"));
-                    }
-                    return;
-                }
-                if let Some(next) = inlines_fast(&b.2, 0, out, flush_limit) {
-                    if offset + 1 < items.len() {
-                        stack.push(Task::BlocksFrom(items, offset + 1));
-                    }
-                    stack.push(Task::Lit(b"]]}"));
-                    stack.push(Task::InlinesFrom(&b.2, next));
-                    return;
-                }
-                out.extend_from_slice(b"]]}");
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(Task::BlocksFrom(items, offset + 1));
-                    return;
-                }
-                continue;
+                header_direct(b, stack, out, flush_limit, depth)
             }
             Block::BulletList(list_items) if depth < DIRECT_DEPTH => {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"BulletList\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"BulletList\",\"c\":[");
-                }
-                let base = stack.len();
-                block_lists_from(
-                    list_items,
-                    0,
-                    stack,
-                    out,
-                    flush_limit,
-                    depth + 1,
-                    legacy_1_22,
-                );
-                if stack.len() == base {
-                    out.extend_from_slice(b"]}");
-                    if out.len() >= flush_limit && offset + 1 < items.len() {
-                        stack.push(Task::BlocksFrom(items, offset + 1));
-                        return;
-                    }
-                    continue;
-                }
-                if offset + 1 < items.len() {
-                    stack.splice(
-                        base..base,
-                        [Task::BlocksFrom(items, offset + 1), Task::Lit(b"]}")],
-                    );
-                } else {
-                    stack.insert(base, Task::Lit(b"]}"));
-                }
-                return;
+                bullet_list_direct(list_items, stack, out, flush_limit, depth, legacy_1_22)
             }
             Block::OrderedList(b) if depth < DIRECT_DEPTH => {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"OrderedList\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"OrderedList\",\"c\":[");
-                }
-                b.0.encode(out);
-                out.extend_from_slice(b",[");
-                let base = stack.len();
-                block_lists_from(&b.1, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
-                if stack.len() == base {
-                    out.extend_from_slice(b"]]}");
-                    if out.len() >= flush_limit && offset + 1 < items.len() {
-                        stack.push(Task::BlocksFrom(items, offset + 1));
-                        return;
-                    }
-                    continue;
-                }
-                if offset + 1 < items.len() {
-                    stack.splice(
-                        base..base,
-                        [Task::BlocksFrom(items, offset + 1), Task::Lit(b"]]}")],
-                    );
-                } else {
-                    stack.insert(base, Task::Lit(b"]]}"));
-                }
-                return;
+                ordered_list_direct(b, stack, out, flush_limit, depth, legacy_1_22)
             }
             Block::BlockQuote(inner) if depth < DIRECT_DEPTH => {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"BlockQuote\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"BlockQuote\",\"c\":[");
-                }
-                let base = stack.len();
-                blocks_from(inner, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
-                if stack.len() == base {
-                    out.extend_from_slice(b"]}");
-                    if out.len() >= flush_limit && offset + 1 < items.len() {
-                        stack.push(Task::BlocksFrom(items, offset + 1));
-                        return;
-                    }
-                    continue;
-                }
-                if offset + 1 < items.len() {
-                    stack.splice(
-                        base..base,
-                        [Task::BlocksFrom(items, offset + 1), Task::Lit(b"]}")],
-                    );
-                } else {
-                    stack.insert(base, Task::Lit(b"]}"));
-                }
-                return;
+                block_quote_direct(inner, stack, out, flush_limit, depth, legacy_1_22)
             }
             Block::Div(b)
                 if depth < DIRECT_DEPTH
                     && (flush_limit == usize::MAX || b.0.is_empty())
                     && !attr_has_long_text(&b.0) =>
             {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"Div\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"Div\",\"c\":[");
-                }
-                b.0.encode(out);
-                out.extend_from_slice(b",[");
-                let base = stack.len();
-                blocks_from(&b.1, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
-                if stack.len() == base {
-                    out.extend_from_slice(b"]]}");
-                    if out.len() >= flush_limit && offset + 1 < items.len() {
-                        stack.push(Task::BlocksFrom(items, offset + 1));
-                        return;
-                    }
-                    continue;
-                }
-                if offset + 1 < items.len() {
-                    stack.splice(
-                        base..base,
-                        [Task::BlocksFrom(items, offset + 1), Task::Lit(b"]]}")],
-                    );
-                } else {
-                    stack.insert(base, Task::Lit(b"]]}"));
-                }
-                return;
+                div_direct(b, stack, out, flush_limit, depth, legacy_1_22)
             }
             Block::CodeBlock(b)
                 if (flush_limit == usize::MAX || b.0.is_empty())
                     && b.1.len() <= STRING_PART
                     && !attr_has_long_text(&b.0) =>
             {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"CodeBlock\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"CodeBlock\",\"c\":[");
-                }
-                b.0.encode(out);
-                out.push(b',');
-                write_string_bytes(out, &b.1);
-                out.extend_from_slice(b"]}");
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(Task::BlocksFrom(items, offset + 1));
-                    return;
-                }
-                continue;
+                code_block_direct(b, out)
             }
             Block::RawBlock(b)
                 if b.0.0.len() <= STRING_PART
@@ -1679,32 +1532,11 @@ fn blocks_from<'a>(
                     && (flush_limit == usize::MAX
                         || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART) =>
             {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"RawBlock\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"RawBlock\",\"c\":[");
-                }
-                write_string_bytes(out, &b.0.0);
-                out.push(b',');
-                write_string_bytes(out, &b.1);
-                out.extend_from_slice(b"]}");
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(Task::BlocksFrom(items, offset + 1));
-                    return;
-                }
-                continue;
+                raw_block_direct(b, out)
             }
             Block::HorizontalRule => {
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"HorizontalRule\"}");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"HorizontalRule\"}");
-                }
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(Task::BlocksFrom(items, offset + 1));
-                    return;
-                }
-                continue;
+                out.extend_from_slice(b"{\"t\":\"HorizontalRule\"}");
+                Flow::Next
             }
             Block::Table(table)
                 if depth == 0
@@ -1724,117 +1556,225 @@ fn blocks_from<'a>(
                             && table.bodies[0].attr.is_empty()
                             && table.foot.attr.is_empty())) =>
             {
-                let body = &table.bodies[0];
-                if sep {
-                    out.extend_from_slice(b",{\"t\":\"Table\",\"c\":[");
-                } else {
-                    out.extend_from_slice(b"{\"t\":\"Table\",\"c\":[");
-                }
-                table.attr.encode(out);
-                out.extend_from_slice(b",[null,[]],");
-                table.col_specs.encode(out);
-                out.extend_from_slice(b",[");
-                table.head.attr.encode(out);
-                out.extend_from_slice(b",[");
-                let base = stack.len();
-                rows_from(&table.head.rows, 0, stack, out, flush_limit);
-                if stack.len() != base {
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [
-                                Task::BlocksFrom(items, offset + 1),
-                                Task::Lit(b"]}"),
-                                Task::Foot(&table.foot),
-                                Task::Lit(b","),
-                                Task::Bodies(&table.bodies),
-                                Task::Lit(b"]],"),
-                            ],
-                        );
-                    } else {
-                        stack.splice(
-                            base..base,
-                            [
-                                Task::Lit(b"]}"),
-                                Task::Foot(&table.foot),
-                                Task::Lit(b","),
-                                Task::Bodies(&table.bodies),
-                                Task::Lit(b"]],"),
-                            ],
-                        );
-                    }
-                    return;
-                }
-                out.extend_from_slice(b"]],[[");
-                body.attr.encode(out);
-                out.push(b',');
-                body.row_head_columns.encode(out);
-                out.extend_from_slice(b",[],[");
-                rows_from(&body.body, 0, stack, out, flush_limit);
-                if stack.len() != base {
-                    if offset + 1 < items.len() {
-                        stack.splice(
-                            base..base,
-                            [
-                                Task::BlocksFrom(items, offset + 1),
-                                Task::Lit(b"]}"),
-                                Task::Foot(&table.foot),
-                                Task::Lit(b"]]],"),
-                            ],
-                        );
-                    } else {
-                        stack.splice(
-                            base..base,
-                            [
-                                Task::Lit(b"]}"),
-                                Task::Foot(&table.foot),
-                                Task::Lit(b"]]],"),
-                            ],
-                        );
-                    }
-                    return;
-                }
-                out.extend_from_slice(b"]]],[");
-                table.foot.attr.encode(out);
-                out.extend_from_slice(b",[]]]}");
-                if out.len() >= flush_limit && offset + 1 < items.len() {
-                    stack.push(Task::BlocksFrom(items, offset + 1));
-                    return;
-                }
-                continue;
+                table_direct(table, stack, out, flush_limit)
             }
-            _ => {}
-        }
-        if sep {
-            out.push(b',');
-        }
-        let leaf = match item {
-            Block::HorizontalRule => true,
-            Block::CodeBlock(b) => {
-                (flush_limit == usize::MAX || b.0.is_empty())
-                    && !attr_has_long_text(&b.0)
-                    && b.1.len() <= STRING_PART
-            }
-            Block::RawBlock(b) => {
-                b.0.0.len() <= STRING_PART
-                    && b.1.len() <= STRING_PART
-                    && (flush_limit == usize::MAX
-                        || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
-            }
-            _ => false,
+            _ => Flow::Generic,
         };
-        if !leaf && offset + 1 < items.len() {
-            stack.push(Task::BlocksFrom(items, offset + 1));
-        }
-        block_step(item, stack, out, flush_limit, legacy_1_22);
-        if !leaf {
-            return;
+        match flow {
+            Flow::Next => {}
+            Flow::Suspend(base) => {
+                if offset + 1 < items.len() {
+                    stack.insert(base, Task::BlocksFrom(items, offset + 1));
+                }
+                return;
+            }
+            Flow::Generic => {
+                let leaf = match item {
+                    Block::HorizontalRule => true,
+                    Block::CodeBlock(b) => {
+                        (flush_limit == usize::MAX || b.0.is_empty())
+                            && !attr_has_long_text(&b.0)
+                            && b.1.len() <= STRING_PART
+                    }
+                    Block::RawBlock(b) => {
+                        b.0.0.len() <= STRING_PART
+                            && b.1.len() <= STRING_PART
+                            && (flush_limit == usize::MAX
+                                || b.0.0.len().saturating_add(b.1.len()) <= STRING_PART)
+                    }
+                    _ => false,
+                };
+                if !leaf && offset + 1 < items.len() {
+                    stack.push(Task::BlocksFrom(items, offset + 1));
+                }
+                block_step(item, stack, out, flush_limit, legacy_1_22);
+                if !leaf {
+                    return;
+                }
+            }
         }
         if out.len() >= flush_limit && offset + 1 < items.len() {
             stack.push(Task::BlocksFrom(items, offset + 1));
             return;
         }
     }
+}
+
+/// Writes the inlines of a `Para`, a `Plain` or a `Header` after its opening
+/// text, then `close`.
+#[inline(always)]
+fn block_inlines<'a>(
+    inlines: &'a [Inline],
+    close: &'static [u8],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    if depth < DIRECT_DEPTH {
+        let base = stack.len();
+        inlines_from(inlines, 0, stack, out, flush_limit, depth + 1);
+        return close_nested(stack, out, base, close);
+    }
+    fast_inlines_then(inlines, close, stack, out, flush_limit)
+}
+
+#[inline(always)]
+fn header_direct<'a>(
+    b: &'a (i64, Attr, Vec<Inline>),
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"Header\",\"c\":[");
+    b.0.encode(out);
+    out.push(b',');
+    b.1.encode(out);
+    out.extend_from_slice(b",[");
+    block_inlines(&b.2, b"]]}", stack, out, flush_limit, depth)
+}
+
+#[inline(always)]
+fn bullet_list_direct<'a>(
+    list_items: &'a [Vec<Block>],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+    legacy_1_22: bool,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"BulletList\",\"c\":[");
+    let base = stack.len();
+    block_lists_from(
+        list_items,
+        0,
+        stack,
+        out,
+        flush_limit,
+        depth + 1,
+        legacy_1_22,
+    );
+    close_nested(stack, out, base, b"]}")
+}
+
+#[inline(always)]
+fn ordered_list_direct<'a>(
+    b: &'a (ListAttributes, Vec<Vec<Block>>),
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+    legacy_1_22: bool,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"OrderedList\",\"c\":[");
+    b.0.encode(out);
+    out.extend_from_slice(b",[");
+    let base = stack.len();
+    block_lists_from(&b.1, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
+    close_nested(stack, out, base, b"]]}")
+}
+
+#[inline(always)]
+fn block_quote_direct<'a>(
+    inner: &'a [Block],
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+    legacy_1_22: bool,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"BlockQuote\",\"c\":[");
+    let base = stack.len();
+    blocks_from(inner, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
+    close_nested(stack, out, base, b"]}")
+}
+
+#[inline(always)]
+fn div_direct<'a>(
+    b: &'a (Attr, Vec<Block>),
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+    depth: usize,
+    legacy_1_22: bool,
+) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"Div\",\"c\":[");
+    b.0.encode(out);
+    out.extend_from_slice(b",[");
+    let base = stack.len();
+    blocks_from(&b.1, 0, stack, out, flush_limit, depth + 1, legacy_1_22);
+    close_nested(stack, out, base, b"]]}")
+}
+
+#[inline(always)]
+fn code_block_direct(b: &(Attr, Text), out: &mut Vec<u8>) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"CodeBlock\",\"c\":[");
+    b.0.encode(out);
+    out.push(b',');
+    write_string_bytes(out, &b.1);
+    out.extend_from_slice(b"]}");
+    Flow::Next
+}
+
+#[inline(always)]
+fn raw_block_direct(b: &(Format, Text), out: &mut Vec<u8>) -> Flow {
+    out.extend_from_slice(b"{\"t\":\"RawBlock\",\"c\":[");
+    write_string_bytes(out, &b.0.0);
+    out.push(b',');
+    write_string_bytes(out, &b.1);
+    out.extend_from_slice(b"]}");
+    Flow::Next
+}
+
+/// Writes a top-level table with one body and no caption or foot rows.
+#[inline(always)]
+fn table_direct<'a>(
+    table: &'a Table,
+    stack: &mut Vec<Task<'a>>,
+    out: &mut Vec<u8>,
+    flush_limit: usize,
+) -> Flow {
+    let body = &table.bodies[0];
+    out.extend_from_slice(b"{\"t\":\"Table\",\"c\":[");
+    table.attr.encode(out);
+    out.extend_from_slice(b",[null,[]],");
+    table.col_specs.encode(out);
+    out.extend_from_slice(b",[");
+    table.head.attr.encode(out);
+    out.extend_from_slice(b",[");
+    let base = stack.len();
+    rows_from(&table.head.rows, 0, stack, out, flush_limit);
+    if stack.len() != base {
+        let tail = [
+            Task::Lit(b"]}"),
+            Task::Foot(&table.foot),
+            Task::Lit(b","),
+            Task::Bodies(&table.bodies),
+            Task::Lit(b"]],"),
+        ];
+        stack.splice(base..base, tail);
+        return Flow::Suspend(base);
+    }
+    out.extend_from_slice(b"]],[[");
+    body.attr.encode(out);
+    out.push(b',');
+    body.row_head_columns.encode(out);
+    out.extend_from_slice(b",[],[");
+    rows_from(&body.body, 0, stack, out, flush_limit);
+    if stack.len() != base {
+        let tail = [
+            Task::Lit(b"]}"),
+            Task::Foot(&table.foot),
+            Task::Lit(b"]]],"),
+        ];
+        stack.splice(base..base, tail);
+        return Flow::Suspend(base);
+    }
+    out.extend_from_slice(b"]]],[");
+    table.foot.attr.encode(out);
+    out.extend_from_slice(b",[]]]}");
+    Flow::Next
 }
 
 const FIGURE_BLOCKS_ATTR: &str = "weavon-figure-blocks";
@@ -2060,7 +2000,6 @@ fn block_step<'a>(
     flush_limit: usize,
     legacy_1_22: bool,
 ) {
-    use Task as T;
     match block {
         Block::Plain(inlines) => with_content(stack, out, "Plain", T::Inlines(inlines)),
         Block::Para(inlines) => with_content(stack, out, "Para", T::Inlines(inlines)),
@@ -2123,7 +2062,6 @@ fn inline_step<'a>(
     out: &mut Vec<u8>,
     flush_limit: usize,
 ) {
-    use Task as T;
     match inline {
         Inline::Str(text) => {
             out.extend_from_slice(b"{\"t\":\"Str\",\"c\":");
