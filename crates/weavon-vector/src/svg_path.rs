@@ -128,24 +128,18 @@ pub(crate) fn parse_path_data(
     total_segments: &mut usize,
 ) -> Result<Vec<PathSeg>, VectorError> {
     let mut cur = Cursor::new(d);
-    let mut segs = Vec::new();
-    let mut cx = 0.0_f64;
-    let mut cy = 0.0_f64;
-    let mut sx = 0.0_f64;
-    let mut sy = 0.0_f64;
-    let mut last_cubic_ctrl: Option<(f64, f64)> = None;
-    let mut last_quad_ctrl: Option<(f64, f64)> = None;
+    let mut path = PathState {
+        segs: Vec::new(),
+        total: total_segments,
+        limits,
+        cx: 0.0,
+        cy: 0.0,
+        sx: 0.0,
+        sy: 0.0,
+        last_cubic_ctrl: None,
+        last_quad_ctrl: None,
+    };
     let mut cmd: Option<u8> = None;
-
-    let push_seg =
-        |segs: &mut Vec<PathSeg>, total: &mut usize, seg: PathSeg| -> Result<(), VectorError> {
-            *total = total.saturating_add(1);
-            if *total > limits.max_path_segments {
-                return Err(VectorError::LimitExceeded("max_path_segments"));
-            }
-            segs.push(seg);
-            Ok(())
-        };
 
     while !cur.is_eof() {
         cur.skip_ws_comma();
@@ -157,188 +151,240 @@ pub(crate) fn parse_path_data(
             break;
         }
         let Some(active) = cmd else { break };
-        match active {
+        let rel = active.is_ascii_lowercase();
+        let step = match active {
             b'M' | b'm' => {
-                let rel = active == b'm';
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (nx, ny) = if rel { (cx + x, cy + y) } else { (x, y) };
-                push_seg(&mut segs, total_segments, PathSeg::MoveTo(nx, ny))?;
-                cx = nx;
-                cy = ny;
-                sx = nx;
-                sy = ny;
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
+                let step = path.move_to(&mut cur, rel);
                 // Subsequent coordinate pairs after M/m are implicit L/l.
                 cmd = Some(if rel { b'l' } else { b'L' });
+                step
             }
-            b'L' | b'l' => {
-                let rel = active == b'l';
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (nx, ny) = if rel { (cx + x, cy + y) } else { (x, y) };
-                push_seg(&mut segs, total_segments, PathSeg::LineTo(nx, ny))?;
-                cx = nx;
-                cy = ny;
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            b'H' | b'h' => {
-                let rel = active == b'h';
-                let Some(x) = cur.next_number() else { break };
-                let nx = if rel { cx + x } else { x };
-                push_seg(&mut segs, total_segments, PathSeg::LineTo(nx, cy))?;
-                cx = nx;
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            b'V' | b'v' => {
-                let rel = active == b'v';
-                let Some(y) = cur.next_number() else { break };
-                let ny = if rel { cy + y } else { y };
-                push_seg(&mut segs, total_segments, PathSeg::LineTo(cx, ny))?;
-                cy = ny;
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
-            b'C' | b'c' => {
-                let rel = active == b'c';
-                let Some((x1, y1)) = cur.next_pair() else {
-                    break;
-                };
-                let Some((x2, y2)) = cur.next_pair() else {
-                    break;
-                };
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (ax1, ay1, ax2, ay2, ax, ay) = if rel {
-                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y)
-                } else {
-                    (x1, y1, x2, y2, x, y)
-                };
-                push_seg(
-                    &mut segs,
-                    total_segments,
-                    PathSeg::CubicTo(ax1, ay1, ax2, ay2, ax, ay),
-                )?;
-                last_cubic_ctrl = Some((ax2, ay2));
-                last_quad_ctrl = None;
-                cx = ax;
-                cy = ay;
-            }
-            b'S' | b's' => {
-                let rel = active == b's';
-                let Some((x2, y2)) = cur.next_pair() else {
-                    break;
-                };
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (ax1, ay1) = match last_cubic_ctrl {
-                    Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
-                    None => (cx, cy),
-                };
-                let (ax2, ay2, ax, ay) = if rel {
-                    (cx + x2, cy + y2, cx + x, cy + y)
-                } else {
-                    (x2, y2, x, y)
-                };
-                push_seg(
-                    &mut segs,
-                    total_segments,
-                    PathSeg::CubicTo(ax1, ay1, ax2, ay2, ax, ay),
-                )?;
-                last_cubic_ctrl = Some((ax2, ay2));
-                last_quad_ctrl = None;
-                cx = ax;
-                cy = ay;
-            }
-            b'Q' | b'q' => {
-                let rel = active == b'q';
-                let Some((x1, y1)) = cur.next_pair() else {
-                    break;
-                };
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (ax1, ay1, ax, ay) = if rel {
-                    (cx + x1, cy + y1, cx + x, cy + y)
-                } else {
-                    (x1, y1, x, y)
-                };
-                push_seg(&mut segs, total_segments, PathSeg::QuadTo(ax1, ay1, ax, ay))?;
-                last_quad_ctrl = Some((ax1, ay1));
-                last_cubic_ctrl = None;
-                cx = ax;
-                cy = ay;
-            }
-            b'T' | b't' => {
-                let rel = active == b't';
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (ax1, ay1) = match last_quad_ctrl {
-                    Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
-                    None => (cx, cy),
-                };
-                let (ax, ay) = if rel { (cx + x, cy + y) } else { (x, y) };
-                push_seg(&mut segs, total_segments, PathSeg::QuadTo(ax1, ay1, ax, ay))?;
-                last_quad_ctrl = Some((ax1, ay1));
-                last_cubic_ctrl = None;
-                cx = ax;
-                cy = ay;
-            }
-            b'A' | b'a' => {
-                let rel = active == b'a';
-                let Some((rx, ry)) = cur.next_pair() else {
-                    break;
-                };
-                let Some(x_rot) = cur.next_number() else {
-                    break;
-                };
-                let Some(large_arc) = cur.next_flag() else {
-                    break;
-                };
-                let Some(sweep) = cur.next_flag() else {
-                    break;
-                };
-                let Some((x, y)) = cur.next_pair() else {
-                    break;
-                };
-                let (nx, ny) = if rel { (cx + x, cy + y) } else { (x, y) };
-                arc_to_cubics(
-                    cx,
-                    cy,
-                    rx,
-                    ry,
-                    x_rot,
-                    large_arc,
-                    sweep,
-                    nx,
-                    ny,
-                    &mut |seg| push_seg(&mut segs, total_segments, seg),
-                )?;
-                cx = nx;
-                cy = ny;
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
-            }
+            b'L' | b'l' => path.line_to(&mut cur, rel),
+            b'H' | b'h' => path.horizontal_to(&mut cur, rel),
+            b'V' | b'v' => path.vertical_to(&mut cur, rel),
+            b'C' | b'c' => path.cubic_to(&mut cur, rel),
+            b'S' | b's' => path.smooth_cubic_to(&mut cur, rel),
+            b'Q' | b'q' => path.quad_to(&mut cur, rel),
+            b'T' | b't' => path.smooth_quad_to(&mut cur, rel),
+            b'A' | b'a' => path.arc_to(&mut cur, rel),
             b'Z' | b'z' => {
-                push_seg(&mut segs, total_segments, PathSeg::Close)?;
-                cx = sx;
-                cy = sy;
-                last_cubic_ctrl = None;
-                last_quad_ctrl = None;
                 cmd = None;
+                path.close_path()
             }
             _ => break,
+        };
+        match step {
+            Ok(()) => {}
+            Err(Stop::Incomplete) => break,
+            Err(Stop::Error(err)) => return Err(err),
         }
     }
-    Ok(segs)
+    Ok(path.segs)
+}
+
+enum Stop {
+    Incomplete,
+    Error(VectorError),
+}
+
+impl From<VectorError> for Stop {
+    fn from(err: VectorError) -> Self {
+        Self::Error(err)
+    }
+}
+
+struct PathState<'a> {
+    segs: Vec<PathSeg>,
+    total: &'a mut usize,
+    limits: &'a SvgLimits,
+    cx: f64,
+    cy: f64,
+    sx: f64,
+    sy: f64,
+    last_cubic_ctrl: Option<(f64, f64)>,
+    last_quad_ctrl: Option<(f64, f64)>,
+}
+
+impl PathState<'_> {
+    #[inline]
+    fn push(&mut self, seg: PathSeg) -> Result<(), VectorError> {
+        *self.total = self.total.saturating_add(1);
+        if *self.total > self.limits.max_path_segments {
+            return Err(VectorError::LimitExceeded("max_path_segments"));
+        }
+        self.segs.push(seg);
+        Ok(())
+    }
+
+    #[inline]
+    fn move_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (nx, ny) = if rel {
+            (self.cx + x, self.cy + y)
+        } else {
+            (x, y)
+        };
+        self.push(PathSeg::MoveTo(nx, ny))?;
+        self.cx = nx;
+        self.cy = ny;
+        self.sx = nx;
+        self.sy = ny;
+        self.last_cubic_ctrl = None;
+        self.last_quad_ctrl = None;
+        Ok(())
+    }
+
+    #[inline]
+    fn line_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (nx, ny) = if rel {
+            (self.cx + x, self.cy + y)
+        } else {
+            (x, y)
+        };
+        self.push(PathSeg::LineTo(nx, ny))?;
+        self.cx = nx;
+        self.cy = ny;
+        self.last_cubic_ctrl = None;
+        self.last_quad_ctrl = None;
+        Ok(())
+    }
+
+    #[inline]
+    fn horizontal_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let x = cur.next_number().ok_or(Stop::Incomplete)?;
+        let nx = if rel { self.cx + x } else { x };
+        self.push(PathSeg::LineTo(nx, self.cy))?;
+        self.cx = nx;
+        self.last_cubic_ctrl = None;
+        self.last_quad_ctrl = None;
+        Ok(())
+    }
+
+    #[inline]
+    fn vertical_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let y = cur.next_number().ok_or(Stop::Incomplete)?;
+        let ny = if rel { self.cy + y } else { y };
+        self.push(PathSeg::LineTo(self.cx, ny))?;
+        self.cy = ny;
+        self.last_cubic_ctrl = None;
+        self.last_quad_ctrl = None;
+        Ok(())
+    }
+
+    #[inline]
+    fn cubic_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (cx, cy) = (self.cx, self.cy);
+        let (x1, y1) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x2, y2) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (ax1, ay1, ax2, ay2, ax, ay) = if rel {
+            (cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y)
+        } else {
+            (x1, y1, x2, y2, x, y)
+        };
+        self.push(PathSeg::CubicTo(ax1, ay1, ax2, ay2, ax, ay))?;
+        self.last_cubic_ctrl = Some((ax2, ay2));
+        self.last_quad_ctrl = None;
+        self.cx = ax;
+        self.cy = ay;
+        Ok(())
+    }
+
+    #[inline]
+    fn smooth_cubic_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (cx, cy) = (self.cx, self.cy);
+        let (x2, y2) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (ax1, ay1) = match self.last_cubic_ctrl {
+            Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
+            None => (cx, cy),
+        };
+        let (ax2, ay2, ax, ay) = if rel {
+            (cx + x2, cy + y2, cx + x, cy + y)
+        } else {
+            (x2, y2, x, y)
+        };
+        self.push(PathSeg::CubicTo(ax1, ay1, ax2, ay2, ax, ay))?;
+        self.last_cubic_ctrl = Some((ax2, ay2));
+        self.last_quad_ctrl = None;
+        self.cx = ax;
+        self.cy = ay;
+        Ok(())
+    }
+
+    #[inline]
+    fn quad_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (cx, cy) = (self.cx, self.cy);
+        let (x1, y1) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (ax1, ay1, ax, ay) = if rel {
+            (cx + x1, cy + y1, cx + x, cy + y)
+        } else {
+            (x1, y1, x, y)
+        };
+        self.push(PathSeg::QuadTo(ax1, ay1, ax, ay))?;
+        self.last_quad_ctrl = Some((ax1, ay1));
+        self.last_cubic_ctrl = None;
+        self.cx = ax;
+        self.cy = ay;
+        Ok(())
+    }
+
+    #[inline]
+    fn smooth_quad_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (cx, cy) = (self.cx, self.cy);
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (ax1, ay1) = match self.last_quad_ctrl {
+            Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
+            None => (cx, cy),
+        };
+        let (ax, ay) = if rel { (cx + x, cy + y) } else { (x, y) };
+        self.push(PathSeg::QuadTo(ax1, ay1, ax, ay))?;
+        self.last_quad_ctrl = Some((ax1, ay1));
+        self.last_cubic_ctrl = None;
+        self.cx = ax;
+        self.cy = ay;
+        Ok(())
+    }
+
+    #[inline]
+    fn arc_to(&mut self, cur: &mut Cursor<'_>, rel: bool) -> Result<(), Stop> {
+        let (cx, cy) = (self.cx, self.cy);
+        let (rx, ry) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let x_rot = cur.next_number().ok_or(Stop::Incomplete)?;
+        let large_arc = cur.next_flag().ok_or(Stop::Incomplete)?;
+        let sweep = cur.next_flag().ok_or(Stop::Incomplete)?;
+        let (x, y) = cur.next_pair().ok_or(Stop::Incomplete)?;
+        let (nx, ny) = if rel { (cx + x, cy + y) } else { (x, y) };
+        arc_to_cubics(
+            cx,
+            cy,
+            rx,
+            ry,
+            x_rot,
+            large_arc,
+            sweep,
+            nx,
+            ny,
+            &mut |seg| self.push(seg),
+        )?;
+        self.cx = nx;
+        self.cy = ny;
+        self.last_cubic_ctrl = None;
+        self.last_quad_ctrl = None;
+        Ok(())
+    }
+
+    #[inline]
+    fn close_path(&mut self) -> Result<(), Stop> {
+        self.push(PathSeg::Close)?;
+        self.cx = self.sx;
+        self.cy = self.sy;
+        self.last_cubic_ctrl = None;
+        self.last_quad_ctrl = None;
+        Ok(())
+    }
 }
 
 /// Converts an SVG elliptical arc from `(x1, y1)` to `(x2, y2)` into exact

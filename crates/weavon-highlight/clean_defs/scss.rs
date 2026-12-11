@@ -480,196 +480,208 @@ pub(crate) fn syntax() -> Syntax {
             c.include("End Statement")
                 .rule(M::Word("as"), Keyword, Stay)
                 .include("Values")
-        })
-        .context("Condition", Normal, |c| {
-            c.include("End Statement")
-                .rule(VARIABLE, Variable, Stay)
-                .rule(M::Kw("operators"), Operator, Stay)
-                .rule(NUMBER, DecVal, Push("Unit"))
-                .include("Operators")
-                .include("Common")
-                .rule(IDENT, Normal, Stay)
-        })
-        .context("Loop", Normal, |c| {
-            c.include("End Statement")
-                .rule(VARIABLE, Variable, Stay)
-                .rule(M::Kw("loops"), Keyword, Stay)
-                .rule(NUMBER, DecVal, Push("Unit"))
-                .include("Common")
-                .include("Operators")
-                .rule(IDENT, Normal, Stay)
-        })
-        .context("At Rule", Import, |c| {
-            c.rule(M::Re(r"[\w-]+"), Import, Pop(1))
-                .fallthrough(Pop(1))
-                .line_end(Pop(1))
-        })
-        .context("Media", Normal, |c| {
-            c.include("End Statement")
-                .include("Common")
-                .rule(M::KwI("media types"), Annotation, Stay)
-                .rule(M::KwI("media operators"), Keyword, Stay)
-                .rule(M::Char('('), Function, Push("Media Feature"))
-                .rule(M::Str("url("), Function, Push("Url"))
-                .rule(IDENT, Normal, Stay)
-        })
-        .context("Media Feature", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(M::KwI("media features"), Keyword, Stay)
-                .rule(M::Char(':'), Char, Stay)
-                .include("Values")
-        })
-        .context("Supports", Normal, |c| {
-            c.include("End Statement")
-                .rule(M::KwI("media operators"), Keyword, Stay)
-                .rule(M::Char('('), Function, Push("Supports Feature"))
-                .include("Common")
-        })
-        .context("Supports Feature", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(M::KwI("properties"), Keyword, Push("Parameter Value"))
-                .include("Values")
-        })
-        .context("Page", Normal, |c| {
-            c.include("End Statement")
-                .rule(M::Re(r":[\w-]+"), Information, Stay)
-                .include("Selectors")
-        })
-        .context("Keyframes", Normal, |c| {
-            c.rule(M::Char('{'), Normal, PopPush(1, "Keyframe Selectors"))
-                .rule(M::Char(';'), Operator, Pop(1))
-                .include("Common")
-        })
-        .context("Keyframe Selectors", Normal, |c| {
-            c.rule(M::Char('}'), Normal, Pop(1))
-                .rule(M::Char('{'), Normal, Push("Keyframe Block"))
-                .rule(M::Re(r"(?<![\d.])(?:[0-9]*\.[0-9]+|[0-9]+)%"), DecVal, Stay)
-                .rule(M::Word("from"), DecVal, Stay)
-                .rule(M::Word("to"), DecVal, Stay)
-                .rule(M::Char(','), Operator, Stay)
-                .include("Common")
-        })
-        .context("Keyframe Block", Normal, |c| {
-            c.rule(M::Char('}'), Normal, Pop(1)).include("Normal")
-        })
-        .context("Selectors", Normal, |c| {
-            c.rule(PSEUDO_FUNCTION, Information, Push("Pseudo Arguments"))
-                .rule(PSEUDO, Information, Stay)
-                .rule(M::Char('('), Information, Push("Pseudo Arguments"))
-                .rule(M::Re(r"\.(?:[\w-]+|(?=#\{))"), Function, Stay)
-                .rule(M::Re(r"#[-\w]+"), Preprocessor, Stay)
-                .rule(M::Re(r"%[\w-]+"), BuiltIn, Stay)
-                .rule(M::Char('['), Extension, Push("Selector Attribute"))
-                .rule(M::AnyOf(",;"), Operator, Stay)
-                .include("Operators")
-        })
-        .context("Pseudo Arguments", Normal, |c| {
-            c.rule(M::Char(')'), Information, Pop(1))
-                .include("Common")
-                .include("Selectors")
-        })
-        .context("Selector Attribute", Normal, |c| {
-            c.rule(M::Char(']'), Extension, Pop(1))
-                .rule(M::Re(r"[~|^$*]?="), Operator, Stay)
-                .include("Common")
-                .rule(IDENT, SpecialString, Stay)
-        })
-        .context("End Statement", Normal, |c| {
-            c.rule(M::Char(';'), Operator, Pop(1))
-                .rule(M::Char('{'), Normal, Pop(1))
-                .rule_with(M::Char('}'), Normal, Pop(1), opts().lookahead())
-        })
-        .context("Values", Normal, |c| {
-            c.include("Common")
-                .rule(M::Str("url("), Function, Push("Url"))
-                .rule(
-                    M::Re(r"(?<![\w-])[A-Za-z_-][\w-]*\.(?=[A-Za-z_])"),
-                    Normal,
-                    Stay,
-                )
-                .rule(
-                    M::Re(r"(?<![\w-])[A-Za-z_-][\w-]*\("),
-                    Function,
-                    Push("Function"),
-                )
-                .rule(
-                    M::Re(concat!(
-                        r"#[0-9a-fA-F]{8}\b|#[0-9a-fA-F]{6}\b",
-                        r"|#[0-9a-fA-F]{4}\b|#[0-9a-fA-F]{3}\b",
-                    )),
-                    Constant,
-                    Stay,
-                )
-                .rule(NUMBER, DecVal, Push("Unit"))
-                .rule(VARIABLE, Variable, Stay)
-                .rule(M::Word("revert-layer"), BuiltIn, Stay)
-                .rule(M::Kw("value keywords"), BuiltIn, Stay)
-                .rule(M::KwI("values"), DecVal, Stay)
-                .rule(M::KwI("colors"), Constant, Stay)
-                .rule(M::Char(','), Operator, Stay)
-                .include("Operators")
-                .rule(IDENT, Normal, Stay)
-        })
-        .context("Function", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(VARIABLE, Variable, Push("Parameter Value"))
-                .rule(M::Char('('), Normal, Push("Map"))
-                .include("Values")
-        })
-        .context("Parameter Value", Normal, |c| {
-            c.rule(M::Char(':'), Char, Pop(1))
-                .rule(M::Spaces, Normal, Stay)
-                .fallthrough(Pop(1))
-                .line_end(Pop(1))
-        })
-        .context("Unit", Normal, |c| {
-            c.rule(
-                M::Re(concat!(
-                    r"%(?![\d.])|(?:ch|cm|deg|dpi|dpcm|dppx|em|ex|fr|grad|Hz|in|kHz|mm",
-                    r"|ms|pc|pt|px|rad|rem|s|turn|vh|vmax|vmin|vw)\b",
-                )),
-                DataType,
-                Pop(1),
-            )
+        });
+    let lang = at_rule_contexts(lang);
+    let lang = selector_contexts(lang);
+    let lang = value_contexts(lang);
+    common::slash_comment_contexts(lang).build()
+}
+
+fn at_rule_contexts(lang: Lang) -> Lang {
+    lang.context("Condition", Normal, |c| {
+        c.include("End Statement")
+            .rule(VARIABLE, Variable, Stay)
+            .rule(M::Kw("operators"), Operator, Stay)
+            .rule(NUMBER, DecVal, Push("Unit"))
+            .include("Operators")
+            .include("Common")
+            .rule(IDENT, Normal, Stay)
+    })
+    .context("Loop", Normal, |c| {
+        c.include("End Statement")
+            .rule(VARIABLE, Variable, Stay)
+            .rule(M::Kw("loops"), Keyword, Stay)
+            .rule(NUMBER, DecVal, Push("Unit"))
+            .include("Common")
+            .include("Operators")
+            .rule(IDENT, Normal, Stay)
+    })
+    .context("At Rule", Import, |c| {
+        c.rule(M::Re(r"[\w-]+"), Import, Pop(1))
             .fallthrough(Pop(1))
             .line_end(Pop(1))
-        })
-        .context("Url", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(M::Spaces, Normal, Stay)
-                .include("Common")
-                .rule(M::Re(r#"[^\s'")#][^)"'#]*"#), String, Stay)
-        })
-        .context("Operators", Normal, |c| {
-            c.rule(M::Re(r"==|!=|<=|>=|&&|\|\||[!+*/%<>=~&-]"), Operator, Stay)
-        })
-        .context("Common", Normal, |c| {
-            common::slash_comments(c)
-                .rule(INTERPOLATION, Operator, Push("Interpolation"))
-                .rule(M::Char('"'), String, Push("Double Quote"))
-                .rule(M::Char('\''), String, Push("Single Quote"))
-                .rule(
-                    M::Re(r"!(?:default|global|important|optional)\b"),
-                    Attribute,
-                    Stay,
-                )
-        })
-        .context("Interpolation", Normal, |c| {
-            c.rule(M::Char('}'), Operator, Pop(1))
-                .include("Values")
-                .rule(M::Char(':'), Char, Stay)
-        })
-        .context("Double Quote", String, |c| {
-            c.rule(M::Char('"'), String, Pop(1))
-                .rule(ESCAPE, SpecialChar, Stay)
-                .rule(INTERPOLATION, Operator, Push("Interpolation"))
-                .line_end(Pop(1))
-        })
-        .context("Single Quote", String, |c| {
-            c.rule(M::Char('\''), String, Pop(1))
-                .rule(ESCAPE, SpecialChar, Stay)
-                .rule(INTERPOLATION, Operator, Push("Interpolation"))
-                .line_end(Pop(1))
-        });
-    common::slash_comment_contexts(lang).build()
+    })
+    .context("Media", Normal, |c| {
+        c.include("End Statement")
+            .include("Common")
+            .rule(M::KwI("media types"), Annotation, Stay)
+            .rule(M::KwI("media operators"), Keyword, Stay)
+            .rule(M::Char('('), Function, Push("Media Feature"))
+            .rule(M::Str("url("), Function, Push("Url"))
+            .rule(IDENT, Normal, Stay)
+    })
+    .context("Media Feature", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(M::KwI("media features"), Keyword, Stay)
+            .rule(M::Char(':'), Char, Stay)
+            .include("Values")
+    })
+    .context("Supports", Normal, |c| {
+        c.include("End Statement")
+            .rule(M::KwI("media operators"), Keyword, Stay)
+            .rule(M::Char('('), Function, Push("Supports Feature"))
+            .include("Common")
+    })
+    .context("Supports Feature", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(M::KwI("properties"), Keyword, Push("Parameter Value"))
+            .include("Values")
+    })
+    .context("Page", Normal, |c| {
+        c.include("End Statement")
+            .rule(M::Re(r":[\w-]+"), Information, Stay)
+            .include("Selectors")
+    })
+    .context("Keyframes", Normal, |c| {
+        c.rule(M::Char('{'), Normal, PopPush(1, "Keyframe Selectors"))
+            .rule(M::Char(';'), Operator, Pop(1))
+            .include("Common")
+    })
+    .context("Keyframe Selectors", Normal, |c| {
+        c.rule(M::Char('}'), Normal, Pop(1))
+            .rule(M::Char('{'), Normal, Push("Keyframe Block"))
+            .rule(M::Re(r"(?<![\d.])(?:[0-9]*\.[0-9]+|[0-9]+)%"), DecVal, Stay)
+            .rule(M::Word("from"), DecVal, Stay)
+            .rule(M::Word("to"), DecVal, Stay)
+            .rule(M::Char(','), Operator, Stay)
+            .include("Common")
+    })
+    .context("Keyframe Block", Normal, |c| {
+        c.rule(M::Char('}'), Normal, Pop(1)).include("Normal")
+    })
+}
+
+fn selector_contexts(lang: Lang) -> Lang {
+    lang.context("Selectors", Normal, |c| {
+        c.rule(PSEUDO_FUNCTION, Information, Push("Pseudo Arguments"))
+            .rule(PSEUDO, Information, Stay)
+            .rule(M::Char('('), Information, Push("Pseudo Arguments"))
+            .rule(M::Re(r"\.(?:[\w-]+|(?=#\{))"), Function, Stay)
+            .rule(M::Re(r"#[-\w]+"), Preprocessor, Stay)
+            .rule(M::Re(r"%[\w-]+"), BuiltIn, Stay)
+            .rule(M::Char('['), Extension, Push("Selector Attribute"))
+            .rule(M::AnyOf(",;"), Operator, Stay)
+            .include("Operators")
+    })
+    .context("Pseudo Arguments", Normal, |c| {
+        c.rule(M::Char(')'), Information, Pop(1))
+            .include("Common")
+            .include("Selectors")
+    })
+    .context("Selector Attribute", Normal, |c| {
+        c.rule(M::Char(']'), Extension, Pop(1))
+            .rule(M::Re(r"[~|^$*]?="), Operator, Stay)
+            .include("Common")
+            .rule(IDENT, SpecialString, Stay)
+    })
+    .context("End Statement", Normal, |c| {
+        c.rule(M::Char(';'), Operator, Pop(1))
+            .rule(M::Char('{'), Normal, Pop(1))
+            .rule_with(M::Char('}'), Normal, Pop(1), opts().lookahead())
+    })
+}
+
+fn value_contexts(lang: Lang) -> Lang {
+    lang.context("Values", Normal, |c| {
+        c.include("Common")
+            .rule(M::Str("url("), Function, Push("Url"))
+            .rule(
+                M::Re(r"(?<![\w-])[A-Za-z_-][\w-]*\.(?=[A-Za-z_])"),
+                Normal,
+                Stay,
+            )
+            .rule(
+                M::Re(r"(?<![\w-])[A-Za-z_-][\w-]*\("),
+                Function,
+                Push("Function"),
+            )
+            .rule(
+                M::Re(concat!(
+                    r"#[0-9a-fA-F]{8}\b|#[0-9a-fA-F]{6}\b",
+                    r"|#[0-9a-fA-F]{4}\b|#[0-9a-fA-F]{3}\b",
+                )),
+                Constant,
+                Stay,
+            )
+            .rule(NUMBER, DecVal, Push("Unit"))
+            .rule(VARIABLE, Variable, Stay)
+            .rule(M::Word("revert-layer"), BuiltIn, Stay)
+            .rule(M::Kw("value keywords"), BuiltIn, Stay)
+            .rule(M::KwI("values"), DecVal, Stay)
+            .rule(M::KwI("colors"), Constant, Stay)
+            .rule(M::Char(','), Operator, Stay)
+            .include("Operators")
+            .rule(IDENT, Normal, Stay)
+    })
+    .context("Function", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(VARIABLE, Variable, Push("Parameter Value"))
+            .rule(M::Char('('), Normal, Push("Map"))
+            .include("Values")
+    })
+    .context("Parameter Value", Normal, |c| {
+        c.rule(M::Char(':'), Char, Pop(1))
+            .rule(M::Spaces, Normal, Stay)
+            .fallthrough(Pop(1))
+            .line_end(Pop(1))
+    })
+    .context("Unit", Normal, |c| {
+        c.rule(
+            M::Re(concat!(
+                r"%(?![\d.])|(?:ch|cm|deg|dpi|dpcm|dppx|em|ex|fr|grad|Hz|in|kHz|mm",
+                r"|ms|pc|pt|px|rad|rem|s|turn|vh|vmax|vmin|vw)\b",
+            )),
+            DataType,
+            Pop(1),
+        )
+        .fallthrough(Pop(1))
+        .line_end(Pop(1))
+    })
+    .context("Url", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(M::Spaces, Normal, Stay)
+            .include("Common")
+            .rule(M::Re(r#"[^\s'")#][^)"'#]*"#), String, Stay)
+    })
+    .context("Operators", Normal, |c| {
+        c.rule(M::Re(r"==|!=|<=|>=|&&|\|\||[!+*/%<>=~&-]"), Operator, Stay)
+    })
+    .context("Common", Normal, |c| {
+        common::slash_comments(c)
+            .rule(INTERPOLATION, Operator, Push("Interpolation"))
+            .rule(M::Char('"'), String, Push("Double Quote"))
+            .rule(M::Char('\''), String, Push("Single Quote"))
+            .rule(
+                M::Re(r"!(?:default|global|important|optional)\b"),
+                Attribute,
+                Stay,
+            )
+    })
+    .context("Interpolation", Normal, |c| {
+        c.rule(M::Char('}'), Operator, Pop(1))
+            .include("Values")
+            .rule(M::Char(':'), Char, Stay)
+    })
+    .context("Double Quote", String, |c| {
+        c.rule(M::Char('"'), String, Pop(1))
+            .rule(ESCAPE, SpecialChar, Stay)
+            .rule(INTERPOLATION, Operator, Push("Interpolation"))
+            .line_end(Pop(1))
+    })
+    .context("Single Quote", String, |c| {
+        c.rule(M::Char('\''), String, Pop(1))
+            .rule(ESCAPE, SpecialChar, Stay)
+            .rule(INTERPOLATION, Operator, Push("Interpolation"))
+            .line_end(Pop(1))
+    })
 }

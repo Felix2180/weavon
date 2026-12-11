@@ -535,13 +535,13 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (26 byte)"
     },
     {
-      "path": "crates/weavon-archive/src/zip.rs",
+      "path": "crates/weavon-archive/src/zip/directory.rs",
       "text": "/// 65,535 + 22 bytes whose comment length fits the input, from the end.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-archive/src/zip.rs",
+      "path": "crates/weavon-archive/src/zip/reader.rs",
       "text": "/// Grows by `buf.len().max(4 MiB)` (doubling once past 4 MiB) while never",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -601,19 +601,19 @@
       "reason": "upstream Pandoc format/protocol version note in Rust comment"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/figure_v1_22.rs",
       "text": "/// Checks whether a `Block::Figure` qualifies for a 100% lossless Pandoc 2",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/figure_v1_22.rs",
       "text": "/// Encodes a `Block::Figure` as Pandoc 1.22 JSON (either a lossless implicit",
       "class": "not-a-fact",
       "reason": "upstream Pandoc format/protocol version note in Rust comment"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/task.rs",
       "text": "/// The largest part of a long string in one step: 8 KiB of text gives at",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -625,7 +625,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-ast-core/src/json/encode.rs",
+      "path": "crates/weavon-ast-core/src/json/encode/task.rs",
       "text": "/// most 48 KiB of JSON text, also when each byte needs `\\u00XX`.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1291,37 +1291,37 @@
       "reason": "non-fact quantity (pandoc-3.13) on line whose Pandoc 3.14 span is bound or structurally checked"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// 300 seconds, a 30-second idle timeout, and 10 redirects.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 seconds)"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// Makes a request with the default limits: 1 GiB, a time limit of",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// The default largest body size: 1 GiB, the default of",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/limits.rs",
       "text": "/// The default nesting limit is safe on a thread with a 2 MB stack. The",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// access to real files stops the read after `max_bytes + 1` bytes;",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// stops after `max_bytes + 1` bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1627,7 +1627,7 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four bytes)"
     },
     {
-      "path": "crates/weavon-font/src/face.rs",
+      "path": "crates/weavon-font/src/face/cff_tables.rs",
       "text": "/// an empty INDEX (2 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -2149,7 +2149,7 @@
       "reason": "source code, header, or tool constant, limit, or example"
     },
     {
-      "path": "crates/weavon-layout/src/render.rs",
+      "path": "crates/weavon-layout/src/render/flatten.rs",
       "text": "// The boxes keep an item at 32 bytes; the layout engine moves many items.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"

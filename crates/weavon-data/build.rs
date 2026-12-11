@@ -175,7 +175,21 @@ fn read_u32_be(bytes: &[u8], off: usize) -> io::Result<u32> {
     Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
+#[derive(Default)]
+struct TableOffsets {
+    head_off: usize,
+    hhea_off: usize,
+    maxp_off: usize,
+    loca_off: usize,
+    glyf_off: usize,
+    glyf_len: usize,
+    hmtx_off: usize,
+    hmtx_len: usize,
+    cmap_off: usize,
+    cmap_len: usize,
+}
+
+fn read_table_directory(bytes: &[u8], s: &mut FontStreams) -> io::Result<TableOffsets> {
     let ntables = usize::from(read_u16_be(bytes, 4)?);
     let dir_end = 12 + ntables * 16;
     let file_len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
@@ -186,16 +200,7 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("truncated font directory"))?,
     );
 
-    let mut head_off = 0usize;
-    let mut hhea_off = 0usize;
-    let mut maxp_off = 0usize;
-    let mut loca_off = 0usize;
-    let mut glyf_off = 0usize;
-    let mut glyf_len = 0usize;
-    let mut hmtx_off = 0usize;
-    let mut hmtx_len = 0usize;
-    let mut cmap_off = 0usize;
-    let mut cmap_len = 0usize;
+    let mut t = TableOffsets::default();
     for i in 0..ntables {
         let rec = 12 + i * 16;
         let tag = &bytes[rec..rec + 4];
@@ -203,37 +208,37 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         let len = read_u32_be(bytes, rec + 12)? as usize;
         match tag {
             b"head" => {
-                head_off = off;
+                t.head_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
             b"hhea" => {
-                hhea_off = off;
+                t.hhea_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
             b"maxp" => {
-                maxp_off = off;
+                t.maxp_off = off;
                 s.other.extend_from_slice(&bytes[off..off + len]);
             }
-            b"loca" => loca_off = off,
+            b"loca" => t.loca_off = off,
             b"glyf" => {
-                glyf_off = off;
-                glyf_len = len;
+                t.glyf_off = off;
+                t.glyf_len = len;
             }
             b"hmtx" => {
-                hmtx_off = off;
-                hmtx_len = len;
+                t.hmtx_off = off;
+                t.hmtx_len = len;
             }
             b"cmap" => {
-                cmap_off = off;
-                cmap_len = len;
+                t.cmap_off = off;
+                t.cmap_len = len;
             }
             _ => s.other.extend_from_slice(&bytes[off..off + len]),
         }
     }
-    // Encode cmap Format 4 (Format 12 is reconstructed from Format 4 at runtime).
-    let cmap = bytes
-        .get(cmap_off..cmap_off + cmap_len)
-        .ok_or_else(|| io::Error::other("bad cmap range"))?;
+    Ok(t)
+}
+
+fn encode_cmap_format4(cmap: &[u8], s: &mut FontStreams) -> io::Result<()> {
     let f4_off = read_u32_be(cmap, 8)? as usize;
     let f4_len = usize::from(read_u16_be(cmap, f4_off + 2)?);
     let segc = usize::from(read_u16_be(cmap, f4_off + 6)?) / 2;
@@ -268,24 +273,20 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
         prev_gid = g;
     }
 
-    let loc_fmt = read_i16_be(bytes, head_off + 50)?;
-    if loc_fmt != 0 {
-        return Err(io::Error::other(format!(
-            "unsupported loca format {loc_fmt}"
-        )));
-    }
-    let num_glyphs = usize::from(read_u16_be(bytes, maxp_off + 4)?);
-    let num_hmetrics = usize::from(read_u16_be(bytes, hhea_off + 34)?);
-    let hmtx = bytes
-        .get(hmtx_off..hmtx_off + hmtx_len)
-        .ok_or_else(|| io::Error::other("bad hmtx range"))?;
-    let glyf = bytes
-        .get(glyf_off..glyf_off + glyf_len)
-        .ok_or_else(|| io::Error::other("bad glyf range"))?;
+    Ok(())
+}
 
-    let mut bboxes: Vec<(i16, i16, i16, i16)> = vec![(0, 0, 0, 0); num_glyphs];
-    let mut base_gids: Vec<Option<usize>> = vec![None; num_glyphs];
-    for g in 0..num_glyphs {
+fn encode_glyphs(
+    bytes: &[u8],
+    loca_off: usize,
+    glyf: &[u8],
+    hmtx: &[u8],
+    num_glyphs: usize,
+    num_hmetrics: usize,
+    s: &mut FontStreams,
+) -> io::Result<Vec<Option<usize>>> {
+    let mut first_component_gids: Vec<Option<usize>> = vec![None; num_glyphs];
+    for (g, first_component_gid) in first_component_gids.iter_mut().enumerate() {
         let start = usize::from(read_u16_be(bytes, loca_off + g * 2)?) * 2;
         let end = usize::from(read_u16_be(bytes, loca_off + (g + 1) * 2)?) * 2;
         let gd = glyf
@@ -311,11 +312,10 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
                 "glyph {g} lsb {lsb} != xmin {xmin}"
             )));
         }
-        bboxes[g] = (xmin, ymin, xmax, ymax);
         s.nconts.extend_from_slice(&nc.to_be_bytes());
         if nc < 0 {
             let rest = &gd[10..];
-            base_gids[g] = Some(usize::from(read_u16_be(rest, 2)?));
+            *first_component_gid = Some(usize::from(read_u16_be(rest, 2)?));
             let rlen = u16::try_from(rest.len()).map_err(io::Error::other)?;
             s.comp_data.extend_from_slice(&rlen.to_le_bytes());
             s.comp_data.extend_from_slice(rest);
@@ -420,14 +420,22 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             return Err(io::Error::other(format!("glyph {g} bbox mismatch")));
         }
     }
-    // Encode hmtx advance widths (composite glyphs predicted from first component).
+    Ok(first_component_gids)
+}
+
+fn encode_hmtx(
+    hmtx: &[u8],
+    first_component_gids: &[Option<usize>],
+    num_hmetrics: usize,
+    s: &mut FontStreams,
+) -> io::Result<()> {
     let mut advs = Vec::with_capacity(num_hmetrics);
     for g in 0..num_hmetrics {
         advs.push(i32::from(read_u16_be(hmtx, g * 4)?));
     }
     let mut prev_adv = 0i32;
     for g in 0..num_hmetrics {
-        if let Some(base) = base_gids[g]
+        if let Some(base) = first_component_gids[g]
             && base < num_hmetrics
         {
             push_zigzag(&mut s.hmtx_adv, advs[g] - advs[base]);
@@ -436,8 +444,34 @@ fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
             prev_adv = advs[g];
         }
     }
-    let _ = bboxes;
     Ok(())
+}
+
+fn encode_ttf(bytes: &[u8], s: &mut FontStreams) -> io::Result<()> {
+    let t = read_table_directory(bytes, s)?;
+    let cmap = bytes
+        .get(t.cmap_off..t.cmap_off + t.cmap_len)
+        .ok_or_else(|| io::Error::other("bad cmap range"))?;
+    encode_cmap_format4(cmap, s)?;
+
+    let loc_fmt = read_i16_be(bytes, t.head_off + 50)?;
+    if loc_fmt != 0 {
+        return Err(io::Error::other(format!(
+            "unsupported loca format {loc_fmt}"
+        )));
+    }
+    let num_glyphs = usize::from(read_u16_be(bytes, t.maxp_off + 4)?);
+    let num_hmetrics = usize::from(read_u16_be(bytes, t.hhea_off + 34)?);
+    let hmtx = bytes
+        .get(t.hmtx_off..t.hmtx_off + t.hmtx_len)
+        .ok_or_else(|| io::Error::other("bad hmtx range"))?;
+    let glyf = bytes
+        .get(t.glyf_off..t.glyf_off + t.glyf_len)
+        .ok_or_else(|| io::Error::other("bad glyf range"))?;
+
+    let first_component_gids =
+        encode_glyphs(bytes, t.loca_off, glyf, hmtx, num_glyphs, num_hmetrics, s)?;
+    encode_hmtx(hmtx, &first_component_gids, num_hmetrics, s)
 }
 
 /// Compresses the embedded fonts and ICC profile into one solid zlib stream
@@ -518,12 +552,7 @@ fn compress_binaries(data: &std::path::Path, out: &std::path::Path) -> io::Resul
     Ok(())
 }
 
-fn main() -> io::Result<()> {
-    let manifest = env::var_os("CARGO_MANIFEST_DIR")
-        .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
-    let data = PathBuf::from(manifest).join("data");
-    println!("cargo:rerun-if-changed=data");
-    // The files that `data_file` gives: the templates and dzslides.
+fn public_templates(data: &std::path::Path) -> io::Result<Vec<String>> {
     let mut public = vec!["dzslides/template.html".to_string()];
     for entry in fs::read_dir(data.join("templates"))? {
         let name = entry?
@@ -535,56 +564,60 @@ fn main() -> io::Result<()> {
         }
     }
     public.sort();
-    let aliases = fs::read_to_string(data.join("babel_aliases.tsv"))?;
-    let keys = aliases
-        .lines()
-        .skip(1)
-        .filter_map(|row| row.split_once('\t').map(|(key, _)| key));
-    if !keys.is_sorted() {
-        return Err(io::Error::other("Babel aliases are out of order"));
-    }
-    // Group files by format family before packing into zlib streams so sibling
-    // templates share 32 KiB LZ77 dictionary matches.
-    fn family_key(path: &str) -> (u8, &str) {
-        let group = if path.ends_with(".html")
-            || path.ends_with(".html4")
-            || path.ends_with(".html5")
-            || path.ends_with(".epub2")
-            || path.ends_with(".epub3")
-            || path.ends_with(".chunkedhtml")
-            || path.ends_with(".revealjs")
-            || path.ends_with(".slidy")
-            || path.ends_with(".slideous")
-            || path.ends_with(".s5")
-            || path.ends_with(".dzslides")
-        {
-            0
-        } else if path.ends_with(".latex")
-            || path.ends_with(".beamer")
-            || path.ends_with(".context")
-        {
-            1
-        } else if path.ends_with(".jats")
-            || path.ends_with(".jats_archiving")
-            || path.ends_with(".jats_articleauthoring")
-            || path.ends_with(".jats_publishing")
-            || path.ends_with(".docbook4")
-            || path.ends_with(".docbook5")
-            || path.ends_with(".tei")
-            || path.ends_with(".opml")
-            || path.ends_with(".icml")
-            || path.ends_with(".opendocument")
-            || path.ends_with(".openxml")
-            || path.ends_with(".csl")
-        {
-            2
-        } else if path.ends_with(".tsv") {
-            4
-        } else {
-            3
-        };
-        (group, path)
-    }
+    Ok(public)
+}
+
+// Group files by format family before packing into zlib streams so sibling
+// templates share 32 KiB LZ77 dictionary matches.
+fn family_key(path: &str) -> (u8, &str) {
+    let group = if path.ends_with(".html")
+        || path.ends_with(".html4")
+        || path.ends_with(".html5")
+        || path.ends_with(".epub2")
+        || path.ends_with(".epub3")
+        || path.ends_with(".chunkedhtml")
+        || path.ends_with(".revealjs")
+        || path.ends_with(".slidy")
+        || path.ends_with(".slideous")
+        || path.ends_with(".s5")
+        || path.ends_with(".dzslides")
+    {
+        0
+    } else if path.ends_with(".latex") || path.ends_with(".beamer") || path.ends_with(".context") {
+        1
+    } else if path.ends_with(".jats")
+        || path.ends_with(".jats_archiving")
+        || path.ends_with(".jats_articleauthoring")
+        || path.ends_with(".jats_publishing")
+        || path.ends_with(".docbook4")
+        || path.ends_with(".docbook5")
+        || path.ends_with(".tei")
+        || path.ends_with(".opml")
+        || path.ends_with(".icml")
+        || path.ends_with(".opendocument")
+        || path.ends_with(".openxml")
+        || path.ends_with(".csl")
+    {
+        2
+    } else if path.ends_with(".tsv") {
+        4
+    } else {
+        3
+    };
+    (group, path)
+}
+
+struct TextSlots {
+    public: Vec<(String, usize)>,
+    private: Vec<(String, usize)>,
+    tags: Vec<(String, usize)>,
+    terms: Vec<String>,
+}
+
+fn pack_texts(
+    data: &std::path::Path,
+    public: &[String],
+) -> io::Result<(Vec<(String, bool)>, TextSlots)> {
     let mut ordered: Vec<(String, bool)> = public
         .iter()
         .map(|p| (p.clone(), true))
@@ -614,8 +647,28 @@ fn main() -> io::Result<()> {
         tags.push((tag.to_ascii_lowercase(), texts.len()));
         texts.push((text, false));
     }
-    let (blob, groups, slots) = compress(&texts)?;
     tags.sort();
+    let text_slots = TextSlots {
+        public: public_slots,
+        private: private_slots,
+        tags,
+        terms,
+    };
+    Ok((texts, text_slots))
+}
+
+fn write_index(
+    count: usize,
+    text_slots: &TextSlots,
+    groups: &str,
+    slots: &str,
+) -> io::Result<String> {
+    let TextSlots {
+        public: public_slots,
+        private: private_slots,
+        tags,
+        terms,
+    } = text_slots;
     let mut index = String::new();
     let fmt = io::Error::other;
     let mut index_text = String::new();
@@ -640,7 +693,7 @@ fn main() -> io::Result<()> {
         .map(|(path, slot)| Ok((intern(path)?, *slot)))
         .collect::<io::Result<_>>()?;
     writeln!(index, "/// The number of texts.").map_err(fmt)?;
-    writeln!(index, "const COUNT: usize = {};", texts.len()).map_err(fmt)?;
+    writeln!(index, "const COUNT: usize = {count};").map_err(fmt)?;
     writeln!(
         index,
         "/// The packed text of `TERM_NAMES`, `TERM_TAGS` and `FILES`."
@@ -725,6 +778,26 @@ fn main() -> io::Result<()> {
         "static GROUPS: &[(u32, u32, u32, u16)] = &[\n{groups}];"
     )
     .map_err(fmt)?;
+    Ok(index)
+}
+
+fn main() -> io::Result<()> {
+    let manifest = env::var_os("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
+    let data = PathBuf::from(manifest).join("data");
+    println!("cargo:rerun-if-changed=data");
+    let public = public_templates(&data)?;
+    let aliases = fs::read_to_string(data.join("babel_aliases.tsv"))?;
+    let keys = aliases
+        .lines()
+        .skip(1)
+        .filter_map(|row| row.split_once('\t').map(|(key, _)| key));
+    if !keys.is_sorted() {
+        return Err(io::Error::other("Babel aliases are out of order"));
+    }
+    let (texts, text_slots) = pack_texts(&data, &public)?;
+    let (blob, groups, slots) = compress(&texts)?;
+    let index = write_index(texts.len(), &text_slots, &groups, &slots)?;
     let out = PathBuf::from(
         env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );

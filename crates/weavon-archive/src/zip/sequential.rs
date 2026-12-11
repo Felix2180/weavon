@@ -9,9 +9,10 @@
 
 use flate2::{Decompress, FlushDecompress, Status};
 
+use super::directory::{Entry, addressable_name};
 use super::{
-    ArchiveError, ArchiveLimits, CENTRAL_SIG, DEFLATED, EOCD_LEN, EOCD_SIG, Entry, FLAG_DESCRIPTOR,
-    Fields, LOCAL_SIG, Malformed, STORED, addressable_name, corrupt, le_u32,
+    ArchiveError, ArchiveLimits, CENTRAL_SIG, DEFLATED, EOCD_LEN, EOCD_SIG, FLAG_DESCRIPTOR,
+    Fields, LOCAL_SIG, Malformed, STORED, corrupt, le_u32,
 };
 
 const LOCAL_LEN: usize = 30;

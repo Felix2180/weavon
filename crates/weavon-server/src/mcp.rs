@@ -570,7 +570,7 @@ impl McpServer {
             let (bytes, _) = self.read_file(&bib, cx)?;
             bib = String::from_utf8_lossy(&bytes).into_owned();
         }
-        let known: Vec<String> = crate::lsp::bib_entries(&bib)
+        let known: Vec<String> = crate::lsp::references::bib_entries(&bib)
             .into_iter()
             .map(|e| e.key)
             .collect();

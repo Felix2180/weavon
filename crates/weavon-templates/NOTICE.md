@@ -5,7 +5,7 @@ material, its source and its licence. The full licence texts follow.
 
 | Material | Source | Licence |
 | --- | --- | --- |
-| Template parser, renderer and pipes (`src/parser.rs`, `src/render.rs`), and the test files in `tests/doctemplates.txt` | `doctemplates` 0.11.1, https://github.com/jgm/doctemplates | BSD-3-Clause |
+| Template parser, renderer and pipes (`src/parser.rs`, `src/parser/grammar.rs`, `src/render.rs`, `src/render/value.rs`), and the test files in `tests/doctemplates.txt` | `doctemplates` 0.11.1, https://github.com/jgm/doctemplates | BSD-3-Clause |
 | The error semantics and the error text of the parser combinators (`src/parsec.rs`, `src/parser.rs`) | `parsec` 3.1.17.0, https://github.com/haskell/parsec | BSD-2-Clause |
 | General categories L and N (`src/categories.rs`, generated from `UnicodeData.txt`) | Unicode Character Database 15.1.0 | Unicode License v3 |
 

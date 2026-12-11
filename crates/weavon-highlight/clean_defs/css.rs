@@ -10,7 +10,7 @@ use crate::token::TokenType::*;
 
 #[cold]
 pub(crate) fn syntax() -> Syntax {
-    Lang::new(super::CSS)
+    let lang = Lang::new(super::CSS)
         .weak_delims("-")
         .list("colors", super::scss::COLORS)
         .list("functions", FUNCTIONS)
@@ -27,7 +27,14 @@ pub(crate) fn syntax() -> Syntax {
                 .rule(M::Char('{'), Normal, Push("Rule"))
                 .rule(M::Char('}'), Normal, Stay)
                 .include("Selector Rules")
-        })
+        });
+    let lang = selector_contexts(lang);
+    let lang = value_contexts(lang);
+    at_rule_contexts(lang).unit().build()
+}
+
+fn selector_contexts(lang: Lang) -> Lang {
+    lang
         // The selector context that `Mustache/Handlebars (HTML)` pushes: it
         // ends before the `{` of its block, which the includer opens.
         .context("Selector", Normal, |c| {
@@ -107,105 +114,112 @@ pub(crate) fn syntax() -> Syntax {
                 .rule(M::Char(']'), Extension, Pop(2))
                 .fallthrough(Pop(1))
         })
-        .context("Rule", Normal, |c| {
-            comments(c)
-                .rule(M::Re(r"--[\w-]+"), Variable, Stay)
-                .rule(M::Re(r"-(?:webkit|moz|ms|o)-[\w-]*"), Keyword, Stay)
-                .rule(M::KwI("properties"), Keyword, Stay)
-                .rule(M::Re(r"[\w-]+"), Normal, Stay)
-                .rule(M::Char(':'), Char, Push("Value"))
-                .rule(M::Char(';'), Operator, Stay)
-                .rule(M::Char('}'), Normal, Pop(1))
-                .rule(M::Re(r"@[\w-]+"), Import, Stay)
-                .rule_with(
-                    M::Re(r"[&>+~*,.#\[]"),
-                    Normal,
-                    Push("Nested Selector"),
-                    super::opts().lookahead(),
-                )
-        })
-        // A value ends at `;` or before the `}` of the block.
-        .context("Value", Normal, |c| {
-            c.rule(M::Char(';'), Operator, Pop(1))
-                .rule_with(M::Char('}'), Normal, Pop(1), super::opts().lookahead())
-                .include("Value Rules")
-        })
-        .context("Value Rules", Normal, |c| {
-            number(
-                comments(c)
-                    .rule(M::Char('"'), String, Push("Double Quoted"))
-                    .rule(M::Char('\''), String, Push("Single Quoted"))
-                    .rule(M::Re("!(?:important)?"), Attribute, Stay)
-                    .rule(M::Re(HEX_COLOR), Constant, Stay),
-            )
+}
+
+fn value_contexts(lang: Lang) -> Lang {
+    lang.context("Rule", Normal, |c| {
+        comments(c)
+            .rule(M::Re(r"--[\w-]+"), Variable, Stay)
+            .rule(M::Re(r"-(?:webkit|moz|ms|o)-[\w-]*"), Keyword, Stay)
+            .rule(M::KwI("properties"), Keyword, Stay)
+            .rule(M::Re(r"[\w-]+"), Normal, Stay)
+            .rule(M::Char(':'), Char, Push("Value"))
+            .rule(M::Char(';'), Operator, Stay)
+            .rule(M::Char('}'), Normal, Pop(1))
+            .rule(M::Re(r"@[\w-]+"), Import, Stay)
             .rule_with(
-                M::Re(r"[\w-]+\("),
+                M::Re(r"[&>+~*,.#\[]"),
                 Normal,
-                Push("Function Name"),
+                Push("Nested Selector"),
                 super::opts().lookahead(),
             )
-            .rule(M::Char('('), Function, Push("Arguments"))
-            .rule(M::KwI("colors"), Constant, Stay)
-            .rule(M::KwI("value keywords"), BuiltIn, Stay)
-            .rule(M::KwI("values"), DecVal, Stay)
-            .rule(M::Re(r"[\w-]+\s*"), DecVal, Stay)
-            .rule(M::Char(','), Operator, Stay)
-        })
-        .context("Function Name", Normal, |c| {
-            c.rule(M::Str("url("), Function, PopPush(1, "Url"))
-                .rule(M::Str("var("), Function, PopPush(1, "Var"))
-                .rule(M::Str("env("), Function, PopPush(1, "Env"))
-                .rule(M::Str("calc("), Function, PopPush(1, "Calc"))
-                .rule(M::KwI("functions"), Function, PopPush(1, "Function Open"))
-                .rule(M::Re(r"[\w-]+"), Normal, PopPush(1, "Function Open"))
-        })
-        .context("Function Open", Normal, |c| {
-            c.rule(M::Char('('), Function, PopPush(1, "Arguments"))
-                .fallthrough(Pop(1))
-        })
-        .context("Arguments", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .include("Value Rules")
-        })
-        // Only `calc()` has operators.
-        .context("Calc", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(M::Char('('), Normal, Push("Calc Parentheses"))
-                .rule(M::Re(r"[+*/]|-(?=\s)"), Operator, Stay)
-                .include("Value Rules")
-        })
-        .context("Calc Parentheses", Normal, |c| {
-            c.rule(M::Char(')'), Normal, Pop(1))
-                .rule(M::Char('('), Normal, Push("Calc Parentheses"))
-                .rule(M::Re(r"[+*/]|-(?=\s)"), Operator, Stay)
-                .include("Value Rules")
-        })
-        .context("Url", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(M::Re(r#""[^"]*"?|'[^']*'?"#), String, Stay)
-                .rule(M::Re(r#"[^\s)"'][^)]*"#), String, Stay)
-        })
-        .context("Var", Normal, |c| {
-            c.rule(M::Char(')'), Function, Pop(1))
-                .rule(M::Re(r"--[\w-]+"), Variable, Stay)
-                .include("Value Rules")
-        })
-        .context("Env", Normal, |c| c.rule(M::Char(')'), Function, Pop(1)))
-        .context("Double Quoted", String, |c| {
-            escapes(c)
-                .rule(M::Char('"'), String, Pop(1))
-                .line_end(Pop(1))
-        })
-        .context("Single Quoted", String, |c| {
-            escapes(c)
-                .rule(M::Char('\''), String, Pop(1))
-                .line_end(Pop(1))
-        })
-        .context("Comment", Comment, |c| {
-            c.rule(M::Spaces, Comment, Stay)
-                .rule(M::Str("*/"), Comment, Pop(1))
-                .include("##Comments")
-        })
+    })
+    // A value ends at `;` or before the `}` of the block.
+    .context("Value", Normal, |c| {
+        c.rule(M::Char(';'), Operator, Pop(1))
+            .rule_with(M::Char('}'), Normal, Pop(1), super::opts().lookahead())
+            .include("Value Rules")
+    })
+    .context("Value Rules", Normal, |c| {
+        number(
+            comments(c)
+                .rule(M::Char('"'), String, Push("Double Quoted"))
+                .rule(M::Char('\''), String, Push("Single Quoted"))
+                .rule(M::Re("!(?:important)?"), Attribute, Stay)
+                .rule(M::Re(HEX_COLOR), Constant, Stay),
+        )
+        .rule_with(
+            M::Re(r"[\w-]+\("),
+            Normal,
+            Push("Function Name"),
+            super::opts().lookahead(),
+        )
+        .rule(M::Char('('), Function, Push("Arguments"))
+        .rule(M::KwI("colors"), Constant, Stay)
+        .rule(M::KwI("value keywords"), BuiltIn, Stay)
+        .rule(M::KwI("values"), DecVal, Stay)
+        .rule(M::Re(r"[\w-]+\s*"), DecVal, Stay)
+        .rule(M::Char(','), Operator, Stay)
+    })
+    .context("Function Name", Normal, |c| {
+        c.rule(M::Str("url("), Function, PopPush(1, "Url"))
+            .rule(M::Str("var("), Function, PopPush(1, "Var"))
+            .rule(M::Str("env("), Function, PopPush(1, "Env"))
+            .rule(M::Str("calc("), Function, PopPush(1, "Calc"))
+            .rule(M::KwI("functions"), Function, PopPush(1, "Function Open"))
+            .rule(M::Re(r"[\w-]+"), Normal, PopPush(1, "Function Open"))
+    })
+    .context("Function Open", Normal, |c| {
+        c.rule(M::Char('('), Function, PopPush(1, "Arguments"))
+            .fallthrough(Pop(1))
+    })
+    .context("Arguments", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .include("Value Rules")
+    })
+    // Only `calc()` has operators.
+    .context("Calc", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(M::Char('('), Normal, Push("Calc Parentheses"))
+            .rule(M::Re(r"[+*/]|-(?=\s)"), Operator, Stay)
+            .include("Value Rules")
+    })
+    .context("Calc Parentheses", Normal, |c| {
+        c.rule(M::Char(')'), Normal, Pop(1))
+            .rule(M::Char('('), Normal, Push("Calc Parentheses"))
+            .rule(M::Re(r"[+*/]|-(?=\s)"), Operator, Stay)
+            .include("Value Rules")
+    })
+    .context("Url", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(M::Re(r#""[^"]*"?|'[^']*'?"#), String, Stay)
+            .rule(M::Re(r#"[^\s)"'][^)]*"#), String, Stay)
+    })
+    .context("Var", Normal, |c| {
+        c.rule(M::Char(')'), Function, Pop(1))
+            .rule(M::Re(r"--[\w-]+"), Variable, Stay)
+            .include("Value Rules")
+    })
+    .context("Env", Normal, |c| c.rule(M::Char(')'), Function, Pop(1)))
+    .context("Double Quoted", String, |c| {
+        escapes(c)
+            .rule(M::Char('"'), String, Pop(1))
+            .line_end(Pop(1))
+    })
+    .context("Single Quoted", String, |c| {
+        escapes(c)
+            .rule(M::Char('\''), String, Pop(1))
+            .line_end(Pop(1))
+    })
+    .context("Comment", Comment, |c| {
+        c.rule(M::Spaces, Comment, Stay)
+            .rule(M::Str("*/"), Comment, Pop(1))
+            .include("##Comments")
+    })
+}
+
+fn at_rule_contexts(lang: Lang) -> Lang {
+    lang
         // `@media`, `@import`, `@supports`, `@container`: a media query,
         // then a block of top-level rules.
         .context("Media Query", Normal, |c| {
@@ -268,8 +282,6 @@ pub(crate) fn syntax() -> Syntax {
                 .rule(M::Str("url("), Function, Push("Url"))
                 .include("Selector")
         })
-        .unit()
-        .build()
 }
 
 /// A `/* */` comment; `//` is an error to the end of the line.

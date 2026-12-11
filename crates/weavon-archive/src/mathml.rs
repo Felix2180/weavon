@@ -84,220 +84,259 @@ impl MmlCtx {
             return;
         }
         match el.name.local.as_str() {
-            "semantics" => {
-                // Only convert the first presentation child; ignore `<annotation>` / `<annotation-xml>`.
-                if let Some(first) = el.elements().next()
-                    && !matches!(first.name.local.as_str(), "annotation" | "annotation-xml")
-                {
-                    self.parse_node(first, depth + 1, out);
-                }
-            }
+            "semantics" => self.parse_semantics(el, depth, out),
             "annotation" | "annotation-xml" | "none" | "maligngroup" | "malignmark" => {}
-            "mrow" | "mstyle" | "mpadded" | "math" => {
-                if el.name.local == "mrow"
-                    && let Some(table) = self.fenced_matrix(el, depth + 1)
-                {
-                    out.push(Tok::Raw(table));
-                    return;
-                }
-                let inner = self.parse_children(el, depth + 1);
-                if matches!(el.name.local.as_str(), "mrow" | "mstyle") && inner.len() > 1 {
-                    out.push(Tok::Raw(format!("{{{}}}", render_tokens(&inner))));
-                } else {
-                    out.extend(inner);
-                }
-            }
+            "mrow" | "mstyle" | "mpadded" | "math" => self.parse_row(el, depth, out),
             "mi" => self.parse_mi(el, out),
-            "mn" => {
-                let t = el.all_text();
-                let trimmed = t.trim();
-                if !trimmed.is_empty() {
-                    out.push(Tok::Num(trimmed.to_owned()));
-                }
-            }
+            "mn" => self.parse_mn(el, out),
             "mo" => self.parse_mo(el, out),
-            "mtext" => {
-                let text = el.all_text();
-                let text = text.trim_matches(|ch: char| ch.is_ascii_whitespace());
-                if text == "\u{a0}" {
-                    out.push(Tok::Space("\\ ".to_owned()));
-                } else if !text.is_empty() {
-                    let command = match el.attr_local("mathvariant") {
-                        Some("bold" | "bold-italic") => "textbf",
-                        Some("italic") => "textit",
-                        _ => "text",
-                    };
-                    out.push(Tok::Raw(format!(
-                        "\\{command}{{{}}}",
-                        escape_tex_text(text)
-                    )));
-                }
-            }
-            "ms" => {
-                let t = el.all_text();
-                out.push(Tok::Raw(format!("\\text{{\"{}\"}}", escape_tex_text(&t))));
-            }
-            "mspace" => {
-                out.push(Tok::Space(math_space(
-                    el.attr_local("width").unwrap_or_default(),
-                )));
-            }
-            "msup" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 2 {
-                    let base = self.parse_single_as_toks(elems[0], depth + 1);
-                    let sup = self.render_argument(elems[1], depth + 1);
-                    let base_str = wrap_script_base(&base, elems[0]);
-                    let suffix = if sup == "'" {
-                        sup
-                    } else {
-                        format!("^{{{sup}}}")
-                    };
-                    out.push(Tok::Raw(format!("{base_str}{suffix}")));
-                }
-            }
-            "msub" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 2 {
-                    let base = self.parse_single_as_toks(elems[0], depth + 1);
-                    let sub = self.render_argument(elems[1], depth + 1);
-                    let base_str = wrap_script_base(&base, elems[0]);
-                    out.push(Tok::Raw(format!("{base_str}_{{{sub}}}")));
-                }
-            }
-            "msubsup" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 3 {
-                    let base = self.parse_single_as_toks(elems[0], depth + 1);
-                    let sub = self.render_argument(elems[1], depth + 1);
-                    let sup = self.render_argument(elems[2], depth + 1);
-                    let base_str = wrap_script_base(&base, elems[0]);
-                    out.push(Tok::Raw(format!("{base_str}_{{{sub}}}^{{{sup}}}")));
-                }
-            }
-            "mfrac" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 2 {
-                    let num = self.render_argument(elems[0], depth + 1);
-                    let den = self.render_argument(elems[1], depth + 1);
-                    out.push(Tok::Raw(format!("\\frac{{{num}}}{{{den}}}")));
-                }
-            }
-            "msqrt" => {
-                let body = strip_outer_braces(render_tokens(&self.parse_children(el, depth + 1)));
-                out.push(Tok::Raw(format!("\\sqrt{{{body}}}")));
-            }
-            "mroot" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 2 {
-                    let body = self.render_argument(elems[0], depth + 1);
-                    let deg = self.render_argument(elems[1], depth + 1);
-                    out.push(Tok::Raw(format!("\\sqrt[{deg}]{{{body}}}")));
-                }
-            }
-            "mover" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 2 {
-                    let base_toks = self.parse_single_as_toks(elems[0], depth + 1);
-                    let over_text = elems[1].all_text();
-                    if let Some(cmd) = over_accent_cmd(over_text.trim()) {
-                        let base = strip_outer_braces(render_tokens(&base_toks));
-                        out.push(Tok::Raw(format!("{cmd}{{{base}}}")));
-                    } else {
-                        let over = self.render_argument(elems[1], depth + 1);
-                        let tex = if matches!(base_toks.as_slice(), [Tok::Op(_) | Tok::Func(_)]) {
-                            format!("{}\\limits^{{{over}}}", render_tokens(&base_toks))
-                        } else {
-                            let base = strip_outer_braces(render_tokens(&base_toks));
-                            format!("\\overset{{{over}}}{{{base}}}")
-                        };
-                        out.push(Tok::Raw(tex));
-                    }
-                }
-            }
-            "munder" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 2 {
-                    let base_toks = self.parse_single_as_toks(elems[0], depth + 1);
+            "mtext" => self.parse_mtext(el, out),
+            "ms" => self.parse_ms(el, out),
+            "mspace" => self.parse_mspace(el, out),
+            "msup" => self.parse_msup(el, depth, out),
+            "msub" => self.parse_msub(el, depth, out),
+            "msubsup" => self.parse_msubsup(el, depth, out),
+            "mfrac" => self.parse_mfrac(el, depth, out),
+            "msqrt" => self.parse_msqrt(el, depth, out),
+            "mroot" => self.parse_mroot(el, depth, out),
+            "mover" => self.parse_mover(el, depth, out),
+            "munder" => self.parse_munder(el, depth, out),
+            "munderover" => self.parse_munderover(el, depth, out),
+            "mfenced" => self.parse_mfenced(el, depth, out),
+            "mtable" => self.parse_mtable(el, depth, out),
+            "mphantom" => self.parse_mphantom(el, depth, out),
+            "menclose" => self.parse_menclose(el, depth, out),
+            "mlongdiv" | "mstack" => self.unsupported = true,
+            _ => self.parse_unknown(el, depth, out),
+        }
+    }
+
+    fn parse_semantics(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        // Only convert the first presentation child; ignore `<annotation>` / `<annotation-xml>`.
+        if let Some(first) = el.elements().next()
+            && !matches!(first.name.local.as_str(), "annotation" | "annotation-xml")
+        {
+            self.parse_node(first, depth + 1, out);
+        }
+    }
+
+    fn parse_row(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        if el.name.local == "mrow"
+            && let Some(table) = self.fenced_matrix(el, depth + 1)
+        {
+            out.push(Tok::Raw(table));
+            return;
+        }
+        let inner = self.parse_children(el, depth + 1);
+        if matches!(el.name.local.as_str(), "mrow" | "mstyle") && inner.len() > 1 {
+            out.push(Tok::Raw(format!("{{{}}}", render_tokens(&inner))));
+        } else {
+            out.extend(inner);
+        }
+    }
+
+    fn parse_mn(&self, el: &XmlElement, out: &mut Vec<Tok>) {
+        let t = el.all_text();
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            out.push(Tok::Num(trimmed.to_owned()));
+        }
+    }
+
+    fn parse_mtext(&self, el: &XmlElement, out: &mut Vec<Tok>) {
+        let text = el.all_text();
+        let text = text.trim_matches(|ch: char| ch.is_ascii_whitespace());
+        if text == "\u{a0}" {
+            out.push(Tok::Space("\\ ".to_owned()));
+        } else if !text.is_empty() {
+            let command = match el.attr_local("mathvariant") {
+                Some("bold" | "bold-italic") => "textbf",
+                Some("italic") => "textit",
+                _ => "text",
+            };
+            out.push(Tok::Raw(format!(
+                "\\{command}{{{}}}",
+                escape_tex_text(text)
+            )));
+        }
+    }
+
+    fn parse_ms(&self, el: &XmlElement, out: &mut Vec<Tok>) {
+        let t = el.all_text();
+        out.push(Tok::Raw(format!("\\text{{\"{}\"}}", escape_tex_text(&t))));
+    }
+
+    fn parse_mspace(&self, el: &XmlElement, out: &mut Vec<Tok>) {
+        out.push(Tok::Space(math_space(
+            el.attr_local("width").unwrap_or_default(),
+        )));
+    }
+
+    fn parse_msup(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 2 {
+            let base = self.parse_single_as_toks(elems[0], depth + 1);
+            let sup = self.render_argument(elems[1], depth + 1);
+            let base_str = wrap_script_base(&base, elems[0]);
+            let suffix = if sup == "'" {
+                sup
+            } else {
+                format!("^{{{sup}}}")
+            };
+            out.push(Tok::Raw(format!("{base_str}{suffix}")));
+        }
+    }
+
+    fn parse_msub(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 2 {
+            let base = self.parse_single_as_toks(elems[0], depth + 1);
+            let sub = self.render_argument(elems[1], depth + 1);
+            let base_str = wrap_script_base(&base, elems[0]);
+            out.push(Tok::Raw(format!("{base_str}_{{{sub}}}")));
+        }
+    }
+
+    fn parse_msubsup(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 3 {
+            let base = self.parse_single_as_toks(elems[0], depth + 1);
+            let sub = self.render_argument(elems[1], depth + 1);
+            let sup = self.render_argument(elems[2], depth + 1);
+            let base_str = wrap_script_base(&base, elems[0]);
+            out.push(Tok::Raw(format!("{base_str}_{{{sub}}}^{{{sup}}}")));
+        }
+    }
+
+    fn parse_mfrac(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 2 {
+            let num = self.render_argument(elems[0], depth + 1);
+            let den = self.render_argument(elems[1], depth + 1);
+            out.push(Tok::Raw(format!("\\frac{{{num}}}{{{den}}}")));
+        }
+    }
+
+    fn parse_msqrt(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let body = strip_outer_braces(render_tokens(&self.parse_children(el, depth + 1)));
+        out.push(Tok::Raw(format!("\\sqrt{{{body}}}")));
+    }
+
+    fn parse_mroot(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 2 {
+            let body = self.render_argument(elems[0], depth + 1);
+            let deg = self.render_argument(elems[1], depth + 1);
+            out.push(Tok::Raw(format!("\\sqrt[{deg}]{{{body}}}")));
+        }
+    }
+
+    fn parse_mover(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 2 {
+            let base_toks = self.parse_single_as_toks(elems[0], depth + 1);
+            let over_text = elems[1].all_text();
+            if let Some(cmd) = over_accent_cmd(over_text.trim()) {
+                let base = strip_outer_braces(render_tokens(&base_toks));
+                out.push(Tok::Raw(format!("{cmd}{{{base}}}")));
+            } else {
+                let over = self.render_argument(elems[1], depth + 1);
+                let tex = if matches!(base_toks.as_slice(), [Tok::Op(_) | Tok::Func(_)]) {
+                    format!("{}\\limits^{{{over}}}", render_tokens(&base_toks))
+                } else {
                     let base = strip_outer_braces(render_tokens(&base_toks));
-                    let under_text = elems[1].all_text();
-                    if elems[1].name.local == "mo" && matches!(under_text.trim(), "⏟" | "_") {
-                        let command = if under_text.trim() == "_" {
-                            "underline"
-                        } else {
-                            "underbrace"
-                        };
-                        out.push(Tok::Raw(format!("\\{command}{{{base}}}")));
-                    } else {
-                        let under = self.render_argument(elems[1], depth + 1);
-                        let tex = if matches!(base_toks.as_slice(), [Tok::Op(_) | Tok::Func(_)]) {
-                            format!("{base}\\limits_{{{under}}}")
-                        } else {
-                            format!("\\underset{{{under}}}{{{base}}}")
-                        };
-                        out.push(Tok::Raw(tex));
-                    }
-                }
-            }
-            "munderover" => {
-                let elems: Vec<&XmlElement> = el.elements().collect();
-                if elems.len() >= 3 {
-                    let base_toks = self.parse_single_as_toks(elems[0], depth + 1);
-                    let base = strip_outer_braces(render_tokens(&base_toks));
-                    let under = self.render_argument(elems[1], depth + 1);
-                    let over = self.render_argument(elems[2], depth + 1);
-                    if matches!(base_toks.as_slice(), [Tok::Op(_) | Tok::Func(_)]) {
-                        out.push(Tok::Raw(format!("{base}\\limits_{{{under}}}^{{{over}}}")));
-                    } else {
-                        out.push(Tok::Raw(format!(
-                            "\\underset{{{under}}}{{\\overset{{{over}}}{{{base}}}}}"
-                        )));
-                    }
-                }
-            }
-            "mfenced" => {
-                let open = el.attr_local("open").unwrap_or("(");
-                let close = el.attr_local("close").unwrap_or(")");
-                let separators = el.attr_local("separators").unwrap_or(",");
-                let mut separators = separators.chars().filter(|ch| !ch.is_whitespace());
-                let mut separator = separators.next();
-                let mut parts = Vec::new();
-                for (index, child) in el.elements().enumerate() {
-                    if index != 0
-                        && let Some(ch) = separator
-                    {
-                        parts.push(Tok::Punct(ch.to_string()));
-                        separator = separators.next().or(separator);
-                    }
-                    self.parse_node(child, depth + 1, &mut parts);
-                }
-                let left = tex_delim(open);
-                let right = tex_delim(close);
-                let tex = format_fence(left, right, &parts, parts.len() > 1);
+                    format!("\\overset{{{over}}}{{{base}}}")
+                };
                 out.push(Tok::Raw(tex));
             }
-            "mtable" => {
-                out.push(Tok::Raw(self.render_table(el, depth, "matrix")));
-            }
-            "mphantom" => {
-                let body = strip_outer_braces(render_tokens(&self.parse_children(el, depth + 1)));
-                out.push(Tok::Raw(format!("\\phantom{{{body}}}")));
-            }
-            "menclose" => {
-                let body = strip_outer_braces(render_tokens(&self.parse_children(el, depth + 1)));
-                let notation = el.attr_local("notation").unwrap_or("");
-                if notation.contains("box") {
-                    out.push(Tok::Raw(format!("\\boxed{{{body}}}")));
+        }
+    }
+
+    fn parse_munder(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 2 {
+            let base_toks = self.parse_single_as_toks(elems[0], depth + 1);
+            let base = strip_outer_braces(render_tokens(&base_toks));
+            let under_text = elems[1].all_text();
+            if elems[1].name.local == "mo" && matches!(under_text.trim(), "⏟" | "_") {
+                let command = if under_text.trim() == "_" {
+                    "underline"
                 } else {
-                    out.push(Tok::Raw(body));
-                }
-            }
-            "mlongdiv" | "mstack" => self.unsupported = true,
-            _ => {
-                // Unknown MathML element: descend into children.
-                out.extend(self.parse_children(el, depth + 1));
+                    "underbrace"
+                };
+                out.push(Tok::Raw(format!("\\{command}{{{base}}}")));
+            } else {
+                let under = self.render_argument(elems[1], depth + 1);
+                let tex = if matches!(base_toks.as_slice(), [Tok::Op(_) | Tok::Func(_)]) {
+                    format!("{base}\\limits_{{{under}}}")
+                } else {
+                    format!("\\underset{{{under}}}{{{base}}}")
+                };
+                out.push(Tok::Raw(tex));
             }
         }
+    }
+
+    fn parse_munderover(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let elems: Vec<&XmlElement> = el.elements().collect();
+        if elems.len() >= 3 {
+            let base_toks = self.parse_single_as_toks(elems[0], depth + 1);
+            let base = strip_outer_braces(render_tokens(&base_toks));
+            let under = self.render_argument(elems[1], depth + 1);
+            let over = self.render_argument(elems[2], depth + 1);
+            if matches!(base_toks.as_slice(), [Tok::Op(_) | Tok::Func(_)]) {
+                out.push(Tok::Raw(format!("{base}\\limits_{{{under}}}^{{{over}}}")));
+            } else {
+                out.push(Tok::Raw(format!(
+                    "\\underset{{{under}}}{{\\overset{{{over}}}{{{base}}}}}"
+                )));
+            }
+        }
+    }
+
+    fn parse_mfenced(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let open = el.attr_local("open").unwrap_or("(");
+        let close = el.attr_local("close").unwrap_or(")");
+        let separators = el.attr_local("separators").unwrap_or(",");
+        let mut separators = separators.chars().filter(|ch| !ch.is_whitespace());
+        let mut separator = separators.next();
+        let mut parts = Vec::new();
+        for (index, child) in el.elements().enumerate() {
+            if index != 0
+                && let Some(ch) = separator
+            {
+                parts.push(Tok::Punct(ch.to_string()));
+                separator = separators.next().or(separator);
+            }
+            self.parse_node(child, depth + 1, &mut parts);
+        }
+        let left = tex_delim(open);
+        let right = tex_delim(close);
+        let tex = format_fence(left, right, &parts, parts.len() > 1);
+        out.push(Tok::Raw(tex));
+    }
+
+    fn parse_mtable(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        out.push(Tok::Raw(self.render_table(el, depth, "matrix")));
+    }
+
+    fn parse_mphantom(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let body = strip_outer_braces(render_tokens(&self.parse_children(el, depth + 1)));
+        out.push(Tok::Raw(format!("\\phantom{{{body}}}")));
+    }
+
+    fn parse_menclose(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        let body = strip_outer_braces(render_tokens(&self.parse_children(el, depth + 1)));
+        let notation = el.attr_local("notation").unwrap_or("");
+        if notation.contains("box") {
+            out.push(Tok::Raw(format!("\\boxed{{{body}}}")));
+        } else {
+            out.push(Tok::Raw(body));
+        }
+    }
+
+    fn parse_unknown(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
+        out.extend(self.parse_children(el, depth + 1));
     }
 
     fn fenced_matrix(&mut self, el: &XmlElement, depth: usize) -> Option<String> {

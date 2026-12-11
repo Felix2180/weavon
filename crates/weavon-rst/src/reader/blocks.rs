@@ -200,6 +200,12 @@ fn option_list(text: &str) -> Option<(&str, &str)> {
     Some((name, description.trim_start()))
 }
 
+struct Paragraph {
+    inlines: Vec<Inline>,
+    literal: Option<String>,
+    end: usize,
+}
+
 fn marker_matches(first: &Marker, next: &Marker) -> bool {
     if let (Some(a), Some(b)) = (&first.attrs, &next.attrs)
         && next.roman
@@ -256,29 +262,7 @@ impl Parser<'_> {
                 b
             } else if let Some((style, title, end)) = heading(input, i) {
                 i = end;
-                let mut label = self.inlines(title.text, &title.pos());
-                let level = self
-                    .adornments
-                    .iter()
-                    .position(|s| *s == style)
-                    .unwrap_or_else(|| {
-                        self.adornments.push(style);
-                        self.adornments.len() - 1
-                    });
-                let auto = if self.enabled(Extension::AutoIdentifiers) {
-                    let base = auto_identifier(&label, self.options.extensions);
-                    self.ids.unique(&base)
-                } else {
-                    weavon_ast::Text::default()
-                };
-                let target = TargetDef::Url(crate::concat_slices(&["#", &auto]));
-                self.targets.insert(key(title.text), target.clone());
-                self.targets.insert(key(&stringify(&label)), target);
-                let id = targets.pop().unwrap_or(auto);
-                for earlier in targets.drain(..) {
-                    label.push(Inline::span(attr(earlier, &[]), Vec::new()));
-                }
-                Block::header(level as i64 + 1, attr(id, &[]), label)
+                self.heading_block(style, title, &mut targets)
             } else if adornment(text).is_some_and(|(_, n)| n >= 4)
                 && input.get(i + 1).is_none_or(|l| l.blank())
             {
@@ -312,155 +296,30 @@ impl Parser<'_> {
             {
                 let start = i;
                 i = end;
-                let content = input.get(start..i).unwrap_or_default();
-                let margin = usize::from(
-                    content
-                        .iter()
-                        .all(|l| l.text.len() == 1 || l.text.starts_with("> ")),
-                );
-                let body = content
-                    .iter()
-                    .map(|l| l.text.get(1 + margin..).unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                Block::code_block(
-                    attr("", &["haskell", "literate"]),
-                    weavon_core::shared::text_owned(body),
-                )
+                bird_tracks(input.get(start..i).unwrap_or_default())
             } else if text == "|" || text.starts_with("| ") {
-                let mut rows = Vec::new();
-                while let Some(&row) = input.get(i) {
-                    let Some(content) = row
-                        .text
-                        .strip_prefix("| ")
-                        .or_else(|| (row.text == "|").then_some(""))
-                    else {
-                        break;
-                    };
-                    let content = crate::concat_slices(&[
-                        &("\u{a0}".repeat(content.len() - content.trim_start_matches(' ').len())),
-                        content.trim_start_matches(' '),
-                    ]);
-                    let mut inlines = self.inlines(&content, &row.pos());
-                    i += 1;
-                    while let Some(&next) = input.get(i).filter(|l| !l.blank() && l.indent() > 0) {
-                        inlines.push(Inline::Space);
-                        inlines.extend(self.inlines(next.text, &next.pos()));
-                        i += 1;
-                    }
-                    rows.push(inlines);
-                }
-                Block::LineBlock(rows)
+                let (b, end) = self.line_block(input, i);
+                i = end;
+                b
             } else if let Some(m) = marker(text) {
                 let (list, end) = self.list(input, i, m, depth)?;
                 i = end;
                 list
             } else if field_line(text).is_some() {
-                let mut fields = Vec::new();
-                while let Some((name, value)) = input.get(i).and_then(|l| field_line(l.text)) {
-                    let row = input[i];
-                    let (mut body, end) = indented(input, i + 1, 1);
-                    if !value.is_empty() {
-                        body.insert(0, row.with(value));
-                    }
-                    let mut definition = self.blocks(&body, depth + 1)?;
-                    if definition.len() == 1 {
-                        plain_first(&mut definition);
-                    }
-                    fields.push((self.inlines(name, &row.pos()), vec![definition]));
-                    i = skip_blanks(input, end);
-                }
-                if self.options.standalone && out.iter().all(|b| matches!(b, Block::Header(..))) {
-                    Block::div(
-                        attr("", &["\0rst-fields"]),
-                        vec![Block::DefinitionList(fields)],
-                    )
-                } else {
-                    Block::DefinitionList(fields)
-                }
+                let (b, end) = self.field_list_block(input, i, depth, &out)?;
+                i = end;
+                b
             } else if definition_start(input, i) {
-                let mut items = Vec::new();
-                let is_option_list = option_list(text).is_some();
-                while definition_start(input, i)
-                    && option_list(input[i].text).is_some() == is_option_list
-                {
-                    let line = input[i];
-                    let (body, end) = indented(input, i + 1, 1);
-                    let (term, body) = if let Some((name, description)) = option_list(line.text) {
-                        let mut body = body;
-                        if !description.is_empty() {
-                            body.insert(0, line.with(description));
-                        }
-                        (
-                            vec![Inline::code(
-                                Attr::default(),
-                                weavon_core::shared::text_from(name),
-                            )],
-                            body,
-                        )
-                    } else {
-                        (self.inlines(line.text, &line.pos()), body)
-                    };
-                    items.push((term, vec![self.blocks(&body, depth + 1)?]));
-                    i = skip_blanks(input, end);
-                }
-                Block::DefinitionList(items)
+                let (b, end) = self.definition_block(input, i, depth)?;
+                i = end;
+                b
             } else {
-                let start = i;
-                i = paragraph_end(input, start);
-                let mut para = joined(input.get(start..i).unwrap_or_default());
-                let mut literal = None;
-                if para.trim_end().ends_with("::") {
-                    let end = para.trim_end().len();
-                    let (body, next) = indented(input, skip_blanks(input, i), 1);
-                    if !body.is_empty() {
-                        literal = Some(joined(&body));
-                        i = next;
-                    } else {
-                        let start = skip_blanks(input, i);
-                        if let Some(c) = input
-                            .get(start)
-                            .and_then(|l| l.text.chars().next())
-                            .filter(char::is_ascii_punctuation)
-                        {
-                            let mut end = start;
-                            while input.get(end).is_some_and(|l| l.text.starts_with(c)) {
-                                end += 1;
-                            }
-                            literal = Some(joined(input.get(start..end).unwrap_or_default()));
-                            i = end;
-                        }
-                    }
-                    if literal.is_some() {
-                        para.truncate(if para.trim() == "::" { 0 } else { end - 1 });
-                    }
-                }
-                let inlines = if literal.is_none() && para.contains("``") {
-                    let (source, offsets) = paragraph_source.get_or_insert_with(|| {
-                        let mut offsets = Vec::with_capacity(input.len() + 1);
-                        let mut source = String::new();
-                        for line in input {
-                            offsets.push(source.len());
-                            source.push_str(line.text);
-                            source.push('\n');
-                        }
-                        offsets.push(source.len());
-                        (source, offsets)
-                    });
-                    let from = offsets[start];
-                    self.paragraph(
-                        weavon_core::shared::str_from(source, from),
-                        offsets[i] - from - 1,
-                        &line.pos(),
-                        |close| {
-                            let row = offsets.partition_point(|offset| *offset < from + close) - 1;
-                            i = paragraph_end(input, row);
-                            offsets[i] - from - 1
-                        },
-                    )
-                } else {
-                    self.inlines(&para, &line.pos())
-                };
+                let Paragraph {
+                    inlines,
+                    literal,
+                    end,
+                } = self.paragraph_block(input, i, &mut paragraph_source);
+                i = end;
                 if let Some(code) = literal {
                     if !inlines.is_empty() {
                         out.push(self.apply_pending(
@@ -489,6 +348,205 @@ impl Parser<'_> {
             out.push(block);
         }
         Ok(out)
+    }
+
+    #[inline(always)]
+    fn heading_block(
+        &mut self,
+        style: (char, bool),
+        title: Line<'_>,
+        targets: &mut Vec<weavon_ast::Text>,
+    ) -> Block {
+        let mut label = self.inlines(title.text, &title.pos());
+        let level = self
+            .adornments
+            .iter()
+            .position(|s| *s == style)
+            .unwrap_or_else(|| {
+                self.adornments.push(style);
+                self.adornments.len() - 1
+            });
+        let auto = if self.enabled(Extension::AutoIdentifiers) {
+            let base = auto_identifier(&label, self.options.extensions);
+            self.ids.unique(&base)
+        } else {
+            weavon_ast::Text::default()
+        };
+        let target = TargetDef::Url(crate::concat_slices(&["#", &auto]));
+        self.targets.insert(key(title.text), target.clone());
+        self.targets.insert(key(&stringify(&label)), target);
+        let id = targets.pop().unwrap_or(auto);
+        for earlier in targets.drain(..) {
+            label.push(Inline::span(attr(earlier, &[]), Vec::new()));
+        }
+        Block::header(level as i64 + 1, attr(id, &[]), label)
+    }
+
+    #[inline(always)]
+    fn line_block(&mut self, input: &[Line<'_>], start: usize) -> (Block, usize) {
+        let mut i = start;
+        let mut rows = Vec::new();
+        while let Some(&row) = input.get(i) {
+            let Some(content) = row
+                .text
+                .strip_prefix("| ")
+                .or_else(|| (row.text == "|").then_some(""))
+            else {
+                break;
+            };
+            let content = crate::concat_slices(&[
+                &("\u{a0}".repeat(content.len() - content.trim_start_matches(' ').len())),
+                content.trim_start_matches(' '),
+            ]);
+            let mut inlines = self.inlines(&content, &row.pos());
+            i += 1;
+            while let Some(&next) = input.get(i).filter(|l| !l.blank() && l.indent() > 0) {
+                inlines.push(Inline::Space);
+                inlines.extend(self.inlines(next.text, &next.pos()));
+                i += 1;
+            }
+            rows.push(inlines);
+        }
+        (Block::LineBlock(rows), i)
+    }
+
+    #[inline(always)]
+    fn field_list_block(
+        &mut self,
+        input: &[Line<'_>],
+        start: usize,
+        depth: usize,
+        preceding: &[Block],
+    ) -> Result<(Block, usize)> {
+        let mut i = start;
+        let mut fields = Vec::new();
+        while let Some((name, value)) = input.get(i).and_then(|l| field_line(l.text)) {
+            let row = input[i];
+            let (mut body, end) = indented(input, i + 1, 1);
+            if !value.is_empty() {
+                body.insert(0, row.with(value));
+            }
+            let mut definition = self.blocks(&body, depth + 1)?;
+            if definition.len() == 1 {
+                plain_first(&mut definition);
+            }
+            fields.push((self.inlines(name, &row.pos()), vec![definition]));
+            i = skip_blanks(input, end);
+        }
+        let block = if self.options.standalone
+            && preceding.iter().all(|b| matches!(b, Block::Header(..)))
+        {
+            Block::div(
+                attr("", &["\0rst-fields"]),
+                vec![Block::DefinitionList(fields)],
+            )
+        } else {
+            Block::DefinitionList(fields)
+        };
+        Ok((block, i))
+    }
+
+    #[inline(always)]
+    fn definition_block(
+        &mut self,
+        input: &[Line<'_>],
+        start: usize,
+        depth: usize,
+    ) -> Result<(Block, usize)> {
+        let mut i = start;
+        let mut items = Vec::new();
+        let is_option_list = option_list(input[start].text).is_some();
+        while definition_start(input, i) && option_list(input[i].text).is_some() == is_option_list {
+            let line = input[i];
+            let (body, end) = indented(input, i + 1, 1);
+            let (term, body) = if let Some((name, description)) = option_list(line.text) {
+                let mut body = body;
+                if !description.is_empty() {
+                    body.insert(0, line.with(description));
+                }
+                (
+                    vec![Inline::code(
+                        Attr::default(),
+                        weavon_core::shared::text_from(name),
+                    )],
+                    body,
+                )
+            } else {
+                (self.inlines(line.text, &line.pos()), body)
+            };
+            items.push((term, vec![self.blocks(&body, depth + 1)?]));
+            i = skip_blanks(input, end);
+        }
+        Ok((Block::DefinitionList(items), i))
+    }
+
+    #[inline(always)]
+    fn paragraph_block(
+        &mut self,
+        input: &[Line<'_>],
+        start: usize,
+        paragraph_source: &mut Option<(String, Vec<usize>)>,
+    ) -> Paragraph {
+        let line = input[start];
+        let mut i = paragraph_end(input, start);
+        let mut para = joined(input.get(start..i).unwrap_or_default());
+        let mut literal = None;
+        if para.trim_end().ends_with("::") {
+            let end = para.trim_end().len();
+            let (body, next) = indented(input, skip_blanks(input, i), 1);
+            if !body.is_empty() {
+                literal = Some(joined(&body));
+                i = next;
+            } else {
+                let start = skip_blanks(input, i);
+                if let Some(c) = input
+                    .get(start)
+                    .and_then(|l| l.text.chars().next())
+                    .filter(char::is_ascii_punctuation)
+                {
+                    let mut end = start;
+                    while input.get(end).is_some_and(|l| l.text.starts_with(c)) {
+                        end += 1;
+                    }
+                    literal = Some(joined(input.get(start..end).unwrap_or_default()));
+                    i = end;
+                }
+            }
+            if literal.is_some() {
+                para.truncate(if para.trim() == "::" { 0 } else { end - 1 });
+            }
+        }
+        let inlines = if literal.is_none() && para.contains("``") {
+            let (source, offsets) = paragraph_source.get_or_insert_with(|| {
+                let mut offsets = Vec::with_capacity(input.len() + 1);
+                let mut source = String::new();
+                for line in input {
+                    offsets.push(source.len());
+                    source.push_str(line.text);
+                    source.push('\n');
+                }
+                offsets.push(source.len());
+                (source, offsets)
+            });
+            let from = offsets[start];
+            self.paragraph(
+                weavon_core::shared::str_from(source, from),
+                offsets[i] - from - 1,
+                &line.pos(),
+                |close| {
+                    let row = offsets.partition_point(|offset| *offset < from + close) - 1;
+                    i = paragraph_end(input, row);
+                    offsets[i] - from - 1
+                },
+            )
+        } else {
+            self.inlines(&para, &line.pos())
+        };
+        Paragraph {
+            inlines,
+            literal,
+            end: i,
+        }
     }
 
     fn list(
@@ -644,4 +702,22 @@ fn bird_track_end(input: &[Line<'_>], start: usize, run_end: &mut usize) -> Opti
         .get(*run_end)
         .is_none_or(|line| line.blank())
         .then_some(*run_end)
+}
+
+#[inline(always)]
+fn bird_tracks(content: &[Line<'_>]) -> Block {
+    let margin = usize::from(
+        content
+            .iter()
+            .all(|l| l.text.len() == 1 || l.text.starts_with("> ")),
+    );
+    let body = content
+        .iter()
+        .map(|l| l.text.get(1 + margin..).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Block::code_block(
+        attr("", &["haskell", "literate"]),
+        weavon_core::shared::text_owned(body),
+    )
 }

@@ -3,7 +3,7 @@
 This crate contains material from the projects below. Each one keeps its own
 licence. The rest of the crate has the licence `MIT OR Apache-2.0`.
 
-- The syntax definition model, tokenizer, token types, and regular expression matcher (`src/syntax.rs`, `src/tokenizer.rs`, `src/tokenizer/matchers.rs`, `src/regex/`, `src/token.rs`), ported from `skylighting-core` 0.15 (BSD-3-Clause, https://github.com/jgm/skylighting, commit 9a414fca3ac94dee81fb76e0ef4f88c9e6037618).
+- The syntax definition model, tokenizer, token types, and regular expression matcher (`src/syntax.rs`, `src/tokenizer.rs`, `src/tokenizer/`, `src/regex/`, `src/token.rs`), ported from `skylighting-core` 0.15 (BSD-3-Clause, https://github.com/jgm/skylighting, commit 9a414fca3ac94dee81fb76e0ef4f88c9e6037618).
 
 ## `skylighting-core` 0.15
 
