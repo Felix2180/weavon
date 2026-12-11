@@ -533,6 +533,30 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_program_runs_while_other_threads_start_programs() {
+        let dir = PrivateDir::new().unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = Command::new("/bin/sh").args(["-c", ":"]).status();
+                    }
+                });
+            }
+            let runs: std::io::Result<Vec<_>> = (0..500)
+                .map(|index| {
+                    let path = dir.0.join(format!("program-{index}"));
+                    stage_file(&path, b"#!/bin/sh\nexit 0\n")?;
+                    Command::new(&path).status()
+                })
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            assert!(runs.unwrap().iter().all(|status| status.success()));
+        });
+    }
+
+    #[test]
     fn captures_output_exit_code_and_stdin() {
         let dir = work_dir("basic");
         let outcome = shell(20_000)
