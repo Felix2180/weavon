@@ -460,6 +460,8 @@ impl<'a> Render<'a> {
             if (after_linebreak || after_newline) && matches!(node, Inline::Space) {
                 docs.push(layout::literal("{}"));
                 after_linebreak = false;
+            } else if matches!(prev, None | Some(Inline::SoftBreak)) && starts_with_space(group) {
+                docs.push(layout::after_break("{}"));
             }
             let trailing_dollar = !matches!(
                 next_node,
@@ -487,7 +489,6 @@ impl<'a> Render<'a> {
                 }
                 let spaces = LoneSpaces {
                     after_space: matches!(prev, Some(Inline::Space)),
-                    at_start: prev.is_none(),
                     drop: self.in_heading,
                     at_line_end: matches!(next_node, None | Some(Inline::SoftBreak)),
                 };
@@ -496,7 +497,9 @@ impl<'a> Render<'a> {
                 after_newline = false;
                 self.inline(node, depth, after_markup, trailing_dollar)?
             };
-            let empty_str = matches!(node, Inline::Str(s) if s.is_empty()) && group.len() == 1;
+            let empty_str = group
+                .iter()
+                .all(|node| matches!(node, Inline::Str(s) if s.is_empty()));
             docs.push(doc);
             after_markup = matches!(
                 node,
@@ -504,8 +507,8 @@ impl<'a> Render<'a> {
             );
             if !empty_str {
                 after_linebreak = matches!(node, Inline::LineBreak);
+                prev = group.last();
             }
-            prev = group.last();
         }
         Ok(layout::hcat(docs))
     }
@@ -759,7 +762,6 @@ fn escape(
         at_line_start = c == '\n';
         let lone = c == ' '
             && !after_space
-            && (offset > 0 || !spaces.at_start)
             && (rest.starts_with('\n') || (rest.is_empty() && spaces.at_line_end));
         after_space = c == ' ';
         if lone && spaces.drop {
@@ -796,6 +798,14 @@ fn escape(
     doc + layout::literal(result)
 }
 
+fn starts_with_space(group: &[Inline]) -> bool {
+    let first = group.iter().find_map(|node| match node {
+        Inline::Str(text) => text.chars().next(),
+        _ => None,
+    });
+    matches!(group.first(), Some(Inline::Space)) || first == Some(' ')
+}
+
 /// Where the text of [`escape`] sits, to find its lone spaces. A space is
 /// lone when no other space comes right before it. Pandoc drops a lone
 /// space before a newline in the text, and at the end of the text when the
@@ -804,9 +814,6 @@ fn escape(
 struct LoneSpaces {
     /// A space node comes right before the text.
     after_space: bool,
-    /// The text starts the inlines. A space there is not lone, because
-    /// Pandoc writes a space that starts a paragraph in its own way.
-    at_start: bool,
     /// Drop a lone space instead of writing a breakable space.
     drop: bool,
     /// The line ends after the text: nothing or a soft break follows it.

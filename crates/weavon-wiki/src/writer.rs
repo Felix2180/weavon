@@ -297,9 +297,17 @@ impl Writer<'_> {
             Block::Header(b) => {
                 let (level, attr, items) = &**b;
                 let body = self.inlines(items, depth)?;
+                let count = match self.wiki {
+                    Wiki::Doku => 7i64.saturating_sub(*level),
+                    _ => *level,
+                };
+                let count = usize::try_from(count.max(0)).unwrap_or(usize::MAX);
+                if matches!(self.wiki, Wiki::Media | Wiki::Doku) {
+                    self.output_size(count.saturating_mul(2))?;
+                }
                 match self.wiki {
                     Wiki::Media => {
-                        let marks = "=".repeat((*level).clamp(1, 6) as usize);
+                        let marks = "=".repeat(count);
                         let implicit = stringify(items).replace(' ', "_");
                         let id = if attr.id == implicit || attr.id.is_empty() {
                             String::new()
@@ -310,7 +318,14 @@ impl Writer<'_> {
                                 "\"></span>\n",
                             )
                         };
-                        let close_space = if body.ends_with('\n') { "" } else { " " };
+                        if count == 0 {
+                            return Ok(weavon_data::concat3(&id, &body, "\n\n"));
+                        }
+                        let close_space = if body.is_empty() || body.ends_with('\n') {
+                            ""
+                        } else {
+                            " "
+                        };
                         weavon_data::concat_slices(&[
                             &id,
                             &marks,
@@ -322,7 +337,7 @@ impl Writer<'_> {
                         ])
                     }
                     Wiki::Doku => {
-                        let marks = "=".repeat((7 - (*level).clamp(1, 6)) as usize);
+                        let marks = "=".repeat(count);
                         weavon_data::concat_slices(&[
                             &marks,
                             " ",
@@ -419,7 +434,11 @@ impl Writer<'_> {
                         "<div",
                         &html_attr(attr),
                         ">\n",
-                        &ensure_newline(content),
+                        &(if blocks.is_empty() {
+                            content
+                        } else {
+                            ensure_newline(content)
+                        }),
                         "</div>\n\n",
                     ),
                     Wiki::Doku if content.is_empty() => "\n\n".into(),

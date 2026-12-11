@@ -164,7 +164,7 @@ weavon -f markdown+x_crossref paper.md --docx-live-fields --citeproc -o paper.do
 
 ## Embedded PDF and CSS Paged Media
 
-In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl`. Passing `--offline` disables all remote fetches; passing `--sandbox` blocks remote image and secondary resource fetches while still allowing command-line input URLs, as in Pandoc.
+In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl` from a folder of the `PATH` with an absolute path. Passing `--offline` disables all remote fetches; passing `--sandbox` blocks remote image and secondary resource fetches while still allowing command-line input URLs, as in Pandoc.
 
 ### Styling with `--css` and `-V pdf-css`
 
@@ -236,7 +236,7 @@ weavon report.md --css print.css -o report.pdf
 - Leaders (`leader('.')` and `leader(" ")`) at the start of a link `::after` rule. In a table of contents entry (`a::after { content: leader('.') target-counter(attr(href), page); }`), the dots fill the rest of the line and the page number ends at the right edge.
 - Page break controls (`break-before`, `break-inside`, `break-after` and their `page-break-*` aliases).
 - Inline image alignment (`vertical-align` with `baseline`, `middle`, `top`, `bottom`, `text-top`, `text-bottom`, a length in points, `em` or `ex`, or a percentage of the line height) on images in a text line. A tall image extends the line instead of overlapping the line above. Block images ignore the property.
-- Font families (`font-family`) by name, from the faces that `mainfont`, `monofont`, `CJKmainfont`, and `pdf-font` load. A name that matches no loaded face keeps the bundled faces.
+- Font families (`font-family`) by name. A name selects the first face whose family or PostScript name matches a face loaded by `mainfont`, `monofont`, `CJKmainfont`, or `pdf-font`. In native mode a name that matches no loaded face gets the installed system font of that family, unless `--sandbox` or `WEAVON_NO_SYSTEM_FONTS` disables system fonts. The installed fonts that one document selects this way share the read limit of one font collection. A name that matches no face keeps the bundled faces.
 - Typography and columns (`font-size`, `line-height`, `color`, `text-align`, `columns` set to `1` or `2`, `hyphens`, `hanging-punctuation`, `microtype`, `text-indent` including `ic`, `text-autospace`, `text-spacing-trim`, `line-break`, `word-break`, `text-emphasis`, `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position`).
 - CJK layout and annotations: Knuth-Plass line breaking with inter-character spacing for prose and table cells, automatic quarter-em spacing between CJK ideographs or kana and Latin letters or digits (excluding Korean Hangul particles and explicit spaces), adjacent fullwidth punctuation compression and line-edge trimming with freed width used in justification, CLReq/JLReq/KLReq kinsoku and indivisible sequences (`——`, `……`), HTML `<ruby>`/`<rb>`/`<rt>`/`<rp>` annotations, and span-aware column width distribution and horizontal banding for wide portrait tables with merged columns.
 - Flexbox containers and boxes (`display: flex`, `display: none`, `flex-direction`, `flex-wrap`, `flex-flow`, `gap`, `row-gap`, `column-gap`, `justify-content`, `align-items`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `width`, `min-width`, `background`, `border`, `border-radius`, `padding`).
@@ -424,7 +424,7 @@ The record holds the path of the file and the SHA-256 of these files:
 
 Each path in `weavon.yaml` starts at the folder of the file. This applies to `from`, `to`, `pdf-engine`, and each filter. A filter name without a folder names the file next to `weavon.yaml` when that file exists, else a program on the `PATH`. So `weavon trust` in a parent folder and a conversion in a subfolder find the same scripts.
 
-Weavon keeps one record file for each `weavon.yaml` in `$XDG_STATE_HOME/weavon/trust`, else in `~/.local/state/weavon/trust`, or in `%LOCALAPPDATA%\weavon\trust` on Windows. On Unix, the record folder has mode 0700 and each record has mode 0600, also when the umask is 0000. Weavon ignores a record or a record folder that another user owns or that other users can write, with one warning. On Windows, Weavon does not check the owner or the permissions, and the folder `%LOCALAPPDATA%` gives write access only to the user, the administrators, and the system by default. `weavon trust --list` marks a record `(changed)` when the file, a script, or a Lua file changed, and `(missing)` when the file is gone. `weavon init` writes a file with only data settings, so the file needs no record. `--config PATH` trusts the named file for one run and writes no record.
+Weavon keeps one record file for each `weavon.yaml` in `$XDG_STATE_HOME/weavon/trust`, else in `~/.local/state/weavon/trust`, or in `%LOCALAPPDATA%\weavon\trust` on Windows. On Unix, the record folder has mode 0700 and each record has mode 0600, also when the umask is 0000. On each system, a record, its folder, and each folder of its path must pass the same check as a program of the project, below. When another person can change one of them, Weavon ignores the record with one warning. `weavon trust` checks the record that it writes, and stops when the folder gives each new file an entry that lets another account write it. `weavon trust --list` marks a record `(changed)` when the file, a script, or a Lua file changed, and `(missing)` when the file is gone. `weavon init` writes a file with only data settings, so the file needs no record. `--config PATH` trusts the named file for one run and writes no record.
 
 When the file or one of its scripts changes, the record no longer matches. Only the data settings apply, and the warning names the changed file.
 
@@ -438,18 +438,46 @@ Check the change, then run `weavon trust` again. A record holds one path. A copy
 
 #### Lua code that a trusted script loads
 
-The converter runs the bytes of each Lua script that the trust check hashed. In the folder of the file and in the folder of each Lua script, `require`, `dofile`, `loadfile`, and `package.loadlib` load a Lua file only when the record holds it with an equal hash. They never load a native library from these folders. A Lua file outside these folders loads as usual. The check uses the file that the system opens. For example, in `link/../helper.lua`, the `..` goes to the parent of the target of `link`.
+The converter runs the bytes of each Lua script that the trust check hashed. In the folder of the file and in the folder of each Lua script, `require`, `dofile`, `loadfile`, and `package.loadlib` load a Lua file only when the record holds it with an equal hash. They never load a native library from these folders. The same check applies to `init.lua` of the data folder, which runs before the script. A Lua file outside these folders loads as usual. The check uses the file that the system opens. For example, in `link/../helper.lua`, the `..` goes to the parent of the target of `link`.
 
 The record cannot control each thing that a trusted script does. A script can still do these things:
 
 - Read a file with `io.open` and run the text with `load`.
-- Run a program with `os.execute` or `io.popen`.
+- Run a shell command with `os.execute` or `io.popen`. Both give the command text to `/bin/sh -c`, or to `cmd.exe /c` on Windows, so Weavon cannot check the program that the shell starts.
 - Load a module from the working folder when the working folder is outside the project.
 - Change `package.searchers` or use the `debug` library to go around the checks of the code loaders.
 
-JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts, and again directly before each start of the program. The system starts the program from its path, so a change in the short time between that last check and the start can still run. Trust a script only when you trust what it does.
+The check of the code loaders applies only to Lua. A JSON filter in Python or in another language loads its modules with the loader of that language. So a Python filter can import a module next to it that the record does not hold.
 
-A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name and does not record its hash. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
+JSON filters and `pdf-engine` programs of the project run from their path. Weavon checks their hash before the conversion starts. Directly before each start of the program, it first checks who can change the program, then checks the hash, then starts the program. The system starts the program from its path. Only you and the administrators of the computer can change the program, each folder of its path, and each symbolic link of its path. So no other person can replace the program after the last hash check. Weavon does not start a private copy of the program, because only you and the administrators can change it.
+
+- On Linux and macOS, the owner of each entry is you, root, or a member of an administrator group. An administrator group is `admin` on macOS, and `sudo`, `wheel`, or `admin` on Linux.
+- Other users cannot write an entry. A folder with the sticky bit, for example `/tmp`, is an exception, because other users cannot remove or rename your entries in it.
+- A group can write an entry only when it is an administrator group or your private group. A private group has your name, and no other account has it.
+- An access control list gives write access only to you, root, an administrator group, or your private group. On Linux, the check reads the POSIX access control list and the NFSv4 access control list.
+- On a macOS volume that ignores the owners of files, for example an external drive, the check passes only when the Mac has no other login account and no directory binding.
+- A program on a network volume fails the check, because only the server knows who can change it. On Linux, the check finds an SMB or CIFS mount. On macOS, it finds each volume that is not local, for example an SMB, NFS, or WebDAV mount.
+- On Linux, the check proves a private group only from local files. When `/etc/nsswitch.conf` also reads the accounts or the groups from another source, for example `ldap` or `compat`, an entry that your group can write fails the check.
+- On Windows, the owner of each entry and each account with write access is you, `SYSTEM`, `Administrators`, or `TrustedInstaller`. The check reads the owner and the access control list of a symbolic link or a junction itself, and then follows it. An entry with no access control list fails, because each account can change it.
+- On Windows, the right to add a file or a folder to a folder is not write access, with one exception. No other account can add a file to the folder that holds the program, because Windows loads a library from that folder before the folders of the system.
+
+When the check fails, the message names the first entry that another person can change, the cause, and the fix:
+
+```text
+/srv/share is writable by group staff. Remove the write permission of the group, for example with 'chmod g-w', or move the program.
+```
+
+Trust a script only when you trust what it does.
+
+A filter or a `pdf-engine` without a folder in its name, for example `pandoc-crossref` or `xelatex`, is a program on the `PATH` when no file of the project has that name. `weavon trust` trusts this program by its name. It does not record the hash of the program or check who can change it. So an update of the program with a package manager needs no new `weavon trust`. When the `PATH` finds the program in the folder of `weavon.yaml`, Weavon records and checks its hash as for a script of the project.
+
+Inside the folder of `weavon.yaml`, no program starts that `weavon trust` did not record. This rule also applies to a program that the file starts without its name. Examples are the interpreter of a filter that is not executable, the PDF engine of the output format, and the LaTeX engines of `pdf-fallback: fragment`. When the `PATH` finds such a program in the project folder, for example `.venv/bin/python`, `weavon trust` records it and prints it. A folder of the `PATH` with a relative path, for example `.`, never gives a program for a conversion with a trusted `weavon.yaml`. The `curl` program of a remote fetch follows the same rule.
+
+The same rule applies to `pandoc.pipe` and `pandoc.system.command` of a Lua script that `weavon.yaml` names. `weavon trust` does not record a program that only a Lua script starts, so such a program in the project folder does not start. Put a helper program of a Lua script outside the project folder, or on a folder of the `PATH` outside it.
+
+A WebAssembly filter runs in the interpreter of Weavon. Weavon reads the module one time, and checks the hash of those bytes before it runs them.
+
+The rule applies only to the steps that `weavon.yaml` names. A filter, a custom reader or writer, or a PDF engine that only the command line names runs as in a folder with no trusted `weavon.yaml`. For example, `weavon --filter ./mine.sh doc.md` runs `./mine.sh` also when `weavon trust` did not record it.
 
 ## Legacy JSON filter compatibility with `--filter-api`
 

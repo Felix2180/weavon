@@ -10,7 +10,7 @@
 use std::io;
 
 use mlua::{Lua, MultiValue, Value, Variadic};
-use weavon_core::{Context, Host, PathKind};
+use weavon_core::{Context, Host, PathKind, StandardStream};
 
 /// The C `errno` value and the C message of an error, as Lua shows them.
 fn errno(error: &io::Error) -> (i64, String) {
@@ -163,21 +163,15 @@ pub(crate) fn call(
             Err(error) => failure(lua, "", &error),
         },
         "stdout" | "stderr" => {
-            use std::io::Write as _;
-            let bytes = match arguments.first() {
-                Some(Value::String(value)) => value.as_bytes().to_vec(),
-                _ => Vec::new(),
-            };
-            // The same streams as the `print` of the base library.
-            let result = if name == "stdout" {
-                io::stdout().write_all(&bytes)
+            let stream = if name == "stdout" {
+                StandardStream::Output
             } else {
-                io::stderr().write_all(&bytes)
+                StandardStream::Error
             };
-            match result {
-                Ok(()) => success([Value::Boolean(true)]),
-                Err(error) => failure(lua, "", &error),
+            if let Some(Value::String(value)) = arguments.first() {
+                host.write_standard_stream(stream, &value.as_bytes());
             }
+            success([Value::Boolean(true)])
         }
         other => Err(mlua::Error::runtime(format!(
             "internal error: unknown sandbox operation {other}"

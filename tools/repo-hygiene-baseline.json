@@ -38,6 +38,10 @@
         "count": 1,
         "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
       },
+      "site/data/proof.json": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
+      },
       "site/faster-pandoc.html": {
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
@@ -61,6 +65,10 @@
       "site/pandoc-server-rust.html": {
         "count": 2,
         "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/proof.html": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
       },
       "spec/server-summary.json": {
         "count": 1,
@@ -163,7 +171,7 @@
       "weavon-ast-core": 3,
       "weavon-bibtex": 1,
       "weavon-citeproc": 1,
-      "weavon-cli": 12,
+      "weavon-cli": 11,
       "weavon-commonmark": 2,
       "weavon-data": 3,
       "weavon-djot": 1,
@@ -180,7 +188,7 @@
       "weavon-light": 4,
       "weavon-lua": 6,
       "weavon-markdown": 3,
-      "weavon-markdown-core": 9,
+      "weavon-markdown-core": 8,
       "weavon-markdown-writer": 1,
       "weavon-office": 4,
       "weavon-org": 4,
@@ -192,7 +200,7 @@
       "weavon-tail-writers": 2,
       "weavon-typst": 3,
       "weavon-vector": 3,
-      "weavon-wasm": 2,
+      "weavon-wasm": 1,
       "weavon-wasm-filter": 1,
       "weavon-wiki": 4,
       "weavon-xmlformats": 1
@@ -204,18 +212,7 @@
     "ignore-reason": {},
     "helper-copy": {
       "weavon-archive": 2,
-      "weavon-cli": 1,
-      "weavon-docx": 2,
-      "weavon-highlight": 3,
-      "weavon-highlight-core": 3,
-      "weavon-html": 4,
-      "weavon-html-core": 3,
-      "weavon-html-reader": 3,
-      "weavon-latex-reader": 2,
-      "weavon-latex-reader-core": 2,
-      "weavon-markdown-core": 3,
-      "weavon-markdown-writer": 1,
-      "weavon-wasm": 1
+      "weavon-docx": 2
     },
     "test-assert": {},
     "format-string": {
@@ -227,21 +224,21 @@
       "weavon-citeproc": 7,
       "weavon-cli": 187,
       "weavon-commonmark": 1,
-      "weavon-core": 10,
+      "weavon-core": 7,
       "weavon-djot": 3,
       "weavon-docx": 3,
       "weavon-epub": 4,
       "weavon-harness": 1,
       "weavon-highlight": 1,
       "weavon-html": 17,
-      "weavon-html-reader": 4,
+      "weavon-html-reader": 3,
       "weavon-ipynb": 7,
       "weavon-latex": 5,
       "weavon-latex-reader": 2,
       "weavon-light": 13,
       "weavon-lua": 27,
       "weavon-markdown": 4,
-      "weavon-markdown-core": 3,
+      "weavon-markdown-core": 2,
       "weavon-markdown-writer": 24,
       "weavon-math": 2,
       "weavon-native": 2,
@@ -266,6 +263,8 @@
       "weavon-lua": 1
     },
     "host-call": {},
+    "process-start": {},
+    "stderr-write": {},
     "layer-link": {}
   },
   "allow": {
@@ -284,6 +283,16 @@
         "path": "crates/weavon/src/importers/mod.rs",
         "name": "slugify",
         "reason": "Other output: `e` and U+0301 give `e`, and the slugify of weavon-cli batch gives `\u00e9` (NFC first, combining marks stay)."
+      },
+      {
+        "path": "crates/weavon-html/examples/runner.rs",
+        "name": "main",
+        "reason": "The oracle runner of weavon-html. The runner of weavon-markdown-writer has the same loop, and one shared loop needs a dev link between the two crates that 0006-crates.md does not have."
+      },
+      {
+        "path": "crates/weavon-markdown-writer/examples/markdown_runner.rs",
+        "name": "main",
+        "reason": "The oracle runner of weavon-markdown-writer. The runner of weavon-html has the same loop, and one shared loop needs a dev link between the two crates that 0006-crates.md does not have."
       },
       {
         "path": "crates/weavon-data/src/csl.rs",

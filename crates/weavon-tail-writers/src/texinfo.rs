@@ -307,17 +307,11 @@ impl Renderer<'_> {
     fn block(&mut self, block: &Block) -> (Doc, bool) {
         let body = match block {
             Block::Plain(items) => self.inlines(items) + cr(),
-            Block::Para(items) if is_example(items) => {
-                let lines = items.iter().filter_map(|inline| match inline {
-                    Inline::Code(b) => {
-                        let (_, text) = &**b;
-                        Some(literal(text))
-                    }
-                    _ => None,
-                });
-                text("@example") + cr() + vcat(lines) + cr() + text("@end example") + blankline()
-            }
+            Block::Para(items) if is_example(items) => example(items.iter()) + blankline(),
             Block::Para(items) => self.inlines(items) + blankline(),
+            Block::LineBlock(lines) if lines.iter().all(|line| is_example(line)) => {
+                example(lines.iter().flatten()) + cr()
+            }
             Block::LineBlock(lines) => {
                 vcat(lines.iter().enumerate().map(|(index, line)| {
                     let line = self.inlines(line);
@@ -655,15 +649,20 @@ impl Renderer<'_> {
     }
 }
 
+/// Pandoc writes a paragraph of only code and line breaks, even an empty one, as an example.
 fn is_example(items: &[Inline]) -> bool {
-    items.len() > 1
-        && items.iter().enumerate().all(|(i, item)| {
-            if i % 2 == 0 {
-                matches!(item, Inline::Code(..))
-            } else {
-                matches!(item, Inline::LineBreak)
-            }
-        })
+    items
+        .iter()
+        .all(|item| matches!(item, Inline::Code(..) | Inline::LineBreak))
+}
+
+/// Writes each nonempty code span of `items` on its own line of an example.
+fn example<'a>(items: impl Iterator<Item = &'a Inline>) -> Doc {
+    let lines = items.filter_map(|inline| match inline {
+        Inline::Code(b) if !b.1.is_empty() => Some(literal(escape(&b.1))),
+        _ => None,
+    });
+    text("@example") + cr() + vcat(lines) + cr() + text("@end example")
 }
 
 fn tex(raw: &str) -> Doc {

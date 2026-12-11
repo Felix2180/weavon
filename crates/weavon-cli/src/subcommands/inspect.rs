@@ -183,7 +183,7 @@ fn report_text(loaded: &Loaded, config: Option<&str>, sections: &Sections) -> St
         let blocks: Vec<&Block> = loaded.doc.blocks.iter().collect();
         block_tree(&blocks, 1, &mut out);
     }
-    out
+    weavon::terminal_text(&out).into_owned()
 }
 
 fn report_json(loaded: &Loaded, config: Option<&str>, sections: &Sections) -> String {

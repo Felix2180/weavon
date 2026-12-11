@@ -1,6 +1,7 @@
 //! Tests of the Lua build, the two modes of the state and the depth limits.
 
 mod classic;
+mod debug;
 mod document_limits;
 mod host;
 mod pool;
@@ -183,28 +184,6 @@ fn full_mode_has_the_libraries_that_need_the_unsafe_constructor() {
         message.contains("module 'weavon_no_such_module' not found"),
         "{message}"
     );
-}
-
-#[test]
-fn full_mode_survives_a_script_that_changes_a_metatable_with_debug() {
-    // The safety argument of `full_state` says that a script of full mode
-    // has the trust of the program. A script that removes the metatable of
-    // an object still must not break the Rust side: the object is then not
-    // an object of this crate, and each use gives a Lua error.
-    let mut doc = Pandoc::default();
-    let filter = LuaFilter {
-        path: "debug.lua",
-        source:
-            b"local s = pandoc.Str 'a'\n\
-            debug.setmetatable(s, nil)\n\
-            local ok, message = pcall(pandoc.Para, {s})\n\
-            assert(not ok)\n\
-            assert(pandoc.utils.type(s) == 'userdata')\n\
-            return {{Pandoc = function() return pandoc.Pandoc{pandoc.Para(tostring(message))} end}}",
-    };
-    let mut context = Context::pure();
-    apply_filter(&mut doc, &filter, &environment(), &mut context).unwrap();
-    assert_eq!(doc.blocks.len(), 1);
 }
 
 #[test]
@@ -573,6 +552,32 @@ fn lpeg_and_re_load_in_both_modes() {
         ),
         "true"
     );
+}
+
+/// A script can reach the `__gc` function of a pattern through
+/// `getmetatable`, also in restricted mode. A call of it, also during a
+/// match of the same pattern, leaves the pattern usable.
+#[test]
+fn a_pattern_works_after_a_script_calls_its_finalizer() {
+    for mode in [Mode::Full, Mode::Restricted] {
+        let runtime = state(mode);
+        let result = eval(
+            &runtime,
+            r#"
+            local p = lpeg.C(lpeg.P'a' * lpeg.P'b'^0)
+            local gc = getmetatable(p).__gc
+            assert(p:match('abb') == 'abb')
+            gc(p) gc(p)
+            local first = p:match('ab')
+            local q
+            q = lpeg.Cmt(lpeg.P'a', function(_, i) gc(q) collectgarbage() return i end) * 'b'
+            local second = q:match('ab')
+            collectgarbage()
+            return first .. ' ' .. tostring(second) .. ' ' .. tostring(q:match('ab'))
+            "#,
+        );
+        assert_eq!(result, "ab 3 3", "{mode:?}");
+    }
 }
 
 /// The checks of the safety argument of `lpeg::lpeg_opener`: an error of

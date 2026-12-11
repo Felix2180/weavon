@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 use weavon_ast::source::{NodeKind, NodePath};
 use weavon_core::{
     Context, Diagnostic, DiagnosticFormat, LogMessage, ReaderOptions, Result, Severity, SourceMap,
+    TerminalText,
 };
 
 pub use target::analyze_document;
@@ -395,12 +396,27 @@ impl LossReport {
 
     /// Writes the report in one of the three forms. `color` adds terminal
     /// colors to the text form.
+    ///
+    /// ```
+    /// use weavon::DiagnosticFormat;
+    /// use weavon::audit::LossReport;
+    ///
+    /// let report = LossReport::new("a\u{1b}[2J", "plain", Vec::new());
+    /// let text: String = report.render(DiagnosticFormat::Human, true, "1.0.0");
+    /// assert!(text.starts_with("\u{1b}[1mLoss report\u{1b}[0m a\u{241b}[2J -> plain"));
+    /// ```
     pub fn render(&self, format: DiagnosticFormat, color: bool, tool_version: &str) -> String {
         match format {
-            DiagnosticFormat::Human => render::human(self, color),
+            DiagnosticFormat::Human => self.render_terminal(color).into_string(),
             DiagnosticFormat::Json => render::json(self),
             DiagnosticFormat::Sarif => render::sarif(self, tool_version),
         }
+    }
+
+    /// Writes the text form as [`TerminalText`]. `color` adds terminal
+    /// colors.
+    pub fn render_terminal(&self, color: bool) -> TerminalText {
+        render::human(self, color)
     }
 }
 

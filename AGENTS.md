@@ -23,10 +23,10 @@ Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before you change code. [`do
 | `scripts/` | `gate.sh` (the workspace gate that CI runs), `fuzz.sh`, and the `commit-msg` hook |
 | `tools/` | Measurement, verification, and site tools for the whole workspace |
 | `bindings/` | The Python package and the Node.js package |
-| `plugins/` | The VS Code extension and the Neovim plugin |
+| `plugins/` | The VS Code extension, the Neovim plugin, and the Vim plugin |
 | `packaging/` | Homebrew, Scoop, and winget manifests |
 | `site/` | The source and the generated pages of weavon.org |
-| `docs/` | Architecture, decision records (`ADR.md`), known differences (`ISSUES.md`), and user guides |
+| `docs/` | Architecture, short decision records (`ADR.md`), the full decision records of [`docs/adr/`](docs/adr/README.md), known differences (`ISSUES.md`), and user guides |
 | `third_party/licences/` | The full licence text of each reused work |
 | `.claude/skills/verify/` | The end-to-end verification driver |
 
@@ -69,7 +69,7 @@ scripts/gate.sh
 ```
 
 - `cargo test --workspace` includes the conformance suite (`each_unit_of_the_baseline_passes` in `crates/weavon-cli/tests/conformance.rs`). No unit of `spec/baseline.json` may regress.
-- `scripts/gate.sh --update-spec` rewrites `spec/baseline.json` and `spec/capabilities.json`. Only a maintainer runs it, after a merge.
+- `scripts/gate.sh --update-spec` rewrites `spec/baseline.json` and `spec/capabilities.json`, then the generated `site/` files and each fact place that reads them. Only a maintainer runs it, after a merge.
 - `scripts/gate.sh` also runs `python3 -B tools/site/build_site.py --check`, which verifies generated `site/` files and checks every tracked text file against the single-source facts (`--list-facts` lists every place for each fact).
 - When you change `site/`, `tools/site/`, `README.md`, `install.sh`, or `install.ps1`, also run `python3 -B -m unittest tools/measure/test_facts.py tools/measure/test_site_seo.py`.
 - When you change an installer, the GitHub Action, the `Dockerfile`, `packaging/`, or `plugins/`, also run `python3 -m unittest tools/measure/test_installers.py tools/measure/test_ecosystem.py`.

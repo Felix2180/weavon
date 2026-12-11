@@ -2,7 +2,10 @@
 
 use weavon_ast::SortCold as _;
 
+use std::fmt::Write as _;
+
 use weavon_core::diagnostics::SARIF_SCHEMA;
+use weavon_core::{Paint, TerminalText};
 
 use super::{LossEvent, LossLocation, LossReport, LossSeverity};
 
@@ -17,19 +20,11 @@ fn display_file(name: &str) -> &str {
     if name.is_empty() { "<stdin>" } else { name }
 }
 
-fn paint(color: bool, code: &str, text: &str) -> String {
-    if color {
-        format!("{}{}\x1b[0m", code, text)
-    } else {
-        text.to_owned()
-    }
-}
-
-fn severity_color(severity: LossSeverity) -> &'static str {
+fn severity_paint(severity: LossSeverity) -> Paint {
     match severity {
-        LossSeverity::Dropped => "\x1b[1;31m",
-        LossSeverity::Degraded => "\x1b[1;33m",
-        LossSeverity::Flattened => "\x1b[1;36m",
+        LossSeverity::Dropped => Paint::Red,
+        LossSeverity::Degraded => Paint::Yellow,
+        LossSeverity::Flattened => Paint::Cyan,
     }
 }
 
@@ -37,64 +32,49 @@ fn severity_color(severity: LossSeverity) -> &'static str {
 ///
 /// An event line is `FILE:LINE:COL: SEVERITY[CODE]: MESSAGE`. An event with no
 /// location starts with `SEVERITY`.
-pub(super) fn human(report: &LossReport, color: bool) -> String {
-    let mut out = String::new();
+pub(super) fn human(report: &LossReport, color: bool) -> TerminalText {
+    let mut out = TerminalText::new(color);
     for event in &report.events {
         if let Some(location) = &event.location {
-            out.push_str(display_file(&location.file));
-            out.push(':');
-            crate::util::push_u64(&mut out, location.start_line as u64);
-            out.push(':');
-            crate::util::push_u64(&mut out, location.start_col as u64);
-            out.push_str(": ");
+            let _ = write!(
+                out,
+                "{}:{}:{}: ",
+                display_file(&location.file),
+                location.start_line,
+                location.start_col
+            );
         }
-        let label = paint(
-            color,
-            severity_color(event.severity),
-            event.severity.as_str(),
-        );
-        crate::util::push_parts(
-            &mut out,
-            &[&label, "[", &event.code, "]: ", &event.message, "\n"],
-        );
+        out.paint(severity_paint(event.severity), event.severity.as_str());
+        let _ = writeln!(out, "[{}]: {}", event.code, event.message);
     }
     let summary = report.summary();
     if !report.events.is_empty() {
-        out.push('\n');
+        out.push("\n");
     }
-    let heading = paint(color, "\x1b[1m", "Loss report");
-    crate::util::push_parts(
-        &mut out,
-        &[
-            &heading,
-            " ",
-            &report.source_format,
-            " -> ",
-            &report.target_format,
-            ": ",
-        ],
+    out.paint(Paint::Bold, "Loss report");
+    let _ = writeln!(
+        out,
+        " {} -> {}: {} event(s): {} dropped, {} degraded, {} flattened",
+        report.source_format,
+        report.target_format,
+        summary.events,
+        summary.dropped,
+        summary.degraded,
+        summary.flattened
     );
-    crate::util::push_u64(&mut out, summary.events as u64);
-    out.push_str(" event(s): ");
-    crate::util::push_u64(&mut out, summary.dropped as u64);
-    out.push_str(" dropped, ");
-    crate::util::push_u64(&mut out, summary.degraded as u64);
-    out.push_str(" degraded, ");
-    crate::util::push_u64(&mut out, summary.flattened as u64);
-    out.push_str(" flattened\n");
     if !summary.categories.is_empty() {
         let categories: Vec<String> = summary
             .categories
             .iter()
             .map(|(category, count)| format!("{} {}", category.as_str(), count))
             .collect();
-        crate::util::push_parts(&mut out, &["Categories: ", &categories.join(", "), "\n"]);
+        let _ = writeln!(out, "Categories: {}", categories.join(", "));
     }
-    out.push_str("Fidelity: ");
-    crate::util::push_u64(&mut out, u64::from(summary.fidelity_score));
-    out.push_str("/100 (");
-    out.push_str(summary.status);
-    out.push_str(")\n");
+    let _ = writeln!(
+        out,
+        "Fidelity: {}/100 ({})",
+        summary.fidelity_score, summary.status
+    );
     out
 }
 

@@ -97,6 +97,10 @@ pub struct FilterEnvironment {
     /// `require`, `dofile`, `loadfile` and `package.loadlib` ask it before
     /// they load a file.
     pub loader_guard: Option<crate::guard::LoaderGuard>,
+    /// The code of `init.lua` of the data folder. Each filter, custom reader
+    /// and custom writer runs it first, as Pandoc does. `pandoc lua` does
+    /// not.
+    pub init: Option<std::sync::Arc<[u8]>>,
 }
 
 impl FilterEnvironment {
@@ -150,6 +154,7 @@ impl FilterEnvironment {
             references: None,
             sandbox: false,
             loader_guard: None,
+            init: None,
         }
     }
 }
@@ -186,6 +191,7 @@ pub fn apply_filter(
     } else {
         with_state(environment, globals, context, |cx| {
             check_document(cx, doc)?;
+            run_init(cx, environment)?;
             let mut sdoc = crate::tree::SPandoc::from_ast(cx.lua, doc)?;
             for filter in load_filters(cx, filter, environment.mode)? {
                 apply_fully(cx, &filter, &mut sdoc)?;
@@ -327,6 +333,50 @@ pub(crate) fn new_state(
     install_guard(runtime.lua(), environment)?;
     set_globals(runtime.lua(), globals, environment, max_depth)?;
     Ok(runtime)
+}
+
+/// The globals that Pandoc sets after `init.lua`: they are `nil` while it
+/// runs, and a value that it gives them does not stay.
+const SET_AFTER_INIT: [&str; 4] = [
+    "FORMAT",
+    "PANDOC_SCRIPT_FILE",
+    "PANDOC_READER_OPTIONS",
+    "PANDOC_WRITER_OPTIONS",
+];
+
+/// Runs `init.lua` of the data folder as Pandoc does. The chunk has its
+/// code as its name, and an error has no traceback.
+pub(crate) fn run_init(cx: &Cx, environment: &FilterEnvironment) -> Peek<()> {
+    let Some(source) = &environment.init else {
+        return Ok(());
+    };
+    let globals = cx.lua.globals();
+    let mut saved = Vec::with_capacity(SET_AFTER_INIT.len());
+    for name in SET_AFTER_INIT {
+        saved.push(globals.raw_get::<Value>(name)?);
+        globals.raw_set(name, Value::Nil)?;
+    }
+    let error = match runtime::load_code(cx.lua, environment.mode, source)
+        .set_name(String::from_utf8_lossy(source))
+        .into_function()
+    {
+        Ok(chunk) => {
+            let pcall: Function = globals.raw_get("pcall")?;
+            let (ok, error): (bool, Value) = pcall.call(chunk)?;
+            runtime::check_stopped(cx.lua)?;
+            (!ok).then(|| error.to_string()).transpose()?
+        }
+        Err(error) => Some(runtime::message(&error)),
+    };
+    for (name, value) in SET_AFTER_INIT.into_iter().zip(saved) {
+        globals.raw_set(name, value)?;
+    }
+    match error {
+        Some(message) => Err(PeekError::throw(format!(
+            "Couldn't load 'init.lua':\n{message}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn install_guard(lua: &Lua, environment: &FilterEnvironment) -> Peek<()> {
@@ -473,10 +523,21 @@ fn run_scoped_op(
                 Some((Value::String(name), rest)) => (name.text(), rest),
                 _ => (weavon_ast::Text::default(), &arguments[..0]),
             };
+            let guard = context
+                .try_borrow()
+                .map_err(|_| PeekError::throw(BUSY.into()))?
+                .start_guard();
             let mut os = os
                 .try_borrow_mut()
                 .map_err(|_| PeekError::throw(BUSY.into()))?;
-            system::call(&cx, &mut weavon_core::NativeHost, &mut os, &name, rest)
+            system::call(
+                &cx,
+                &mut weavon_core::NativeHost,
+                &mut os,
+                guard.as_deref(),
+                &name,
+                rest,
+            )
         })(),
         ScopedOp::Warn | ScopedOp::Vfs => Ok(Vec::new()),
     };

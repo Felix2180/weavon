@@ -77,8 +77,14 @@ fn run_in(dir: &Path, args: &[&str]) -> RunOutput {
     run_in_with(dir, args, None, |_| {})
 }
 
-fn trust_state() -> PathBuf {
-    std::env::temp_dir().join(format!("weavon-trust-state-{}", std::process::id()))
+/// The trust folder of a run in `dir`: `.state` in the work folder that
+/// holds `dir`, so the `Drop` of the work folder removes it.
+fn trust_state(dir: &Path) -> PathBuf {
+    let temp = std::env::temp_dir();
+    dir.ancestors()
+        .find(|folder| folder.parent() == Some(temp.as_path()))
+        .unwrap_or(dir)
+        .join(".state")
 }
 
 fn run_in_with(
@@ -91,8 +97,8 @@ fn run_in_with(
     cmd.current_dir(dir)
         .args(args)
         .env_remove("WEAVON_COMPAT")
-        .env("XDG_STATE_HOME", trust_state())
-        .env("LOCALAPPDATA", trust_state())
+        .env("XDG_STATE_HOME", trust_state(dir))
+        .env("LOCALAPPDATA", trust_state(dir))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if stdin_data.is_some() {

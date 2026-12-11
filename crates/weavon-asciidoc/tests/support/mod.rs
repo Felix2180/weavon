@@ -40,6 +40,13 @@ pub fn from_native(inlines: &str) -> Pandoc {
     }
 }
 
+pub fn from_native_block(block: &str) -> Pandoc {
+    Pandoc {
+        blocks: vec![weavon_native::read_block(block, 64).unwrap()],
+        ..Pandoc::default()
+    }
+}
+
 /// Writes `doc` with `--columns=20`, ending with the newline the command
 /// line adds.
 pub fn write(doc: &Pandoc, format: &str, wrap: WrapOption, native: bool) -> String {

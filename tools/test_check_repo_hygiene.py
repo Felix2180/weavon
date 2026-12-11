@@ -638,6 +638,48 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-pdf/src/staging.rs", call)
         self.assertEqual(self.counts("host-call"), {"weavon-demo": 2})
 
+    def test_process_start_counts_each_start_outside_the_guard_of_a_context(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            "pub fn direct() { NativeHost.run_process(\"x\", &[], b\"\"); }\n"
+            "pub fn guarded(context: &mut Context) {\n    context\n        .host()\n        .run_process(\"x\", &[], b\"\");\n}\n"
+            "impl Host for Wrapper {\n    fn run_process_with(&mut self, r: &ProcessRequest<'_>) -> R {\n        self.inner.run_process_with(r)\n    }\n}\n"
+            "#[cfg(test)]\nmod tests {\n    fn t() { NativeHost.run_process(\"x\", &[], b\"\"); }\n}\n",
+        )
+        write(self.root, "crates/weavon-core/src/context/native.rs", "fn f() { Command::new(p).run_process(); }\n")
+        write(self.root, "crates/weavon-pdf/src/staging.rs", "fn other() {}\n")
+        self.assertEqual(self.counts("process-start"), {"weavon-demo": 1, "weavon-pdf": 1})
+
+    def test_stderr_write_counts_each_write_outside_the_sinks(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            "pub fn a() { eprintln!(\"x\"); }\n"
+            "pub fn b() { let _ = std::io::stderr().write_all(b\"x\"); }\n"
+            "pub fn c() { let mut e = stderr(); }\n"
+            "pub fn d(child: &Child) -> bool { child.stderr().is_some() && std::io::stderr().is_terminal() }\n"
+            "#[cfg(test)]\nmod tests {\n    fn t() { eprintln!(\"x\"); }\n}\n",
+        )
+        write(self.root, "crates/weavon-demo/examples/e.rs", "fn main() { eprintln!(\"x\"); }\n")
+        write(self.root, "crates/weavon-demo/build.rs", "fn main() { eprintln!(\"x\"); }\n")
+        write(
+            self.root,
+            "crates/weavon-cli/src/stderr.rs",
+            "pub(crate) fn text(t: &str) { let _ = io::stderr().write_all(t.as_bytes()); }\n"
+            "pub(crate) fn styled(t: &TerminalText) { let _ = io::stderr().write_all(t.as_bytes()); }\n",
+        )
+        write(self.root, "crates/weavon-core/src/context/native.rs", "fn other() {}\n")
+        self.assertEqual(self.counts("stderr-write"), {"weavon-demo": 3, "weavon-core": 3})
+
+    def test_planted_stderr_write_fails_the_ratchet(self) -> None:
+        self.write_baseline({"checks": {}, "counts": {"stderr-write": {}}})
+        self.assertEqual(run_main("--root", str(self.root), "--rule", "stderr-write")[0], 0)
+        write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn f() { eprint!(\"x\"); }\n")
+        code, _, err = run_main("--root", str(self.root), "--rule", "stderr-write")
+        self.assertEqual(code, 1)
+        self.assertIn("crates/weavon-demo/src/lib.rs:1: a write to standard error outside its sinks, in fn f", err)
+
     def test_count_prints_each_rule_and_a_total(self) -> None:
         write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
         code, out, _ = run_main("--root", str(self.root), "--count")

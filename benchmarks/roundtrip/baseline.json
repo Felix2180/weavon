@@ -1,0 +1,5300 @@
+{
+ "weavon": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+ "summary": {
+  "docx": {
+   "files": 100,
+   "errors": 0,
+   "text": 100.0,
+   "structure": 100.0,
+   "repository": {
+    "files": 13,
+    "errors": 0,
+    "text": 100.0,
+    "structure": 100.0
+   },
+   "synthetic": {
+    "files": 87,
+    "errors": 0,
+    "text": 100.0,
+    "structure": 100.0
+   }
+  },
+  "odt": {
+   "files": 100,
+   "errors": 0,
+   "text": 99.8,
+   "structure": 84.9,
+   "repository": {
+    "files": 10,
+    "errors": 0,
+    "text": 98.2,
+    "structure": 89.3
+   },
+   "synthetic": {
+    "files": 90,
+    "errors": 0,
+    "text": 100.0,
+    "structure": 84.4
+   }
+  },
+  "epub": {
+   "files": 100,
+   "errors": 0,
+   "text": 97.6,
+   "structure": 91.0,
+   "repository": {
+    "files": 9,
+    "errors": 0,
+    "text": 88.8,
+    "structure": 62.6
+   },
+   "synthetic": {
+    "files": 91,
+    "errors": 0,
+    "text": 98.5,
+    "structure": 93.8
+   }
+  },
+  "html": {
+   "files": 100,
+   "errors": 0,
+   "text": 96.5,
+   "structure": 94.9,
+   "repository": {
+    "files": 100,
+    "errors": 0,
+    "text": 96.5,
+    "structure": 94.9
+   },
+   "synthetic": {
+    "files": 0,
+    "errors": 0,
+    "text": null,
+    "structure": null
+   }
+  },
+  "latex": {
+   "files": 100,
+   "errors": 0,
+   "text": 94.2,
+   "structure": 94.2,
+   "repository": {
+    "files": 100,
+    "errors": 0,
+    "text": 94.2,
+    "structure": 94.2
+   },
+   "synthetic": {
+    "files": 0,
+    "errors": 0,
+    "text": null,
+    "structure": null
+   }
+  },
+  "markdown": {
+   "files": 100,
+   "errors": 0,
+   "text": 98.2,
+   "structure": 99.0,
+   "repository": {
+    "files": 100,
+    "errors": 0,
+    "text": 98.2,
+    "structure": 99.0
+   },
+   "synthetic": {
+    "files": 0,
+    "errors": 0,
+    "text": null,
+    "structure": null
+   }
+  }
+ },
+ "files": [
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-custom-styles.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-footnote.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-heading.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-hyperlink.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-inline-formatting.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-metadata.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-nested-list.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/reader-baseline/docx-table.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "conformance/fixtures/writer-baseline/reference.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "crates/weavon-docx/fuzz/seeds/docx_read/bookmark-deflated.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "crates/weavon-docx/fuzz/seeds/docx_read/bookmark-stored.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "crates/weavon-docx/fuzz/seeds/docx_read/list-note-table-deflated.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "crates/weavon-docx/fuzz/seeds/docx_read/list-note-table-stored.docx",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:1",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:2",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:4",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:5",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:6",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:7",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:8",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:9",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:10",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:11",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:12",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:13",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:14",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:15",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:16",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:17",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:18",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:19",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:20",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:21",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:22",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:23",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:24",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:25",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:26",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:27",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:28",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:29",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:30",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:31",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:32",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:33",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:34",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:35",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:36",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:37",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:38",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:39",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:40",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:41",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:42",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:43",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:44",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:45",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:46",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:47",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:48",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:49",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:50",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:51",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:52",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:53",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:54",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:55",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:56",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:57",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:58",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:59",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:60",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:61",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:62",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:63",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:64",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:65",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:66",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:67",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:68",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:69",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:70",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:71",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:72",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:73",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:74",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:75",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:76",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:77",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:78",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:79",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:80",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:81",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:82",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:83",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:84",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:85",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:86",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "docx",
+   "source": "generated:87",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-footnote.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-headings.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-hyperlink.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-inline-formatting.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-metadata.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-nested-list.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/reader-baseline/odt-table.odt",
+   "text": 100.0,
+   "structure": 33.3,
+   "changed": {
+    "Strong": [
+     0,
+     2
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "conformance/fixtures/writer-baseline/reference.odt",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "crates/weavon-odt/fuzz/seeds/odt_read/document-deflated.odt",
+   "text": 90.9,
+   "structure": 80.0,
+   "changed": {
+    "Image": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "crates/weavon-odt/fuzz/seeds/odt_read/document-stored.odt",
+   "text": 90.9,
+   "structure": 80.0,
+   "changed": {
+    "Image": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:1",
+   "text": 100.0,
+   "structure": 66.7,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:2",
+   "text": 100.0,
+   "structure": 68.8,
+   "changed": {
+    "Strong": [
+     1,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:3",
+   "text": 100.0,
+   "structure": 82.4,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:4",
+   "text": 100.0,
+   "structure": 74.4,
+   "changed": {
+    "Strong": [
+     5,
+     15
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:5",
+   "text": 100.0,
+   "structure": 76.3,
+   "changed": {
+    "Strong": [
+     6,
+     15
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:6",
+   "text": 100.0,
+   "structure": 90.0,
+   "changed": {
+    "Strong": [
+     4,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:7",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:8",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:9",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:10",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:11",
+   "text": 100.0,
+   "structure": 94.1,
+   "changed": {
+    "Strong": [
+     7,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:12",
+   "text": 100.0,
+   "structure": 78.1,
+   "changed": {
+    "Strong": [
+     3,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:13",
+   "text": 100.0,
+   "structure": 70.0,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:14",
+   "text": 100.0,
+   "structure": 92.5,
+   "changed": {
+    "Strong": [
+     6,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:15",
+   "text": 100.0,
+   "structure": 92.6,
+   "changed": {
+    "Strong": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:16",
+   "text": 100.0,
+   "structure": 71.4,
+   "changed": {
+    "Strong": [
+     2,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:17",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:18",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:19",
+   "text": 100.0,
+   "structure": 88.0,
+   "changed": {
+    "Strong": [
+     4,
+     7
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:20",
+   "text": 100.0,
+   "structure": 37.5,
+   "changed": {
+    "Strong": [
+     1,
+     11
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:21",
+   "text": 100.0,
+   "structure": 76.9,
+   "changed": {
+    "Strong": [
+     2,
+     8
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:22",
+   "text": 100.0,
+   "structure": 88.5,
+   "changed": {
+    "Strong": [
+     4,
+     7
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:23",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:24",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:25",
+   "text": 100.0,
+   "structure": 72.0,
+   "changed": {
+    "Strong": [
+     2,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:26",
+   "text": 100.0,
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     5,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:27",
+   "text": 100.0,
+   "structure": 80.0,
+   "changed": {
+    "Strong": [
+     2,
+     5
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:28",
+   "text": 100.0,
+   "structure": 78.9,
+   "changed": {
+    "Strong": [
+     1,
+     5
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:29",
+   "text": 100.0,
+   "structure": 68.8,
+   "changed": {
+    "Strong": [
+     0,
+     5
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:30",
+   "text": 100.0,
+   "structure": 73.9,
+   "changed": {
+    "Strong": [
+     3,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:31",
+   "text": 100.0,
+   "structure": 77.3,
+   "changed": {
+    "Strong": [
+     3,
+     8
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:32",
+   "text": 100.0,
+   "structure": 84.6,
+   "changed": {
+    "Strong": [
+     5,
+     7
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:33",
+   "text": 100.0,
+   "structure": 75.0,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:34",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:35",
+   "text": 100.0,
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     3,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:36",
+   "text": 100.0,
+   "structure": 63.6,
+   "changed": {
+    "Strong": [
+     1,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:37",
+   "text": 100.0,
+   "structure": 59.1,
+   "changed": {
+    "Strong": [
+     0,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:38",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:39",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:40",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:41",
+   "text": 100.0,
+   "structure": 84.6,
+   "changed": {
+    "Strong": [
+     3,
+     7
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:42",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:43",
+   "text": 100.0,
+   "structure": 62.5,
+   "changed": {
+    "Strong": [
+     2,
+     8
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:44",
+   "text": 100.0,
+   "structure": 78.6,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:45",
+   "text": 100.0,
+   "structure": 66.7,
+   "changed": {
+    "Strong": [
+     0,
+     3
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:46",
+   "text": 100.0,
+   "structure": 94.0,
+   "changed": {
+    "BulletList": [
+     3,
+     2
+    ],
+    "Strong": [
+     4,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:47",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:48",
+   "text": 100.0,
+   "structure": 77.4,
+   "changed": {
+    "Strong": [
+     6,
+     13
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:49",
+   "text": 100.0,
+   "structure": 66.7,
+   "changed": {
+    "Strong": [
+     0,
+     3
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:50",
+   "text": 100.0,
+   "structure": 71.4,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:51",
+   "text": 100.0,
+   "structure": 79.3,
+   "changed": {
+    "Strong": [
+     4,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:52",
+   "text": 100.0,
+   "structure": 68.8,
+   "changed": {
+    "Strong": [
+     2,
+     7
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:53",
+   "text": 100.0,
+   "structure": 50.0,
+   "changed": {
+    "Strong": [
+     0,
+     12
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:54",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:55",
+   "text": 100.0,
+   "structure": 64.5,
+   "changed": {
+    "Strong": [
+     2,
+     13
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:56",
+   "text": 100.0,
+   "structure": 84.2,
+   "changed": {
+    "Strong": [
+     2,
+     5
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:57",
+   "text": 100.0,
+   "structure": 77.8,
+   "changed": {
+    "Strong": [
+     2,
+     8
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:58",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:59",
+   "text": 100.0,
+   "structure": 92.0,
+   "changed": {
+    "Strong": [
+     3,
+     5
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:60",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:61",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:62",
+   "text": 100.0,
+   "structure": 72.7,
+   "changed": {
+    "Strong": [
+     1,
+     7
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:63",
+   "text": 100.0,
+   "structure": 92.3,
+   "changed": {
+    "Strong": [
+     7,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:64",
+   "text": 100.0,
+   "structure": 82.6,
+   "changed": {
+    "Strong": [
+     6,
+     10
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:65",
+   "text": 100.0,
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     2,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:66",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:67",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:68",
+   "text": 100.0,
+   "structure": 80.0,
+   "changed": {
+    "Strong": [
+     4,
+     8
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:69",
+   "text": 100.0,
+   "structure": 83.3,
+   "changed": {
+    "Strong": [
+     2,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:70",
+   "text": 100.0,
+   "structure": 90.9,
+   "changed": {
+    "Strong": [
+     1,
+     4
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:71",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:72",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:73",
+   "text": 100.0,
+   "structure": 81.5,
+   "changed": {
+    "Strong": [
+     8,
+     13
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:74",
+   "text": 100.0,
+   "structure": 50.0,
+   "changed": {
+    "Strong": [
+     1,
+     11
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:75",
+   "text": 100.0,
+   "structure": 75.0,
+   "changed": {
+    "Strong": [
+     5,
+     9
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:76",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:77",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:78",
+   "text": 100.0,
+   "structure": 79.5,
+   "changed": {
+    "Strong": [
+     7,
+     15
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:79",
+   "text": 100.0,
+   "structure": 91.4,
+   "changed": {
+    "Strong": [
+     3,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:80",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:81",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:82",
+   "text": 100.0,
+   "structure": 90.0,
+   "changed": {
+    "Strong": [
+     4,
+     6
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:83",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:84",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:85",
+   "text": 100.0,
+   "structure": 55.6,
+   "changed": {
+    "Strong": [
+     0,
+     4
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:86",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:87",
+   "text": 100.0,
+   "structure": 50.0,
+   "changed": {
+    "Strong": [
+     1,
+     11
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:88",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "odt",
+   "source": "generated:89",
+   "text": 100.0,
+   "structure": 90.5,
+   "changed": {
+    "Strong": [
+     3,
+     5
+    ]
+   }
+  },
+  {
+   "format": "odt",
+   "source": "generated:90",
+   "text": 100.0,
+   "structure": 78.4,
+   "changed": {
+    "Strong": [
+     6,
+     14
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-footnote.epub",
+   "text": 93.8,
+   "structure": 50.0,
+   "changed": {
+    "Header1": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-headings.epub",
+   "text": 95.2,
+   "structure": 66.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-inline-formatting.epub",
+   "text": 95.0,
+   "structure": 80.0,
+   "changed": {
+    "Header1": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-metadata.epub",
+   "text": 94.4,
+   "structure": 0.0,
+   "changed": {
+    "Header1": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-nested-list.epub",
+   "text": 94.1,
+   "structure": 66.7,
+   "changed": {
+    "Header1": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-spine-links.epub",
+   "text": 89.7,
+   "structure": 83.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "conformance/fixtures/reader-baseline/epub-table.epub",
+   "text": 92.9,
+   "structure": 50.0,
+   "changed": {
+    "Header1": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "crates/weavon-epub/fuzz/seeds/epub_read/book-deflated.epub",
+   "text": 72.0,
+   "structure": 83.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "crates/weavon-epub/fuzz/seeds/epub_read/book-stored.epub",
+   "text": 72.0,
+   "structure": 83.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:1",
+   "text": 97.3,
+   "structure": 85.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:2",
+   "text": 98.9,
+   "structure": 91.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:3",
+   "text": 99.0,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:4",
+   "text": 99.5,
+   "structure": 96.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:5",
+   "text": 98.4,
+   "structure": 96.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:6",
+   "text": 97.9,
+   "structure": 94.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:7",
+   "text": 98.8,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:8",
+   "text": 98.8,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:9",
+   "text": 98.1,
+   "structure": 95.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:10",
+   "text": 97.4,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:11",
+   "text": 99.3,
+   "structure": 97.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:12",
+   "text": 98.9,
+   "structure": 96.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:13",
+   "text": 98.6,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:14",
+   "text": 99.1,
+   "structure": 97.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:15",
+   "text": 99.4,
+   "structure": 96.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:16",
+   "text": 98.5,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:17",
+   "text": 97.7,
+   "structure": 92.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:18",
+   "text": 98.7,
+   "structure": 97.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:19",
+   "text": 98.3,
+   "structure": 95.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:20",
+   "text": 98.1,
+   "structure": 85.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:21",
+   "text": 99.4,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:22",
+   "text": 98.9,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:23",
+   "text": 98.7,
+   "structure": 95.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:24",
+   "text": 98.3,
+   "structure": 94.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:25",
+   "text": 98.1,
+   "structure": 94.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:26",
+   "text": 99.0,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:27",
+   "text": 98.2,
+   "structure": 92.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:28",
+   "text": 99.3,
+   "structure": 93.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:29",
+   "text": 97.6,
+   "structure": 91.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:30",
+   "text": 98.6,
+   "structure": 94.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:31",
+   "text": 99.2,
+   "structure": 94.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:32",
+   "text": 98.3,
+   "structure": 91.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:33",
+   "text": 98.4,
+   "structure": 94.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:34",
+   "text": 98.1,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:35",
+   "text": 98.2,
+   "structure": 93.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:36",
+   "text": 98.6,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:37",
+   "text": 98.5,
+   "structure": 92.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:38",
+   "text": 96.6,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:39",
+   "text": 98.7,
+   "structure": 92.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:40",
+   "text": 95.8,
+   "structure": 88.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:41",
+   "text": 99.0,
+   "structure": 95.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:42",
+   "text": 95.0,
+   "structure": 85.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:43",
+   "text": 98.7,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:44",
+   "text": 98.4,
+   "structure": 91.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:45",
+   "text": 95.4,
+   "structure": 85.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:46",
+   "text": 98.8,
+   "structure": 95.9,
+   "changed": {
+    "BulletList": [
+     3,
+     2
+    ],
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:47",
+   "text": 98.8,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:48",
+   "text": 98.8,
+   "structure": 96.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:49",
+   "text": 98.1,
+   "structure": 85.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:50",
+   "text": 98.8,
+   "structure": 93.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:51",
+   "text": 98.6,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:52",
+   "text": 98.4,
+   "structure": 91.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:53",
+   "text": 98.4,
+   "structure": 92.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:54",
+   "text": 99.5,
+   "structure": 97.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:55",
+   "text": 99.5,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:56",
+   "text": 98.4,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:57",
+   "text": 99.2,
+   "structure": 95.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:58",
+   "text": 96.1,
+   "structure": 87.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:59",
+   "text": 99.4,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:60",
+   "text": 99.0,
+   "structure": 95.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:61",
+   "text": 98.8,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:62",
+   "text": 98.7,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:63",
+   "text": 99.1,
+   "structure": 96.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:64",
+   "text": 98.8,
+   "structure": 95.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:65",
+   "text": 98.7,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:66",
+   "text": 98.8,
+   "structure": 96.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:67",
+   "text": 99.0,
+   "structure": 96.6,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:68",
+   "text": 98.3,
+   "structure": 94.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:69",
+   "text": 98.7,
+   "structure": 95.2,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:70",
+   "text": 98.9,
+   "structure": 96.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:71",
+   "text": 97.2,
+   "structure": 87.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:72",
+   "text": 99.4,
+   "structure": 98.1,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:73",
+   "text": 98.8,
+   "structure": 95.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:74",
+   "text": 98.0,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:75",
+   "text": 98.7,
+   "structure": 92.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:76",
+   "text": 98.8,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:77",
+   "text": 98.9,
+   "structure": 95.5,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:78",
+   "text": 99.1,
+   "structure": 96.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:79",
+   "text": 99.1,
+   "structure": 97.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:80",
+   "text": 98.1,
+   "structure": 96.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:81",
+   "text": 97.7,
+   "structure": 96.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:82",
+   "text": 99.2,
+   "structure": 94.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:83",
+   "text": 98.9,
+   "structure": 95.8,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:84",
+   "text": 98.2,
+   "structure": 93.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:85",
+   "text": 98.0,
+   "structure": 83.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:86",
+   "text": 99.2,
+   "structure": 97.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:87",
+   "text": 99.0,
+   "structure": 90.9,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:88",
+   "text": 99.2,
+   "structure": 96.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:89",
+   "text": 99.3,
+   "structure": 95.0,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:90",
+   "text": 99.5,
+   "structure": 96.7,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "epub",
+   "source": "generated:91",
+   "text": 99.4,
+   "structure": 96.4,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "crates/weavon-html-reader/fuzz/seeds/html_read/broken.html",
+   "text": 82.4,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "crates/weavon-html-reader/fuzz/seeds/html_read/page.html",
+   "text": 91.7,
+   "structure": 83.3,
+   "changed": {
+    "Header1": [
+     1,
+     2
+    ],
+    "OrderedList": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "crates/weavon-html-reader/fuzz/seeds/html_read/table-spans.html",
+   "text": 100.0,
+   "structure": 33.3,
+   "changed": {
+    "Table": [
+     3,
+     1
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/blocks.toml#blocks-002",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/blocks.toml#blocks-049",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/blocks.toml#futureip-093",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/inlines.toml#inlines-003",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/inlines.toml#mathtex-029",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/inlines.toml#mathtex-069",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/inlines.toml#mathtex-105",
+   "text": 33.3,
+   "structure": 50.0,
+   "changed": {
+    "Math": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/malformed.toml#malformed-131",
+   "text": 0.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-039",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-078",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-161",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-218",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-319",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-410",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-452",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-481",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-536",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-612",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-639",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-674",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#base-744",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#baseuri-045",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/metadata.toml#baseuri-109",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notes-010",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-025",
+   "text": 88.9,
+   "structure": 83.3,
+   "changed": {
+    "Code": [
+     6,
+     5
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-054",
+   "text": 81.2,
+   "structure": 88.9,
+   "changed": {
+    "Strong": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-084",
+   "text": 100.0,
+   "structure": 80.0,
+   "changed": {
+    "Code": [
+     5,
+     4
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-117",
+   "text": 85.7,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-153",
+   "text": 86.2,
+   "structure": 72.2,
+   "changed": {
+    "Code": [
+     15,
+     10
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-185",
+   "text": 81.2,
+   "structure": 71.4,
+   "changed": {
+    "Code": [
+     6,
+     4
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-224",
+   "text": 95.2,
+   "structure": 81.8,
+   "changed": {
+    "Code": [
+     7,
+     6
+    ],
+    "Strong": [
+     2,
+     1
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-254",
+   "text": 94.1,
+   "structure": 90.9,
+   "changed": {
+    "Code": [
+     8,
+     7
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-282",
+   "text": 87.5,
+   "structure": 85.7,
+   "changed": {
+    "Code": [
+     6,
+     5
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-309",
+   "text": 82.4,
+   "structure": 57.1,
+   "changed": {
+    "Code": [
+     6,
+     3
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-338",
+   "text": 84.6,
+   "structure": 80.0,
+   "changed": {
+    "Code": [
+     7,
+     9
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-362",
+   "text": 90.9,
+   "structure": 72.7,
+   "changed": {
+    "Code": [
+     8,
+     7
+    ],
+    "Strong": [
+     3,
+     1
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#code-389",
+   "text": 100.0,
+   "structure": 80.0,
+   "changed": {
+    "Emph": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#ids-012",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#ids-032",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#ids-051",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#ids-071",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#ids-091",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-009",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-032",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-059",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-087",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-112",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-138",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-164",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/notes.toml#notelist-188",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/roundtrip.toml#roundtrip-010",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/roundtrip.toml#roundtrip-030",
+   "text": 81.8,
+   "structure": 75.0,
+   "changed": {
+    "Header1": [
+     2,
+     3
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#tables-033",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-005",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-029",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-051",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-075",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-099",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-123",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-146",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-170",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-194",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-218",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-241",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-265",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-289",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-312",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#spans-336",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-014",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-035",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-054",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-074",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-095",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-115",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-135",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#widths-155",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-014",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-048",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-067",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-087",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-107",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-127",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-146",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-166",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-186",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-206",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-226",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-247",
+   "text": 100.0,
+   "structure": 0.0,
+   "changed": {
+    "Table": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#rowhead-267",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#relwidth-018",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#relwidth-037",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#relwidth-057",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#relwidth-077",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#relwidth-097",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#relwidth-116",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#straytbody-034",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "html",
+   "source": "conformance/cases/html-reader/tables.toml#straytbody-067",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "crates/weavon-latex-reader/fuzz/seeds/latex_read/document.tex",
+   "text": 62.9,
+   "structure": 85.7,
+   "changed": {
+    "Table": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "crates/weavon-math/fuzz/seeds/convert/mixed.tex",
+   "text": 97.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "crates/weavon-math/fuzz/seeds/convert/quadratic.tex",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "crates/weavon-math/tests/wave3.tex",
+   "text": 92.9,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/environment-edges.toml#issue-113",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/environment-edges.toml#arg-list",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/environment-edges.toml#text-list",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/environment-edges.toml#em-between-lines",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/environment-edges.toml#renew-start-line",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/environment-edges.toml#renew-empty-lines",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-03-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-08-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-12-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-31-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-45-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-53-03",
+   "text": 80.0,
+   "structure": 0.0,
+   "changed": {
+    "BulletList": [
+     1,
+     0
+    ],
+    "CodeBlock": [
+     0,
+     1
+    ],
+    "Table": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-61-02",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-66-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-84-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-93-02",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#fallback-96-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#cell-12-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#figure-04-03",
+   "text": 0.0,
+   "structure": 33.3,
+   "changed": {
+    "Image": [
+     2,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#figure-08-02",
+   "text": 50.0,
+   "structure": 0.0,
+   "changed": {
+    "Emph": [
+     1,
+     0
+    ],
+    "Image": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#mathmacro-07-02",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#head-01-02",
+   "text": 83.3,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#head-07-02",
+   "text": 83.3,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-02-05",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-06-01",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-09-01",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-12-05",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-15-05",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-19-01",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-20-03",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-22-02",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-24-05",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#counter-28-01",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#tikz-01-04",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#optcomment-01-34",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#optcomment-03-34",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#optcomment-04-39",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#optcomment-06-35",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/errors.toml#optcomment-08-34",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-labels.toml#figure-star-label-before-caption",
+   "text": 50.0,
+   "structure": 0.0,
+   "changed": {
+    "Image": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-labels.toml#table-cell-label-in-emph",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-labels.toml#table-cell-other-hypertarget",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-labels.toml#longtable-in-table-cell-label",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-numbers.toml#table-lstlisting-only",
+   "text": 96.8,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-numbers.toml#table-center-tabular",
+   "text": 97.1,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-numbers.toml#figure-text-only",
+   "text": 91.4,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-numbers.toml#theorem-shares-section-counter",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/float-numbers.toml#theorem-starred-shares-counter",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-013",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-023",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-032",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-042",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-051",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-062",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-072",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-080",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-093",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-112",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-119",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-131",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-142",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-160",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-169",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-182",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/generated.toml#generated-192",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-enumerate-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-document-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-description-item",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-thebibliography-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-quotation-item",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-lstlisting-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-tabular-star-item",
+   "text": 66.7,
+   "structure": 0.0,
+   "changed": {
+    "BulletList": [
+     1,
+     0
+    ],
+    "CodeBlock": [
+     0,
+     1
+    ],
+    "Table": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-gather-cell",
+   "text": 50.0,
+   "structure": 50.0,
+   "changed": {
+    "Math": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-split-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-subequations-item",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-definition-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-example-item",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-wrapfigure-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-titlepage-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/probes.toml#env-displaymath-cell",
+   "text": 25.0,
+   "structure": 50.0,
+   "changed": {
+    "Math": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/section-numbers.toml#after-intro-chapter-none",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/section-numbers.toml#shift-section-chapter-chapter",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/section-numbers.toml#part-after-subsection",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/section-numbers.toml#float-section-chapter-section",
+   "text": 92.3,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/structure.toml#structure-019",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/structure.toml#structure-098",
+   "text": 0.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/structure.toml#structure-125",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#issue-112",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#thm-label-first-of-two-paragraphs",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#defn-label-second-paragraph",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#rem-label-middle",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#nthm-label-end",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#nthm-label-own-line",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#label-in-center-stays",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#label-after-strong",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "latex",
+   "source": "conformance/cases/latex-reader/theorem-labels.toml#label-before-bracket",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/fixtures/files/media-sample.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/alert.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/definition_lists.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/emphasis_links.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/fenced_divs.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/footnotes.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/math.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/mixed.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/nested_lists_quotes.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/pipe_table.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/raw_html.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/smart_quotes.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-commonmark/fuzz/seeds/read/task_lists.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-markdown/fuzz/seeds/markdown_read/basic.md",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "crates/weavon-markdown/fuzz/seeds/markdown_read/more.md",
+   "text": 90.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/attributes.toml#span-many-attrs-wrap",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/escaping.toml#cjk-wrap",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/footnotes.toml#note-ten",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/headings.toml#headings-many",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/tables.toml#pipe-wide-relative",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/tables.toml#simple-table-noheader",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/tables.toml#grid-table",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/tables.toml#grid-table-rowspan",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/tables.toml#grid-table-aligns",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-para",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-strong-link",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-word-after-text",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-code-inline",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-heading",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-deflist",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-image",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-quoted",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#long-cjk",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/html-writer/wrapping.toml#wrap-after-linebreak",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-plain-align-h2",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-text-width-width-h2",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-text-width-align-h3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-all-plain-h0",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-all-width-h0",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-all-width-h2",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-all-align-h3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-center-width-h2",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-center-align-h3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-unknown-width-h3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/beamer.toml#c-unknown-align-h3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/blocks.toml#block-40",
+   "text": 0.0,
+   "structure": 0.0,
+   "changed": {
+    "Emph": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/blocks.toml#block-44",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/links.toml#link-24",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/notes.toml#note-12",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/tables.toml#table-6",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/tables.toml#table-24",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-1",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-3",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-6",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-8",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-10",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-13",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-15",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/latex-writer/wrap.toml#wrap-17",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/edge.toml#nested-deep-lists",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#blank-before-header",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#implicit-ref-full",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#auto-id-table-example",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#blockquote-lazy",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#fenced-code-attributes",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#line-block-continuation",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#lazy-list",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#definition-list-basic",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#example-list-repeated-label",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#simple-table-headerless",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#multiline-table-headerless",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#grid-table-row-spans",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#grid-table-headerless-alignment",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#pipe-table",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#yaml-metadata-example",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#markdown-in-html-table",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#raw-tex-block",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#reference-links",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#fenced-div-nested",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#inline-note",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/manual.toml#citations-prefix-locator",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/metadata.toml#yaml-alias-under-limit",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/raw.toml#gh6-recheck-cdata-block-tag-variants",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/raw.toml#gh6-recheck2-comment-after-tag-variants",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/raw.toml#gh6-recheck2-bracket-unclosed-tokens-and-real-closer",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/raw.toml#gh6-recheck4-orphan-closing-block-tag-and-comment",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/raw.toml#gh6-recheck6-multiline-closer-para-code-tex",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/raw.toml#gh6-recheck8-tex-multiline-args-inline-env-nesting-and-ml-open",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/review.toml#r2h1-attribute-blocks-closer-at-end",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/review.toml#r2h3-nested-divs-with-closers",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/review.toml#r2h4-long-citation-key",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/review.toml#r2-02-failed-destinations",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/review.toml#s2-strong-and-strikeout-alternating",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/review.toml#s2-double-quote-and-strong-alternating",
+   "text": 29.2,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/tables.toml#multiline-relative-widths",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/markdown/tables.toml#grid-code-in-cell",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/native/blocks.toml#header-long",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/native/meta.toml#many-keys",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/native/tables.toml#pipe-widths",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  },
+  {
+   "format": "markdown",
+   "source": "conformance/cases/native/tables.toml#multiline",
+   "text": 100.0,
+   "structure": 100.0,
+   "changed": {}
+  }
+ ]
+}

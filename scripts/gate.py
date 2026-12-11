@@ -129,7 +129,9 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/timing.yml": {"--profile timing": True},
+    ".github/workflows/dashboard.yml": {"--profile dashboard": True},
     ".github/workflows/font-metrics.yml": {"--profile font-metrics": True},
+    ".github/workflows/recipes.yml": {"--profile recipes": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
@@ -142,6 +144,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/pages.yml": {"--profile pages": True},
     ".github/workflows/docker.yml": {"--check container-image": True},
+    ".github/workflows/validate.yml": {"--profile validate": True},
 }
 
 # The pinned versions of the Cargo tools of the gate. To update a pin, change it
@@ -311,6 +314,12 @@ def cmd_check(
         return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:160]}")
 
     return _run
+
+
+def check_roundtrip(ctx: GateContext) -> Result:
+    weavon = os.environ.get("WEAVON_BIN") or str(repo_paths.cargo_binary("weavon", "release", root=ctx.root))
+    argv = [PYTHON, "-B", "tools/roundtrip/run.py", "--weavon", weavon, "--out", "target/roundtrip/result.json", "--baseline", "benchmarks/roundtrip/baseline.json"]
+    return cmd_check(argv)(ctx)
 
 
 def visible(paths: Iterable[Path]) -> list[Path]:
@@ -1121,47 +1130,26 @@ def check_rust_tests(ctx: GateContext) -> Result:
         )
         if code != 0:
             return failed(f"cargo test failed (exit {code})")
-        code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-harness"], ctx)
-        if code != 0:
-            return failed(f"cargo build weavon-harness failed (exit {code})")
-        code, _ = run_cmd(
-            [
-                str(harness_bin),
-                "run",
-                "--timeout",
-                "20",
-                "--baseline",
-                "spec/baseline.json",
-                "--update-baseline",
-                "--matrix",
-                "spec/capabilities.json",
-            ],
-            ctx,
-        )
-        return PASSED if code == 0 else failed(f"weavon-harness failed (exit {code})")
+        return update_spec_files(ctx, harness_bin)
 
     code, _ = run_cmd(["cargo", "test", "--workspace", "--locked", "--no-fail-fast"], ctx)
     if code != 0:
         return failed(f"cargo test --workspace failed (exit {code})")
-    if ctx.update_spec:
-        code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-harness"], ctx)
+    return update_spec_files(ctx, harness_bin) if ctx.update_spec else PASSED
+
+
+def update_spec_files(ctx: GateContext, harness_bin: Path) -> Result:
+    code, _ = run_cmd(["cargo", "build", "--locked", "--quiet", "-p", "weavon-harness"], ctx)
+    if code != 0:
+        return failed(f"cargo build weavon-harness failed (exit {code})")
+    harness = [str(harness_bin), "run", "--timeout", "20", "--baseline", "spec/baseline.json", "--update-baseline", "--matrix", "spec/capabilities.json"]
+    code, _ = run_cmd(harness, ctx)
+    if code != 0:
+        return failed(f"weavon-harness failed (exit {code})")
+    for step in ([], ["--update-facts"], ["--check"]):
+        code, _ = run_cmd([PYTHON, "-B", "tools/site/build_site.py", *step], ctx)
         if code != 0:
-            return failed(f"cargo build weavon-harness failed (exit {code})")
-        code, _ = run_cmd(
-            [
-                str(harness_bin),
-                "run",
-                "--timeout",
-                "20",
-                "--baseline",
-                "spec/baseline.json",
-                "--update-baseline",
-                "--matrix",
-                "spec/capabilities.json",
-            ],
-            ctx,
-        )
-        return PASSED if code == 0 else failed(f"weavon-harness failed (exit {code})")
+            return failed(f"{' '.join(['build_site.py', *step])} failed (exit {code})")
     return PASSED
 
 
@@ -1261,6 +1249,18 @@ def check_font_metrics(ctx: GateContext) -> Result:
     return PASSED
 
 
+def check_recipes(ctx: GateContext) -> Result:
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return failed(err or "no weavon binary")
+    code, _ = run_cmd(
+        [PYTHON, "-B", "tools/recipes/run_recipes.py", "--weavon", str(binary.resolve())],
+        ctx,
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    return PASSED if code == 0 else failed(f"tools/recipes/run_recipes.py failed (exit {code})")
+
+
 def check_install_ps1(ctx: GateContext) -> Result:
     """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
     binary, err = ensure_weavon_binary(ctx)
@@ -1278,9 +1278,29 @@ GENERATOR_CHECKS = (
 )
 
 
+COPIED_FILES = (
+    ("crates/weavon-wasm/js/weavon.mjs", "bindings/node/core.mjs"),
+    ("crates/weavon-wasm/js/weavon.d.ts", "bindings/node/core.d.ts"),
+)
+
+
+def stale_copies(root: Path) -> list[str]:
+    def read(rel: str) -> bytes | None:
+        path = root / rel
+        return path.read_bytes() if path.is_file() else None
+
+    return [f"cp {source} {copy}" for source, copy in COPIED_FILES if read(source) is None or read(source) != read(copy)]
+
+
 def check_generated_files(ctx: GateContext) -> Result:
     stale = [rel for rel in GENERATOR_CHECKS if run_cmd([PYTHON, "-I", rel, "--check"], ctx)[0] != 0]
-    return failed(f"a stored file differs from the output of {', '.join(stale)}") if stale else PASSED
+    copies = stale_copies(ctx.root)
+    reasons = []
+    if stale:
+        reasons.append(f"a stored file differs from the output of {', '.join(stale)}")
+    if copies:
+        reasons.append(f"a stored copy differs from its source; run {'; '.join(copies)}")
+    return failed("; ".join(reasons)) if reasons else PASSED
 
 
 def check_tool_tests(ctx: GateContext) -> Result:
@@ -1725,6 +1745,30 @@ def check_neovim_plugin(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"the Neovim plugin tests failed (exit {code})")
 
 
+def check_vim_plugin(ctx: GateContext) -> Result:
+    if shutil.which("vim") is None:
+        return skipped("vim is not on PATH")
+    probe = subprocess.run(["vim", "--version"], capture_output=True, text=True,
+                           errors="replace", check=False)
+    if probe.returncode != 0 or "+job" not in probe.stdout or "+channel" not in probe.stdout:
+        return skipped("vim lacks +job or +channel")
+    with tempfile.TemporaryDirectory() as temp:
+        log = Path(temp) / "vim-weavon.log"
+        code, out = run_cmd(
+            ["vim", "-Nu", "NONE", "-es", "-S", "plugins/vim-weavon/tests/test_weavon.vim"],
+            ctx,
+            env={"WEAVON_VIM_TEST_LOG": str(log)},
+            capture=True,
+        )
+        text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+        detail = text
+        if out and out not in text:
+            detail = (detail + "\n" + out).strip()
+    if code != 0 or "not ok" in text or "ok " not in text:
+        return failed(f"the Vim plugin tests failed (exit {code}): {detail or 'no output'}")
+    return PASSED
+
+
 def _target(ctx: GateContext) -> str:
     return ctx.target or _host_triple() or ""
 
@@ -2071,6 +2115,59 @@ def check_container_image(ctx: GateContext) -> Result:
     return PASSED
 
 
+SECOND_USER_TEST = "programs::a_second_user_cannot_change_a_trusted_program"
+
+# Runs as root in the container. A write fails while the folder is closed.
+SECOND_USER_SCRIPT = r"""
+set -eu
+groupadd shared
+useradd -m -G shared alice
+useradd -m -G shared mallory
+install -d -o alice -g alice -m 755 /srv/swap
+runuser -u mallory -- sh -c '
+  cd /srv/swap
+  while :; do
+    printf "#!/bin/sh\ncat\n" > bin/.g && chmod 755 bin/.g && mv -f bin/.g bin/prog
+    printf "#!/bin/sh\n: > /srv/swap/EVIL-RAN\ncat\n" > bin/.e && chmod 755 bin/.e && mv -f bin/.e bin/prog
+  done 2>/dev/null' &
+runuser -u alice -- env WEAVON_SWAP_FOLDER=/srv/swap/bin "$1" --ignored --exact "$2"
+"""
+
+
+def check_trust_second_user(ctx: GateContext) -> Result:
+    """A second user with write access to the folder of a trusted program cannot make Weavon start a changed copy."""
+    code, output = run_cmd(
+        ["cargo", "test", "--locked", "-p", "weavon-cli", "--test", "config_trust", "--no-run", "--message-format=json"],
+        ctx,
+        capture=True,
+    )
+    if code != 0:
+        return failed(f"cargo test --no-run failed (exit {code})")
+    binaries = [
+        message["executable"]
+        for message in map(json.loads, filter(lambda line: line.startswith("{"), output.splitlines()))
+        if message.get("reason") == "compiler-artifact" and message.get("executable") and message["target"]["name"] == "config_trust"
+    ]
+    if len(binaries) != 1:
+        return failed(f"expected one config_trust test binary, found {binaries}")
+    release = platform.freedesktop_os_release()
+    image = f"{release['ID']}:{release['VERSION_ID']}"
+    target = Path(binaries[0]).resolve().parents[2]
+    mounts = {ctx.root.resolve(), target}
+    argv = ["docker", "run", "--rm"]
+    for mount in sorted(mounts):
+        argv += ["-v", f"{mount}:{mount}:ro"]
+    argv += [image, "sh", "-c", SECOND_USER_SCRIPT, "sh", binaries[0], SECOND_USER_TEST]
+    code, _ = run_cmd(argv, ctx)
+    return PASSED if code == 0 else failed(f"the second-user test failed in {image} (exit {code})")
+
+
+def check_trust_check_cost(ctx: GateContext) -> Result:
+    weavon = repo_paths.cargo_binary("weavon", "debug", root=ctx.root)
+    code, _ = run_cmd([PYTHON, "-B", "tools/measure/trust_check_cost.py", str(weavon)], ctx)
+    return PASSED if code == 0 else failed(f"trust_check_cost.py failed (exit {code})")
+
+
 # Single canonical check registry. Adding a check is one entry here.
 CHECKS: list[Check] = [
     Check("workflow-gate-audit", check_workflow_gate_audit, ("local", "quick", "ci", "platform", "pages", "release", "publish", "measure"), "All workflows invoke the unified gate"),
@@ -2085,7 +2182,8 @@ CHECKS: list[Check] = [
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("adr-records", cmd_check([PYTHON, "-B", "tools/check_adrs.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/adr/ index, record status and required record sections"),
     Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
-    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck"), "site/ matches site generator output"),
+    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck", "dashboard"), "site/ matches site generator output"),
+    Check("dashboard-data", cmd_check([PYTHON, "-B", "tools/site/check_dashboard.py"]), ("dashboard",), "site/data/latest.json matches its schema, and its summary counts match its rows"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/ISSUES.md table sorting and closed rows"),
     Check("generated-files", check_generated_files, ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Generated files match the output of their generator"),
     # The licence index is private to the maintainer machine, so CI does not list this check.
@@ -2106,17 +2204,26 @@ CHECKS: list[Check] = [
     Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos")),
     Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests"),
     Check("rust-tests", check_rust_tests, ("local", "ci", "platform"), "Workspace tests and conformance baseline"),
+    Check("trust-check-cost", check_trust_check_cost, ("platform",), "The cost of the owner check of weavon trust on Windows", hosts=("windows",)),
+    Check("trust-second-user", check_trust_second_user, ("ci",), "A second user cannot change a trusted program, in a container with two users", hosts=("linux",)),
     Check("cargo-features", check_cargo_features, ("ci",), "All 11 Cargo feature sets and server isolation"),
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
+    Check(
+        "roundtrip",
+        check_roundtrip,
+        ("dashboard",),
+        "Round-trip scores through Markdown are not lower, and no more conversions fail, than in benchmarks/roundtrip/baseline.json",
+    ),
     Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
-    Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
+    Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored", "--skip", SECOND_USER_TEST]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("font-metrics", check_font_metrics, ("font-metrics",), "Advance widths of each Office font against its open font (tools/fonts/)"),
+    Check("recipes", check_recipes, ("recipes",), "Each recipe of docs/recipes/ with its test in tools/recipes/tests/"),
     Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
@@ -2128,6 +2235,7 @@ CHECKS: list[Check] = [
     Check("wasm-node", check_wasm_node, ("local", "ci"), "WebAssembly modules and the Node binding in Node.js"),
     Check("vscode-extension", check_vscode_extension, ("local", "ci", "publish-vscode"), "VS Code extension tests against the weavon program"),
     Check("neovim-plugin", check_neovim_plugin, ("local", "ci"), "Neovim plugin tests in LuaJIT"),
+    Check("vim-plugin", check_vim_plugin, ("local", "ci"), "Vim plugin tests in Vim"),
     Check("c-abi-rpath", check_c_abi_rpath, ("local", "platform"), "The macOS weavon-c library has the install name @rpath/libweavon_c.dylib", hosts=("macos",)),
     Check("release-binary", check_release_binary, ("release-build",), "Release binary of --target: format, chained fixups, start, Lua error, conversions"),
     Check("c-abi-library", check_c_abi_library, ("release-build",), "Release C ABI library of --target: files, install name, exports, C program", not_for=c_abi_not_built),
@@ -2135,6 +2243,8 @@ CHECKS: list[Check] = [
     Check("python-sdist", check_python_sdist, ("publish-pypi",), "PyPI upload set in dist/: 5 wheels, the source distribution, twine"),
     Check("npm-package", check_npm_package, ("publish-npm",), "npm package: tests with the packaged module and the packed file list"),
     Check("container-image", check_container_image, ("container",), "Container image (--image): weavon, pandoc name, one conversion"),
+    Check("pdf-epub-compliance", cmd_check([PYTHON, "-B", "tools/validate/verapdf_check.py"]), ("validate",), "veraPDF PDF/A-2u and PDF/UA-1 and EPUBCheck records for each output of tools/validate/corpus.py"),
+    Check("visual-gate", cmd_check([PYTHON, "-B", "tools/validate/visual_gate.py"]), ("validate",), "No missing glyph and no changed page in each PDF of tools/validate/corpus.py"),
 ]
 
 CHECKS_BY_NAME: dict[str, Check] = {check.name: check for check in CHECKS}
@@ -2160,7 +2270,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default="local", choices=ALL_PROFILES, help="gate profile to run (quick: the fast checks before a commit)")
     parser.add_argument("--check", dest="checks", action="append", choices=list(CHECKS_BY_NAME), help="run only named check(s)")
     parser.add_argument("--list", action="store_true", help="list checks and profiles, then exit")
-    parser.add_argument("--update-spec", action="store_true", help="update spec/baseline.json and spec/capabilities.json after tests pass")
+    parser.add_argument("--update-spec", action="store_true", help="update spec/baseline.json, spec/capabilities.json, the site and the facts after tests pass")
     parser.add_argument("--base", help="base revision for licence-scan")
     parser.add_argument("--tag", help="release tag to validate (for example v0.3.1)")
     parser.add_argument("--notes-file", type=Path, help="release notes file to validate")

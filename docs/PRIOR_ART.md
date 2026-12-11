@@ -92,7 +92,7 @@ the repository; the behaviour was found with the oracle.
 | HTTP/1.1 transport, framing, and CGI mode | `std::net` and black-box Pandoc output | MIT OR Apache-2.0 | Weavon-written HTTP and CGI layer with no external HTTP library | [`weavon-server`](../crates/weavon-server/) | ADR 26 |
 | Built-in CSL locale tables and Weavon Author-Date style | CSL 1.0.2 specification, linguistic knowledge, bibliographic conventions, and black-box Pandoc output | MIT OR Apache-2.0 | Weavon-written data | [`crates/weavon-data/data/csl/`](../crates/weavon-data/data/csl/) | ADR 27 |
 | Unicode Common Locale Data Repository (CLDR) | Unicode CLDR | Unicode-3.0 | Eligible CSL reference. The current tables use linguistic and observed values. | [Unicode licence](../third_party/licences/Unicode.txt) | ADR 27 |
-| MediaWiki syntax-highlight language names | Black-box Pandoc output; candidate names from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer aliases (names only, BSD-2-Clause) | MIT OR Apache-2.0 | Observed language list (542 names) | [`mediawiki-highlight-languages.txt`](../crates/weavon-wiki/src/mediawiki-highlight-languages.txt), [`probe_mediawiki_languages.py`](../crates/weavon-wiki/tools/probe_mediawiki_languages.py) | none (no reuse) |
+| MediaWiki syntax-highlight language names | Black-box Pandoc output; candidate names from `pandoc --list-highlight-languages`, a fixed seed list, and optionally Pygments lexer aliases (names only, BSD-2-Clause) | MIT OR Apache-2.0 | Observed language list (542 names) | [`wiki_highlight_languages.txt`](../crates/weavon-data/data/cold/wiki_highlight_languages.txt), [`probe_mediawiki_languages.py`](../crates/weavon-wiki/tools/probe_mediawiki_languages.py) | none (no reuse) |
 | mdoc `.St` standard-name expansions | Black-box Pandoc output | MIT OR Apache-2.0 | Observed (45 standard titles) | [`crates/weavon-roff/src/mdoc.rs`](../crates/weavon-roff/src/mdoc.rs) | none (no reuse) |
 | CommonMark specification examples | `commonmark-spec` 0.31.2 | CC-BY-SA-4.0 | Not in the repository: `tools/commonmark-spec/run.py` downloads the file and stores only numbers | `tools/commonmark-spec/` | none (no reuse) |
 | Open fonts with the advance widths of Office fonts and their candidates: Carlito, Caladea, Liberation, Arimo, Tinos, Cousine, Gelasio, Selawik, the compatifont CF fonts, Intos, the open-metric-fonts fonts, Inter, and Open Sans, in the versions of `tools/fonts/open_fonts.json` | Pinned URLs and SHA-256 in `tools/fonts/open_fonts.json` | OFL-1.1, Apache-2.0 (Caladea 1.002) | Not in the repository: `tools/fonts/metric_widths.py` downloads each file and stores only widths and counts | `tools/fonts/` | none (no reuse) |
@@ -110,13 +110,16 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `zip` | 9.5.0 | MIT | Test tool | `weavon-harness` (ADR 9) |
 | `flate2` | 1.1.11 | MIT OR Apache-2.0 | Run time | `weavon-embed` for gzip decoding, and through `zip` (ADR 9) |
 | `zlib-rs` | 0.6.8 | Zlib | Run time | Through `flate2` (ADR 9) |
-| `nix` | 0.31.3 | MIT | Run time and tests on Unix | `weavon-core` (feature `fs`). Tests in `weavon-native`, `weavon-citeproc`, and `weavon-org`. |
+| `nix` | 0.31.3 | MIT | Run time and tests on Unix | `weavon-core` (features `fs`, `mount`, `signal`, `time` and `user`). Tests in `weavon-native`, `weavon-citeproc`, and `weavon-org`. |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Run time and test tool | `weavon-cli`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, and `weavon-harness` |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | Run time, test tool, and tests | `weavon-cli`, `weavon-docx`, `weavon-highlight`, `weavon-ipynb`, `weavon-server`, `weavon-harness`, and tests in 26 crates |
 | `toml` | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | Test tool and tests | `weavon-harness`. Tests in `weavon-commonmark`, `weavon-html-reader`, `weavon-latex`, `weavon-markdown`, `weavon-markdown-writer`, and `weavon-native`. |
 | `cc` | 1.11.1 | MIT OR Apache-2.0 | Build | `weavon-lua` builds Lua 5.4.8 and LPeg 1.1.0. |
 | `compact_str` | 0.10.0 | MIT | Run time | `weavon-ast-core` (`Text` small-string storage; ADR 35) |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
+| `exacl`, `uuid` | 0.13.0, see `Cargo.lock` | MIT; Apache-2.0 OR MIT | Run time on macOS | `weavon-core` reads the ACL of each entry of the path of a trusted program (ADR 39) |
+| `cpu-time`, `winapi` | 1.0.0, 0.3.9 | MIT OR Apache-2.0 | Run time on Windows | `weavon-core` reads the processor time of the process with `GetProcessTimes` (ADR 18) |
+| `rustix`, `linux-raw-sys` | 1.1.6, 0.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Run time on Linux | `weavon-core` reads the extended attribute `system.posix_acl_access` of each entry of the path of a trusted program (ADR 39) |
 
 ## Candidates to study
 

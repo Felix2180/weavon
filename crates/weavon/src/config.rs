@@ -55,7 +55,8 @@ const MAX_CONFIG_BYTES: usize = 4 << 20;
 /// other copy of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFile {
-    /// The path of the file.
+    /// The path as the caller gave it. Relative paths in the file start
+    /// at its folder.
     pub path: String,
     /// The bytes of the file.
     pub bytes: Vec<u8>,
@@ -452,7 +453,7 @@ fn parse_project_text(
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::Option(format!("{path}: the file is not valid UTF-8").into()))?;
     let root = weavon_yaml::parse_single(text, weavon_yaml::Limits::default())
-        .map_err(|error| Error::Option(format!("{path}: {error}").into()))?;
+        .map_err(|error| Error::Option(error.in_file(path).into()))?;
     if let Some((line, control)) = control_character(&root, false) {
         return Err(Error::Option(
             format!(

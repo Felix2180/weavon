@@ -50,12 +50,18 @@ BENCH = ".github/workflows/benchmarks.yml"
 TIMING = ".github/workflows/timing.yml"
 IGNORED = ".github/workflows/ignored-tests.yml"
 FUZZ = ".github/workflows/fuzz.yml"
+VALIDATE = ".github/workflows/validate.yml"
+RECIPES = ".github/workflows/recipes.yml"
+DASHBOARD = ".github/workflows/dashboard.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (FUZZ, "fuzz", "Install the pinned nightly toolchain"): "setup: installs the nightly toolchain that cargo-fuzz needs",
     (FUZZ, "fuzz", "Install cargo-fuzz"): "setup: installs the pinned cargo-fuzz",
     (FUZZ, "fuzz", "Fuzz ${{ matrix.target }}"): "build: builds and runs one fuzz target; a crash fails the job and keeps its input",
     (TIMING, "timing", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (RECIPES, "recipes", "Install the Rust toolchain from rust-toolchain.toml"): _RUST + " for the weavon program of the recipe tests",
+    (DASHBOARD, "dashboard", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (DASHBOARD, "dashboard", "Build the release binary"): "build: the binary that the roundtrip check converts with",
     (TIMING, "timing", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the timing-tests check",
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",
     (CI, "musl", "Install the Rust toolchain and musl target"): _RUST + " and the musl target",
@@ -66,7 +72,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (BENCH, "benchmark", "Build WebAssembly bundles (core dist, core dist-wasm, pdf dist-wasm)"): "build: the measured WebAssembly bundles",
     (BENCH, "benchmark", "Run full benchmark suite"): "build: writes the result file that the bench-results gate step verifies",
     (CI, "check", "Install the Rust toolchain from rust-toolchain.toml and wasm32 target"): _RUST + " and the wasm32 target",
-    (CI, "check", "Install LuaJIT for the Neovim plugin tests"): "setup: installs LuaJIT for the neovim-plugin check",
+    (CI, "check", "Install LuaJIT and Vim for the editor plugin tests"): "setup: installs LuaJIT and Vim for the neovim-plugin and vim-plugin checks",
     (CI, "check", "Install Asciidoctor 2.0.26 with a SHA-256 check"): "setup: installs Asciidoctor for the asciidoc-grid check",
     (CI, "check", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check",
     (CI, "check", "Install the Pandoc 3.14 oracle with a SHA-256 check"): "setup: installs the oracle for the data-file units of the rust-tests check",
@@ -117,6 +123,11 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (DOCKER, "image", "Wait for the Linux release archives"): "setup: waits for the release archives that the image uses",
     (DOCKER, "image", "Log in to the GitHub Container Registry"): "setup: registry login",
     (DOCKER, "image", "Build and push the image"): "publish: the container gate checks the pushed image",
+    (VALIDATE, "validate", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (VALIDATE, "validate", "Install fonts and Poppler for the validation corpus"): "setup: installs the Noto fonts and pdftoppm and pdftotext for the visual-gate check",
+    (VALIDATE, "validate", "Install veraPDF 1.30.4 and EPUBCheck 5.4.0 with SHA-256 checks"): "setup: installs the checkers of the pdf-epub-compliance check",
+    (VALIDATE, "validate", "Build the weavon binary"): "build: the program that converts the validation corpus",
+    (VALIDATE, "validate", "Convert the validation corpus"): "build: writes the outputs and the manifest that the validate gate checks; a failed conversion is a record of the manifest",
 }
 
 
