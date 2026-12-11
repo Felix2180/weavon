@@ -2761,13 +2761,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/reader/layout.rs",
+      "path": "crates/weavon-pdf/src/reader/layout/running.rs",
       "text": "// Group lines near top 12% or bottom 12% of each page by (band, y_bucket, normalized_text).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/reader/layout.rs",
+      "path": "crates/weavon-pdf/src/reader/layout/cuts.rs",
       "text": "/// Detects a primary vertical gutter that covers `>= 35%` of the region height",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
