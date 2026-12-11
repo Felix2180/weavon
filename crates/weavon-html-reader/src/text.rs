@@ -362,9 +362,6 @@ fn plain_words(text: &str, mode: TextMode, extensions: Extensions, out: &mut Inl
     split_words(text, out)
 }
 
-/// Single-pass plain-word splitter: only falls back if a legacy CP1252
-/// control codepoint (U+0080..=U+009F, encoded as 0xC2 0x80..=0x9F) appears
-/// on the very first word; otherwise handles CP1252 inline.
 #[inline(always)]
 fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> bool {
     let bytes = text.as_bytes();
@@ -529,8 +526,6 @@ fn words_mapping_legacy(text: &str, legacy: bool, out: &mut Inlines) -> bool {
     true
 }
 
-/// Tells if `bytes` holds a character that the extensions or the legacy
-/// mapping make special.
 #[inline(always)]
 fn has_special_byte(
     bytes: &[u8],
