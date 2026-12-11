@@ -48,6 +48,32 @@ class BinaryScan(unittest.TestCase):
             self.assertGreaterEqual(wasted, length, (src, dst, length))
             self.assertTrue(any(dst in b.offsets and b.length >= length for b in blobs), (src, dst, length))
 
+    def test_zero_runs_inside_a_copy_do_not_hide_it(self):
+        blob = bytearray(noise(4096, 70))
+        for at in (0, 1953, 3906):
+            blob[at : at + 32] = bytes(32)
+        for first, second in ((3906, 3906 * 3), (3906 * 2, 3906 * 5), (0, 3906 * 4)):
+            data = bytearray(noise(3906 * 6, 71))
+            data[first : first + 4096] = blob
+            data[second : second + 4096] = blob
+            blobs, _, wasted = scan(bytes(data))
+            self.assertEqual([(b.length, b.offsets) for b in blobs], [(4096, (first, second))])
+            self.assertEqual(wasted, 4096)
+
+    def test_sparse_table_is_found_at_any_offset(self):
+        rng = random.Random(72)
+        base = noise(30000, 73)
+        found = 0
+        for _ in range(200):
+            zero_rows = set(rng.sample(range(64), 32))
+            table = b"".join(bytes(64) if row in zero_rows else rng.randbytes(64) for row in range(64))
+            first = rng.randrange(0, 12000)
+            second = rng.randrange(first, len(base) + 1)
+            data = base[:first] + table + base[first:second] + table + base[second:]
+            blobs, _, wasted = scan(data)
+            found += any(b.length >= 4096 and second + 4096 - first in {o - b.offsets[0] for o in b.offsets} for b in blobs)
+        self.assertEqual(found, 200)
+
     def test_adjacent_copies_count_each_copy_once(self):
         blob = noise(4500, 7)
         data = noise(100, 8) + b"\x01" + blob * 3 + b"\x02" + noise(100, 9)
