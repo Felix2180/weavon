@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 
 mod programs;
 mod refused;
+mod shown;
 
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 
