@@ -396,6 +396,15 @@ impl LossReport {
 
     /// Writes the report in one of the three forms. The text form has no
     /// color.
+    ///
+    /// ```
+    /// use weavon::DiagnosticFormat;
+    /// use weavon::audit::LossReport;
+    ///
+    /// let report = LossReport::new("a\u{1b}[2J", "plain", Vec::new());
+    /// let text: String = report.render(DiagnosticFormat::Human, true, "1.0.0");
+    /// assert!(text.starts_with("Loss report a\u{241b}[2J -> plain: 0 event(s)"));
+    /// ```
     pub fn render(&self, format: DiagnosticFormat, tool_version: &str) -> String {
         match format {
             DiagnosticFormat::Human => self.render_human(false).into_string(),

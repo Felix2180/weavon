@@ -342,6 +342,17 @@ impl std::fmt::Write for TerminalText {
 ///   = help: Pandoc extension names use '_'
 ///   = suggestion: fenced_divs
 /// ```
+///
+/// Each control character of a message or a file name shows as one visible
+/// character, so the text cannot control a terminal:
+///
+/// ```
+/// use weavon_core::{Diagnostic, SourceMap, render_human};
+///
+/// let warning = Diagnostic::warning("w", "a\u{1b}[2Jb");
+/// let text: String = render_human(&[warning], &SourceMap::new(), false);
+/// assert_eq!(text, "warning[w]: a\u{241b}[2Jb\n");
+/// ```
 pub fn render_human(diagnostics: &[Diagnostic], sources: &SourceMap, color: bool) -> TerminalText {
     let mut out = TerminalText::new(color);
     for (index, diagnostic) in diagnostics.iter().enumerate() {
