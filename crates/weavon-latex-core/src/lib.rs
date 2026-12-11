@@ -8,6 +8,8 @@ pub mod escape;
 pub mod highlight;
 pub mod sink;
 
+use std::ops::ControlFlow;
+
 use weavon_ast::{Block, Inline, MathType, Row, Text};
 use weavon_layout_core::{FastLine, Sink};
 
@@ -288,7 +290,7 @@ pub fn fast_plain_latex_run<'a>(
         if cur.idx >= len {
             break;
         }
-        if !slow_inline_step(sink, escape_buf, inlines, cfg, &mut cur) {
+        if slow_inline_step(sink, escape_buf, inlines, cfg, &mut cur).is_break() {
             break;
         }
     }
@@ -334,7 +336,7 @@ fn fast_line_run<'a>(
     while cur.idx < len {
         match &inlines[cur.idx] {
             Inline::Str(text) => {
-                if !fast_line_str(fast, escape_buf, inlines, text, cfg, cur) {
+                if fast_line_str(fast, escape_buf, inlines, text, cfg, cur).is_break() {
                     break;
                 }
             }
@@ -431,17 +433,17 @@ fn fast_line_str<'a>(
     text: &Text,
     cfg: FastLatexConfig,
     cur: &mut RunCursor<'a>,
-) -> bool {
+) -> ControlFlow<()> {
     if text.is_empty() {
         cur.res.saw_non_empty = true;
         cur.step(inlines);
-        return true;
+        return ControlFlow::Continue(());
     }
     let word: &str = if is_plain_text(text) {
         text.as_str()
     } else {
         if cur.after_brk && text.starts_with('\u{a0}') {
-            return false;
+            return ControlFlow::Break(());
         }
         escape_buf.clear();
         escape::escape_into(
@@ -454,10 +456,10 @@ fn fast_line_str<'a>(
         if escape_buf.is_empty() {
             cur.res.saw_non_empty = true;
             cur.step(inlines);
-            return true;
+            return ControlFlow::Continue(());
         }
         if !escape_buf.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-            return false;
+            return ControlFlow::Break(());
         }
         escape_buf.as_str()
     };
@@ -470,23 +472,23 @@ fn fast_line_str<'a>(
             if fast.write_word_space(word) {
                 cur.res.saw_non_empty = true;
                 cur.step_with_space(inlines.get(cur.idx + 1));
-                return true;
+                return ControlFlow::Continue(());
             }
-            return false;
+            return ControlFlow::Break(());
         }
         if fast.write_word_no_space(word) {
             cur.res.saw_non_empty = true;
             cur.step(inlines);
-            return true;
+            return ControlFlow::Continue(());
         }
-        return false;
+        return ControlFlow::Break(());
     }
     if fast.write_word_no_space(word) {
         cur.res.saw_non_empty = true;
         cur.step(inlines);
-        return true;
+        return ControlFlow::Continue(());
     }
-    false
+    ControlFlow::Break(())
 }
 
 #[inline(always)]
@@ -496,12 +498,12 @@ fn slow_inline_step<'a>(
     inlines: &'a [Inline],
     cfg: FastLatexConfig,
     cur: &mut RunCursor<'a>,
-) -> bool {
+) -> ControlFlow<()> {
     let wraps = cfg.wraps;
     match &inlines[cur.idx] {
         Inline::Str(text) => {
             if cur.after_brk && text.starts_with('\u{a0}') {
-                return false;
+                return ControlFlow::Break(());
             }
             cur.res.saw_non_empty = true;
             if is_plain_text(text) {
@@ -510,7 +512,7 @@ fn slow_inline_step<'a>(
                 {
                     sink.text_sized_space(text, text.len());
                     cur.step_with_space(Some(next));
-                    return true;
+                    return ControlFlow::Continue(());
                 }
                 sink.text_sized(text, text.len());
             } else {
@@ -530,7 +532,7 @@ fn slow_inline_step<'a>(
                         {
                             sink.text_sized_space(escape_buf, escape_buf.len());
                             cur.step_with_space(Some(next));
-                            return true;
+                            return ControlFlow::Continue(());
                         }
                         sink.text_sized(escape_buf, escape_buf.len());
                     } else {
@@ -601,9 +603,9 @@ fn slow_inline_step<'a>(
             }
             cur.step(inlines);
         }
-        _ => return false,
+        _ => return ControlFlow::Break(()),
     }
-    true
+    ControlFlow::Continue(())
 }
 
 /// Checks whether `inlines` can be fully rendered by [`fast_plain_latex_run`]
