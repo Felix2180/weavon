@@ -544,7 +544,6 @@ pub(super) fn parse_json(
     };
     let has_header = parse_bool_attr(spec.header, true, path, "header", context)?;
     let limit = parse_usize_attr(spec.limit, path, "limit", context)?;
-    let max_cells = context.limits.max_table_cells;
 
     let Some(first) = items.next() else {
         return Ok(JsonOutcome::Blocks(Vec::new()));
@@ -561,82 +560,7 @@ pub(super) fn parse_json(
             for item in items.take(cap.saturating_sub(1)) {
                 slice.push(item);
             }
-            let mut keys: Vec<String> = Vec::new();
-            let mut key_index: HashMap<&str, usize> = HashMap::new();
-            for item in &slice {
-                if !item.is_object() {
-                    return Err(fail(
-                        context,
-                        "E_INCLUDE_DIRECTIVE",
-                        format!(
-                            "{path}: JSON table array mixes Object and {}",
-                            item.type_name()
-                        ),
-                        "ensure all elements in the JSON array are objects",
-                    ));
-                }
-                for (k, _) in item.entries() {
-                    if !key_index.contains_key(k) {
-                        key_index.insert(k, keys.len());
-                        keys.push(k.to_owned());
-                    }
-                }
-            }
-            if keys.is_empty() {
-                return Ok(JsonOutcome::Blocks(Vec::new()));
-            }
-            let selected = select_column_indices(&keys, true, spec.columns, path, context)?;
-            let total_rows = slice.len() + usize::from(has_header);
-            check_cell_limit(total_rows, selected.len(), max_cells, path, context)?;
-
-            // Map only selected key names to their projected slot positions.
-            let mut selected_slots: Vec<(&str, Vec<usize>)> = Vec::with_capacity(selected.len());
-            for (slot, &key_idx) in selected.iter().enumerate() {
-                let Some(key) = keys.get(key_idx).map(String::as_str) else {
-                    continue;
-                };
-                match selected_slots.binary_search_by(|(k, _)| (*k).cmp(key)) {
-                    Ok(i) => {
-                        if let Some((_, slots)) = selected_slots.get_mut(i) {
-                            slots.push(slot);
-                        }
-                    }
-                    Err(i) => selected_slots.insert(i, (key, vec![slot])),
-                }
-            }
-
-            let mut rows = Vec::with_capacity(total_rows);
-            if has_header {
-                let cells = selected
-                    .iter()
-                    .map(|&idx| text_cell(keys.get(idx).map_or("", String::as_str)))
-                    .collect();
-                rows.push(Row {
-                    cells,
-                    ..Row::default()
-                });
-            }
-            for item in &slice {
-                let mut cells = vec![Cell::default(); selected.len()];
-                for (k, v) in item.entries() {
-                    if let Ok(i) = selected_slots.binary_search_by(|(key, _)| (*key).cmp(k))
-                        && let Some((_, slots)) = selected_slots.get(i)
-                    {
-                        let rendered = text_cell(&format_json_cell(v));
-                        for &slot in slots {
-                            if let Some(cell) = cells.get_mut(slot) {
-                                *cell = rendered.clone();
-                            }
-                        }
-                    }
-                }
-                rows.push(Row {
-                    cells,
-                    ..Row::default()
-                });
-            }
-            let table = build_table(rows, selected.len(), has_header, spec);
-            Ok(JsonOutcome::Blocks(vec![table]))
+            json_object_table(&slice, has_header, spec, path, context)
         }
         JsonKind::Array => {
             let max_rows = match limit {
@@ -652,67 +576,7 @@ pub(super) fn parse_json(
             for item in items.take(max_rows.saturating_sub(1)) {
                 slice.push(item);
             }
-            let mut width = 0usize;
-            for item in &slice {
-                if !item.is_array() {
-                    return Err(fail(
-                        context,
-                        "E_INCLUDE_DIRECTIVE",
-                        format!(
-                            "{path}: JSON table array mixes Array and {}",
-                            item.type_name()
-                        ),
-                        "ensure all elements in the JSON array are arrays",
-                    ));
-                }
-                width = width.max(item.len());
-            }
-            if width == 0 {
-                return Ok(JsonOutcome::Blocks(Vec::new()));
-            }
-            // Resolve selected columns BEFORE allocating any row slots.
-            let mut header_names = if has_header && let Some(first_row) = slice.first() {
-                first_row
-                    .items()
-                    .map(|val| format_json_cell(val).trim().to_owned())
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            header_names.resize(width, String::new());
-            let selected =
-                select_column_indices(&header_names, has_header, spec.columns, path, context)?;
-            check_cell_limit(slice.len(), selected.len(), max_cells, path, context)?;
-
-            let mut col_slots: Vec<Vec<usize>> = vec![Vec::new(); width];
-            for (slot, &col_idx) in selected.iter().enumerate() {
-                if let Some(slots) = col_slots.get_mut(col_idx) {
-                    slots.push(slot);
-                }
-            }
-
-            let mut rows = Vec::with_capacity(slice.len());
-            for item in &slice {
-                let mut cells = vec![Cell::default(); selected.len()];
-                for (col_idx, val) in item.items().enumerate() {
-                    if let Some(slots) = col_slots.get(col_idx)
-                        && !slots.is_empty()
-                    {
-                        let rendered = text_cell(&format_json_cell(val));
-                        for &slot in slots {
-                            if let Some(cell) = cells.get_mut(slot) {
-                                *cell = rendered.clone();
-                            }
-                        }
-                    }
-                }
-                rows.push(Row {
-                    cells,
-                    ..Row::default()
-                });
-            }
-            let table = build_table(rows, selected.len(), has_header, spec);
-            Ok(JsonOutcome::Blocks(vec![table]))
+            json_array_table(&slice, has_header, spec, path, context)
         }
         _ => Err(fail(
             context,
@@ -724,6 +588,166 @@ pub(super) fn parse_json(
             "use an array of objects or an array of arrays",
         )),
     }
+}
+
+/// Builds the table of a JSON array of objects: one column for each key,
+/// in the order of first use.
+fn json_object_table(
+    slice: &[JsonValue<'_>],
+    has_header: bool,
+    spec: &TableSpec<'_>,
+    path: &str,
+    context: &mut Context,
+) -> Result<JsonOutcome> {
+    let max_cells = context.limits.max_table_cells;
+    let mut keys: Vec<String> = Vec::new();
+    let mut key_index: HashMap<&str, usize> = HashMap::new();
+    for item in slice {
+        if !item.is_object() {
+            return Err(fail(
+                context,
+                "E_INCLUDE_DIRECTIVE",
+                format!(
+                    "{path}: JSON table array mixes Object and {}",
+                    item.type_name()
+                ),
+                "ensure all elements in the JSON array are objects",
+            ));
+        }
+        for (k, _) in item.entries() {
+            if !key_index.contains_key(k) {
+                key_index.insert(k, keys.len());
+                keys.push(k.to_owned());
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Ok(JsonOutcome::Blocks(Vec::new()));
+    }
+    let selected = select_column_indices(&keys, true, spec.columns, path, context)?;
+    let total_rows = slice.len() + usize::from(has_header);
+    check_cell_limit(total_rows, selected.len(), max_cells, path, context)?;
+
+    // Map only selected key names to their projected slot positions.
+    let mut selected_slots: Vec<(&str, Vec<usize>)> = Vec::with_capacity(selected.len());
+    for (slot, &key_idx) in selected.iter().enumerate() {
+        let Some(key) = keys.get(key_idx).map(String::as_str) else {
+            continue;
+        };
+        match selected_slots.binary_search_by(|(k, _)| (*k).cmp(key)) {
+            Ok(i) => {
+                if let Some((_, slots)) = selected_slots.get_mut(i) {
+                    slots.push(slot);
+                }
+            }
+            Err(i) => selected_slots.insert(i, (key, vec![slot])),
+        }
+    }
+
+    let mut rows = Vec::with_capacity(total_rows);
+    if has_header {
+        let cells = selected
+            .iter()
+            .map(|&idx| text_cell(keys.get(idx).map_or("", String::as_str)))
+            .collect();
+        rows.push(Row {
+            cells,
+            ..Row::default()
+        });
+    }
+    for item in slice {
+        let mut cells = vec![Cell::default(); selected.len()];
+        for (k, v) in item.entries() {
+            if let Ok(i) = selected_slots.binary_search_by(|(key, _)| (*key).cmp(k))
+                && let Some((_, slots)) = selected_slots.get(i)
+            {
+                let rendered = text_cell(&format_json_cell(v));
+                for &slot in slots {
+                    if let Some(cell) = cells.get_mut(slot) {
+                        *cell = rendered.clone();
+                    }
+                }
+            }
+        }
+        rows.push(Row {
+            cells,
+            ..Row::default()
+        });
+    }
+    let table = build_table(rows, selected.len(), has_header, spec);
+    Ok(JsonOutcome::Blocks(vec![table]))
+}
+
+/// Builds the table of a JSON array of arrays. With `has_header`, the
+/// first array holds the column names.
+fn json_array_table(
+    slice: &[JsonValue<'_>],
+    has_header: bool,
+    spec: &TableSpec<'_>,
+    path: &str,
+    context: &mut Context,
+) -> Result<JsonOutcome> {
+    let max_cells = context.limits.max_table_cells;
+    let mut width = 0usize;
+    for item in slice {
+        if !item.is_array() {
+            return Err(fail(
+                context,
+                "E_INCLUDE_DIRECTIVE",
+                format!(
+                    "{path}: JSON table array mixes Array and {}",
+                    item.type_name()
+                ),
+                "ensure all elements in the JSON array are arrays",
+            ));
+        }
+        width = width.max(item.len());
+    }
+    if width == 0 {
+        return Ok(JsonOutcome::Blocks(Vec::new()));
+    }
+    // Resolve selected columns BEFORE allocating any row slots.
+    let mut header_names = if has_header && let Some(first_row) = slice.first() {
+        first_row
+            .items()
+            .map(|val| format_json_cell(val).trim().to_owned())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    header_names.resize(width, String::new());
+    let selected = select_column_indices(&header_names, has_header, spec.columns, path, context)?;
+    check_cell_limit(slice.len(), selected.len(), max_cells, path, context)?;
+
+    let mut col_slots: Vec<Vec<usize>> = vec![Vec::new(); width];
+    for (slot, &col_idx) in selected.iter().enumerate() {
+        if let Some(slots) = col_slots.get_mut(col_idx) {
+            slots.push(slot);
+        }
+    }
+
+    let mut rows = Vec::with_capacity(slice.len());
+    for item in slice {
+        let mut cells = vec![Cell::default(); selected.len()];
+        for (col_idx, val) in item.items().enumerate() {
+            if let Some(slots) = col_slots.get(col_idx)
+                && !slots.is_empty()
+            {
+                let rendered = text_cell(&format_json_cell(val));
+                for &slot in slots {
+                    if let Some(cell) = cells.get_mut(slot) {
+                        *cell = rendered.clone();
+                    }
+                }
+            }
+        }
+        rows.push(Row {
+            cells,
+            ..Row::default()
+        });
+    }
+    let table = build_table(rows, selected.len(), has_header, spec);
+    Ok(JsonOutcome::Blocks(vec![table]))
 }
 
 /// Resolves an RFC 6901 JSON Pointer (`""` or `"/a/0/b~1c~0d"`) on `root`.
