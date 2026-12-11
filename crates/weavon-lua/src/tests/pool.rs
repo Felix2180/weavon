@@ -506,6 +506,52 @@ fn a_document_after_a_failed_change_of_the_locale_sees_the_first_locale() {
     }
 }
 
+/// A document changes the number locale of the process, in its run or in a
+/// finalizer that runs after the run. The next document of the filter
+/// starts in the locale of each category from before the change, with the
+/// pool and without it. Each run of Pandoc starts in the locale of the
+/// environment. The new locale has the decimal point of the C locale, so a
+/// test on another thread gives the same numbers.
+#[test]
+fn a_document_after_a_change_of_the_number_locale_sees_the_first_locale() {
+    let filter = LuaFilter {
+        path: "locale.lua",
+        source: br"
+        local function change()
+          assert(os.setlocale('C.UTF-8', 'numeric') or os.setlocale('en_US.UTF-8', 'numeric'))
+        end
+        function Pandoc(doc)
+          local text = pandoc.utils.stringify(doc)
+          local start = os.setlocale(nil, 'all')
+          if text == 'run' then
+            change()
+            assert(os.setlocale(nil, 'all') ~= start, 'no change')
+          elseif text == 'finalizer' then
+            setmetatable({}, { __gc = change })
+          end
+          return pandoc.Pandoc({ pandoc.Para({ pandoc.Str(start) }) })
+        end",
+    };
+    for change in ["run", "finalizer"] {
+        for pooled in [true, false] {
+            let _guard = pooled.then(enable_thread_pool);
+            let env = FilterEnvironment::new("html");
+            let mut ctx = Context::pure();
+            let mut before = doc_with_text("read");
+            apply_filter(&mut before, &filter, &env, &mut ctx).unwrap();
+            let mut changing = doc_with_text(change);
+            apply_filter(&mut changing, &filter, &env, &mut ctx).unwrap();
+            let mut after = doc_with_text("read");
+            apply_filter(&mut after, &filter, &env, &mut ctx).unwrap();
+            assert_eq!(
+                first_str(&after),
+                first_str(&before),
+                "{change} pooled {pooled}"
+            );
+        }
+    }
+}
+
 /// The functions that each run installs: `warn` with the log, `pandoc.read`,
 /// `pandoc.write`, `pandoc.utils.citeproc`, `pandoc.template.compile`, the
 /// system functions, `pandoc.pipe` and `pandoc.path.exists`. The first
