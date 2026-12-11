@@ -31,7 +31,8 @@ An accepted record that uses a name or a rule of a proposed record says so in it
 Two scripts check that the records and the workspace agree. Each script needs no compile.
 
 - `python3 tools/check_adrs.py` checks the records. It fails in these cases.
-  - This index is missing, has no record table, or names a missing file. A record has no row in the table of this index.
+  - This index is missing or has no record table. A record has no row in the table of this index.
+  - A file of this folder links to a file that does not exist. The check reads the file part of each relative link, also of a link out of this folder.
   - A file in this folder has a name that is not a record name, `README.md` or `review-sheet.md`.
   - The first line of a record is not a `# ` title. The first line with text under the title is not `Status. Proposed.` or `Status. Accepted.`, with more text after it when necessary.
   - A record has no `## Context`, `## Decision`, `## Reasons` or `## Rejected options` section.

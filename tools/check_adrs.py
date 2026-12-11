@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the index, the status, the sections and the locator vectors of the decision records in docs/adr/."""
+"""Check the index, the links, the status, the sections and the locator vectors of the decision records in docs/adr/."""
 
 from __future__ import annotations
 
@@ -81,9 +81,10 @@ def check(folder: Path) -> list[str]:
         return [f"{index}: missing"]
     index_lines = index.read_text(encoding="utf-8").splitlines()
     errors = [
-        f"README.md names {name}, which does not exist"
-        for name in sorted(local_links("\n".join(index_lines)))
-        if not (folder / name).is_file()
+        f"{path.name} names {target}, which does not exist"
+        for path in sorted(folder.glob("*.md"))
+        for target in sorted(set(LINK.findall(path.read_text(encoding="utf-8"))))
+        if ":" not in target and not (folder / target).exists()
     ]
     rows = table_rows(index_lines, INDEX_HEADER)
     if rows is None:
