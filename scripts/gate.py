@@ -129,6 +129,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/timing.yml": {"--profile timing": True},
+    ".github/workflows/dashboard.yml": {"--profile dashboard": True},
     ".github/workflows/font-metrics.yml": {"--profile font-metrics": True},
     ".github/workflows/recipes.yml": {"--profile recipes": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
@@ -313,6 +314,12 @@ def cmd_check(
         return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:160]}")
 
     return _run
+
+
+def check_roundtrip(ctx: GateContext) -> Result:
+    weavon = os.environ.get("WEAVON_BIN") or "target/release/weavon"
+    argv = [PYTHON, "-B", "tools/roundtrip/run.py", "--weavon", weavon, "--out", "target/roundtrip/result.json", "--baseline", "benchmarks/roundtrip/baseline.json"]
+    return cmd_check(argv)(ctx)
 
 
 def visible(paths: Iterable[Path]) -> list[Path]:
@@ -2122,7 +2129,8 @@ CHECKS: list[Check] = [
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("adr-records", cmd_check([PYTHON, "-B", "tools/check_adrs.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/adr/ index, record status and required record sections"),
     Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
-    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck"), "site/ matches site generator output"),
+    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck", "dashboard"), "site/ matches site generator output"),
+    Check("dashboard-data", cmd_check([PYTHON, "-B", "tools/site/check_dashboard.py"]), ("dashboard",), "site/data/latest.json matches its schema, and its summary counts match its rows"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/ISSUES.md table sorting and closed rows"),
     Check("generated-files", check_generated_files, ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Generated files match the output of their generator"),
     # The licence index is private to the maintainer machine, so CI does not list this check.
@@ -2149,6 +2157,12 @@ CHECKS: list[Check] = [
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
+    Check(
+        "roundtrip",
+        check_roundtrip,
+        ("dashboard",),
+        "Round-trip scores through Markdown are not lower, and no more conversions fail, than in benchmarks/roundtrip/baseline.json",
+    ),
     Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
     Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),

@@ -951,6 +951,57 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             reason = self.assertFails(reason)
             self.assertIn("exit code 1", reason)
 
+    @planted_fault("dashboard-data")
+    def test_dashboard_data_fails_on_a_summary_count_that_differs_from_the_rows(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dashboard-") as tmp:
+            root = Path(tmp)
+            for rel in ("tools/site/check_dashboard.py", "site/data/latest.json", "site/data/dashboard.schema.json"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(gate.ROOT / rel, root / rel)
+            check = gate.CHECKS_BY_NAME["dashboard-data"]
+            ctx = gate.GateContext(root=root, profile="dashboard", log_path=root / "log")
+            self.assertPasses(check.run(ctx))
+            latest = root / "site/data/latest.json"
+            report = json.loads(latest.read_text(encoding="utf-8"))
+            report["summary"]["options"]["total"] += 1
+            latest.write_text(json.dumps(report), encoding="utf-8")
+            reason = self.assertFails(check.run(ctx))
+            log = (root / "log").read_text(encoding="utf-8")
+        self.assertIn("exit code 1", reason)
+        self.assertIn("$.summary.options.total", log)
+
+    @planted_fault("roundtrip")
+    def test_roundtrip_fails_when_a_score_is_lower_than_the_baseline(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-roundtrip-") as tmp:
+            root = Path(tmp)
+            for rel in ("tools/roundtrip/run.py", "tools/roundtrip/corpus.py", "tools/tool_missing.py"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(gate.ROOT / rel, root / rel)
+            (root / "tools/roundtrip/files.txt").write_text("markdown doc.md\n", encoding="utf-8")
+            (root / "doc.md").write_text("# Title\n", encoding="utf-8")
+            baseline = {"summary": {"markdown": {"files": 1, "errors": 0, "text": 100.0, "structure": 100.0}}}
+            (root / "benchmarks/roundtrip").mkdir(parents=True)
+            (root / "benchmarks/roundtrip/baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["roundtrip"]
+            ctx = gate.GateContext(root=root, profile="dashboard", log_path=root / "log")
+            env = {key: value for key, value in os.environ.items() if key != "WEAVON_BIN"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIs(check.run(ctx).status, gate.Status.SKIP)
+            weavon = root / "target/release/weavon"
+            weavon.parent.mkdir(parents=True)
+            weavon.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "weavon 0" && exit 0\nexit 3\n', encoding="utf-8")
+            weavon.chmod(0o755)
+            with mock.patch.dict(os.environ, env, clear=True):
+                reason = self.assertFails(check.run(ctx))
+            log = (root / "log").read_text(encoding="utf-8")
+            weavon.rename(root / "weavon")
+            with mock.patch.dict(os.environ, env | {"WEAVON_BIN": str(root / "weavon")}, clear=True):
+                self.assertFails(check.run(ctx))
+            env_log = (root / "log").read_text(encoding="utf-8")
+        self.assertIn("exit code 1", reason)
+        self.assertIn("markdown: the text score 0.0 is lower than the baseline 100.0", log)
+        self.assertGreater(env_log.count("markdown: the text score 0.0"), 1)
+
     @planted_fault("site-recorded")
     def test_site_recorded_fails_on_an_unrecorded_result_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-site-unrecorded-") as tmp:
