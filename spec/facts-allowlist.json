@@ -1291,37 +1291,37 @@
       "reason": "non-fact quantity (pandoc-3.13) on line whose Pandoc 3.14 span is bound or structurally checked"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// 300 seconds, a 30-second idle timeout, and 10 redirects.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 seconds)"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// Makes a request with the default limits: 1 GiB, a time limit of",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// The default largest body size: 1 GiB, the default of",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/limits.rs",
       "text": "/// The default nesting limit is safe on a thread with a 2 MB stack. The",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// access to real files stops the read after `max_bytes + 1` bytes;",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-core/src/context.rs",
+      "path": "crates/weavon-core/src/context/host.rs",
       "text": "/// stops after `max_bytes + 1` bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
