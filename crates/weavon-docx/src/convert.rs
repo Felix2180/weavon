@@ -9,6 +9,7 @@ mod runs;
 mod tables;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use weavon_archive::opc::resolve_target;
@@ -65,39 +66,14 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         err.native_refusal("DOCX", mode)
             .unwrap_or_else(|| map_open_error(err))
     })?;
-    let source = if context.preserve_office_shadow() {
-        context.office_shadow = None;
-        let mut entries = BTreeMap::new();
-        let names: Vec<_> = zip.entry_names().into_iter().map(str::to_owned).collect();
-        for name in names {
-            context.check_deadline()?;
-            if let Some(bytes) = zip.read(&name).map_err(map_read_error)? {
-                entries.insert(name, bytes);
-            }
-        }
-        Some(Arc::new(SourcePackage { entries }))
-    } else {
-        None
-    };
+    let source = snapshot_package(&mut zip, context)?;
     let mut archive = match &source {
         Some(source) => PartSource::Snapshot(source),
         None => PartSource::Zip(Box::new(zip)),
     };
     let xml_limits = XmlLimits::for_document(context);
 
-    let root_rels_bytes = archive
-        .read("_rels/.rels")
-        .map_err(map_read_error)?
-        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let root_rels_doc = parse_xml_strict(root_rels_bytes, &xml_limits)?;
-    let root_rels = parse_relationships(&root_rels_doc);
-    let main_target = root_rels
-        .iter()
-        .find(|r| !r.external && r.kind.ends_with("/officeDocument"))
-        .map(|r| r.target.as_str())
-        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let main_part = resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    drop(root_rels_doc);
+    let main_part = main_part_path(&mut archive, &xml_limits)?;
 
     // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the relationships of the main part from `word/_rels/`
     // and resolves their targets against `word/`, wherever the main part is.
@@ -111,28 +87,13 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         )
     };
     let doc_rels = load_part_rels(&mut archive, &rels_part, &xml_limits)?;
-    let child = |kind| main_child_part(&rels_part, &doc_rels, kind, native);
-    let styles = load_optional_part(&mut archive, child("/styles"), &xml_limits)?
-        .map(|doc| StyleSheet::parse(&doc))
-        .unwrap_or_default();
-    let numbering = match load_optional_part_bytes(&mut archive, child("/numbering")) {
-        Some(bytes) => optional_part(Numbering::parse_bytes(bytes, &xml_limits))?,
-        None => None,
-    }
-    .unwrap_or_default();
-
-    let footnotes = load_notes_part(&mut archive, child("/footnotes"), "footnote", &xml_limits)?;
-    let endnotes = load_notes_part(&mut archive, child("/endnotes"), "endnote", &xml_limits)?;
-    let comments = load_comments_part(&mut archive, child("/comments"), &xml_limits)?;
+    let parts = DocParts::load(&mut archive, &rels_part, &doc_rels, native, &xml_limits)?;
 
     let main_bytes = archive
         .read(&main_part)
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
 
-    let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
-    let max_expanded_text_bytes = context.limits.max_archive_size;
-    let native = context.compat_mode().is_native();
     let native_features = native || options.native_features;
     // Accept and reject modes must regenerate revision-bearing documents.
     // Replaying the package could also restore revisions outside the body.
@@ -143,52 +104,16 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         })
         .map(|source| OfficeShadow::new(OfficeFamily::Docx, Arc::clone(source)));
     let replay = shadow.is_some();
-    let mut conv = Converter {
-        archive: &mut archive,
+    let mut conv = Converter::new(
+        &mut archive,
         shadow,
         context,
         options,
-        styles: &styles,
-        numbering: &numbering,
-        footnotes: &footnotes,
-        endnotes: &endnotes,
-        comments: &comments,
-        active_notes: Default::default(),
-        active_comments: HashSet::new(),
-        expanded_nodes_used: 0,
-        max_expanded_nodes,
-        expanded_text_bytes_used: 0,
-        max_expanded_text_bytes,
-        media_cache: HashMap::new(),
-        raw_scratch: Vec::new(),
-        run_atoms: Vec::new(),
-        run_text_buf: String::with_capacity(512),
-        inline_scratch: Vec::with_capacity(64),
-        table_cells_used: 0,
-        depth: 0,
-        page_width: DEFAULT_PAGE_WIDTH,
-        references: BTreeMap::new(),
-        loose_comments: native_features.then(Vec::new),
-        has_anchors: false,
-        anchor_count: 0,
-        has_hash_links: false,
-        heading_bookmarks: Vec::new(),
-        has_notes: false,
-        has_tracked_changes: false,
-        has_comments: false,
-        has_mergeable_para: false,
-        moved_mark_text: Vec::new(),
-        has_needs_normalize: false,
-        has_meta_divs: false,
-        has_headings: false,
-        has_nested_headings: false,
-        has_bibl: false,
-        needs_post_trim: false,
-        in_code_para: false,
-    };
+        &parts,
+        native_features,
+    );
 
-    let has_external_tables =
-        footnotes.has_tables() || endnotes.has_tables() || comments.has_tables();
+    let has_external_tables = parts.has_external_tables();
     let capacity = (main_bytes.len() / 512).min(16_384);
     let mut stream = BodyStream {
         conv: &mut conv,
@@ -282,35 +207,92 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         nest_comment_ends(&mut doc, context.limits.max_nesting_depth);
     }
 
-    if let (Some(mut shadow), Some(raw), Some(origins)) = (shadow, raw_xml, provenance) {
-        for (block, origin) in doc.blocks.iter().zip(origins.into_iter().skip(meta_blocks)) {
-            let Some(original) = origin.and_then(|range| raw.get(range)) else {
-                continue;
-            };
-            if let [Some(xml)] = original {
-                shadow.record_block(block, Arc::clone(xml));
-            } else if original.iter().all(Option::is_some) {
-                let xml: String = original.iter().filter_map(Option::as_deref).collect();
-                shadow.record_block(block, xml);
-            }
-        }
-        shadow
-            .blocks
-            .entry(crate::shadow::document_hash(&doc))
-            .or_default();
-        for &(key, separator) in crate::writer::CORE_PROPERTY_SEPARATORS {
-            if let Some(value) = doc.meta.0.get(key) {
-                let text = crate::writer::metadata::core_value(value, separator);
-                shadow
-                    .blocks
-                    .entry(crate::shadow::meta_property_hash(key, &text))
-                    .or_default();
-            }
-        }
-        shadow.archive = Some(Arc::from(bytes));
-        context.office_shadow = Some(shadow);
+    if let (Some(shadow), Some(raw), Some(origins)) = (shadow, raw_xml, provenance) {
+        context.office_shadow = Some(record_shadow(
+            shadow,
+            &raw,
+            origins,
+            &doc,
+            meta_blocks,
+            bytes,
+        ));
     }
     Ok(doc)
+}
+
+/// Reads every entry of the package into a snapshot when the reader keeps
+/// the Office shadow, so the writer can replay the parts it does not change.
+fn snapshot_package(
+    zip: &mut Archive<'_>,
+    context: &mut Context,
+) -> Result<Option<Arc<SourcePackage>>> {
+    if !context.preserve_office_shadow() {
+        return Ok(None);
+    }
+    context.office_shadow = None;
+    let mut entries = BTreeMap::new();
+    let names: Vec<_> = zip.entry_names().into_iter().map(str::to_owned).collect();
+    for name in names {
+        context.check_deadline()?;
+        if let Some(bytes) = zip.read(&name).map_err(map_read_error)? {
+            entries.insert(name, bytes);
+        }
+    }
+    Ok(Some(Arc::new(SourcePackage { entries })))
+}
+
+/// Returns the path of the main document part from the package relationships.
+fn main_part_path(archive: &mut PartSource<'_>, xml_limits: &XmlLimits) -> Result<String> {
+    let root_rels_bytes = archive
+        .read("_rels/.rels")
+        .map_err(map_read_error)?
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+    let root_rels_doc = parse_xml_strict(root_rels_bytes, xml_limits)?;
+    let root_rels = parse_relationships(&root_rels_doc);
+    let main_target = root_rels
+        .iter()
+        .find(|r| !r.external && r.kind.ends_with("/officeDocument"))
+        .map(|r| r.target.as_str())
+        .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
+    resolve_target("", main_target).ok_or_else(|| Error::Some(DOC_ERROR.into()))
+}
+
+/// Records the source XML of each top-level block, and the hashes of the
+/// document and of its core properties, in the Office shadow.
+fn record_shadow(
+    mut shadow: OfficeShadow,
+    raw: &[Option<Arc<str>>],
+    origins: Vec<Option<Range<usize>>>,
+    doc: &Pandoc,
+    meta_blocks: usize,
+    bytes: &[u8],
+) -> OfficeShadow {
+    for (block, origin) in doc.blocks.iter().zip(origins.into_iter().skip(meta_blocks)) {
+        let Some(original) = origin.and_then(|range| raw.get(range)) else {
+            continue;
+        };
+        if let [Some(xml)] = original {
+            shadow.record_block(block, Arc::clone(xml));
+        } else if original.iter().all(Option::is_some) {
+            let xml: String = original.iter().filter_map(Option::as_deref).collect();
+            shadow.record_block(block, xml);
+        }
+    }
+    shadow
+        .blocks
+        .entry(crate::shadow::document_hash(doc))
+        .or_default();
+    for &(key, separator) in crate::writer::CORE_PROPERTY_SEPARATORS {
+        if let Some(value) = doc.meta.0.get(key) {
+            let text = crate::writer::metadata::core_value(value, separator);
+            shadow
+                .blocks
+                .entry(crate::shadow::meta_property_hash(key, &text))
+                .or_default();
+        }
+    }
+    shadow.archive = Some(Arc::from(bytes));
+    shadow
 }
 
 /// Removes the separator after a caption label, as in `Figure 1: Text`,
@@ -653,6 +635,49 @@ struct BodyFacts {
     needs_post_trim: bool,
 }
 
+/// The parts of the package that the main document refers to.
+struct DocParts {
+    styles: StyleSheet,
+    numbering: Numbering,
+    footnotes: NotesPart,
+    endnotes: NotesPart,
+    comments: CommentsPart,
+}
+
+impl DocParts {
+    fn load(
+        archive: &mut PartSource<'_>,
+        rels_part: &str,
+        doc_rels: &parts::RelsIndex,
+        native: bool,
+        xml_limits: &XmlLimits,
+    ) -> Result<Self> {
+        let child = |kind| main_child_part(rels_part, doc_rels, kind, native);
+        let styles = load_optional_part(archive, child("/styles"), xml_limits)?
+            .map(|doc| StyleSheet::parse(&doc))
+            .unwrap_or_default();
+        let numbering = match load_optional_part_bytes(archive, child("/numbering")) {
+            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, xml_limits))?,
+            None => None,
+        }
+        .unwrap_or_default();
+        let footnotes = load_notes_part(archive, child("/footnotes"), "footnote", xml_limits)?;
+        let endnotes = load_notes_part(archive, child("/endnotes"), "endnote", xml_limits)?;
+        let comments = load_comments_part(archive, child("/comments"), xml_limits)?;
+        Ok(Self {
+            styles,
+            numbering,
+            footnotes,
+            endnotes,
+            comments,
+        })
+    }
+
+    fn has_external_tables(&self) -> bool {
+        self.footnotes.has_tables() || self.endnotes.has_tables() || self.comments.has_tables()
+    }
+}
+
 struct Converter<'a, 'b> {
     archive: &'a mut PartSource<'b>,
     shadow: Option<OfficeShadow>,
@@ -719,6 +744,61 @@ struct Converter<'a, 'b> {
 }
 
 impl<'a, 'b> Converter<'a, 'b> {
+    fn new(
+        archive: &'a mut PartSource<'b>,
+        shadow: Option<OfficeShadow>,
+        context: &'a mut Context,
+        options: &'a ReaderOptions,
+        parts: &'a DocParts,
+        native_features: bool,
+    ) -> Self {
+        let max_expanded_nodes = context.limits.max_table_cells.saturating_mul(2).max(50_000);
+        let max_expanded_text_bytes = context.limits.max_archive_size;
+        Converter {
+            archive,
+            shadow,
+            context,
+            options,
+            styles: &parts.styles,
+            numbering: &parts.numbering,
+            footnotes: &parts.footnotes,
+            endnotes: &parts.endnotes,
+            comments: &parts.comments,
+            active_notes: Default::default(),
+            active_comments: HashSet::new(),
+            expanded_nodes_used: 0,
+            max_expanded_nodes,
+            expanded_text_bytes_used: 0,
+            max_expanded_text_bytes,
+            media_cache: HashMap::new(),
+            raw_scratch: Vec::new(),
+            run_atoms: Vec::new(),
+            run_text_buf: String::with_capacity(512),
+            inline_scratch: Vec::with_capacity(64),
+            table_cells_used: 0,
+            depth: 0,
+            page_width: DEFAULT_PAGE_WIDTH,
+            references: BTreeMap::new(),
+            loose_comments: native_features.then(Vec::new),
+            has_anchors: false,
+            anchor_count: 0,
+            has_hash_links: false,
+            heading_bookmarks: Vec::new(),
+            has_notes: false,
+            has_tracked_changes: false,
+            has_comments: false,
+            has_mergeable_para: false,
+            moved_mark_text: Vec::new(),
+            has_needs_normalize: false,
+            has_meta_divs: false,
+            has_headings: false,
+            has_nested_headings: false,
+            has_bibl: false,
+            needs_post_trim: false,
+            in_code_para: false,
+        }
+    }
+
     fn take_facts(&mut self) -> BodyFacts {
         BodyFacts {
             anchor_count: self.anchor_count,
