@@ -295,6 +295,26 @@ fn typesets_tex_math_as_vector_formulas() {
 }
 
 #[test]
+fn typesets_mathop_with_an_enclosed_base() {
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![math(
+            weavon_ast::MathType::InlineMath,
+            r"\mathop{\boxed{x}}\limits^{1}",
+        )])],
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(
+        !codes(&context).contains(&"W_PDF_MATH_FALLBACK".to_owned()),
+        "{:?}",
+        codes(&context)
+    );
+    assert!(text(&pdf).contains("/S /Formula"));
+}
+
+#[test]
 fn expands_newcommand_macros_from_header_includes_in_math() {
     let header = MetaValue::MetaBlocks(vec![Block::raw_block(
         Format::new("latex"),

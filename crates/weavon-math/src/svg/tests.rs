@@ -400,6 +400,13 @@ fn boxes_phantoms_and_spaces_take_their_room() {
 }
 
 #[test]
+fn mathop_takes_an_enclosed_base() {
+    // `\mathop` takes any math list, not only a symbol or plain text.
+    let boxed = svg(InlineMath, r"\mathop{\boxed{x}}\limits^{1}");
+    assert_eq!(boxed.matches("<rect").count(), 1);
+}
+
+#[test]
 fn amsmath_spacing_aliases_set_the_svg_advance() {
     let width = |tex| em(attr(&svg(InlineMath, tex), "width").unwrap());
     let base = width("ab");

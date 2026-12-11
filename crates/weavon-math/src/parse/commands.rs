@@ -408,14 +408,25 @@ impl Parser {
     fn mathop_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
         let (start, depth) = (self.pos, self.depth);
         let arg = self.argument_with(true);
+        let end = self.pos;
         if let Some(exp) = arg.as_ref().ok().and_then(|arg| classed(Class::Op, arg)) {
             return Ok(Some(exp));
         }
         (self.pos, self.depth) = (start, depth);
         match self.operator(Class::Func, false) {
             Ok(exp) => Ok(Some(exp)),
-            // The oracle reports the parse error of the argument, not the missing conversion.
-            Err(failure) => Err(arg.err().unwrap_or(failure)),
+            Err(failure) => match arg {
+                // `\mathop` takes any math list. An enclosed base such as
+                // `\boxed{x}` still becomes an operator atom and keeps its
+                // scripts. A nested `$` stays an error, as the oracle
+                // reports it.
+                Ok(arg @ Exp::Enclose(..)) if !self.chars[start..end].contains(&'$') => {
+                    (self.pos, self.depth) = (end, depth);
+                    Ok(Some(Exp::Limits(Box::new(arg))))
+                }
+                Ok(_) => Err(failure),
+                Err(arg_failure) => Err(arg_failure),
+            },
         }
     }
 
