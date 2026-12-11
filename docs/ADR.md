@@ -1507,5 +1507,6 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   pairs of 6 conversions on macOS. An allocator that only calls the system
   allocator costs −0.3% to 1.3%, and an allocator with the whole count
   inlined costs 0.5% to 3.8%. So the cost comes from the test of the limit
-  at each allocation, not from the call. The link step of a `dist` build
-  needs 28 MB to 41 MB more memory with a custom allocator.
+  at each allocation, and only a small part from the call. The link step
+  of a `dist` build needs 28 MB to 41 MB more memory with a custom
+  allocator.

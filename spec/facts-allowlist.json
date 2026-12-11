@@ -3404,7 +3404,7 @@
     },
     {
       "path": "docs/ADR.md",
-      "text": "needs 28 MB to 41 MB more memory with a custom allocator.",
+      "text": "of a `dist` build needs 28 MB to 41 MB more memory with a custom",
       "class": "record",
       "reason": "ADR 40 measured cost of the counting allocator on 2026-12-11"
     },
