@@ -823,7 +823,10 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
 
 /// Returns `true` when the name service switch, from the text of
 /// `/etc/nsswitch.conf`, reads the accounts and the groups only from local
-/// sources. A clause in brackets, such as `[NOTFOUND=return]`, is an action
+/// sources. The databases are `passwd`, `group`, `passwd_compat`,
+/// `group_compat` and `initgroups`. The source `compat` reads the `+` and
+/// `-` lines of `/etc/passwd` from NIS or another directory, so it is not
+/// local. A clause in brackets, such as `[NOTFOUND=return]`, is an action
 /// and not a source. A clause with no closing bracket counts as a remote
 /// source. The FreeBSD parser continues a line that ends with a backslash
 /// on the next line, so a text with such a line counts as remote.
@@ -832,14 +835,7 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
     allow(dead_code, reason = "tested on each system")
 )]
 fn local_name_service(nsswitch: &str) -> bool {
-    const LOCAL: &[&str] = &[
-        "files",
-        "compat",
-        "systemd",
-        "mymachines",
-        "altfiles",
-        "usrfiles",
-    ];
+    const LOCAL: &[&str] = &["files", "systemd", "mymachines", "altfiles", "usrfiles"];
     if nsswitch.lines().any(|line| line.trim_end().ends_with('\\')) {
         return false;
     }
@@ -848,7 +844,10 @@ fn local_name_service(nsswitch: &str) -> bool {
         let Some((database, sources)) = line.split_once(':') else {
             return true;
         };
-        if !matches!(database.trim(), "passwd" | "group") {
+        if !matches!(
+            database.trim(),
+            "passwd" | "group" | "initgroups" | "passwd_compat" | "group_compat"
+        ) {
             return true;
         }
         let mut plain = String::new();
