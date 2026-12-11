@@ -335,7 +335,6 @@ impl MmlCtx {
         }
     }
 
-    /// Descends into the children of an unknown MathML element.
     fn parse_unknown(&mut self, el: &XmlElement, depth: usize, out: &mut Vec<Tok>) {
         out.extend(self.parse_children(el, depth + 1));
     }

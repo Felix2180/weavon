@@ -224,15 +224,9 @@ impl<'a> Archive<'a> {
         if entry.method == STORED {
             return self.read_stored(name, data, expected, declared, read_cap);
         }
-        let (buf, actual, crc) = self.inflate_entry(name, data, expected, read_cap)?;
-        let Some((size, expected_crc)) = expected else {
-            return Ok(buf);
-        };
-        check_size_and_crc(name, actual, size, crc, expected_crc)?;
-        Ok(buf)
+        self.inflate_entry(name, data, expected, read_cap)
     }
 
-    /// Rejects a declared size over a limit before any byte inflates.
     fn check_declared(
         &self,
         name: &str,
@@ -266,8 +260,6 @@ impl<'a> Archive<'a> {
         Ok(())
     }
 
-    /// Returns the bytes of a stored entry. A stored entry whose size differs
-    /// from the declared size is corrupt, after the limits are charged.
     fn read_stored(
         &mut self,
         name: &str,
@@ -296,7 +288,6 @@ impl<'a> Archive<'a> {
         ))
     }
 
-    /// Rejects `actual` output bytes over the entry, ratio, or total limit.
     #[inline]
     fn check_actual(&self, name: &str, actual: u64, compressed: u64) -> Result<(), ArchiveError> {
         if actual > self.limits.max_entry {
@@ -325,8 +316,6 @@ impl<'a> Archive<'a> {
         Ok(())
     }
 
-    /// Inflates a deflated entry within the limits. Returns the output, its
-    /// length, and its CRC-32.
     #[inline(always)]
     fn inflate_entry(
         &mut self,
@@ -334,7 +323,7 @@ impl<'a> Archive<'a> {
         data: &[u8],
         expected: Option<(u64, u32)>,
         read_cap: u64,
-    ) -> Result<(Vec<u8>, u64, u32), ArchiveError> {
+    ) -> Result<Vec<u8>, ArchiveError> {
         let compressed = data.len() as u64;
         let ratio_cap = self.limits.max_ratio.map_or(u64::MAX, |max_ratio| {
             RATIO_CHECK_MIN_BYTES.max(max_ratio.saturating_mul(compressed.max(1)))
@@ -425,29 +414,20 @@ impl<'a> Archive<'a> {
                 }
             }
         }
-        Ok((buf, actual, crc.sum()))
+        let Some((size, expected_crc)) = expected else {
+            return Ok(buf);
+        };
+        if actual != size {
+            return Err(corrupt(
+                name,
+                "entry size does not match the declared uncompressed size",
+            ));
+        }
+        if crc.sum() != expected_crc {
+            return Err(corrupt(name, "CRC-32 does not match the central directory"));
+        }
+        Ok(buf)
     }
-}
-
-/// Rejects inflated output whose size or CRC-32 differs from the central
-/// directory.
-fn check_size_and_crc(
-    name: &str,
-    actual: u64,
-    size: u64,
-    crc: u32,
-    expected_crc: u32,
-) -> Result<(), ArchiveError> {
-    if actual != size {
-        return Err(corrupt(
-            name,
-            "entry size does not match the declared uncompressed size",
-        ));
-    }
-    if crc != expected_crc {
-        return Err(corrupt(name, "CRC-32 does not match the central directory"));
-    }
-    Ok(())
 }
 
 /// Returns the compressed bytes of `entry` after its local header.
