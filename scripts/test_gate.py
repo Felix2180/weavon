@@ -1423,6 +1423,20 @@ class MockedCommandPlantedFaultTests(GateTestCase):
             reason = self.assertFails(gate.check_dup_blobs(gate.GateContext(binary=Path(tmp) / "absent")))
             self.assertIn("binary not found", reason)
 
+    def test_dup_blobs_crash_is_not_reported_as_a_duplicated_blob(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dup-gate-") as tmp:
+            binary = Path(tmp) / "weavon"
+            binary.write_bytes(b"0")
+            ctx = gate.GateContext(profile="dist", binary=binary)
+            for code, out in ((2, "error: binary not found\n"), (1, "Traceback (most recent call last):\nValueError: boom\n")):
+                with mock.patch.object(gate, "run_cmd", return_value=(code, out)):
+                    reason = self.assertFails(gate.check_dup_blobs(ctx))
+                self.assertIn(f"dup_blobs.py failed with exit code {code}", reason)
+                self.assertNotIn("duplicated blob", reason)
+            with mock.patch.object(gate, "run_cmd", return_value=(1, f"FAIL: {5000:,} B in extra copies, limit {0} B\n")):
+                reason = self.assertFails(gate.check_dup_blobs(ctx))
+            self.assertIn(f"holds a duplicated blob of {gate.DUP_BLOB_BYTES} B or more", reason)
+
     @planted_fault("python-binding")
     def test_planted_fault_python_binding_test_failure(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-pyb-") as tmp, \
