@@ -3,7 +3,8 @@ use std::rc::Rc;
 use crate::regex;
 use crate::syntax::{CharSet, KeywordList, Matcher, Re, Rule, fold_case};
 
-use super::{Attempt, CaptureSet, Captures, Dynamic, Span, Tokenizer};
+use super::frames::{CaptureSet, Captures, Dynamic};
+use super::{Attempt, Span, Tokenizer};
 
 impl<'s, 'l> Tokenizer<'s, 'l> {
     pub(super) fn match_text(
