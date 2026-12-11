@@ -5,7 +5,7 @@
 #![cfg(feature = "lua")]
 #![allow(clippy::unwrap_used, reason = "a failed step stops the test")]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 mod eol;
@@ -235,7 +235,7 @@ fn an_init_lua_that_cannot_be_read_gives_the_error_of_the_oracle() {
         "reader.lua",
         "function Reader(input) return pandoc.Pandoc({}) end\n",
     );
-    let init = Path::new(&work.path("dd/init.lua")).to_owned();
+    let init = PathBuf::from(work.path("dd/init.lua"));
     std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&init).is_ok() {
         return;
