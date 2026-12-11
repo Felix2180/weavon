@@ -86,8 +86,8 @@ changes the copy. The files in `lua-5.4.8/` stay unchanged. The comments of
 - The work inside one instruction counts against the instruction limit.
   This is the compare, the hash and the copy of a long string (`lstring.c`,
   `lvm.c`), the conversion of a string to a number (`lobject.c`), a move
-  of many values (`ldo.c`, `ltm.c`, `lapi.c`) and the parse of a chunk
-  (`lzio.c`, `llex.c`). `ldebug.c` charges this work between two
+  of many values (`ldo.c`, `ltm.c`, `lapi.c`, `lvm.c`) and the parse of a
+  chunk (`lzio.c`, `llex.c`). `ldebug.c` charges this work between two
   instructions (`src/weavon_debt.c`).
 - `pcall`, `xpcall`, the functions of `coroutine`, a message handler, a
   `__close` metamethod and `load` cannot catch a stop at a limit

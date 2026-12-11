@@ -741,7 +741,7 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     //    work budget so repeated recursion overflows inside pcall stop promptly.
     //    A C call of Lua and a resume also stop when the C stack of the thread
     //    is short (`weavon_cstack_short` in lstate.c). The results of a call
-    //    count each value.
+    //    and the arguments of a tail call count each value.
     instrument(
         lua_dir,
         out,
@@ -766,6 +766,10 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
             (
                 "  /* generic case */\n  firstresult = L->top.p - nres;  /* index of first result */\n",
                 "  /* generic case */\n  weavon_owe(L, cast_sizet(wanted) >> 2);  /* each result moves */\n  firstresult = L->top.p - nres;  /* index of first result */\n",
+            ),
+            (
+                "      for (i = 0; i < narg1; i++)  /* move down function and arguments */\n",
+                "      weavon_owe(L, cast_sizet(narg1) >> 2);  /* each argument moves */\n      for (i = 0; i < narg1; i++)  /* move down function and arguments */\n",
             ),
         ],
     )?;
@@ -889,15 +893,21 @@ fn generate_instrumented_c(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
     )?;
 
     // 15. lvm.c: the order of two strings counts the bytes of the shorter
-    //     string.
+    //     string, and a list of a table constructor counts each value.
     instrument(
         lua_dir,
         out,
         "lvm.c",
-        &[(
-            "  size_t rl2 = tsslen(ts2);\n",
-            "  size_t rl2 = tsslen(ts2);\n  weavon_add_debt(((rl1 < rl2) ? rl1 : rl2) >> 5);  /* the compare reads up to the shorter string */\n",
-        )],
+        &[
+            (
+                "  size_t rl2 = tsslen(ts2);\n",
+                "  size_t rl2 = tsslen(ts2);\n  weavon_add_debt(((rl1 < rl2) ? rl1 : rl2) >> 5);  /* the compare reads up to the shorter string */\n",
+            ),
+            (
+                "        last += n;\n",
+                "        weavon_owe(L, cast_sizet(n) >> 2);  /* each value moves */\n        last += n;\n",
+            ),
+        ],
     )?;
 
     // 16. lobject.c: the conversion of a string to a number counts each byte.
