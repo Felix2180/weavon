@@ -49,7 +49,7 @@ class Bracketed(NamedTuple):
 
 
 @dataclass(frozen=True)
-class Source:
+class BlobSource:
     path: str
     matched_bytes: int
 
@@ -58,7 +58,7 @@ class Source:
 class Blob:
     length: int
     offsets: tuple[int, ...]
-    sources: tuple[Source, ...] = ()
+    sources: tuple[BlobSource, ...] = ()
 
     @property
     def wasted(self) -> int:
@@ -239,7 +239,7 @@ def attribute(blob: Blob, data: bytes, candidates: dict[str, bytes], min_bytes: 
             )
             if matched >= min(min_bytes, len(body)):
                 best[path] = max(best.get(path, 0), matched)
-    sources = tuple(Source(path, n) for path, n in sorted(best.items(), key=lambda kv: (-kv[1], kv[0])))
+    sources = tuple(BlobSource(path, n) for path, n in sorted(best.items(), key=lambda kv: (-kv[1], kv[0])))
     return Blob(blob.length, blob.offsets, sources)
 
 
