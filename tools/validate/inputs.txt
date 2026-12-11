@@ -1,0 +1,100 @@
+pdf tools/validate/inputs/latin.md
+pdf tools/validate/inputs/cjk-zh.md
+pdf tools/validate/inputs/cjk-ja.md
+pdf tools/validate/inputs/cjk-ko.md
+pdf tools/validate/inputs/arabic.md
+pdf tools/validate/inputs/scripts.md
+pdf tools/validate/inputs/math.md
+pdf tools/validate/inputs/tables.md
+pdf tools/validate/inputs/images.md
+pdf tools/validate/inputs/links.md
+pdf tools/validate/inputs/footnotes.md
+pdf tools/validate/inputs/code.md
+pdf benchmarks/inputs/pdf/short-note.md
+pdf benchmarks/inputs/pdf/tech-report.md
+pdf benchmarks/inputs/pdf/short-note.tex
+pdf benchmarks/inputs/pdf/tech-report.tex
+pdf benchmarks/inputs/doc-x1.md
+pdf conformance/fixtures/files/media-sample.md
+pdf conformance/fixtures/reader-baseline/docx-custom-styles.docx
+pdf conformance/fixtures/reader-baseline/docx-footnote.docx
+pdf conformance/fixtures/reader-baseline/docx-heading.docx
+pdf conformance/fixtures/reader-baseline/docx-hyperlink.docx
+pdf conformance/fixtures/reader-baseline/docx-inline-formatting.docx
+pdf conformance/fixtures/reader-baseline/docx-metadata.docx
+pdf conformance/fixtures/reader-baseline/docx-nested-list.docx
+pdf conformance/fixtures/reader-baseline/docx-table.docx
+pdf conformance/fixtures/reader-baseline/epub-footnote.epub
+pdf conformance/fixtures/reader-baseline/epub-headings.epub
+pdf conformance/fixtures/reader-baseline/epub-inline-formatting.epub
+pdf conformance/fixtures/reader-baseline/epub-metadata.epub
+pdf conformance/fixtures/reader-baseline/epub-nested-list.epub
+pdf conformance/fixtures/reader-baseline/epub-spine-links.epub
+pdf conformance/fixtures/reader-baseline/epub-table.epub
+pdf conformance/fixtures/reader-baseline/odt-footnote.odt
+pdf conformance/fixtures/reader-baseline/odt-headings.odt
+pdf conformance/fixtures/reader-baseline/odt-hyperlink.odt
+pdf conformance/fixtures/reader-baseline/odt-inline-formatting.odt
+pdf conformance/fixtures/reader-baseline/odt-metadata.odt
+pdf conformance/fixtures/reader-baseline/odt-nested-list.odt
+pdf conformance/fixtures/reader-baseline/odt-table.odt
+pdf tools/validate/inputs/latin.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/cjk-zh.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/cjk-ko.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/arabic.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/math.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/tables.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/images.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/footnotes.md --pdf-standard=pdfa-2b
+pdf tools/validate/inputs/latin.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/cjk-zh.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/cjk-ko.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/arabic.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/math.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/tables.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/images.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/footnotes.md --pdf-standard=pdfa-2u
+pdf tools/validate/inputs/latin.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/cjk-zh.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/cjk-ko.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/arabic.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/math.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/tables.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/images.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/footnotes.md --pdf-standard=pdfua-1
+pdf tools/validate/inputs/latin.md --pdf-standard=pdfa-2u,pdfua-1
+pdf tools/validate/inputs/cjk-ja.md --pdf-standard=pdfa-2u,pdfua-1
+pdf tools/validate/inputs/math.md --pdf-standard=pdfa-2u,pdfua-1
+pdf conformance/fixtures/reader-baseline/docx-table.docx --pdf-standard=pdfa-2u
+pdf conformance/fixtures/reader-baseline/docx-table.docx --pdf-standard=pdfua-1
+epub tools/validate/inputs/latin.md
+epub tools/validate/inputs/cjk-zh.md
+epub tools/validate/inputs/cjk-ja.md
+epub tools/validate/inputs/cjk-ko.md
+epub tools/validate/inputs/arabic.md
+epub tools/validate/inputs/scripts.md
+epub tools/validate/inputs/math.md
+epub tools/validate/inputs/tables.md
+epub tools/validate/inputs/images.md
+epub tools/validate/inputs/links.md
+epub tools/validate/inputs/footnotes.md
+epub tools/validate/inputs/code.md
+epub benchmarks/inputs/pdf/short-note.md
+epub benchmarks/inputs/pdf/tech-report.md
+epub conformance/fixtures/reader-baseline/docx-custom-styles.docx
+epub conformance/fixtures/reader-baseline/docx-footnote.docx
+epub conformance/fixtures/reader-baseline/docx-heading.docx
+epub conformance/fixtures/reader-baseline/docx-hyperlink.docx
+epub conformance/fixtures/reader-baseline/docx-inline-formatting.docx
+epub conformance/fixtures/reader-baseline/docx-metadata.docx
+epub conformance/fixtures/reader-baseline/docx-nested-list.docx
+epub conformance/fixtures/reader-baseline/docx-table.docx
+epub conformance/fixtures/reader-baseline/odt-footnote.odt
+epub conformance/fixtures/reader-baseline/odt-headings.odt
+epub conformance/fixtures/reader-baseline/odt-hyperlink.odt
+epub conformance/fixtures/reader-baseline/odt-inline-formatting.odt
+epub conformance/fixtures/reader-baseline/odt-metadata.odt
+epub conformance/fixtures/reader-baseline/odt-nested-list.odt
+epub conformance/fixtures/reader-baseline/odt-table.odt
+epub tools/validate/inputs/latin.md -t epub2
+epub tools/validate/inputs/cjk-zh.md -t epub2
