@@ -141,7 +141,7 @@ fn init_lua_comes_from_the_first_data_folder_that_has_it() {
     for folder in ["dd", "home/.local/share/pandoc", "xdg/pandoc", "extra"] {
         work.write(
             &format!("{folder}/init.lua"),
-            &format!("io.stderr:write('{folder}\\n')\n"),
+            format!("io.stderr:write('{folder}\\n')\n"),
         );
     }
     work.write("dir/init.lua/x", "");
