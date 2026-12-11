@@ -1460,10 +1460,12 @@ and the [local licence](../third_party/licences/typst-codex.txt).
      (`crates/weavon-cli/src/memory.rs`). It gives each request to the
      system allocator. Before the first limit it does one relaxed atomic
      load for each request and counts nothing. After the first limit it
-     counts the live heap with a compare-and-swap loop, and it refuses a
-     request that takes the count above the ceiling. A child of a
-     command-line conversion starts the count when it starts, so the heap
-     from before the limit, for example a large settings file, also counts.
+     counts the bytes that were allocated and not released since that
+     limit, with a compare-and-swap loop, and it refuses a request that
+     takes the count above the ceiling. A child of a command-line
+     conversion starts the count when it starts, so the heap from before
+     the limit, for example a large settings file, also counts. A worker
+     starts the count before it reads its settings and its first job.
   2. A conversion for a different party runs in a child process of the
      same program (`weavon __weavon-worker KIND LIMIT`,
      `crates/weavon-server/src/worker.rs`). Jobs and replies go on a
@@ -1472,7 +1474,7 @@ and the [local licence](../third_party/licences/typst-codex.txt).
      the parent refuses a child of a different version. The standard input
      and output of the child are empty, so a filter, a script or a library
      that writes to them cannot reach a reply.
-  3. A watcher thread in the child reads the live heap during a job. Above
+  3. A watcher thread in the child reads the count during a job. Above
      the limit it writes a mark to standard error and ends the child with
      exit code 251, the code of a Pandoc heap stop. The parent reads exit
      code 251 as a memory stop only after the mark, so a filter that exits
@@ -1508,5 +1510,5 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   allocator costs −0.3% to 1.3%, and an allocator with the whole count
   inlined costs 0.5% to 3.8%. So the cost comes from the test of the limit
   at each allocation, and only a small part from the call. The link step
-  of a `dist` build needs 28 MB to 41 MB more memory with a custom
-  allocator.
+  of a `dist` build needs more memory with a custom allocator. The two
+  such builds that finished needed 28 MB and 41 MB more.
