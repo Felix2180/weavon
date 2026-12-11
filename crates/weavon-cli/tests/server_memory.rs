@@ -252,6 +252,35 @@ fn workers(server: &Server) -> Vec<u32> {
     pids
 }
 
+/// Waits until the server has 4 workers that are not all of `before`, and
+/// returns them.
+#[cfg(unix)]
+fn replaced_workers(server: &Server, before: &[u32]) -> Vec<u32> {
+    let started = std::time::Instant::now();
+    let mut after = workers(server);
+    while (after.len() != 4 || after == before) && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        after = workers(server);
+    }
+    assert_eq!(after.len(), 4, "{after:?}");
+    assert_ne!(after, before, "no worker was replaced");
+    after
+}
+
+/// The resident memory of the process `pid` in MiB.
+#[cfg(unix)]
+fn resident_mib(pid: u32) -> u64 {
+    let output = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let kib: u64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    kib >> 10
+}
+
 /// A worker that sends its own timeout response is replaced, as after a
 /// memory stop. The PDF writer takes more than the timeout of one second.
 #[cfg(unix)]
@@ -269,14 +298,40 @@ fn a_worker_is_replaced_after_a_timeout() {
         text.as_bytes(),
     );
     assert_eq!(status, 504, "{body}");
-    let started = std::time::Instant::now();
-    let mut after = workers(&server);
-    while (after.len() != 4 || after == before) && started.elapsed().as_secs() < 10 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        after = workers(&server);
+    replaced_workers(&server, &before);
+}
+
+/// A worker is replaced after a memory stop and after a conversion that
+/// used much memory, so that each worker gives the memory back.
+#[cfg(unix)]
+#[test]
+fn a_worker_is_replaced_after_a_memory_stop_and_after_a_large_conversion() {
+    let (server, address) = start(&["--max-memory", "32"]);
+    let before = replaced_workers(&server, &[]);
+    let (status, body) = post(
+        &address,
+        "/",
+        "application/json",
+        &pandoc_json(&big_markdown(), "native"),
+    );
+    assert_eq!(status, 413, "{body}");
+    replaced_workers(&server, &before);
+
+    let (server, address) = start(&[]);
+    let before = replaced_workers(&server, &[]);
+    let text = "Some *emphasis*, a [link](https://example.com) and `code` in a paragraph.\n\n"
+        .repeat(60_000);
+    let (status, body) = post(
+        &address,
+        "/v1/convert?from=markdown&to=html",
+        "text/markdown",
+        text.as_bytes(),
+    );
+    assert_eq!(status, 200, "{}", &body[..body.len().min(200)]);
+    for pid in replaced_workers(&server, &before) {
+        let mib = resident_mib(pid);
+        assert!(mib < 64, "the worker {pid} uses {mib} MiB");
     }
-    assert_eq!(after.len(), 4, "{after:?}");
-    assert_ne!(after, before, "no worker was replaced");
 }
 
 #[test]

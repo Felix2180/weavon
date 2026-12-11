@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use weavon::memory::{MEMORY_EXIT_CODE, MemoryLimit};
-use weavon_cli::memory::{OnStop, Watcher};
+use weavon_cli::memory::{OnStop, Watcher, live_bytes};
 
 const MIB: u64 = 1 << 20;
 const PROBE: &str = "WEAVON_MEMORY_PROBE";
@@ -33,10 +33,6 @@ fn probe() {
     let Ok(mode) = std::env::var(PROBE) else {
         return;
     };
-    // A Vec doubles its capacity. With a limit that is not a power of two,
-    // the doubling that passes the limit stays below the ceiling. The
-    // watcher must run before the Vec fills and doubles again, so a large
-    // limit gives it more time on a busy machine.
     let limit = MemoryLimit::from_bytes(96 * MIB);
     match mode.as_str() {
         "grow" => {
@@ -46,10 +42,15 @@ fn probe() {
             )
             .unwrap();
             watcher.arm();
-            let mut bytes = Vec::new();
+            // Each part is far below the ceiling, and the probe waits above
+            // the limit, so only the watcher can end it.
+            let mut parts = Vec::with_capacity(256);
+            while live_bytes() <= limit.bytes() as usize {
+                parts.push(vec![1_u8; MIB as usize]);
+            }
+            std::hint::black_box(&parts);
             loop {
-                bytes.extend_from_slice(&[1_u8; 4096]);
-                std::hint::black_box(&bytes);
+                std::thread::sleep(Duration::from_secs(1));
             }
         }
         "burst" => {
@@ -88,8 +89,8 @@ fn probe() {
 }
 
 #[test]
-fn a_growing_vec_gives_the_exit_of_the_watcher_and_not_an_abort() {
-    for _ in 0..6 {
+fn a_heap_over_the_limit_gives_the_exit_and_the_report_of_the_watcher() {
+    for _ in 0..3 {
         let output = run_probe("grow");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(MEMORY_EXIT_CODE), "{stderr}");
@@ -186,59 +187,39 @@ fn child(limit: u64) -> (std::process::Child, TcpStream) {
     (child, channel)
 }
 
+/// The number of threads of the process `pid`. Windows gives no exact
+/// count: its system loader starts threads of its own.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn thread_count(pid: u32) -> Option<usize> {
     if cfg!(target_os = "linux") {
         return std::fs::read_dir(format!("/proc/{pid}/task"))
             .ok()
             .map(Iterator::count);
     }
-    let output = if cfg!(target_os = "macos") {
-        Command::new("ps")
-            .args(["-M", "-p", &pid.to_string()])
-            .output()
-    } else if cfg!(windows) {
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!("(Get-Process -Id {pid}).Threads.Count"),
-            ])
-            .output()
-    } else {
-        return None;
-    };
-    let text = String::from_utf8(output.ok()?.stdout).ok()?;
-    if cfg!(windows) {
-        text.trim().parse().ok()
-    } else {
-        // `ps -M` writes a header line and one line for each thread.
-        Some(text.lines().count().saturating_sub(1)).filter(|count| *count > 0)
-    }
+    let output = Command::new("ps")
+        .args(["-M", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    // `ps -M` writes a header line and one line for each thread.
+    let count = String::from_utf8(output.stdout).ok()?.lines().count();
+    Some(count.saturating_sub(1)).filter(|count| *count > 0)
 }
 
 /// The race of the counting allocator needs two threads that allocate at
 /// the same time. A child has three threads. The main thread waits for the
 /// conversion thread, and the watcher does not allocate. No thread starts
 /// during a conversion.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_child_converts_with_one_allocating_thread() {
     let (mut child, mut channel) = child(2048 * MIB);
     let pid = child.id();
     channel.write_all(&mcp_settings()).unwrap();
-    // The child is ready when its watcher runs, with three threads on Unix. The
-    // test waits a fixed time where it does not know the threads of the
-    // system loader (Windows).
+    // The child is ready when its watcher runs, with three threads.
     let started = Instant::now();
     let mut idle = thread_count(pid);
-    while cfg!(unix)
-        && idle.is_some_and(|count| count < 3)
-        && started.elapsed() < Duration::from_secs(30)
-    {
+    while idle.is_some_and(|count| count < 3) && started.elapsed() < Duration::from_secs(30) {
         std::thread::sleep(Duration::from_millis(20));
-        idle = thread_count(pid);
-    }
-    if cfg!(windows) {
-        std::thread::sleep(Duration::from_secs(2));
         idle = thread_count(pid);
     }
     let idle = idle.expect("the test reads the threads of a process");
@@ -268,9 +249,85 @@ fn a_child_converts_with_one_allocating_thread() {
     assert!(reply.len() > 16, "no reply");
     assert!(samples > 0, "the conversion ended before a sample");
     assert_eq!(busiest, idle, "a thread started during the conversion");
-    if cfg!(unix) {
-        assert_eq!(idle, 3);
+    assert_eq!(idle, 3);
+}
+
+/// The workers of `weavon server` also convert with one allocating thread.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_server_worker_converts_with_one_allocating_thread() {
+    use std::io::BufRead;
+    let mut server = Command::new(env!("CARGO_BIN_EXE_weavon"))
+        .args(["server", "--port", "0", "--timeout", "120"])
+        .env_remove("WEAVON_COMPAT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(server.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let address = line
+        .trim()
+        .strip_prefix("Starting server on ")
+        .and_then(|rest| rest.strip_suffix("..."))
+        .unwrap()
+        .to_owned();
+    let workers = || -> Vec<u32> {
+        let output = Command::new("pgrep")
+            .args(["-P", &server.id().to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .filter_map(|pid| pid.parse().ok())
+            .collect()
+    };
+    let started = Instant::now();
+    let mut pids = workers();
+    let ready =
+        |pids: &[u32]| pids.len() == 4 && pids.iter().all(|pid| thread_count(*pid) == Some(3));
+    while !ready(&pids) && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+        pids = workers();
     }
+    assert!(ready(&pids), "{pids:?}");
+    let body = markdown(40_000);
+    let request = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(
+            stream,
+            "POST /v1/convert?from=markdown&to=docx HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/markdown\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        reply
+    });
+    let mut samples = 0;
+    let mut busiest = 3;
+    while !request.is_finished() {
+        for pid in &pids {
+            if let Some(count) = thread_count(*pid) {
+                busiest = busiest.max(count);
+                samples += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reply = request.join().unwrap();
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(
+        reply.starts_with(b"HTTP/1.1 200 "),
+        "{:?}",
+        String::from_utf8_lossy(&reply[..reply.len().min(200)])
+    );
+    assert!(samples > 0, "the conversion ended before a sample");
+    assert_eq!(busiest, 3, "a thread started during the conversion");
 }
 
 #[test]

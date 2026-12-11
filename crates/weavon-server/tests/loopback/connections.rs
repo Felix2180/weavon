@@ -240,9 +240,10 @@ fn a_silent_connection_gets_504_at_the_first_byte_time() {
     assert!(started.elapsed() >= Duration::from_millis(900));
 }
 
+/// A wait of 5 ms before each accept gives 400 requests at least 2 s.
 #[test]
 fn a_new_connection_for_each_request_has_no_poll_wait() {
-    const REQUESTS: u32 = 200;
+    const REQUESTS: u32 = 400;
     let server = server();
     let started = std::time::Instant::now();
     for _ in 0..REQUESTS {
@@ -252,12 +253,10 @@ fn a_new_connection_for_each_request_has_no_poll_wait() {
         );
         assert_eq!(reply.status, 200);
     }
-    if std::env::var_os("WEAVON_TIMING").is_some() {
-        assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "{REQUESTS} requests took {:?}",
-            started.elapsed()
-        );
-    }
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{REQUESTS} requests took {:?}",
+        started.elapsed()
+    );
     server.shutdown().unwrap();
 }

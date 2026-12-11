@@ -276,10 +276,8 @@ fn a_stop_while_the_conversion_writes_to_a_slow_standard_error_gives_the_memory_
     let reader = std::thread::spawn(move || {
         let mut text = Vec::new();
         let mut chunk = [0_u8; 256];
-        while let Ok(1..) = stderr.read(&mut chunk).map(|read| {
+        while let Ok(read @ 1..) = stderr.read(&mut chunk) {
             text.extend_from_slice(&chunk[..read]);
-            read
-        }) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         text
