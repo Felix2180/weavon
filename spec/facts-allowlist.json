@@ -1627,7 +1627,7 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (four bytes)"
     },
     {
-      "path": "crates/weavon-font/src/face.rs",
+      "path": "crates/weavon-font/src/face/cff_tables.rs",
       "text": "/// an empty INDEX (2 bytes).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
