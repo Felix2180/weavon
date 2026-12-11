@@ -418,14 +418,36 @@ impl Program {
     }
 }
 
-fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    fs::write(path, contents)?;
+pub(crate) fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     if contents.starts_with(b"#!") || path.extension().is_some_and(|ext| ext == "sh") {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        return stage_program(path, contents);
     }
-    Ok(())
+    fs::write(path, contents)
+}
+
+/// Writes a program through `tee`, so that this process never holds it open
+/// for writing. A child that another thread starts at that time inherits each
+/// open file until its `exec`, and Linux refuses to start a program that a
+/// process holds open for writing (`ETXTBSY`).
+#[cfg(unix)]
+fn stage_program(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut tee = Command::new(system_tool("tee", "/usr/bin/tee"))
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()?;
+    let written = tee
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(contents));
+    let status = tee.wait()?;
+    written?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("tee: {status}")));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 /// Calls `work` for each item on `jobs` threads and returns the results in item order.
@@ -530,6 +552,30 @@ mod tests {
         stage_file(&path, b"printf ready\n").unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o755);
+    }
+
+    #[test]
+    fn a_staged_program_runs_while_other_threads_start_programs() {
+        let dir = PrivateDir::new().unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = Command::new("/bin/sh").args(["-c", ":"]).status();
+                    }
+                });
+            }
+            let runs: std::io::Result<Vec<_>> = (0..500)
+                .map(|index| {
+                    let path = dir.0.join(format!("program-{index}"));
+                    stage_file(&path, b"#!/bin/sh\nexit 0\n")?;
+                    Command::new(&path).status()
+                })
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            assert!(runs.unwrap().iter().all(|status| status.success()));
+        });
     }
 
     #[test]

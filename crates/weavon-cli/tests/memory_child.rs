@@ -34,7 +34,9 @@ fn weavon(dir: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    if let Err(error) = child.stdin.take().unwrap().write_all(stdin) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -119,7 +121,9 @@ fn the_exit_code_and_the_errors_of_the_child_pass_through() {
 #[cfg(unix)]
 #[test]
 fn the_child_ends_with_its_parent() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    const POLL: Duration = Duration::from_millis(20);
 
     let running = |pid: &str| {
         Command::new("kill")
@@ -136,29 +140,30 @@ fn the_child_ends_with_its_parent() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let start = Instant::now();
-    let child = loop {
-        let found = Command::new("pgrep")
-            .args(["-P", &parent.id().to_string()])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&found.stdout).trim().to_owned();
-        if !text.is_empty() {
-            break text;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10), "no child");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let child = (0..500)
+        .find_map(|_| {
+            let found = Command::new("pgrep")
+                .args(["-P", &parent.id().to_string()])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+            if text.is_empty() {
+                std::thread::sleep(POLL);
+                return None;
+            }
+            Some(text)
+        })
+        .unwrap_or_else(|| panic!("no child"));
     parent.kill().unwrap();
     parent.wait().unwrap();
-    let start = Instant::now();
-    while running(&child) {
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "the child runs on"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let ended = (0..250).any(|_| {
+        let ended = !running(&child);
+        if !ended {
+            std::thread::sleep(POLL);
+        }
+        ended
+    });
+    assert!(ended, "the child runs on");
 }
 
 #[test]
