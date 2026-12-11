@@ -535,13 +535,13 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (26 byte)"
     },
     {
-      "path": "crates/weavon-archive/src/zip.rs",
+      "path": "crates/weavon-archive/src/zip/directory.rs",
       "text": "/// 65,535 + 22 bytes whose comment length fits the input, from the end.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-archive/src/zip.rs",
+      "path": "crates/weavon-archive/src/zip/reader.rs",
       "text": "/// Grows by `buf.len().max(4 MiB)` (doubling once past 4 MiB) while never",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
