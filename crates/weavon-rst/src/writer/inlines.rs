@@ -1,4 +1,5 @@
 use crate::CrateResult as Result;
+use std::borrow::Cow;
 use weavon_ast::{Attr, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
 use weavon_core::{Extension, LogMessage, WrapOption};
@@ -6,7 +7,14 @@ use weavon_layout::{Doc, blankline, cr, hcat, literal, nest, space, vcat};
 
 use super::{Image, Writer};
 
-fn escape(text: &str) -> String {
+/// The characters that [`escape`] can put a backslash before, other than the
+/// backslash.
+const MARKUP: [char; 4] = ['*', '`', '_', '|'];
+
+fn escape(text: &str) -> Cow<'_, str> {
+    if !text.contains(|c| c == '\\' || MARKUP.contains(&c)) {
+        return Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     let mut prev = None;
     let mut chars = text.chars().peekable();
@@ -21,7 +29,7 @@ fn escape(text: &str) -> String {
             c == '`' && prev.is_none() && chars.peek().is_some_and(|c| c.is_whitespace());
         if c == '\\'
             || !standalone_backtick
-                && "*`_|".contains(c)
+                && MARKUP.contains(&c)
                 && (after || before && !chars.peek().is_some_and(|c| c.is_whitespace()))
         {
             out.push('\\');
@@ -29,10 +37,16 @@ fn escape(text: &str) -> String {
         out.push(c);
         prev = Some(c);
     }
-    out
+    Cow::Owned(out)
 }
 
-fn escape_smart(mut text: &str) -> String {
+/// Returns `None` when `text` has no character that changes.
+fn escape_smart(mut text: &str) -> Option<String> {
+    if !text.contains([
+        '-', '.', '"', '\'', '\u{2019}', '\u{2026}', '\u{2013}', '\u{2014}',
+    ]) {
+        return None;
+    }
     let mut out = String::with_capacity(text.len());
     while let Some(c) = text.chars().next() {
         text = weavon_core::shared::str_from(text, c.len_utf8());
@@ -63,7 +77,7 @@ fn escape_smart(mut text: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
+    Some(out)
 }
 
 fn wrap(start: &str, body: Doc, end: &str) -> Doc {
@@ -176,11 +190,11 @@ impl Writer<'_> {
         Ok(match inline {
             Inline::Str(s) => {
                 let text = escape(s);
-                literal(if self.options.extensions.contains(Extension::Smart) {
-                    escape_smart(&text)
-                } else {
-                    text
-                })
+                let smart = self.options.extensions.contains(Extension::Smart);
+                match smart.then(|| escape_smart(&text)).flatten() {
+                    Some(smart) => literal(smart),
+                    None => literal(text),
+                }
             }
             Inline::Space => space(),
             Inline::SoftBreak if self.options.wrap_text == WrapOption::WrapPreserve => cr(),
