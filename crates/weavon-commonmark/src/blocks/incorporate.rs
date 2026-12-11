@@ -108,7 +108,7 @@ impl<'c> Parser<'c> {
     }
 
     pub(super) fn incorporate_line(&mut self, line: &'c str) {
-        if !self.begin_line(line) {
+        if self.begin_line(line) == LineStart::Skipped {
             return;
         }
         let Some(container) = self.match_containers() else {
@@ -139,15 +139,15 @@ impl<'c> Parser<'c> {
     }
 
     #[inline(always)]
-    fn begin_line(&mut self, line: &'c str) -> bool {
+    fn begin_line(&mut self, line: &'c str) -> LineStart {
         if self.skip_lines > 0 {
             self.skip_lines -= 1;
             self.line_number += 1;
-            return false;
+            return LineStart::Skipped;
         }
         if std::mem::take(&mut self.skip_blank_line) && line.bytes().all(is_space_or_tab) {
             self.line_number += 1;
-            return false;
+            return LineStart::Skipped;
         }
         self.line = line;
         self.line_columns.clear();
@@ -169,7 +169,7 @@ impl<'c> Parser<'c> {
         self.blank = false;
         self.partially_consumed_tab = false;
         self.line_number += 1;
-        true
+        LineStart::Read
     }
 
     #[inline(always)]
@@ -441,4 +441,10 @@ impl<'c> Parser<'c> {
             _ => Start::None,
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum LineStart {
+    Read,
+    Skipped,
 }
