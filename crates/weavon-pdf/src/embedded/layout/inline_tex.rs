@@ -58,7 +58,6 @@ impl<'d> Layout<'d, '_> {
                             ". The PDF shows its text form.",
                         ]),
                     )
-                    .with_subject(tex.to_owned())
                     .with_help("Check the TeX syntax of the formula."),
                 );
                 Ok(None)

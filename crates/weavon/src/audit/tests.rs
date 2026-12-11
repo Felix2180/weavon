@@ -86,16 +86,11 @@ fn a_raw_latex_block_is_dropped_by_html_with_its_exact_range() {
 }
 
 #[test]
-fn a_math_fallback_diagnostic_keeps_its_subject_and_category() {
-    let diagnostic = Diagnostic::warning(
-        "W_PDF_MATH_FALLBACK",
-        "The embedded PDF engine cannot typeset the formula `\\xlongequal{abc}`.",
-    )
-    .with_subject(r"\xlongequal{abc}");
-    let event = fold_diagnostic(&diagnostic, &SourceMap::default());
-    assert_eq!(event.category, LossCategory::Math);
-    assert_eq!(event.subject.as_deref(), Some(r"\xlongequal{abc}"));
-    assert!(event.location.is_none());
+fn a_math_fallback_is_a_math_loss_and_a_math_alphabet_fallback_is_not() {
+    let category =
+        |code| fold_diagnostic(&Diagnostic::warning(code, "x"), &SourceMap::default()).category;
+    assert_eq!(category("W_PDF_MATH_FALLBACK"), LossCategory::Math);
+    assert_ne!(category("W_PDF_MATH_ALPHABET_FALLBACK"), LossCategory::Math);
 }
 
 #[test]

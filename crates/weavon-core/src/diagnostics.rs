@@ -102,8 +102,6 @@ pub struct Diagnostic {
     pub severity: Severity,
     /// The message.
     pub message: String,
-    /// The thing the diagnostic is about, for example the TeX of a formula.
-    pub subject: Option<String>,
     /// The span that caused the diagnostic.
     pub primary: Option<ByteSpan>,
     /// Related spans.
@@ -122,7 +120,6 @@ impl Diagnostic {
             code: code.into(),
             severity,
             message: message.into(),
-            subject: None,
             primary: None,
             secondary: Vec::new(),
             help: None,
@@ -148,13 +145,6 @@ impl Diagnostic {
     /// Makes a hint.
     pub fn hint(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(code, Severity::Hint, message)
-    }
-
-    /// Sets the subject: the thing the diagnostic is about.
-    #[must_use]
-    pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
-        self.subject = Some(subject.into());
-        self
     }
 
     /// Sets the primary span.
