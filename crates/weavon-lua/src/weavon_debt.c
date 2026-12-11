@@ -60,15 +60,18 @@ static void weavon_owe (lua_State *L, size_t steps) {
   if (steps == 0)
     return;
   if (weavon_debt_owner != G(L)) {
+    if (weavon_debt_owner != NULL)
+      weavon_clear_debt();
     weavon_debt_owner = G(L);
-    weavon_clear_debt();
   }
   weavon_add_debt(steps);
 }
 
 
 unsigned long long weavon_take_debt (lua_State *L) {
-  unsigned long long debt = (weavon_debt_owner == G(L)) ? weavon_work_debt : 0;
+  unsigned long long debt = 0;
+  if (weavon_debt_owner == G(L) || weavon_debt_owner == NULL)
+    debt = weavon_work_debt;
   weavon_debt_owner = G(L);
   weavon_clear_debt();
   return debt;
