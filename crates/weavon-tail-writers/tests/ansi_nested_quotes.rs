@@ -1,17 +1,15 @@
-//! Checks the time the ANSI writer takes for deeply nested quotes.
+//! Checks the ANSI writer on nested quotes: the output and the time for a
+//! deep nesting.
 
-use weavon_ast::{Block, Inline, Meta, Pandoc};
+use weavon_ast::{Attr, Block, Inline, Meta, Pandoc};
 use weavon_core::{Context, Output, WriterOptions};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn write(depth: usize) -> TestResult<String> {
-    let quote = (0..depth).fold(Block::Para(vec![Inline::Str("x".into())]), |block, _| {
-        Block::BlockQuote(vec![block])
-    });
+fn write(blocks: Vec<Block>) -> TestResult<String> {
     let doc = Pandoc {
         meta: Meta::default(),
-        blocks: vec![quote],
+        blocks,
     };
     let mut context = Context::pure();
     context.limits.max_nesting_depth = 16_384;
@@ -22,24 +20,55 @@ fn write(depth: usize) -> TestResult<String> {
     Ok(text.to_string())
 }
 
+fn para(text: &str) -> Block {
+    Block::Para(vec![Inline::Str(text.into())])
+}
+
+fn quote(blocks: Vec<Block>) -> Block {
+    Block::BlockQuote(blocks)
+}
+
+fn div(blocks: Vec<Block>) -> Block {
+    Block::Div(Box::new((Attr::default(), blocks)))
+}
+
 #[test]
 fn nested_quotes_write_in_time_linear_in_the_depth() {
-    let timed = |depth: usize| {
+    let timed = |depth: usize, level: fn(Block) -> Block| {
+        let nested = (0..depth).fold(para("x"), |block, _| level(block));
         let started = std::time::Instant::now();
-        let text = write(depth).unwrap();
+        let text = write(vec![nested]).unwrap();
         let elapsed = started.elapsed().as_secs_f64();
         assert!(text.starts_with(&format!("{}x\n", "│ ".repeat(depth))));
         elapsed
     };
+    let levels: [(&str, fn(Block) -> Block); 2] = [
+        ("quote", |block| quote(vec![block])),
+        ("quote with a div", |block| quote(vec![div(vec![block])])),
+    ];
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
-            let (small, large) = (timed(500), timed(2_000));
-            if std::env::var_os("WEAVON_TIMING").is_some() {
-                assert!(large < small * 9.0 + 0.15, "{small:.3}s then {large:.3}s");
+            for (name, level) in levels {
+                let (small, large) = (timed(500, level), timed(2_000, level));
+                if std::env::var_os("WEAVON_TIMING").is_some() {
+                    assert!(
+                        large < small * 9.0 + 0.15,
+                        "{name}: {small:.3}s then {large:.3}s"
+                    );
+                }
             }
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_last_block_that_writes_nothing_leaves_no_blank_line_in_a_quote() -> TestResult {
+    let expected = write(vec![quote(vec![para("a")])])?;
+    for last in [quote(vec![]), div(vec![]), quote(vec![div(vec![])])] {
+        assert_eq!(write(vec![quote(vec![para("a"), last])])?, expected);
+    }
+    Ok(())
 }
