@@ -298,8 +298,6 @@ pub fn fast_plain_latex_run<'a>(
     cur.res
 }
 
-/// Position and flags that [`fast_plain_latex_run`] carries between its fast
-/// and slow steps.
 struct RunCursor<'a> {
     idx: usize,
     prev: Option<&'a Inline>,
@@ -308,7 +306,6 @@ struct RunCursor<'a> {
 }
 
 impl<'a> RunCursor<'a> {
-    /// Moves past the inline at `idx`.
     #[inline(always)]
     fn step(&mut self, inlines: &'a [Inline]) {
         self.prev = Some(&inlines[self.idx]);
@@ -316,7 +313,6 @@ impl<'a> RunCursor<'a> {
         self.idx += 1;
     }
 
-    /// Moves past the inline at `idx` and the space `next` after it.
     #[inline(always)]
     fn step_with_space(&mut self, next: Option<&'a Inline>) {
         self.prev = next;
@@ -325,8 +321,6 @@ impl<'a> RunCursor<'a> {
     }
 }
 
-/// Writes inlines on one `FastLine` until the slice ends or an inline needs
-/// the slow path.
 #[inline(always)]
 fn fast_line_run<'a>(
     fast: &mut FastLine<'_>,
@@ -429,8 +423,6 @@ fn fast_line_run<'a>(
     }
 }
 
-/// Writes the `Str` at `idx`, and a space after it, on the `FastLine`.
-/// Returns `false` when the text needs the slow path or the line is full.
 #[inline(always)]
 fn fast_line_str<'a>(
     fast: &mut FastLine<'_>,
@@ -497,8 +489,6 @@ fn fast_line_str<'a>(
     false
 }
 
-/// Writes the inline at `idx` through the `Sink` when no `FastLine` takes it.
-/// Returns `false` when the inline ends the plain run.
 #[inline(always)]
 fn slow_inline_step<'a>(
     sink: &mut Sink,
