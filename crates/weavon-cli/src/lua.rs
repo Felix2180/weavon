@@ -361,22 +361,23 @@ pub fn run(
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let mut environment = environment(format, settings, data_dir, options, context);
-    environment.init = read_init(&environment, data_dir, context).map_err(|(path, error)| {
-        weavon::Error::Filter {
-            filter: label.as_str().into(),
-            message: format!(
+    environment.loader_guard = trusted.as_ref().map(|(_, guard)| guard.clone());
+    environment.init = read_init(&environment, data_dir, context).map_err(|failure| {
+        let message = match failure {
+            InitFailure::Read(path, error) => format!(
                 "PandocIOError {} {}",
                 weavon::ast::json::show_string(&path),
                 weavon::error::io_error(&path, "withBinaryFile", &error)
-            )
-            .into(),
+            ),
+            InitFailure::Refused(message) => message,
+        };
+        weavon::Error::Filter {
+            filter: label.as_str().into(),
+            message: message.into(),
         }
     })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let _api = crate::filter::scope_lua_api_version(settings.native.effective_filter_api());
-    if let Some((_, guard)) = &trusted {
-        environment.loader_guard = Some(guard.clone());
-    }
     with_sandbox_deadline(sandboxed, context, |context| match &trusted {
         Some((script, _)) => {
             let filter = weavon_lua::LuaFilter {
@@ -423,6 +424,12 @@ fn trusted_script(
     Some((script, guard))
 }
 
+#[cfg(feature = "lua")]
+enum InitFailure {
+    Read(String, std::io::Error),
+    Refused(String),
+}
+
 /// Reads `init.lua` of the first data folder that has it: the user data
 /// folder, then each folder of `PANDOC_DATA_DIRS`. Native `--sandbox` reads
 /// no data folder.
@@ -431,7 +438,7 @@ fn read_init(
     environment: &weavon_lua::FilterEnvironment,
     data_dir: &str,
     context: &Context,
-) -> std::result::Result<Option<std::sync::Arc<[u8]>>, (String, std::io::Error)> {
+) -> std::result::Result<Option<std::sync::Arc<[u8]>>, InitFailure> {
     if environment.mode == weavon_lua::Mode::Sandboxed {
         return Ok(None);
     }
@@ -442,9 +449,21 @@ fn read_init(
     let Some(path) = found else {
         return Ok(None);
     };
-    match NativeHost.read_regular_file(&path, Some(max_script_bytes(context))) {
-        Ok(bytes) => Ok(Some(bytes.into())),
-        Err(error) => Err((path, error)),
+    let decision = environment
+        .loader_guard
+        .as_ref()
+        .map_or(weavon_lua::LoadDecision::Outside, |guard| {
+            guard.lua_file(&path)
+        });
+    match decision {
+        weavon_lua::LoadDecision::Outside => NativeHost
+            .read_regular_file(&path, Some(max_script_bytes(context)))
+            .map(|bytes| Some(bytes.into()))
+            .map_err(|error| InitFailure::Read(path, error)),
+        weavon_lua::LoadDecision::Load(bytes) => Ok(Some(bytes.into())),
+        weavon_lua::LoadDecision::Refuse(message) => Err(InitFailure::Refused(format!(
+            "Couldn't load 'init.lua':\n{message}"
+        ))),
     }
 }
 
@@ -462,6 +481,7 @@ pub struct CustomScript {
     script: Box<weavon_lua::CustomScript>,
     filter_api: crate::native::FilterApiVersion,
     sandboxed: bool,
+    guarded: bool,
 }
 
 /// The kind of a custom reader or writer script.
@@ -497,19 +517,28 @@ pub fn load_custom(
         source: &source,
     };
     let mut environment = environment("", settings, data_dir, options, context);
-    environment.init = read_init(&environment, data_dir, context)
-        .map_err(|(path, error)| weavon::error::io_error(&path, "withBinaryFile", &error))?;
     environment.loader_guard = trusted.map(|(_, guard)| guard);
+    environment.init =
+        read_init(&environment, data_dir, context).map_err(|failure| match failure {
+            InitFailure::Read(path, error) => {
+                weavon::error::io_error(&path, "withBinaryFile", &error)
+            }
+            InitFailure::Refused(message) => weavon::Error::Lua(message.into()),
+        })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
+    let guarded = settings.native.guards(path);
     let filter_api = settings.native.effective_filter_api();
     let _api = crate::filter::scope_lua_api_version(filter_api);
-    with_sandbox_deadline(sandboxed, context, |context| {
-        weavon_lua::CustomScript::load(&script, environment, context)
+    crate::native::run_step(guarded, context, |context| {
+        with_sandbox_deadline(sandboxed, context, |context| {
+            weavon_lua::CustomScript::load(&script, environment, context)
+        })
     })
     .map(|script| CustomScript {
         script: Box::new(script),
         filter_api,
         sandboxed,
+        guarded,
     })
 }
 
@@ -534,13 +563,22 @@ impl CustomScript {
         self.script.extensions(&spec.changes, &spec.name)
     }
 
+    fn run_scoped<T>(
+        &mut self,
+        context: &mut Context,
+        body: impl FnOnce(&mut weavon_lua::CustomScript, &mut Context) -> T,
+    ) -> T {
+        let _api = crate::filter::scope_lua_api_version(self.filter_api);
+        let (script, sandboxed) = (&mut self.script, self.sandboxed);
+        crate::native::run_step(self.guarded, context, |context| {
+            with_sandbox_deadline(sandboxed, context, |context| body(script, context))
+        })
+    }
+
     /// The text of the global `Template`, or `None` without it.
     pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            Ok(self
-                .script
+        self.run_scoped(context, |script, context| {
+            Ok(script
                 .template(context)?
                 .map(weavon::ast::Text::into_string))
         })
@@ -554,10 +592,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            self.script.read_text(sources, options, extensions, context)
+        self.run_scoped(context, |script, context| {
+            script.read_text(sources, options, extensions, context)
         })
     }
 
@@ -569,10 +605,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            self.script.read_binary(bytes, options, extensions, context)
+        self.run_scoped(context, |script, context| {
+            script.read_binary(bytes, options, extensions, context)
         })
     }
 
@@ -585,10 +619,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Output> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            self.script.write(kind, doc, options, extensions, context)
+        self.run_scoped(context, |script, context| {
+            script.write(kind, doc, options, extensions, context)
         })
     }
 }

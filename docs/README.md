@@ -13,17 +13,19 @@ first.
 | [Citations](CITATIONS.md) | Built-in citation data, style and locale selection, and optional upstream CSL files |
 | [HTTP and CGI server](SERVER.md) | `weavon server` and `pandoc-server` routes, limits, and production panic profiles |
 | [Integrations](INTEGRATIONS.md) | How to use Weavon with GitHub Actions, Homebrew, Scoop, Docker, pre-commit, editors, Quarto, Python, and Node.js |
+| [Recipes](recipes/README.md) | Tested ways to do one job with `weavon`: a hot folder, device profiles, code tangle, an RSS digest, a finance workbook, writing tools, and clipboard and calendar tools |
 | [Changelog](../CHANGELOG.md) | Changes by release |
-| [Security policy](../SECURITY.md) | Vulnerability reporting and security boundaries |
+| [Security policy](../SECURITY.md) | Vulnerability reporting, response times, and security boundaries |
+| [Governance](../GOVERNANCE.md) | Roles, decisions, and maintainer rules |
 | [`../AGENTS.md`](../AGENTS.md) | Rules, setup, checks, and repository map for AI coding tools and new contributors |
 
 ## Architecture and design
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->63<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
-| [`ADR.md`](ADR.md) | Architecture decision records through ADR 37 |
-| [`adr/`](adr/README.md) | Decision records for commands, locators, output stability, seams, planes, crate layers, layout input, storage modes, scope, and the CSS licence |
+| [Architecture](ARCHITECTURE.md) | Conversion pipeline, all <!-- fact:crates -->64<!-- /fact --> workspace crates, shared interfaces, and reader and writer rules |
+| [`ADR.md`](ADR.md) | Architecture decision records through ADR 41 |
+| [`adr/`](adr/README.md) | Decision records for commands, locators, output stability, seams, planes, crate layers, layout input, storage modes, scope, the CSS licence, and errors |
 | [`ISSUES.md`](ISSUES.md) | Known divergences from Pandoc, deliberate safety limits, and open findings |
 
 ## Verification, testing, and benchmarks
@@ -53,7 +55,7 @@ first.
 
 | Path | Content |
 | --- | --- |
-| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->63<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates) |
+| [`Cargo.toml`](../Cargo.toml) | Workspace manifest for the [<!-- fact:crates -->64<!-- /fact --> crates](ARCHITECTURE.md#workspace-crates) |
 | [`install.sh`](../install.sh), [`install.ps1`](../install.ps1) | One-line installers for macOS and Linux, and for Windows. They download a GitHub Release and check its SHA-256 checksum. |
 | [`init.sh`](../init.sh) | Installs the commit-msg hook, builds the workspace, and runs the tests and the baseline |
 | [`action.yml`](../action.yml) | The GitHub Action that installs `weavon` on a Linux, macOS, or Windows runner and can also put a `pandoc` command on the PATH that runs Weavon |
@@ -101,12 +103,13 @@ first.
 
 | Tool | Purpose |
 | --- | --- |
-| `tools/measure/` | Measurement runner (`measure.py`), measurement gate wrapper (`gate.py`, delegating to `scripts/gate.py`), copyleft shingle scanner (`licence_scan.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
+| `tools/measure/` | Measurement runner (`measure.py`), measurement gate wrapper (`gate.py`, delegating to `scripts/gate.py`), copyleft shingle scanner (`licence_scan.py`), binary size ledger (`size_ledger.py`), duplicated blob and static asset finder (`dup_blobs.py`), installer tests (`test_installers.py`), `bin/limit-run`, `metrics.toml`, `metrics.d/`, `suites/`, and tests |
 | `tools/casegen/` | Seeded deterministic differential case generator (`ext-matrix`, `json-roundtrip`, `options-cli`) |
 | `tools/pivot/` | 400-tree writer pivot set generator and writer compatibility runner |
 | `tools/readers/` | Reader compatibility suite across all <!-- fact:compat_inputs -->52<!-- /fact --> Pandoc input formats |
 | `tools/errors/` | Exit code and conversion log verification suite |
 | `tools/ast/` | JSON and `native` AST round-trip verification suite |
+| `tools/roundtrip/` | Round-trip scores of DOCX, ODT, EPUB, HTML, LaTeX, and Markdown through Markdown, against `benchmarks/roundtrip/baseline.json` |
 | `tools/custom-writers/` | Lua custom writer probe suite (10 probes for each of the 400 pivot trees) |
 | `tools/server/` | `pandoc-server` HTTP and CGI compatibility suite |
 | `tools/extension-caps/` | Extension capability probes across all 1,719 `(direction, format, extension)` pairs |
@@ -114,12 +117,14 @@ first.
 | `tools/corpus/` | Open-licence real-document corpus runner (`$WEAVON_CORPUS`) |
 | `tools/commonmark-spec/` | External CommonMark 0.31.2 specification runner |
 | `tools/bench/` | Performance benchmark runner that compares Weavon with Pandoc |
+| `tools/validate/` | Converts the corpus of `inputs.txt` (`corpus.py`), runs veraPDF and EPUBCheck on the outputs (`verapdf_check.py`), and checks the rendered PDF pages for missing glyphs and changed pages (`visual_gate.py`). The `Validate` workflow runs it. |
 | `tools/fonts/` | Advance-width comparison of each Office font with its open font ([`README.md`](../tools/fonts/README.md)) |
 | `tools/harness-verdicts/` | Determinism checker that compares parallel harness runs |
 | `tools/commonmark-cases/` | Generators for the CommonMark rule cases, the delimiter run matrix, and the oracle matrices, and a random differential run |
 | `tools/asciidoc-grid/` | Judge of the inline marks of the native AsciiDoc writer, with Asciidoctor 2.0.26 as the judge (CI runs it) |
 | `tools/math-parity/` | Writers of the golden files for the math parity tests |
-| `tools/site/` | Site generator (`build_site.py`, with `--check` for CI) and the IndexNow notifier |
+| `tools/recipes/` | The scripts, Lua filters, and defaults files of the [recipes](recipes/README.md), the tests of each recipe (`tests/`), and the runner `run_recipes.py` that the `recipes` gate profile and `.github/workflows/recipes.yml` run |
+| `tools/site/` | Site generator (`build_site.py`, with `--check` for CI), the dashboard data check (`check_dashboard.py`), and the IndexNow notifier |
 | `tools/fetch-csl-locales.sh` | Installs the optional upstream CSL style and locale files into a data directory |
 | `tools/icc_gen.py` | Writes the small sRGB ICC profile that the PDF writer embeds |
 | `tools/changelog/join.py` | Joins the fragments of `changelog.d/` into the `[Unreleased]` text of `CHANGELOG.md` (`--check` prints the text, `--release VERSION` writes the version section) |

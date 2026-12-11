@@ -215,6 +215,76 @@ fn series_color(idx: usize, custom: Option<&str>) -> &str {
 
 /// Renders a [`ResolvedChart`] into a standalone, deterministic SVG string.
 pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
+    let frame = measure_chart(chart)?;
+    let width = chart.width;
+    let height = chart.height;
+
+    let aria = chart.title.as_deref().unwrap_or(match chart.kind {
+        ChartKind::Bar => "Bar chart",
+        ChartKind::Line => "Line chart",
+        ChartKind::Scatter => "Scatter plot",
+        ChartKind::Area => "Area chart",
+    });
+
+    let mut out = String::with_capacity(4096);
+    push_svg_header(&mut out, 0.0, 0.0, width, height, aria);
+    // Clean white backdrop.
+    out.push_str("<rect x=\"0\" y=\"0\"");
+    push_attr_num(&mut out, "width", width);
+    push_attr_num(&mut out, "height", height);
+    out.push_str(" fill=\"#ffffff\"/>\n");
+
+    // Title.
+    if let Some(title) = &chart.title {
+        svg_text(
+            &mut out,
+            width / 2.0,
+            18.0 + 11.0,
+            "middle",
+            TITLE_FONT,
+            true,
+            "#0f172a",
+            title,
+        );
+    }
+
+    draw_legend(&mut out, chart, &frame);
+    draw_y_grid(&mut out, chart, &frame);
+    draw_x_grid(&mut out, chart, &frame);
+    // Plot data series.
+    match chart.kind {
+        ChartKind::Bar => draw_bar_series(&mut out, chart, &frame),
+        ChartKind::Line | ChartKind::Area => draw_line_series(&mut out, chart, &frame),
+        ChartKind::Scatter => draw_scatter_series(&mut out, chart, &frame)?,
+    }
+    draw_axes(&mut out, chart, &frame);
+
+    out.push_str("</svg>");
+    Ok(out)
+}
+
+struct ChartFrame {
+    y_scale: AxisScale,
+    x_scale: Option<AxisScale>,
+    y_tick_labels: Vec<String>,
+    legend_rows: Vec<Vec<LegendItem>>,
+    title_h: f64,
+    tick_scale: f64,
+    plot_x: f64,
+    plot_y: f64,
+    plot_w: f64,
+    plot_h: f64,
+    zero_y: f64,
+}
+
+impl ChartFrame {
+    fn map_y(&self, v: f64) -> f64 {
+        let y_span = self.y_scale.max - self.y_scale.min;
+        self.plot_y + self.plot_h - ((v - self.y_scale.min) / y_span) * self.plot_h
+    }
+}
+
+fn measure_chart(chart: &ResolvedChart) -> crate::StrResult<ChartFrame> {
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut x_min = f64::INFINITY;
@@ -284,100 +354,87 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
     let plot_w = (width - margin_left - margin_right).max(80.0);
     let plot_h = (height - margin_top - margin_bottom).max(60.0);
 
-    let y_span = y_scale.max - y_scale.min;
-    let map_y = |v: f64| plot_y + plot_h - ((v - y_scale.min) / y_span) * plot_h;
-    let zero_y = map_y(0.0_f64.clamp(y_scale.min, y_scale.max));
+    let mut frame = ChartFrame {
+        y_scale,
+        x_scale,
+        y_tick_labels,
+        legend_rows,
+        title_h,
+        tick_scale,
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        zero_y: 0.0,
+    };
+    frame.zero_y = frame.map_y(0.0_f64.clamp(frame.y_scale.min, frame.y_scale.max));
+    Ok(frame)
+}
 
-    let aria = chart.title.as_deref().unwrap_or(match chart.kind {
-        ChartKind::Bar => "Bar chart",
-        ChartKind::Line => "Line chart",
-        ChartKind::Scatter => "Scatter plot",
-        ChartKind::Area => "Area chart",
-    });
+#[inline(never)]
+fn svg_line(out: &mut String, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &str, sw: &str) {
+    out.push_str("<line");
+    push_attr_num(out, "x1", x1);
+    push_attr_num(out, "y1", y1);
+    push_attr_num(out, "x2", x2);
+    push_attr_num(out, "y2", y2);
+    push_attr_str(out, "stroke", stroke);
+    push_attr_str(out, "stroke-width", sw);
+    out.push_str("/>\n");
+}
 
-    let mut out = String::with_capacity(4096);
-    push_svg_header(&mut out, 0.0, 0.0, width, height, aria);
-    // Clean white backdrop.
-    out.push_str("<rect x=\"0\" y=\"0\"");
-    push_attr_num(&mut out, "width", width);
-    push_attr_num(&mut out, "height", height);
-    out.push_str(" fill=\"#ffffff\"/>\n");
-
-    #[inline(never)]
-    fn svg_line(out: &mut String, x1: f64, y1: f64, x2: f64, y2: f64, stroke: &str, sw: &str) {
-        out.push_str("<line");
-        push_attr_num(out, "x1", x1);
-        push_attr_num(out, "y1", y1);
-        push_attr_num(out, "x2", x2);
-        push_attr_num(out, "y2", y2);
-        push_attr_str(out, "stroke", stroke);
-        push_attr_str(out, "stroke-width", sw);
-        out.push_str("/>\n");
+#[inline(never)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each SVG text attribute is a separate argument"
+)]
+fn svg_text(
+    out: &mut String,
+    x: f64,
+    y: f64,
+    anchor: &str,
+    size: f64,
+    bold: bool,
+    fill: &str,
+    text: &str,
+) {
+    out.push_str("<text");
+    push_attr_num(out, "x", x);
+    push_attr_num(out, "y", y);
+    push_attr_str(out, "text-anchor", anchor);
+    out.push_str(" dominant-baseline=\"central\"");
+    push_attr_num(out, "font-size", size);
+    if bold {
+        out.push_str(" font-weight=\"bold\"");
     }
+    push_attr_str(out, "fill", fill);
+    out.push('>');
+    push_esc(out, text);
+    out.push_str("</text>\n");
+}
 
-    #[inline(never)]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "each SVG text attribute is a separate argument"
-    )]
-    fn svg_text(
-        out: &mut String,
-        x: f64,
-        y: f64,
-        anchor: &str,
-        size: f64,
-        bold: bool,
-        fill: &str,
-        text: &str,
-    ) {
-        out.push_str("<text");
-        push_attr_num(out, "x", x);
-        push_attr_num(out, "y", y);
-        push_attr_str(out, "text-anchor", anchor);
-        out.push_str(" dominant-baseline=\"central\"");
-        push_attr_num(out, "font-size", size);
-        if bold {
-            out.push_str(" font-weight=\"bold\"");
-        }
-        push_attr_str(out, "fill", fill);
-        out.push('>');
-        push_esc(out, text);
-        out.push_str("</text>\n");
-    }
+#[inline(never)]
+fn svg_circle(out: &mut String, cx: f64, cy: f64, r: &str, tail: &[&str]) {
+    out.push_str("<circle");
+    push_attr_num(out, "cx", cx);
+    push_attr_num(out, "cy", cy);
+    push_attr_str(out, "r", r);
+    push_parts(out, tail);
+    out.push_str("/>\n");
+}
 
-    #[inline(never)]
-    fn svg_circle(out: &mut String, cx: f64, cy: f64, r: &str, tail: &[&str]) {
-        out.push_str("<circle");
-        push_attr_num(out, "cx", cx);
-        push_attr_num(out, "cy", cy);
-        push_attr_str(out, "r", r);
-        push_parts(out, tail);
-        out.push_str("/>\n");
-    }
+#[inline(never)]
+fn push_path_pt(d: &mut String, prefix: &str, px: f64, py: f64) {
+    d.push_str(prefix);
+    push_num(d, px);
+    d.push(' ');
+    push_num(d, py);
+}
 
-    #[inline(never)]
-    fn push_path_pt(d: &mut String, prefix: &str, px: f64, py: f64) {
-        d.push_str(prefix);
-        push_num(d, px);
-        d.push(' ');
-        push_num(d, py);
-    }
-
-    // Title.
-    if let Some(title) = &chart.title {
-        svg_text(
-            &mut out,
-            width / 2.0,
-            18.0 + 11.0,
-            "middle",
-            TITLE_FONT,
-            true,
-            "#0f172a",
-            title,
-        );
-    }
-
-    // Legend.
+fn draw_legend(out: &mut String, chart: &ResolvedChart, frame: &ChartFrame) {
+    let width = chart.width;
+    let legend_rows = &frame.legend_rows;
+    let title_h = frame.title_h;
     if !legend_rows.is_empty() {
         let legend_top = 18.0 + title_h + 4.0;
         for (row_idx, row) in legend_rows.iter().enumerate() {
@@ -392,12 +449,12 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                 let color = series_color(item.series_idx, series.color.as_deref());
                 match chart.kind {
                     ChartKind::Line => {
-                        svg_line(&mut out, cur_x, cy, cur_x + 14.0, cy, color, "2.4");
-                        svg_circle(&mut out, cur_x + 7.0, cy, "3", &[" fill=\"", color, "\""]);
+                        svg_line(out, cur_x, cy, cur_x + 14.0, cy, color, "2.4");
+                        svg_circle(out, cur_x + 7.0, cy, "3", &[" fill=\"", color, "\""]);
                     }
                     ChartKind::Scatter => {
                         svg_circle(
-                            &mut out,
+                            out,
                             cur_x + 6.0,
                             cy,
                             "4",
@@ -412,10 +469,10 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                     }
                     ChartKind::Bar | ChartKind::Area => {
                         out.push_str("<rect");
-                        push_attr_num(&mut out, "x", cur_x);
-                        push_attr_num(&mut out, "y", cy - 6.0);
+                        push_attr_num(out, "x", cur_x);
+                        push_attr_num(out, "y", cy - 6.0);
                         push_parts(
-                            &mut out,
+                            out,
                             &[
                                 " width=\"12\" height=\"12\" rx=\"2\" fill=\"",
                                 color,
@@ -425,7 +482,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                     }
                 }
                 svg_text(
-                    &mut out,
+                    out,
                     cur_x + 18.0,
                     cy,
                     "start",
@@ -438,15 +495,18 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
             }
         }
     }
+}
 
-    // Horizontal gridlines & Y ticks.
+fn draw_y_grid(out: &mut String, chart: &ResolvedChart, frame: &ChartFrame) {
+    let y_scale = &frame.y_scale;
+    let &ChartFrame { plot_x, plot_w, .. } = frame;
     for (idx, &tick_val) in y_scale.ticks.iter().enumerate() {
-        let py = map_y(tick_val);
+        let py = frame.map_y(tick_val);
         if chart.show_grid {
             let is_zero = tick_val.abs() < y_scale.step * 1e-6;
             let zero_axis = is_zero && y_scale.min < 0.0 && y_scale.max > 0.0;
             svg_line(
-                &mut out,
+                out,
                 plot_x,
                 py,
                 plot_x + plot_w,
@@ -455,30 +515,39 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                 if zero_axis { "1.2" } else { "1" },
             );
         }
-        svg_line(&mut out, plot_x - 4.0, py, plot_x, py, "#64748b", "1");
+        svg_line(out, plot_x - 4.0, py, plot_x, py, "#64748b", "1");
         svg_text(
-            &mut out,
+            out,
             plot_x - 8.0,
             py,
             "end",
             TICK_FONT,
             false,
             "#475569",
-            y_tick_labels.get(idx).map_or("", String::as_str),
+            frame.y_tick_labels.get(idx).map_or("", String::as_str),
         );
     }
+}
 
-    // Vertical gridlines & X ticks.
-    if let Some(xs) = &x_scale {
+fn draw_x_grid(out: &mut String, chart: &ResolvedChart, frame: &ChartFrame) {
+    let &ChartFrame {
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        tick_scale,
+        ..
+    } = frame;
+    if let Some(xs) = &frame.x_scale {
         let x_span = xs.max - xs.min;
         let map_x = |v: f64| plot_x + ((v - xs.min) / x_span) * plot_w;
         for &tick_val in &xs.ticks {
             let px = map_x(tick_val);
             if chart.show_grid {
-                svg_line(&mut out, px, plot_y, px, plot_y + plot_h, "#e2e8f0", "1");
+                svg_line(out, px, plot_y, px, plot_y + plot_h, "#e2e8f0", "1");
             }
             svg_line(
-                &mut out,
+                out,
                 px,
                 plot_y + plot_h,
                 px,
@@ -488,7 +557,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
             );
             let lbl = format_tick(tick_val, xs.step);
             svg_text(
-                &mut out,
+                out,
                 px,
                 plot_y + plot_h + 14.0,
                 "middle",
@@ -517,7 +586,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
         for i in (0..cat_count).step_by(stride) {
             let px = cat_x(chart.kind, i, cat_count, plot_x, plot_w);
             svg_line(
-                &mut out,
+                out,
                 px,
                 plot_y + plot_h,
                 px,
@@ -531,7 +600,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
                 .cloned()
                 .unwrap_or_else(|| (i + 1).to_string());
             svg_text(
-                &mut out,
+                out,
                 px,
                 plot_y + plot_h + 14.0,
                 "middle",
@@ -542,210 +611,236 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
             );
         }
     }
+}
 
-    // Plot data series.
-    match chart.kind {
-        ChartKind::Bar => {
-            let cat_count = chart
-                .labels
-                .len()
-                .max(
-                    chart
-                        .series
-                        .iter()
-                        .map(|s| s.points.len())
-                        .max()
-                        .unwrap_or(1),
-                )
-                .max(1);
-            let s_count = chart.series.len().max(1);
-            let slot_w = plot_w / cat_count as f64;
-            let group_w = slot_w * 0.72;
-            let gap = if s_count > 1 {
-                (group_w * 0.08 / (s_count - 1) as f64).min(4.0)
+fn draw_bar_series(out: &mut String, chart: &ResolvedChart, frame: &ChartFrame) {
+    let &ChartFrame {
+        plot_x,
+        plot_w,
+        zero_y,
+        ..
+    } = frame;
+    let cat_count = chart
+        .labels
+        .len()
+        .max(
+            chart
+                .series
+                .iter()
+                .map(|s| s.points.len())
+                .max()
+                .unwrap_or(1),
+        )
+        .max(1);
+    let s_count = chart.series.len().max(1);
+    let slot_w = plot_w / cat_count as f64;
+    let group_w = slot_w * 0.72;
+    let gap = if s_count > 1 {
+        (group_w * 0.08 / (s_count - 1) as f64).min(4.0)
+    } else {
+        0.0
+    };
+    let bar_w = ((group_w - gap * (s_count - 1) as f64) / s_count as f64).max(2.0);
+    for (s_idx, s) in chart.series.iter().enumerate() {
+        let color = series_color(s_idx, s.color.as_deref());
+        let use_slot_x = s.points.iter().all(|&(cat_f, _)| {
+            cat_f.is_finite()
+                && cat_f >= -1e-6
+                && (cat_f - cat_f.round()).abs() < 1e-6
+                && (cat_f.round() as usize) < cat_count
+        });
+        for (pt_idx, &(cat_f, y_val)) in s.points.iter().enumerate() {
+            if !y_val.is_finite() {
+                continue;
+            }
+            let cat_i = if use_slot_x {
+                cat_f.round() as usize
             } else {
-                0.0
+                pt_idx.min(cat_count - 1)
             };
-            let bar_w = ((group_w - gap * (s_count - 1) as f64) / s_count as f64).max(2.0);
-            for (s_idx, s) in chart.series.iter().enumerate() {
-                let color = series_color(s_idx, s.color.as_deref());
-                let use_slot_x = s.points.iter().all(|&(cat_f, _)| {
-                    cat_f.is_finite()
-                        && cat_f >= -1e-6
-                        && (cat_f - cat_f.round()).abs() < 1e-6
-                        && (cat_f.round() as usize) < cat_count
-                });
-                for (pt_idx, &(cat_f, y_val)) in s.points.iter().enumerate() {
-                    if !y_val.is_finite() {
-                        continue;
-                    }
+            let group_left = plot_x + (cat_i as f64 + 0.5) * slot_w - group_w / 2.0;
+            let bx = group_left + s_idx as f64 * (bar_w + gap);
+            let py = frame.map_y(y_val);
+            let (by, bh) = if py <= zero_y {
+                (py, (zero_y - py).max(1.0))
+            } else {
+                (zero_y, (py - zero_y).max(1.0))
+            };
+            let rx = if bar_w >= 6.0 && bh >= 4.0 {
+                " rx=\"2\""
+            } else {
+                ""
+            };
+            out.push_str("<rect");
+            push_attr_num(out, "x", bx);
+            push_attr_num(out, "y", by);
+            push_attr_num(out, "width", bar_w);
+            push_attr_num(out, "height", bh);
+            push_parts(out, &[rx, " fill=\"", color, "\"/>\n"]);
+        }
+    }
+}
+
+fn draw_line_series(out: &mut String, chart: &ResolvedChart, frame: &ChartFrame) {
+    let &ChartFrame {
+        plot_x,
+        plot_w,
+        zero_y,
+        ..
+    } = frame;
+    let cat_count = chart
+        .labels
+        .len()
+        .max(
+            chart
+                .series
+                .iter()
+                .map(|s| s.points.len())
+                .max()
+                .unwrap_or(1),
+        )
+        .max(1);
+    for (s_idx, s) in chart.series.iter().enumerate() {
+        let color = series_color(s_idx, s.color.as_deref());
+        let use_slot_x = s.points.iter().all(|&(cat_f, _)| {
+            cat_f.is_finite()
+                && cat_f >= -1e-6
+                && (cat_f - cat_f.round()).abs() < 1e-6
+                && (cat_f.round() as usize) < cat_count
+        });
+        let pts: Vec<(f64, f64)> = s
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(pt_idx, &(x, y))| {
+                if !x.is_finite() || !y.is_finite() {
+                    return None;
+                }
+                let px = if let Some(xs) = &frame.x_scale {
+                    let x_span = xs.max - xs.min;
+                    plot_x + ((x - xs.min) / x_span) * plot_w
+                } else {
                     let cat_i = if use_slot_x {
-                        cat_f.round() as usize
+                        x.round() as usize
                     } else {
                         pt_idx.min(cat_count - 1)
                     };
-                    let group_left = plot_x + (cat_i as f64 + 0.5) * slot_w - group_w / 2.0;
-                    let bx = group_left + s_idx as f64 * (bar_w + gap);
-                    let py = map_y(y_val);
-                    let (by, bh) = if py <= zero_y {
-                        (py, (zero_y - py).max(1.0))
-                    } else {
-                        (zero_y, (py - zero_y).max(1.0))
-                    };
-                    let rx = if bar_w >= 6.0 && bh >= 4.0 {
-                        " rx=\"2\""
-                    } else {
-                        ""
-                    };
-                    out.push_str("<rect");
-                    push_attr_num(&mut out, "x", bx);
-                    push_attr_num(&mut out, "y", by);
-                    push_attr_num(&mut out, "width", bar_w);
-                    push_attr_num(&mut out, "height", bh);
-                    push_parts(&mut out, &[rx, " fill=\"", color, "\"/>\n"]);
-                }
-            }
-        }
-        ChartKind::Line | ChartKind::Area => {
-            let cat_count = chart
-                .labels
-                .len()
-                .max(
-                    chart
-                        .series
-                        .iter()
-                        .map(|s| s.points.len())
-                        .max()
-                        .unwrap_or(1),
-                )
-                .max(1);
-            for (s_idx, s) in chart.series.iter().enumerate() {
-                let color = series_color(s_idx, s.color.as_deref());
-                let use_slot_x = s.points.iter().all(|&(cat_f, _)| {
-                    cat_f.is_finite()
-                        && cat_f >= -1e-6
-                        && (cat_f - cat_f.round()).abs() < 1e-6
-                        && (cat_f.round() as usize) < cat_count
-                });
-                let pts: Vec<(f64, f64)> = s
-                    .points
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(pt_idx, &(x, y))| {
-                        if !x.is_finite() || !y.is_finite() {
-                            return None;
-                        }
-                        let px = if let Some(xs) = &x_scale {
-                            let x_span = xs.max - xs.min;
-                            plot_x + ((x - xs.min) / x_span) * plot_w
-                        } else {
-                            let cat_i = if use_slot_x {
-                                x.round() as usize
-                            } else {
-                                pt_idx.min(cat_count - 1)
-                            };
-                            cat_x(chart.kind, cat_i, cat_count, plot_x, plot_w)
-                        };
-                        Some((px, map_y(y)))
-                    })
-                    .collect();
-                if pts.is_empty() {
-                    continue;
-                }
-                if chart.kind == ChartKind::Area
-                    && pts.len() >= 2
-                    && let (Some(&first), Some(&last)) = (pts.first(), pts.last())
-                {
-                    let mut area_d = String::new();
-                    push_path_pt(&mut area_d, "M", first.0, zero_y);
-                    for &(px, py) in &pts {
-                        push_path_pt(&mut area_d, " L", px, py);
-                    }
-                    push_path_pt(&mut area_d, " L", last.0, zero_y);
-                    area_d.push_str(" Z");
-                    push_parts(
-                        &mut out,
-                        &[
-                            "<path d=\"",
-                            &area_d,
-                            "\" fill=\"",
-                            color,
-                            "\" fill-opacity=\"0.22\" stroke=\"none\"/>\n",
-                        ],
-                    );
-                }
-                if pts.len() >= 2 {
-                    let mut d = String::new();
-                    for (i, &(px, py)) in pts.iter().enumerate() {
-                        push_path_pt(&mut d, if i == 0 { "M" } else { " L" }, px, py);
-                    }
-                    push_parts(
-                        &mut out,
-                        &[
-                            "<path d=\"",
-                            &d,
-                            "\" fill=\"none\" stroke=\"",
-                            color,
-                            "\" stroke-width=\"2.2\"/>\n",
-                        ],
-                    );
-                }
-                let marker_cap = if chart.kind == ChartKind::Area {
-                    40
-                } else {
-                    60
+                    cat_x(chart.kind, cat_i, cat_count, plot_x, plot_w)
                 };
-                if pts.len() <= marker_cap {
-                    for &(px, py) in &pts {
-                        svg_circle(
-                            &mut out,
-                            px,
-                            py,
-                            "3.5",
-                            &[
-                                " fill=\"",
-                                color,
-                                "\" stroke=\"#ffffff\" stroke-width=\"1.2\"",
-                            ],
-                        );
-                    }
-                }
-            }
+                Some((px, frame.map_y(y)))
+            })
+            .collect();
+        if pts.is_empty() {
+            continue;
         }
-        ChartKind::Scatter => {
-            let Some(xs) = &x_scale else {
-                return Err("scatter chart requires numeric x axis".to_owned().into());
-            };
-            let x_span = xs.max - xs.min;
-            for (s_idx, s) in chart.series.iter().enumerate() {
-                let color = series_color(s_idx, s.color.as_deref());
-                for &(x, y) in &s.points {
-                    if !x.is_finite() || !y.is_finite() {
-                        continue;
-                    }
-                    let px = plot_x + ((x - xs.min) / x_span) * plot_w;
-                    let py = map_y(y);
-                    svg_circle(
-                        &mut out,
-                        px,
-                        py,
-                        "4.5",
-                        &[
-                            " fill=\"",
-                            color,
-                            "\" fill-opacity=\"0.78\" stroke=\"",
-                            color,
-                            "\" stroke-width=\"1.2\"",
-                        ],
-                    );
-                }
+        if chart.kind == ChartKind::Area
+            && pts.len() >= 2
+            && let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+        {
+            let mut area_d = String::new();
+            push_path_pt(&mut area_d, "M", first.0, zero_y);
+            for &(px, py) in &pts {
+                push_path_pt(&mut area_d, " L", px, py);
+            }
+            push_path_pt(&mut area_d, " L", last.0, zero_y);
+            area_d.push_str(" Z");
+            push_parts(
+                out,
+                &[
+                    "<path d=\"",
+                    &area_d,
+                    "\" fill=\"",
+                    color,
+                    "\" fill-opacity=\"0.22\" stroke=\"none\"/>\n",
+                ],
+            );
+        }
+        if pts.len() >= 2 {
+            let mut d = String::new();
+            for (i, &(px, py)) in pts.iter().enumerate() {
+                push_path_pt(&mut d, if i == 0 { "M" } else { " L" }, px, py);
+            }
+            push_parts(
+                out,
+                &[
+                    "<path d=\"",
+                    &d,
+                    "\" fill=\"none\" stroke=\"",
+                    color,
+                    "\" stroke-width=\"2.2\"/>\n",
+                ],
+            );
+        }
+        let marker_cap = if chart.kind == ChartKind::Area {
+            40
+        } else {
+            60
+        };
+        if pts.len() <= marker_cap {
+            for &(px, py) in &pts {
+                svg_circle(
+                    out,
+                    px,
+                    py,
+                    "3.5",
+                    &[
+                        " fill=\"",
+                        color,
+                        "\" stroke=\"#ffffff\" stroke-width=\"1.2\"",
+                    ],
+                );
             }
         }
     }
+}
 
-    // Axes lines on top of gridlines and bars.
+fn draw_scatter_series(
+    out: &mut String,
+    chart: &ResolvedChart,
+    frame: &ChartFrame,
+) -> crate::StrResult<()> {
+    let &ChartFrame { plot_x, plot_w, .. } = frame;
+    let Some(xs) = &frame.x_scale else {
+        return Err("scatter chart requires numeric x axis".to_owned().into());
+    };
+    let x_span = xs.max - xs.min;
+    for (s_idx, s) in chart.series.iter().enumerate() {
+        let color = series_color(s_idx, s.color.as_deref());
+        for &(x, y) in &s.points {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let px = plot_x + ((x - xs.min) / x_span) * plot_w;
+            let py = frame.map_y(y);
+            svg_circle(
+                out,
+                px,
+                py,
+                "4.5",
+                &[
+                    " fill=\"",
+                    color,
+                    "\" fill-opacity=\"0.78\" stroke=\"",
+                    color,
+                    "\" stroke-width=\"1.2\"",
+                ],
+            );
+        }
+    }
+    Ok(())
+}
+
+fn draw_axes(out: &mut String, chart: &ResolvedChart, frame: &ChartFrame) {
+    let height = chart.height;
+    let &ChartFrame {
+        plot_x,
+        plot_y,
+        plot_w,
+        plot_h,
+        ..
+    } = frame;
     svg_line(
-        &mut out,
+        out,
         plot_x,
         plot_y,
         plot_x,
@@ -754,7 +849,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
         "1.2",
     );
     svg_line(
-        &mut out,
+        out,
         plot_x,
         plot_y + plot_h,
         plot_x + plot_w,
@@ -766,7 +861,7 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
     // Axis titles.
     if let Some(xl) = &chart.x_label {
         svg_text(
-            &mut out,
+            out,
             plot_x + plot_w / 2.0,
             height - 14.0,
             "middle",
@@ -780,21 +875,18 @@ pub(crate) fn render_chart(chart: &ResolvedChart) -> crate::StrResult<String> {
         let cx = 16.0;
         let cy = plot_y + plot_h / 2.0;
         out.push_str("<text");
-        push_attr_num(&mut out, "x", cx);
-        push_attr_num(&mut out, "y", cy);
+        push_attr_num(out, "x", cx);
+        push_attr_num(out, "y", cy);
         out.push_str(" text-anchor=\"middle\" dominant-baseline=\"central\"");
-        push_attr_num(&mut out, "font-size", AXIS_TITLE_FONT);
+        push_attr_num(out, "font-size", AXIS_TITLE_FONT);
         out.push_str(" font-weight=\"bold\" fill=\"#334155\" transform=\"rotate(-90 ");
-        push_num(&mut out, cx);
+        push_num(out, cx);
         out.push(' ');
-        push_num(&mut out, cy);
+        push_num(out, cy);
         out.push_str(")\">");
-        push_esc(&mut out, yl);
+        push_esc(out, yl);
         out.push_str("</text>\n");
     }
-
-    out.push_str("</svg>");
-    Ok(out)
 }
 
 fn cat_x(kind: ChartKind, idx: usize, count: usize, plot_x: f64, plot_w: f64) -> f64 {

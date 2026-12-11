@@ -11,7 +11,7 @@ use std::io;
 
 use mlua::Value;
 use weavon_core::search_path::Platform;
-use weavon_core::{Host, PathKind, Timestamp};
+use weavon_core::{Host, PathKind, StartGuard, Timestamp};
 
 use crate::construct::Call;
 use crate::os::{self, ErrorStream, Os, ProcessOptions, Variables};
@@ -24,6 +24,7 @@ pub(crate) fn call(
     cx: &Cx,
     host: &mut dyn Host,
     os: &mut Os,
+    guard: Option<&dyn StartGuard>,
     name: &str,
     arguments: &[Value],
 ) -> Peek<Vec<Value>> {
@@ -383,7 +384,7 @@ pub(crate) fn call(
                 )
             };
             let output = os
-                .run_process(&program, &arguments, &input, &options, errors)
+                .run_process(guard, &program, &arguments, &input, &options, errors)
                 .map_err(|e| {
                     let err = ghc_error(
                         Some(&program),

@@ -3,6 +3,7 @@ Usage: weavon server [OPTION...]
   -t NUMBER  --timeout=NUMBER  timeout (seconds)
              --host=ADDR       local address to listen on (default 127.0.0.1)
              --bind=ADDR       same as --host
+             --max-memory=MIB  memory limit of one conversion (default 512)
   -h         --help            help message
   -v         --version         version info
 

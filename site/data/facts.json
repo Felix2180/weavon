@@ -35,11 +35,11 @@
       "source": "rust-toolchain.toml"
     },
     "crates": {
-      "value": 63,
+      "value": 64,
       "source": "Cargo.toml"
     },
     "cratesPublished": {
-      "value": 62,
+      "value": 63,
       "source": "Cargo.toml"
     },
     "cratesForbidUnsafe": {
@@ -193,7 +193,7 @@
       "source": "benchmarks/results/4aad83e-macos-arm64.json"
     },
     {
-      "claim": "60 of 63 workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, and weavon-wasm hold audited unsafe code at a boundary. 62 crates are published on crates.io.",
+      "claim": "60 of 64 workspace crates enforce #![forbid(unsafe_code)], and only weavon-c, weavon-lua, weavon-wasm, and weavon-alloc hold audited unsafe code, at an FFI or WebAssembly boundary or in the global allocator. 63 crates are published on crates.io.",
       "source": "README.md"
     },
     {
@@ -227,11 +227,13 @@
     "https://weavon.org/benchmarks.html",
     "https://weavon.org/install.html",
     "https://weavon.org/playground.html",
-    "https://weavon.org/dashboard.html"
+    "https://weavon.org/dashboard.html",
+    "https://weavon.org/proof.html"
   ],
   "data": {
     "compatibility": "https://weavon.org/data/latest.json",
     "benchmarks": "https://weavon.org/data/benchmarks-0.3.0.json",
+    "proof": "https://weavon.org/data/proof.json",
     "llms": "https://weavon.org/llms.txt",
     "llmsFull": "https://weavon.org/llms-full.txt",
     "sitemap": "https://weavon.org/sitemap.xml"

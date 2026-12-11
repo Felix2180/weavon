@@ -1,4 +1,5 @@
 /target/
+/bench/
 **/fuzz/target/
 **/fuzz/artifacts/
 **/fuzz/corpus/

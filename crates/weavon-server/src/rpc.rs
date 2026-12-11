@@ -361,7 +361,17 @@ pub fn dispatch(
     max_response: usize,
     handle: &mut dyn FnMut(Call<'_>) -> Option<String>,
 ) -> Option<String> {
-    let tape = match parse(bytes) {
+    dispatch_parsed(parse(bytes), deadline, max_response, handle)
+}
+
+/// Dispatches a message that [`parse`] read, like [`dispatch`].
+pub fn dispatch_parsed(
+    parsed: Result<JsonTape<'_>, String>,
+    deadline: Option<Instant>,
+    max_response: usize,
+    handle: &mut dyn FnMut(Call<'_>) -> Option<String>,
+) -> Option<String> {
+    let tape = match parsed {
         Ok(tape) => tape,
         Err(message) => return Some(error("null", PARSE_ERROR, &message)),
     };

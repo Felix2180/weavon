@@ -5,6 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use weavon::memory::MemoryLimit;
+use worker::Isolation;
+
 mod cgi;
 mod channel;
 mod citations;
@@ -16,15 +19,17 @@ pub mod lsp;
 pub mod mcp;
 mod metrics;
 mod params;
+mod pool;
 pub mod preview;
 mod routes;
 pub mod rpc;
 mod server;
 pub mod sse;
 mod v1;
+pub mod worker;
 pub mod ws;
 
-pub use cgi::run_cgi;
+pub use cgi::{run_cgi, run_cgi_with_isolation};
 pub use cli::{
     NATIVE_DEFAULT_BIND_ADDR, ServerArgError, ServerCliAction, parse_native_server_args,
     parse_server_args,
@@ -67,6 +72,11 @@ pub struct ServerConfig {
     /// the service is reachable over a network. For untrusted multi-tenant
     /// deployments, run conversions in isolated processes.
     pub allow_inline_lua_filters: bool,
+    /// The memory limit of one conversion in a child process. `None` is
+    /// [`MemoryLimit::FACTOR`] times [`ServerLimits::max_body_bytes`].
+    pub max_memory: Option<MemoryLimit>,
+    /// Where a conversion runs.
+    pub isolation: Isolation,
 }
 
 impl ServerConfig {
@@ -87,6 +97,8 @@ impl Default for ServerConfig {
             compat: CompatMode::Pandoc3_14,
             lua_filters: BTreeMap::new(),
             allow_inline_lua_filters: false,
+            max_memory: None,
+            isolation: Isolation::InProcess,
         }
     }
 }

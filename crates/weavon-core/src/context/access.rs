@@ -9,6 +9,7 @@ use super::PathKind;
 /// The facts of one entry of a path. A query does not follow a final
 /// symbolic link.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EntryAccess {
     /// An entry on a Unix system.
     Unix(UnixEntry),
@@ -42,6 +43,7 @@ pub struct UnixEntry {
 /// The principal of an entry of an access control list: a name, a decimal
 /// ID or a UUID, as the system gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Principal {
     /// A user.
     User(Text),
@@ -82,6 +84,7 @@ pub struct WindowsGrant {
 
 /// The accounts of the system that the rule for a trusted program needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Accounts {
     /// The accounts of a Unix system.
     Unix(UnixAccounts),
@@ -191,9 +194,9 @@ mod unix {
             .flatten()
             .map_or_else(|| meta.gid().to_string(), |group| group.name);
         let volume = if link { parent(path) } else { path };
-        if network_share(volume)? {
+        if network_volume(volume)? {
             return Err(io::Error::other(
-                "the entry is on an SMB network share, and only the server knows who can change it",
+                "the entry is on a network volume, and only its server knows who can change it",
             ));
         }
         let acl_writers = if link {
@@ -238,14 +241,20 @@ mod unix {
     /// the mode that Linux shows there do not show the access rules of the
     /// server.
     #[cfg(target_os = "linux")]
-    fn network_share(path: &str) -> io::Result<bool> {
+    fn network_volume(path: &str) -> io::Result<bool> {
         const SMB: [u32; 3] = [0x517B, 0xFF53_4D42, 0xFE53_4D42];
         let volume = nix::sys::statfs::statfs(path)?;
         Ok(SMB.contains(&(volume.filesystem_type().0 as u32)))
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn network_share(_path: &str) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    fn network_volume(path: &str) -> io::Result<bool> {
+        let volume = nix::sys::statfs::statfs(path)?;
+        Ok(!volume.flags().contains(nix::mount::MntFlags::MNT_LOCAL))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn network_volume(_path: &str) -> io::Result<bool> {
         Ok(false)
     }
 
@@ -382,6 +391,14 @@ mod unix {
         std::fs::remove_dir_all(&folder).expect("the folder is removed");
         assert_eq!(inherited, Vec::new());
         assert_eq!(own, vec![Principal::Group("everyone".into())]);
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn an_entry_on_a_volume_that_is_not_local_gives_no_facts() {
+        assert!(entry_access(&["/"]).is_ok());
+        let error = entry_access(&["/home/"]).expect_err("the automounter volume is not local");
+        assert!(error.to_string().contains("network"), "{error}");
     }
 
     pub(crate) fn accounts() -> io::Result<Accounts> {
@@ -578,9 +595,7 @@ mod windows {
     ///
     /// `Get-Acl` reads the target of a link, so the script reads the owner
     /// and the access control list of a symbolic link or a junction itself
-    /// through `link!`. A NULL access control list gives each account full
-    /// access, so the script writes it as a rule that gives `Everyone` the
-    /// generic all right.
+    /// through `link!`.
     const SCRIPT: &str = concat!(
         "$ErrorActionPreference='Stop';\
         [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;\
@@ -601,8 +616,7 @@ mod windows {
         $k='F';if($i.LinkType -eq 'SymbolicLink' -or $i.LinkType -eq 'Junction'){$k='L'}elseif($i.PSIsContainer){$k='D'};\
         if($k -eq 'L'){$a=L $p}else{$a=Get-Acl -LiteralPath $p};$o=$a.GetOwner($t);\
         W ('E '+$k+' '+$o.Value+' '+(N $o));\
-        if($a.GetSecurityDescriptorSddlForm('Access') -match 'NO_ACCESS_CONTROL'){\
-        W ('A 0 268435456 0 S-1-1-0 '+(N (New-Object System.Security.Principal.SecurityIdentifier 'S-1-1-0')))};\
+        W ('S '+$a.GetSecurityDescriptorSddlForm('Access'));\
         foreach($r in $a.GetAccessRules($true,$true,$t)){\
         W ('A '+$r.AccessControlType.value__+' '+$r.FileSystemRights.value__+' '+$r.PropagationFlags.value__+' '+$r.IdentityReference.Value+' '+(N $r.IdentityReference))}};\
         W '.'}catch{W ('X '+($_.Exception.Message -replace '\\s+',' '))}}"
@@ -823,21 +837,30 @@ fn posix_acl_writers(bytes: &[u8]) -> Option<Vec<AclId>> {
 
 /// Returns `true` when the name service switch, from the text of
 /// `/etc/nsswitch.conf`, reads the accounts and the groups only from local
-/// sources. A clause in brackets, such as `[NOTFOUND=return]`, is an action
+/// sources. The source `compat` reads the `+` and `-` lines of
+/// `/etc/passwd` and `/etc/group` from NIS or another directory, so it is
+/// not local. A clause in brackets, such as `[NOTFOUND=return]`, is an action
 /// and not a source. A clause with no closing bracket counts as a remote
-/// source.
+/// source. The FreeBSD parser continues a line that ends with a backslash
+/// on the next line, so a text with such a line counts as remote.
 #[cfg_attr(
     not(all(unix, not(target_os = "macos"))),
     allow(dead_code, reason = "tested on each system")
 )]
 fn local_name_service(nsswitch: &str) -> bool {
-    const LOCAL: &[&str] = &["files", "compat", "systemd", "mymachines", "altfiles"];
+    const LOCAL: &[&str] = &["files", "systemd", "mymachines", "altfiles", "usrfiles"];
+    if nsswitch.lines().any(|line| line.trim_end().ends_with('\\')) {
+        return false;
+    }
     nsswitch.lines().all(|line| {
         let line = line.split('#').next().unwrap_or_default();
         let Some((database, sources)) = line.split_once(':') else {
             return true;
         };
-        if !matches!(database.trim(), "passwd" | "group") {
+        if !matches!(
+            database.trim(),
+            "passwd" | "group" | "initgroups" | "passwd_compat" | "group_compat"
+        ) {
             return true;
         }
         let mut plain = String::new();
@@ -909,12 +932,13 @@ fn nfs4_acl_writers(bytes: &[u8], group_name: &str) -> Option<Vec<Principal>> {
     rest.is_empty().then_some(writers)
 }
 
-/// Reads the output of the PowerShell script of the Windows host: one
-/// `E kind sid name` line for each path, and one `A type rights propagation
-/// sid name` line for each rule of its access control list. A deny entry
-/// and an entry that applies only to children do not count.
+/// Windows gives each account full access to an entry with no access
+/// control list or with a NULL list.
 #[cfg_attr(not(windows), allow(dead_code, reason = "tested on each system"))]
 fn parse_windows(output: &str) -> Vec<EntryAccess> {
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const ALLOW: &str = "0";
+    const INHERIT_ONLY: u32 = 2;
     let account = |sid: &str, name: Option<&str>| WindowsAccount {
         sid: sid.into(),
         name: name.unwrap_or_default().trim().into(),
@@ -923,6 +947,14 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
     for line in output.lines() {
         let mut fields = line.trim_end().splitn(6, ' ');
         match fields.next() {
+            Some("S") => {
+                let sddl = fields.next().unwrap_or_default();
+                if has_access_list(sddl)
+                    && let Some(entry) = entries.last_mut()
+                {
+                    entry.grants.clear();
+                }
+            }
             Some("E") => {
                 let (Some(kind), Some(sid)) = (fields.next(), fields.next()) else {
                     continue;
@@ -935,7 +967,10 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
                         _ => PathKind::File,
                     },
                     owner: account(sid, Some(&rest.join(" "))),
-                    grants: Vec::new(),
+                    grants: vec![WindowsGrant {
+                        account: account("S-1-1-0", Some("Everyone")),
+                        rights: GENERIC_ALL,
+                    }],
                 });
             }
             Some("A") => {
@@ -944,11 +979,12 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
                 else {
                     continue;
                 };
-                let inherit_only = !matches!(propagation.parse::<u32>(), Ok(bits) if bits & 2 == 0);
+                let inherit_only =
+                    !matches!(propagation.parse::<u32>(), Ok(bits) if bits & INHERIT_ONLY == 0);
                 let Ok(rights) = rights.parse::<i64>() else {
                     continue;
                 };
-                if kind == "0"
+                if kind == ALLOW
                     && !inherit_only
                     && let Some(entry) = entries.last_mut()
                 {
@@ -962,6 +998,11 @@ fn parse_windows(output: &str) -> Vec<EntryAccess> {
         }
     }
     entries.into_iter().map(EntryAccess::Windows).collect()
+}
+
+#[cfg_attr(not(windows), allow(dead_code, reason = "tested on each system"))]
+fn has_access_list(sddl: &str) -> bool {
+    sddl.starts_with("D:") && !sddl.contains("NO_ACCESS_CONTROL")
 }
 
 #[cfg(test)]
@@ -1008,7 +1049,8 @@ mod tests {
         let local = [
             "passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n",
             "passwd: files [SUCCESS=return NOTFOUND=continue] systemd\n",
-            "hosts: files dns\n# passwd: ldap\npasswd:\tcompat\n",
+            "hosts: files dns\n# passwd: ldap\npasswd:\tfiles\n",
+            "passwd: files usrfiles\ngroup: usrfiles files\n",
             "",
         ];
         for text in local {
@@ -1018,10 +1060,29 @@ mod tests {
             "passwd: files sss\n",
             "group: files [NOTFOUND=continue] ldap\n",
             "passwd: files [SUCCESS=return ldap\n",
+            "passwd: files \\\n  ldap\n",
+            "hosts: files \\\npasswd: files\n",
         ];
         for text in remote {
             assert!(!local_name_service(text), "{text}");
         }
+    }
+
+    #[test]
+    fn compat_and_a_directory_source_of_initgroups_count_as_remote() {
+        let remote = [
+            "passwd: compat\n",
+            "group: compat\n",
+            "passwd: files\ngroup: files\npasswd_compat: ldap\n",
+            "passwd: compat\npasswd_compat: ldap\n",
+            "passwd: files\ngroup: files\ninitgroups: files ldap\n",
+        ];
+        for text in remote {
+            assert!(!local_name_service(text), "{text}");
+        }
+        assert!(local_name_service(
+            "passwd: files\ngroup: files\ninitgroups: files\n"
+        ));
     }
 
     fn nfs4_acl(entries: &[(u32, u32, u32, &str)]) -> Vec<u8> {
@@ -1069,14 +1130,34 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_parse_lets_everyone_change_an_entry_with_no_access_list() {
+        let everyone = WindowsGrant {
+            account: WindowsAccount {
+                sid: "S-1-1-0".into(),
+                name: "Everyone".into(),
+            },
+            rights: 0x1000_0000,
+        };
+        for access in ["S D:NO_ACCESS_CONTROL\n", "S \n", "S\n", "S O:BA\n", ""] {
+            let entries = parse_windows(&format!("E F S-1-5-21-1 me\n{access}"));
+            let [EntryAccess::Windows(entry)] = entries.as_slice() else {
+                unreachable!("one entry for {access:?}");
+            };
+            assert_eq!(entry.grants, std::slice::from_ref(&everyone), "{access:?}");
+        }
+    }
+
+    #[test]
     fn the_windows_parse_keeps_each_allow_rule_of_the_entry_itself() {
         let entries = parse_windows(
             "E D S-1-5-32-544 BUILTIN\\Administrators\n\
+             S D:PAI(A;OICI;FA;;;SY)\n\
              A 0 2032127 0 S-1-5-18 NT AUTHORITY\\SYSTEM\n\
              A 1 278 0 S-1-1-0 Everyone\n\
              A 0 268435456 2 S-1-3-0 CREATOR OWNER\n\
              A 0 -1610612736 0 S-1-5-11\n\
-             E F S-1-5-21-1 \n",
+             E F S-1-5-21-1 \n\
+             S D:P\n",
         );
         let account = |sid: &str, name: &str| WindowsAccount {
             sid: sid.into(),

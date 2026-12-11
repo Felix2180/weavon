@@ -1189,7 +1189,7 @@ LLMS_TXT = f"""# Weavon
 - [[server_equal]] of [[server_total]] server matrix units were equal over HTTP and CGI ([[server_pct]]) when this was recorded for [[server_recorded_for]] against [[server_oracle]], and [[server_deliberate]] units differ on purpose.
 - [[lua_equal]] of [[lua_total]] Pandoc Lua 5.4 API names are equal ([[lua_pct]]).
 - [[in_pass]] of [[in_total]] input formats and [[out_pass]] of [[out_total]] output formats pass, and so do [[ext_pass]] of [[ext_total]] extensions and [[opt_pass]] of [[opt_total]] options. No entry fails.
-- [[crates_forbid]] of [[crates]] workspace crates enforce `#![forbid(unsafe_code)]` (only `weavon-c`, `weavon-lua`, and `weavon-wasm` use audited FFI boundary code).
+- [[crates_forbid]] of [[crates]] workspace crates enforce `#![forbid(unsafe_code)]` (only `weavon-c`, `weavon-lua`, and `weavon-wasm` use audited FFI and WebAssembly boundary code, and `weavon-alloc` uses audited code in the global allocator).
 - Syntax highlighting covers all [[highlight_langs]] of [[highlight_langs]] Pandoc built-in languages using [[highlight_kde]] KDE language definitions (plus the shared Alerts helper) and [[highlight_rust]] Rust definitions written for Weavon, with 0 differences across [[highlight_replay]] replay cases.
 - On {D.WALL_METHOD["machine"]}, across {len(D.WALL_ROWS)} workloads ({D.INPUT_TEXT} inputs, {D.INPUT_DOCX} DOCX), Weavon {V} is [[speed_span]] faster than Pandoc {P} and uses [[rss_min]] to [[rss_max]] times lower peak RSS ([[rss_weavon]] vs [[rss_pandoc]]). All 11 outputs are byte-identical with `--compat=pandoc`.
 - Cold start (`--version`) takes [[cold_weavon]] and {COLD_W_RSS} for Weavon {V}, and [[cold_pandoc]] and {COLD_P_RSS} for Pandoc {P}.
@@ -1208,6 +1208,7 @@ LLMS_TXT = f"""# Weavon
 - [Playground]({D.SITE_URL}/playground.html) runs the WebAssembly module in the browser.
 - [Benchmarks]({D.SITE_URL}/benchmarks.html) has all 11 v{V} workloads against Pandoc {P} on macOS, Linux, and Windows, the PDF engine results, SVG plots, and the method.
 - [Compatibility]({D.SITE_URL}/dashboard.html) gives the status of each format, extension, option, and deliberate difference.
+- [Proof]({D.SITE_URL}/proof.html) links each conformance, speed, and memory number to its result file and to the command that writes it, and shows the checks that have no run yet as pending.
 - [Install]({D.SITE_URL}/install.html) covers one-line installers, Homebrew, Scoop, Cargo, GitHub Actions, Docker, pre-commit, Python, Node.js, VS Code, Neovim, Vim, and the pandoc link.
 - [Pandoc in Rust]({D.SITE_URL}/pandoc-rust.html) explains the Rust architecture, provenance, safety, and drop-in migration.
 - [Weavon vs Carta]({D.SITE_URL}/weavon-vs-carta.html) compares the scope of Weavon and Carta 0.0.16.
@@ -1236,6 +1237,8 @@ LLMS_TXT = f"""# Weavon
 - [facts.json]({D.SITE_URL}/data/facts.json) holds key facts with their sources.
 - [latest.json]({D.SITE_URL}/data/latest.json) holds the compatibility report.
 - [benchmarks-{D.WEAVON_VERSION}.json]({D.SITE_URL}/data/benchmarks-{D.WEAVON_VERSION}.json) holds the v{D.WEAVON_VERSION} benchmark tables.
+- [proof.json]({D.SITE_URL}/data/proof.json) holds each number of the proof page with its file and JSON pointer.
+- [proof.schema.json]({D.SITE_URL}/data/proof.schema.json) is the schema of a receipt for a pending check.
 - [llms-full.txt]({D.SITE_URL}/llms-full.txt) is the complete reference in one file.
 
 ## Optional

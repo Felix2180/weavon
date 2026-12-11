@@ -100,8 +100,6 @@ PANDOC_313_IDENT_RE = re.compile(r"\w*pandoc_?3_?13(?![0-9])\w*", re.IGNORECASE)
 PANDOC_313_ALIAS_IDENTS = {
     # The C ABI keeps the old name of the compat mode as a public alias of the 3.14 mode.
     "WEAVON_MODE_COMPAT_PANDOC_3_13",
-    # A branch in review renames this test. Remove the entry when it lands.
-    "container_error_messages_match_pandoc_3_13",
 }
 RUST_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 OLD_NAME_RE = re.compile(r"randoc|\bvertir\b", re.IGNORECASE)
@@ -828,7 +826,9 @@ def collect_findings(root: Path, rules: list[str]) -> Findings:
     return hygiene_rust.collect_findings(root, rules, tracked)
 
 
-def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: dict) -> list[str]:
+def tighten_baseline(
+    results: dict[str, list[str]], findings: Findings, data: dict, crates: list[str] | None
+) -> list[str]:
     changes: list[str] = []
     checks: dict[str, dict[str, dict]] = data.setdefault("checks", {})
     for name, items in results.items():
@@ -850,8 +850,8 @@ def tighten_baseline(results: dict[str, list[str]], findings: Findings, data: di
             counts[rule] = dict(sorted(actual.items()))
             changes.append(f"counts {rule}: first values, {sum(actual.values())} in {len(actual)} crates")
             continue
-        for crate in list(counts[rule]):
-            if actual.get(crate, 0) < counts[rule][crate]:
+        for crate in crates or list(counts[rule]):
+            if actual.get(crate, 0) < counts[rule].get(crate, 0):
                 changes.append(f"counts {rule} {crate}: {counts[rule][crate]} -> {actual.get(crate, 0)}")
                 if actual.get(crate, 0):
                     counts[rule][crate] = actual[crate]
@@ -951,7 +951,7 @@ def _main(argv: list[str] | None) -> int:
 
     if args.tighten:
         baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
-        changes = tighten_baseline(results, findings, baseline_data)
+        changes = tighten_baseline(results, findings, baseline_data, args.crate)
         baseline_path.write_text(json.dumps(baseline_data, indent=2) + "\n", encoding="utf-8")
         print("\n".join(changes) if changes else "repo-hygiene: baseline already tight")
         return 0

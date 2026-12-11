@@ -50,12 +50,18 @@ BENCH = ".github/workflows/benchmarks.yml"
 TIMING = ".github/workflows/timing.yml"
 IGNORED = ".github/workflows/ignored-tests.yml"
 FUZZ = ".github/workflows/fuzz.yml"
+VALIDATE = ".github/workflows/validate.yml"
+RECIPES = ".github/workflows/recipes.yml"
+DASHBOARD = ".github/workflows/dashboard.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (FUZZ, "fuzz", "Install the pinned nightly toolchain"): "setup: installs the nightly toolchain that cargo-fuzz needs",
     (FUZZ, "fuzz", "Install cargo-fuzz"): "setup: installs the pinned cargo-fuzz",
     (FUZZ, "fuzz", "Fuzz ${{ matrix.target }}"): "build: builds and runs one fuzz target; a crash fails the job and keeps its input",
     (TIMING, "timing", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (RECIPES, "recipes", "Install the Rust toolchain from rust-toolchain.toml"): _RUST + " for the weavon program of the recipe tests",
+    (DASHBOARD, "dashboard", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (DASHBOARD, "dashboard", "Build the release binary"): "build: the binary that the roundtrip check converts with",
     (TIMING, "timing", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the timing-tests check",
     (CI, "musl", "Install musl toolchain"): "setup: installs musl-gcc for the musl-binary check",
     (CI, "musl", "Install the Rust toolchain and musl target"): _RUST + " and the musl target",
@@ -73,6 +79,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (CI, "platform", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check on Linux",
     (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (CI, "dist-check", "Build and inspect the Debian and RPM packages"): "package: builds the .deb and .rpm files of the release step from the dist binary; the notices file stands in for THIRD_PARTY_LICENSES.html",
     (CI, "bindings", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Fetch the annotated release tag"): "setup: restores the annotated tag that actions/checkout replaces",
@@ -83,6 +90,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (RELEASE, "build", "Generate dependency notices"): "build: writes THIRD_PARTY_LICENSES.html; cargo-deny in the release gate checks the licences",
     (RELEASE, "build", "Package the binary and licences"): "package: archives and checksums",
     (RELEASE, "build", "Package the C ABI shared library"): "package: archives and checksums",
+    (RELEASE, "build", "Package the Debian and RPM packages"): "package: .deb and .rpm files and checksums",
     (RELEASE, "release", "Combine the checksums"): "package: joins the checksum files of the archives",
     (RELEASE, "release", "Publish the GitHub Release"): "publish: uploads the archives and the checked notes",
     (PUBLISH, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
@@ -117,6 +125,11 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (DOCKER, "image", "Wait for the Linux release archives"): "setup: waits for the release archives that the image uses",
     (DOCKER, "image", "Log in to the GitHub Container Registry"): "setup: registry login",
     (DOCKER, "image", "Build and push the image"): "publish: the container gate checks the pushed image",
+    (VALIDATE, "validate", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (VALIDATE, "validate", "Install fonts and Poppler for the validation corpus"): "setup: installs the Noto fonts and pdftoppm and pdftotext for the visual-gate check",
+    (VALIDATE, "validate", "Install veraPDF 1.30.4 and EPUBCheck 5.4.0 with SHA-256 checks"): "setup: installs the checkers of the pdf-epub-compliance check",
+    (VALIDATE, "validate", "Build the weavon binary"): "build: the program that converts the validation corpus",
+    (VALIDATE, "validate", "Convert the validation corpus"): "build: writes the outputs and the manifest that the validate gate checks; a failed conversion is a record of the manifest",
 }
 
 

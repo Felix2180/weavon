@@ -10,6 +10,7 @@ print-config			0
 no-config			0
 output-dir		DIR	0
 jobs	j	N	0
+max-memory		MIB	0
 keep-going			0
 emit-llms-txt			0
 config		PATH	0

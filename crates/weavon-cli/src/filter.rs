@@ -1,8 +1,6 @@
 //! JSON filters: external programs that read the document as JSON on
 //! standard input and write the changed document as JSON on standard output.
 
-use std::io::Write;
-
 use weavon::ast::Pandoc;
 use weavon::search_path::Platform;
 use weavon::{Context, Error, LogMessage, ReaderOptions, Result, Text, TrackChanges, Verbosity};
@@ -277,7 +275,7 @@ pub fn run(
         start_with_variables(&found, args, &input, &variables, context)?
     };
     // The filter shares the standard error of Pandoc.
-    let _ = std::io::stderr().write_all(&output.stderr);
+    crate::stderr::child(&output.stderr);
     if output.exit_code != 0 {
         let mut message = format!("Filter returned error status {}", output.exit_code);
         if context.compat_mode().is_native()
@@ -474,6 +472,9 @@ mod wasm {
         let label = found.label.as_str();
         let limits = WasmFilterLimits::default();
         let bytes = context.read_file_limited(&found.file, limits.max_module_bytes)?;
+        context
+            .check_contents(&found.program, &bytes)
+            .map_err(|error| failure(label, error.to_string()))?;
         let wasi_args: Vec<Text> = std::iter::once(Text::from(label))
             .chain(args.iter().cloned())
             .collect();
@@ -504,8 +505,7 @@ mod wasm {
             }
             Err(WasmError::Interrupted(error)) => Err(error),
             Err(error) => {
-                use std::io::Write;
-                let _ = std::io::stderr().write_all(&output.stderr);
+                crate::stderr::child(&output.stderr);
                 Err(failure(label, error.to_string()))
             }
         }
@@ -620,20 +620,13 @@ fn start(
     context: &mut Context,
 ) -> Result<weavon::ProcessOutput> {
     let label = found.label.as_str();
-    let script_args = || {
-        std::iter::once(weavon::ast::Text::from(found.program.as_str()))
-            .chain(args.iter().cloned())
-            .collect::<Vec<_>>()
-    };
     match context.host().run_process(&found.program, args, input) {
         // The system does not run a file that is not executable; Pandoc
         // then starts the interpreter of its extension.
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             match interpreter(&found.program) {
                 Some(interpreter) if on_path(interpreter, context) => {
-                    context
-                        .host()
-                        .run_process(interpreter, &script_args(), input)
+                    start_script(found, interpreter, args, input, context)
                 }
                 Some(interpreter) => {
                     return Err(failure(
@@ -646,11 +639,25 @@ fn start(
         }
         // A file without a `#!` line runs in the shell, as `execvp` does.
         Err(error) if error.raw_os_error() == Some(NOT_EXECUTABLE_FORMAT) => {
-            context.host().run_process("/bin/sh", &script_args(), input)
+            start_script(found, "/bin/sh", args, input, context)
         }
         other => other,
     }
     .map_err(|error| failure(label, error.to_string()))
+}
+
+fn start_script(
+    found: &Found,
+    program: &str,
+    args: &[Text],
+    input: &[u8],
+    context: &mut Context,
+) -> std::io::Result<weavon::ProcessOutput> {
+    context.check_program(&found.program)?;
+    let arguments: Vec<Text> = std::iter::once(Text::from(found.program.as_str()))
+        .chain(args.iter().cloned())
+        .collect();
+    context.host().run_process(program, &arguments, input)
 }
 
 /// Reports the start or the end of a filter. Pandoc makes these records
@@ -726,6 +733,119 @@ fn reader_options_json(options: &ReaderOptions, typst_inputs: &[(Text, Text)]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NonExecutableScripts(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl weavon::Host for NonExecutableScripts {
+        fn environment_variable(&mut self, name: &str) -> Option<Text> {
+            (name == "PATH").then(|| "/bin".into())
+        }
+
+        fn file_exists(&mut self, path: &str) -> bool {
+            path == "/bin/perl"
+        }
+
+        fn run_process_with(
+            &mut self,
+            request: &weavon::ProcessRequest<'_>,
+        ) -> std::io::Result<weavon::ProcessOutput> {
+            match request.program {
+                "./filt.pl" => Err(std::io::ErrorKind::PermissionDenied.into()),
+                "./filt" => Err(std::io::Error::from_raw_os_error(NOT_EXECUTABLE_FORMAT)),
+                program => {
+                    self.0.lock().unwrap().push(program.to_owned());
+                    Ok(weavon::ProcessOutput {
+                        exit_code: 0,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    })
+                }
+            }
+        }
+    }
+
+    struct ChangedAfterFirstCheck(std::sync::atomic::AtomicUsize);
+
+    impl weavon::StartGuard for ChangedAfterFirstCheck {
+        fn program(
+            &self,
+            request: &weavon::ProcessRequest<'_>,
+        ) -> std::result::Result<Text, weavon::StartRefusal> {
+            let script = request.program.starts_with("./filt");
+            if script && self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                return Err(weavon::StartRefusal::Refused(format!(
+                    "{} changed",
+                    request.program
+                )));
+            }
+            Ok(request.program.into())
+        }
+    }
+
+    #[test]
+    fn the_guard_checks_the_script_of_an_interpreter_and_of_the_shell() {
+        for program in ["./filt.pl", "./filt"] {
+            let started = std::sync::Arc::default();
+            let mut context = Context::new(Box::new(NonExecutableScripts(std::sync::Arc::clone(
+                &started,
+            ))));
+            context.set_start_guard(std::sync::Arc::new(ChangedAfterFirstCheck(
+                std::sync::atomic::AtomicUsize::new(0),
+            )));
+            let found = Found {
+                label: program.to_owned(),
+                program: program.to_owned(),
+                file: program.to_owned(),
+            };
+            let error = start(&found, &[], b"", &mut context).unwrap_err();
+            assert!(error.to_string().contains("changed"), "{program}: {error}");
+            assert!(started.lock().unwrap().is_empty(), "{program}");
+        }
+    }
+
+    struct ChangedModule;
+
+    impl weavon::Host for ChangedModule {
+        fn read_file_limited(&mut self, _path: &str, _max: usize) -> std::io::Result<Vec<u8>> {
+            Ok(b"\0asm changed".to_vec())
+        }
+    }
+
+    struct CheckedModule;
+
+    impl weavon::StartGuard for CheckedModule {
+        fn program(
+            &self,
+            request: &weavon::ProcessRequest<'_>,
+        ) -> std::result::Result<Text, weavon::StartRefusal> {
+            Ok(request.program.into())
+        }
+
+        fn contents(
+            &self,
+            path: &str,
+            contents: &[u8],
+        ) -> std::result::Result<(), weavon::StartRefusal> {
+            if contents == b"\0asm checked" {
+                Ok(())
+            } else {
+                Err(weavon::StartRefusal::Refused(format!("{path} changed")))
+            }
+        }
+    }
+
+    #[test]
+    fn a_webassembly_filter_runs_only_the_bytes_that_the_guard_checked() {
+        let mut context = Context::new(Box::new(ChangedModule));
+        context.set_start_guard(std::sync::Arc::new(CheckedModule));
+        let found = Found {
+            label: "f.wasm".to_owned(),
+            program: "./f.wasm".to_owned(),
+            file: "f.wasm".to_owned(),
+        };
+        let error = wasm::run(&found, &[], b"", &[], &mut context).unwrap_err();
+        assert!(error.to_string().contains("./f.wasm changed"), "{error}");
+    }
 
     #[test]
     fn the_search_checks_the_path_the_data_folder_and_the_path_variable() {

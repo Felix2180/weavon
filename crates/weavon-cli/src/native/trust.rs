@@ -12,9 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use weavon::Host;
 use weavon::config::{ProjectFile, ResolvedConfig, ScriptKind};
 use weavon::shared::sha256_hex;
+use weavon::{Host, StartRefusal};
 
 mod rule;
 mod store;
@@ -356,10 +356,17 @@ fn in_project(file: &str, project: &str, host: &mut dyn Host) -> bool {
 fn start_file(
     request: &weavon::ProcessRequest<'_>,
     host: &mut dyn Host,
-) -> std::io::Result<String> {
+) -> Result<String, StartRefusal> {
     let program = request.program;
     if program.contains(['/', '\\']) {
-        let file = PathStyle::HOST.absolute(program, host.working_directory()?.as_str());
+        let cwd = host
+            .working_directory()
+            .map_err(|error| StartRefusal::Refused(format!("cannot check {program}: {error}")))?;
+        let folder = match request.working_directory {
+            Some(folder) => PathStyle::HOST.absolute(folder, cwd.as_str()),
+            None => cwd.as_str().to_owned(),
+        };
+        let file = PathStyle::HOST.absolute(program, &folder);
         let exe = format!("{file}.exe");
         return Ok(
             if cfg!(windows) && !host.file_exists(&file) && host.file_exists(&exe) {
@@ -382,10 +389,9 @@ fn start_file(
             .unwrap_or_default(),
     };
     weavon::find_on_absolute_path(program, &path_variable, host).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("{program} is in no folder of the PATH with an absolute path"),
-        )
+        StartRefusal::NotFound(format!(
+            "{program} is in no folder of the PATH with an absolute path"
+        ))
     })
 }
 
@@ -442,6 +448,7 @@ fn read_started_programs(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedScripts {
     lua: BTreeMap<String, LuaScript>,
+    named: BTreeSet<String>,
     project: String,
     programs: BTreeMap<String, Sha256>,
     guard: LuaGuard,
@@ -462,6 +469,12 @@ impl TrustedScripts {
         self.lua.get(setting)
     }
 
+    /// Returns `true` when the project file names `setting` as a filter,
+    /// a custom script or a PDF engine.
+    pub fn names(&self, setting: &str) -> bool {
+        self.named.contains(setting)
+    }
+
     /// Returns the guard of the code loaders.
     pub fn guard(&self) -> &LuaGuard {
         &self.guard
@@ -471,16 +484,28 @@ impl TrustedScripts {
     /// record, and a recorded program that fails the rule or its hash. The
     /// rule runs before the hash, so that the start follows the hash
     /// directly.
-    fn check_program(&self, file: &str, host: &mut dyn Host) -> std::io::Result<()> {
-        let canonical = host.canonical_path(file)?;
-        let refused =
-            |message: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, message);
+    fn check_program(
+        &self,
+        file: &str,
+        contents: Option<&[u8]>,
+        host: &mut dyn Host,
+    ) -> Result<(), StartRefusal> {
+        let canonical = host
+            .canonical_path(file)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => StartRefusal::NotFound(error.to_string()),
+                _ => StartRefusal::Refused(format!("cannot check {file}: {error}")),
+            })?;
+        let refused = StartRefusal::Refused;
         match self.programs.get(canonical.as_str()) {
             Some(digest) => {
                 rule::check(file, host).map_err(|refusal| refused(refusal.to_string()))?;
-                let same = host
-                    .read_regular_file(file, Some(MAX_SCRIPT_BYTES))
-                    .is_ok_and(|bytes| Sha256::of(&bytes) == *digest);
+                let same = match contents {
+                    Some(contents) => Sha256::of(contents) == *digest,
+                    None => host
+                        .read_regular_file(file, Some(MAX_SCRIPT_BYTES))
+                        .is_ok_and(|bytes| Sha256::of(&bytes) == *digest),
+                };
                 if same {
                     Ok(())
                 } else {
@@ -490,7 +515,7 @@ impl TrustedScripts {
                 }
             }
             None if in_project(file, &self.project, host) => Err(refused(format!(
-                "{file} is not a program that 'weavon trust' recorded. Run 'weavon trust' to record it."
+                "{file} is in the folder of a trusted weavon.yaml, and 'weavon trust' did not record it. 'weavon trust' records each filter, interpreter and PDF engine of weavon.yaml."
             ))),
             None => Ok(()),
         }
@@ -498,11 +523,29 @@ impl TrustedScripts {
 }
 
 impl weavon::StartGuard for TrustedScripts {
-    fn program(&self, request: &weavon::ProcessRequest<'_>) -> std::io::Result<weavon::ast::Text> {
+    fn program(
+        &self,
+        request: &weavon::ProcessRequest<'_>,
+    ) -> Result<weavon::ast::Text, StartRefusal> {
         let host = &mut weavon::NativeHost;
         let file = start_file(request, host)?;
-        self.check_program(&file, host)?;
+        self.check_program(&file, None, host)?;
         Ok(file.into())
+    }
+
+    fn contents(&self, path: &str, contents: &[u8]) -> Result<(), StartRefusal> {
+        let host = &mut weavon::NativeHost;
+        let request = weavon::ProcessRequest {
+            program: path,
+            arguments: &[],
+            input: &[],
+            working_directory: None,
+            environment: &[],
+            max_stdout_bytes: None,
+            max_stderr_bytes: None,
+        };
+        let file = start_file(&request, host)?;
+        self.check_program(&file, Some(contents), host)
     }
 }
 
@@ -519,6 +562,8 @@ pub enum GuardDecision {
 
 /// The guard of the code loaders of a trusted script. In each guarded
 /// folder, a loader runs a Lua file only when the record holds its hash.
+/// A JSON filter in Python or another language loads its modules with the
+/// loader of that language, which this guard does not see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LuaGuard {
     roots: Vec<String>,
@@ -665,6 +710,14 @@ pub fn check(
         )));
     }
     let project = style.parent(&canonical).0.to_owned();
+    let named = config
+        .clone()
+        .split()
+        .1
+        .local_scripts()
+        .iter()
+        .map(|script| script.path.to_owned())
+        .collect();
     let scripts = read_scripts(config, folders, &project, host).map_err(Refusal::Changed)?;
     let mut lua = BTreeMap::new();
     let mut roots = vec![
@@ -717,6 +770,7 @@ pub fn check(
     let identity = weavon::shared::sha256(record.to_text().as_bytes());
     Ok(Arc::new(TrustedScripts {
         lua,
+        named,
         project,
         programs,
         guard: LuaGuard {
@@ -1054,9 +1108,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn the_rule_check_of_a_program_comes_before_its_hash() {
-        let folder = std::env::temp_dir().join(format!("weavon-order-{}", std::process::id()));
+    fn recorded_program(name: &str) -> (std::path::PathBuf, String, TrustedScripts) {
+        let folder = std::env::temp_dir().join(format!("weavon-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the folder is made");
         let file = folder.join("prog");
         std::fs::write(&file, b"x").expect("the program is written");
@@ -1066,6 +1119,7 @@ mod tests {
             .expect("the path is canonical");
         let trusted = TrustedScripts {
             lua: BTreeMap::new(),
+            named: BTreeSet::new(),
             project: folder.to_str().expect("the path is text").to_owned(),
             programs: BTreeMap::from([(canonical.as_str().to_owned(), Sha256::of(b"x"))]),
             guard: LuaGuard {
@@ -1074,10 +1128,32 @@ mod tests {
                 identity: [0; 32],
             },
         };
+        (folder, file, trusted)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rule_check_of_a_program_comes_before_its_hash() {
+        let (folder, file, trusted) = recorded_program("order");
         let mut host = Order(Vec::new());
-        let result = trusted.check_program(&file, &mut host);
+        let result = trusted.check_program(&file, None, &mut host);
         std::fs::remove_dir_all(&folder).expect("the folder is removed");
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(host.0.last(), Some(&"hash"), "{:?}", host.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_guard_checks_the_bytes_that_the_caller_runs_and_not_the_file() {
+        use weavon::StartGuard as _;
+        let (folder, file, trusted) = recorded_program("contents");
+        let same = trusted.contents(&file, b"x");
+        let changed = trusted.contents(&file, b"y");
+        std::fs::remove_dir_all(&folder).expect("the folder is removed");
+        assert_eq!(same, Ok(()));
+        assert!(
+            matches!(&changed, Err(StartRefusal::Refused(message)) if message.contains("changed after 'weavon trust'")),
+            "{changed:?}"
+        );
     }
 }

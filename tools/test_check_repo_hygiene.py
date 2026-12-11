@@ -433,14 +433,18 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-demo/data/table.rs", "fn f() {}\n" * 1500)
         self.assertEqual(self.counts("file-lines"), {})
 
-    def test_a_formats_file_without_the_format_lists_stops_the_rule_with_one_line(self) -> None:
-        write(self.root, "crates/weavon/src/formats.rs", "pub fn formats() {}\n")
+    def test_a_data_folder_under_src_is_source_and_counts(self) -> None:
+        write(self.root, "crates/weavon-demo/src/include/data/json.rs", "fn f() {}\n" * 1001)
+        self.assertEqual(self.counts("file-lines"), {"weavon-demo": 1})
+
+    def test_a_format_id_file_without_the_format_list_stops_the_rule_with_one_line(self) -> None:
+        write(self.root, "crates/weavon-core/src/format_id.rs", "pub enum FormatId {}\n")
         write(self.root, "crates/weavon-demo/src/lib.rs", 'fn f() -> bool {\n    name == "markdown"\n}\n')
         code, out, err = run_main("--root", str(self.root), "--no-baseline", "--rule", "format-string")
         self.assertEqual((code, out), (1, ""))
         self.assertEqual(err.count("\n"), 1, err)
-        self.assertIn("crates/weavon/src/formats.rs", err)
-        self.assertIn("NATIVE_", err)
+        self.assertIn("crates/weavon-core/src/format_id.rs", err)
+        self.assertIn("format_ids!", err)
 
     def test_cfg_test_child_module_file_is_a_test_file(self) -> None:
         write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn ok() {}\n#[cfg(test)]\nmod checks;\n")
@@ -582,7 +586,7 @@ class RustCountTests(unittest.TestCase):
         self.assertEqual([text for _, text in hits], ["crates/weavon-demo/tests/t.rs:4: test silent has no assertion"])
 
     def test_format_name_compared_as_string_counts(self) -> None:
-        write(self.root, "crates/weavon-data/data/cold/cli_info_input_formats.txt", "html\nmarkdown\n")
+        write(self.root, "crates/weavon-core/src/format_id.rs", 'format_ids! {\n    Html => "html",\n    Markdown => "markdown",\n}\n')
         write(
             self.root,
             "crates/weavon-demo/src/lib.rs",
@@ -593,6 +597,33 @@ class RustCountTests(unittest.TestCase):
             '#[cfg(test)]\nmod tests {\n    fn e(f: &str) -> bool { f == "html" }\n}\n',
         )
         self.assertEqual(self.counts("format-string"), {"weavon-demo": 2})
+
+    def test_format_names_are_the_format_id_names_and_not_cargo_features(self) -> None:
+        write(self.root, "crates/weavon-data/data/cold/cli_info_input_formats.txt", "html\n")
+        write(
+            self.root,
+            "crates/weavon-core/src/format_id.rs",
+            'format_ids! {\n    Html => "html",\n    Obsidian => "obsidian",\n}\n',
+        )
+        write(
+            self.root,
+            "crates/weavon/src/formats.rs",
+            'const NATIVE_READERS: &[&str] = &[\n    #[cfg(feature = "reader-pdf")]\n    "obsidian",\n];\n'
+            'const NATIVE_WRITERS: &[&str] = &[];\n',
+        )
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            'fn a(f: &str) -> bool { f == "reader-pdf" }\n'
+            'fn b(f: &str) -> bool { f == "html" }\n'
+            'fn c(f: &[u8]) -> bool { f == b"html" }\n'
+            'fn d(f: &str) -> bool { f == "obsidian" }\n',
+        )
+        hits = hygiene.collect_findings(self.root, ["format-string"])["format-string"]
+        self.assertEqual(
+            [text.split(": ", 1)[0] for _, text in hits],
+            ["crates/weavon-demo/src/lib.rs:2", "crates/weavon-demo/src/lib.rs:4"],
+        )
 
     def test_tool_without_reader_counts(self) -> None:
         write(self.root, "tools/orphan.py", "print(1)\n")
@@ -651,6 +682,35 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-pdf/src/staging.rs", "fn other() {}\n")
         self.assertEqual(self.counts("process-start"), {"weavon-demo": 1, "weavon-pdf": 1})
 
+    def test_stderr_write_counts_each_write_outside_the_sinks(self) -> None:
+        write(
+            self.root,
+            "crates/weavon-demo/src/lib.rs",
+            "pub fn a() { eprintln!(\"x\"); }\n"
+            "pub fn b() { let _ = std::io::stderr().write_all(b\"x\"); }\n"
+            "pub fn c() { let mut e = stderr(); }\n"
+            "pub fn d(child: &Child) -> bool { child.stderr().is_some() && std::io::stderr().is_terminal() }\n"
+            "#[cfg(test)]\nmod tests {\n    fn t() { eprintln!(\"x\"); }\n}\n",
+        )
+        write(self.root, "crates/weavon-demo/examples/e.rs", "fn main() { eprintln!(\"x\"); }\n")
+        write(self.root, "crates/weavon-demo/build.rs", "fn main() { eprintln!(\"x\"); }\n")
+        write(
+            self.root,
+            "crates/weavon-cli/src/stderr.rs",
+            "pub(crate) fn text(t: &str) { let _ = io::stderr().write_all(t.as_bytes()); }\n"
+            "pub(crate) fn styled(t: &TerminalText) { let _ = io::stderr().write_all(t.as_bytes()); }\n",
+        )
+        write(self.root, "crates/weavon-core/src/context/native.rs", "fn other() {}\n")
+        self.assertEqual(self.counts("stderr-write"), {"weavon-demo": 3, "weavon-core": 3})
+
+    def test_planted_stderr_write_fails_the_ratchet(self) -> None:
+        self.write_baseline({"checks": {}, "counts": {"stderr-write": {}}})
+        self.assertEqual(run_main("--root", str(self.root), "--rule", "stderr-write")[0], 0)
+        write(self.root, "crates/weavon-demo/src/lib.rs", "pub fn f() { eprint!(\"x\"); }\n")
+        code, _, err = run_main("--root", str(self.root), "--rule", "stderr-write")
+        self.assertEqual(code, 1)
+        self.assertIn("crates/weavon-demo/src/lib.rs:1: a write to standard error outside its sinks, in fn f", err)
+
     def test_count_prints_each_rule_and_a_total(self) -> None:
         write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
         code, out, _ = run_main("--root", str(self.root), "--count")
@@ -707,6 +767,17 @@ class RustCountTests(unittest.TestCase):
         counts = json.loads(path.read_text(encoding="utf-8"))["counts"]
         self.assertEqual(counts["file-lines"], {"weavon-demo": 1, "weavon-other": 0})
         self.assertEqual(counts["ignore-reason"], {})
+
+    def test_tighten_with_a_crate_changes_only_that_crate(self) -> None:
+        write(self.root, "crates/weavon-demo/src/big.rs", "fn f() {}\n" * 1001)
+        write(self.root, "crates/weavon-other/src/big.rs", "fn f() {}\n" * 1001)
+        path = self.write_baseline(
+            {"checks": {}, "counts": {"file-lines": {"weavon-demo": 4, "weavon-other": 3, "weavon-gone": 2}}}
+        )
+        code, _, _ = run_main("--root", str(self.root), "--rule", "file-lines", "--crate", "weavon-demo", "--tighten")
+        self.assertEqual(code, 0)
+        counts = json.loads(path.read_text(encoding="utf-8"))["counts"]
+        self.assertEqual(counts["file-lines"], {"weavon-demo": 1, "weavon-other": 3, "weavon-gone": 2})
 
     def test_tighten_lowers_the_older_exact_groups(self) -> None:
         write(self.root, "site/page.html", "<p>Pandoc 3.13</p>\n")

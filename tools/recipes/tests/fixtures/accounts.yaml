@@ -1,0 +1,6 @@
+- account: "00123"
+  name: Cash
+  balance: 12.50
+- account: "42"
+  name: '@reserve'
+  balance: 7

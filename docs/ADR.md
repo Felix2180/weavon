@@ -623,7 +623,9 @@ replaced `quick-xml` (matching ADR 10).
   implemented `processor_time` on Unix (Linux, Android, macOS, and BSD) via
   `nix::time::clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)`. On
   Windows it reads `GetProcessTimes` through `cpu-time` 1.0.0, which has
-  a safe interface, so Weavon has no `unsafe` code for the clock. The C
+  a safe interface, so Weavon has no `unsafe` code for the clock.
+  `windows-sys` 0.61.2, a dependency of `zip`, gives `GetProcessTimes`
+  only as an `unsafe` function. The C
   function `clock` of Windows gives the time since the start of the
   process, not the processor time, so it is not a fallback. Other systems
   return `Unsupported`. Pandoc 3.14 permits each of
@@ -1404,8 +1406,9 @@ and the [local licence](../third_party/licences/typst-codex.txt).
     Linux the check reads the POSIX ACL and the NFSv4 ACL
     (`system.nfs4_acl`). A macOS volume that ignores owners passes only
     when the Mac has no other login account and no directory binding. A
-    Linux SMB or CIFS mount fails, because only the server knows its
-    access rules.
+    network volume fails, because only the server knows its access rules:
+    an SMB or CIFS mount on Linux, and each volume without the `MNT_LOCAL`
+    flag on macOS.
   - Windows: the owner and each account with a right that can replace the
     entry is the user, `SYSTEM`, `Administrators`, or `TrustedInstaller`.
     On a folder, the rights to add a file or a folder do not count, because
@@ -1447,7 +1450,73 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   check `trust-check-cost` of the Windows platform job prints the start
   time of PowerShell and the cost of one check.
 
-## ADR 40: What Weavon promises about Lua code (2026-12-10)
+## ADR 40: A memory limit for each conversion with a counting allocator (2026-12-10)
+
+- **Context.** A small input can make a reader or a writer build a large
+  document tree, so the input limits alone do not bound the memory of one
+  conversion. `weavon mcp` and `weavon server` convert documents of other
+  parties, so one request must not take the memory of the machine, and the
+  server must keep running when one conversion stops.
+- **Decision.**
+  1. The crate `weavon-alloc` (`crates/weavon-alloc/src/lib.rs`) is the
+     global allocator of the `weavon` program
+     (`crates/weavon-cli/src/memory.rs`). It gives each request to the
+     system allocator. Before the first limit it does one relaxed atomic
+     load for each request and counts nothing. After the first limit it
+     counts the bytes that were allocated and not released since that
+     limit, with a compare-and-swap loop, and it refuses a request that
+     takes the count above the ceiling. A child of a command-line
+     conversion starts the count when it starts, so the heap from before
+     the limit, for example a large settings file, also counts. A worker
+     starts the count before it reads its settings and its first job.
+  2. A conversion for a different party runs in a child process of the
+     same program (`weavon __weavon-worker KIND LIMIT`,
+     `crates/weavon-server/src/worker.rs`). Jobs and replies go on a
+     loopback connection that the child opens with a one-time key from its
+     parent. The child sends the version of the program after the key, and
+     the parent refuses a child of a different version. The standard input
+     and output of the child are empty, so a filter, a script or a library
+     that writes to them cannot reach a reply.
+  3. A watcher thread in the child reads the count during a job. Above
+     the limit it writes a mark to standard error and ends the child with
+     exit code 251, the code of a Pandoc heap stop. The parent reads exit
+     code 251 as a memory stop only after the mark, so a filter that exits
+     with 251 keeps its own exit code. The watcher does not allocate.
+  4. The ceiling of the allocator is two times the limit. It refuses an
+     allocation that is faster than the watcher, and the child aborts. The
+     parent gives the same error for the mark and for the abort.
+  5. The limit is 32 times the input limit, or the value of `--max-memory`.
+- **Why.** A limit in the server process stops the whole process, because
+  an allocation failure aborts a Rust program. The memory limits of the
+  operating system do not work on macOS (`RLIMIT_AS`, `RLIMIT_DATA` and
+  `RLIMIT_RSS` give `EINVAL`). A counting allocator needs
+  `unsafe impl GlobalAlloc`. `weavon-alloc` keeps that code in one small
+  file with a `SAFETY` comment on each `unsafe` block, and each method only
+  gives its layout and pointer to the system allocator without a change.
+- **Rejected option.** The crate `cap` 0.1.2 is a counting allocator, and
+  the first version of this record used it. It counts each allocation with
+  two atomic writes also when no limit is set, and when it refuses a
+  request on one thread, an allocation on a second thread can pass its
+  ceiling.
+- **Licence.** `weavon-alloc` is code of this repository under MIT OR
+  Apache-2.0. No code is copied.
+- **Consequences.** The tests of `weavon-alloc` prove that threads that
+  race for the last bytes never take the count above the ceiling.
+  `crates/weavon-cli/tests/memory_bound.rs` proves the exit of the watcher
+  for a growing `Vec`, the abort above the ceiling, and that no
+  allocation passes the ceiling while a second thread is refused. The C
+  ABI, the bindings and the WebAssembly module do not link `weavon-cli`.
+  They keep the cooperative limits of `Limits`.
+- **Cost.** With no limit, a `dist` build of `weavon` runs 0.5% to 4.4%
+  more instructions than the same build with the system allocator, in 15
+  pairs of 6 conversions on macOS. An allocator that only calls the system
+  allocator costs −0.3% to 1.3%, and an allocator with the whole count
+  inlined costs 0.5% to 3.8%. So the cost comes from the test of the limit
+  at each allocation, and only a small part from the call. The link step
+  of a `dist` build needs more memory with a custom allocator. The two
+  such builds that finished needed 28 MB and 41 MB more.
+
+## ADR 41: What Weavon promises about Lua code (2026-12-10)
 
 - **Context.** Weavon runs Lua filters, readers and writers in three
   modes. A review found ways for a script to corrupt the memory of the

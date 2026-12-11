@@ -324,6 +324,7 @@ pub(super) fn extract_media(
         };
         let log_target = ast_target.strip_prefix("./").unwrap_or(ast_target.as_str());
         context.report(LogMessage::Extracting(log_target.into()));
+        crate::memory::child::record_output(&Path::new(dir).join(&*safe_key));
         context
             .host()
             .write_media_file(dir, &safe_key, &bytes)

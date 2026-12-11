@@ -2,7 +2,7 @@
 
 The files are the GitHub Action (action.yml), the pre-commit hooks, the
 container image, the Homebrew formula, the Scoop manifest with its update
-script, the VS Code extension, the Neovim plugin and the integrations guide.
+script, the .deb and .rpm metadata of weavon-cli, the VS Code extension, the Neovim plugin and the integrations guide.
 
 The Unix steps of action.yml run end to end against a fake release on a local
 HTTP server. The hooks and the editor plugins run against the real weavon
@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -39,10 +40,15 @@ DOCKERFILE = ROOT / "Dockerfile"
 DOCKERIGNORE = ROOT / ".dockerignore"
 DOCKER_WORKFLOW = ROOT / ".github" / "workflows" / "docker.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 INSTALL_PS1 = ROOT / "install.ps1"
 FORMULA = ROOT / "packaging" / "homebrew" / "weavon.rb"
 SCOOP = ROOT / "packaging" / "scoop" / "weavon.json"
 UPDATE_SCRIPT = ROOT / "packaging" / "update_manifests.py"
+PACKAGING_DIR = ROOT / "packaging"
+CLI_MANIFEST = ROOT / "crates" / "weavon-cli" / "Cargo.toml"
+LINUX_PACKAGE_STEP = "Package the Debian and RPM packages"
+CI_LINUX_PACKAGE_STEP = "Build and inspect the Debian and RPM packages"
 VSCODE = ROOT / "plugins" / "vscode"
 NVIM = ROOT / "plugins" / "weavon.nvim"
 VIM = ROOT / "plugins" / "vim-weavon"
@@ -531,6 +537,159 @@ class PackagingTest(unittest.TestCase):
                                  "--packaging-dir", str(self.packaging)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("updated "), 2)
+
+
+def release_version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.match(r"\d+\.\d+\.\d+", text)[0].split("."))
+
+
+class LinuxPackageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
+        manifest = tomllib.loads(CLI_MANIFEST.read_text(encoding="utf-8"))
+        cls.crate = manifest["package"]
+        (cls.program,) = [binary["name"] for binary in manifest["bin"]]
+        cls.deb = cls.crate["metadata"]["deb"]
+        cls.rpm = cls.crate["metadata"]["generate-rpm"]
+        jobs = load_yaml(RELEASE_WORKFLOW)["jobs"]
+        cls.build_steps = jobs["build"]["steps"]
+        cls.release_steps = jobs["release"]["steps"]
+        names = [step.get("name") for step in cls.build_steps]
+        cls.package_index = names.index(LINUX_PACKAGE_STEP)
+        cls.package_step = cls.build_steps[cls.package_index]
+
+    def deb_assets_from_root(self) -> list[tuple[str, str, str]]:
+        assets = []
+        for source, dest, mode in self.deb["assets"]:
+            if not source.startswith("target/release/"):
+                source = (CLI_MANIFEST.parent / source).resolve().relative_to(ROOT).as_posix()
+            if dest.endswith("/"):
+                dest += source.rsplit("/", 1)[-1]
+            assets.append((source, "/" + dest, mode))
+        return assets
+
+    def rpm_assets(self) -> list[tuple[str, str, str]]:
+        assets = []
+        for asset in self.rpm["assets"]:
+            dest = asset["dest"]
+            if dest.endswith("/"):
+                dest += asset["source"].rsplit("/", 1)[-1]
+            assets.append((asset["source"], dest, asset["mode"]))
+        return assets
+
+    def all_assets(self):
+        return [("deb", *asset) for asset in self.deb_assets_from_root()] + [("rpm", *asset) for asset in self.rpm_assets()]
+
+    def test_package_name_licence_and_version(self):
+        self.assertEqual(self.deb["name"], "weavon")
+        self.assertEqual(self.rpm["name"], "weavon")
+        self.assertEqual(self.crate["license"], {"workspace": True})
+        self.assertEqual(self.workspace["license"], "MIT OR Apache-2.0")
+        self.assertEqual(self.rpm["license"], "MIT OR Apache-2.0")
+        self.assertEqual(self.crate["version"], {"workspace": True})
+        self.assertNotIn("version", self.deb)
+        self.assertNotIn("version", self.rpm)
+
+    def test_the_program_installs_as_usr_bin_weavon(self):
+        for kind, source, dest, mode in self.all_assets():
+            if dest == "/usr/bin/weavon":
+                with self.subTest(package=kind):
+                    self.assertEqual((source, mode), (f"target/release/{self.program}", "755"))
+        installed = {(kind, dest) for kind, _, dest, _ in self.all_assets()}
+        self.assertIn(("deb", "/usr/bin/weavon"), installed)
+        self.assertIn(("rpm", "/usr/bin/weavon"), installed)
+
+    def test_both_packages_hold_the_same_files(self):
+        self.assertEqual(sorted(source for source, _, _ in self.deb_assets_from_root()),
+                         sorted(source for source, _, _ in self.rpm_assets()))
+        sources = {source for source, _, _ in self.deb_assets_from_root()}
+        for required in ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md",
+                         "target/release/THIRD_PARTY_LICENSES.html", "third_party/licences/*",
+                         "target/release/completions/weavon.bash", "target/release/completions/_weavon",
+                         "target/release/completions/weavon.fish"):
+            self.assertIn(required, sources)
+
+    def test_each_source_is_in_the_repository_or_made_by_the_release_job(self):
+        made = {"weavon"} | set(re.findall(r'"\$dist/([^"]+)"', self.package_step["run"]))
+        for kind, source, _, mode in self.all_assets():
+            with self.subTest(package=kind, source=source):
+                self.assertIn(mode, ("644", "755"))
+                if source.startswith("target/release/"):
+                    self.assertIn(source.removeprefix("target/release/"), made)
+                else:
+                    self.assertTrue([path for path in ROOT.glob(source) if path.is_file()])
+
+    def test_release_job_builds_both_packages_for_each_linux_gnu_target(self):
+        gnu = [target for target in release_targets() if target.endswith("-unknown-linux-gnu")]
+        self.assertEqual(sorted(gnu), ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"])
+        self.assertEqual(self.package_step["if"], "endsWith(matrix.target, '-unknown-linux-gnu')")
+        build = next(step["run"] for step in self.build_steps if step.get("name") == "Build the stripped binary")
+        self.assertIn('--profile dist --target "$TARGET" -p weavon-cli --bin weavon', build)
+        names = [step.get("name") for step in self.build_steps]
+        self.assertLess(names.index("Generate dependency notices"), self.package_index)
+        upload = self.build_steps[self.package_index + 1]
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["with"]["path"], "artifacts/*")
+
+    def test_tools_have_exact_versions(self):
+        run = self.package_step["run"]
+        for tool in ("cargo-deb", "cargo-generate-rpm"):
+            with self.subTest(tool=tool):
+                self.assertRegex(run, rf"cargo install {tool} --version \d+\.\d+\.\d+ --locked\n")
+        self.assertIn('cargo deb -p weavon-cli --target "$TARGET" --profile dist --no-build --no-strip', run)
+        self.assertIn('cargo generate-rpm -p crates/weavon-cli --target "$TARGET" --profile dist', run)
+
+    def test_ci_builds_and_inspects_both_packages_like_the_release_job(self):
+        steps = load_yaml(CI_WORKFLOW)["jobs"]["dist-check"]["steps"]
+        names = [step.get("name") for step in steps]
+        ci = steps[names.index(CI_LINUX_PACKAGE_STEP)]
+        gate = next(index for index, step in enumerate(steps) if "--profile dist" in step.get("run", ""))
+        self.assertLess(gate, names.index(CI_LINUX_PACKAGE_STEP))
+        release = self.package_step["run"]
+        install = r"cargo install \S+ --version \S+ --locked"
+        self.assertEqual(len(re.findall(install, release)), 2)
+        self.assertEqual(re.findall(install, ci["run"]), re.findall(install, release))
+        self.assertEqual(set(re.findall(r'"\$dist/([^"]+)"', ci["run"])) - {"weavon"},
+                         set(re.findall(r'"\$dist/([^"]+)"', release)) - {"weavon"})
+        self.assertIn("cargo deb -p weavon-cli --profile dist --no-build --no-strip", ci["run"])
+        self.assertIn("cargo generate-rpm -p crates/weavon-cli --profile dist", ci["run"])
+        for inspect in ("dpkg-deb --info", "dpkg-deb --contents", "edabeedb", "rpm -qpl"):
+            with self.subTest(inspect=inspect):
+                self.assertIn(inspect, ci["run"])
+
+    def test_packages_are_checksummed_and_published(self):
+        run = self.package_step["run"]
+        for extension in ("deb", "rpm"):
+            with self.subTest(extension=extension):
+                self.assertIn(f'--output "artifacts/$name.{extension}"', run)
+                self.assertIn(f'sha256sum "$name.{extension}" > "$name.{extension}.sha256"', run)
+        self.assertIn('name="weavon-${GITHUB_REF_NAME}-$TARGET"', run)
+        combine = next(step["run"] for step in self.release_steps if step.get("name") == "Combine the checksums")
+        self.assertIn("cat ./*.sha256", combine)
+        publish = next(step["run"] for step in self.release_steps if step.get("name") == "Publish the GitHub Release")
+        self.assertIn('gh release create "$GITHUB_REF_NAME" artifacts/*', publish)
+        self.assertIn('gh release upload "$GITHUB_REF_NAME" artifacts/*', publish)
+
+    def test_recipes_name_one_version_that_is_not_newer_than_the_workspace(self):
+        found = {}
+        licences = []
+        for path in sorted(PACKAGING_DIR.rglob("*")):
+            if path.suffix in (".rb", ".json", ".yaml") and not path.name.startswith("._"):
+                text = path.read_text(encoding="utf-8")
+                versions = set(re.findall(r'(?:version "|"version": "|PackageVersion: |/v|weavon-v)(\d+\.\d+\.\d+)', text))
+                with self.subTest(recipe=path.name):
+                    self.assertEqual(len(versions), 1, versions)
+                found[path.relative_to(ROOT).as_posix()] = versions
+                licences += re.findall(r'^\s*"?license"?\b.*$', text, re.I | re.M)
+        self.assertTrue(found)
+        self.assertTrue(licences)
+        for line in licences:
+            with self.subTest(licence=line):
+                self.assertRegex(line, r"MIT.*Apache-2\.0")
+        versions = set().union(*found.values())
+        self.assertEqual(len(versions), 1, found)
+        self.assertLessEqual(release_version(versions.pop()), release_version(self.workspace["version"]))
 
 
 class VSCodeTest(unittest.TestCase):

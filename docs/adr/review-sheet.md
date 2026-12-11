@@ -37,6 +37,18 @@ Give the part of the document that each locator selects, or the error and its re
 | L27 | `contract.pdf#hA.1`, for an appendix heading that shows "A.1" |
 | L28 | `notes.docx#h1.1`, in a file with two headings that show "1.1". What does the error list? |
 
+## Errors
+
+Give the `code`, `loc` and `fix` of each diagnostic, or say which field is absent and why. [0011](0011-errors.md) defines the fields. Give the record of each answer.
+
+| Item | Diagnostic |
+| --- | --- |
+| E1 | `weavon in.md -t htlm`. The nearest output format is `html`. |
+| E2 | `weavon notes.md -o out.html` with no file `notes.md` |
+| E3 | A broken link to `#titel` in block 12 of `notes.md`. The nearest identifier is `title`. |
+| E4 | An unreadable block 3 on page 12 of `report.pdf` |
+| E5 | A conversion to PDF with no `pdflatex` on the `PATH` |
+
 ## Placement questions
 
 Give the answer and the record that gives it.

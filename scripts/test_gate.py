@@ -166,6 +166,20 @@ class FontMetricsTests(GateTestCase):
                 self.assertIn("metric_widths.py", reason)
 
 
+class RecipesTests(GateTestCase):
+    @planted_fault("recipes")
+    def test_planted_fault_a_failed_recipe_fails_the_check(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-recipes-") as tmp:
+            root = Path(tmp)
+            (root / "tools/recipes").mkdir(parents=True)
+            (root / "tools/recipes/run_recipes.py").write_text("import sys\nprint('hot-folder: fail')\nsys.exit(1)\n", encoding="utf-8")
+            binary = root / "weavon"
+            binary.write_text("", encoding="utf-8")
+            ctx = gate.GateContext(root=root, profile="recipes", binary=binary, log_path=root / "log")
+            reason = self.assertFails(gate.CHECKS_BY_NAME["recipes"].run(ctx))
+            self.assertIn("run_recipes.py failed (exit 1)", reason)
+
+
 class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
         for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS, *{key[0] for key in gate.workflow_audit.NON_CHECK_STEPS}]:
@@ -937,6 +951,57 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
             reason = self.assertFails(reason)
             self.assertIn("exit code 1", reason)
 
+    @planted_fault("dashboard-data")
+    def test_dashboard_data_fails_on_a_summary_count_that_differs_from_the_rows(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dashboard-") as tmp:
+            root = Path(tmp)
+            for rel in ("tools/site/check_dashboard.py", "site/data/latest.json", "site/data/dashboard.schema.json"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(gate.ROOT / rel, root / rel)
+            check = gate.CHECKS_BY_NAME["dashboard-data"]
+            ctx = gate.GateContext(root=root, profile="dashboard", log_path=root / "log")
+            self.assertPasses(check.run(ctx))
+            latest = root / "site/data/latest.json"
+            report = json.loads(latest.read_text(encoding="utf-8"))
+            report["summary"]["options"]["total"] += 1
+            latest.write_text(json.dumps(report), encoding="utf-8")
+            reason = self.assertFails(check.run(ctx))
+            log = (root / "log").read_text(encoding="utf-8")
+        self.assertIn("exit code 1", reason)
+        self.assertIn("$.summary.options.total", log)
+
+    @planted_fault("roundtrip")
+    def test_roundtrip_fails_when_a_score_is_lower_than_the_baseline(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-roundtrip-") as tmp:
+            root = Path(tmp)
+            for rel in ("tools/roundtrip/run.py", "tools/roundtrip/corpus.py", "tools/tool_missing.py"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(gate.ROOT / rel, root / rel)
+            (root / "tools/roundtrip/files.txt").write_text("markdown doc.md\n", encoding="utf-8")
+            (root / "doc.md").write_text("# Title\n", encoding="utf-8")
+            baseline = {"summary": {"markdown": {"files": 1, "errors": 0, "text": 100.0, "structure": 100.0}}}
+            (root / "benchmarks/roundtrip").mkdir(parents=True)
+            (root / "benchmarks/roundtrip/baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
+            check = gate.CHECKS_BY_NAME["roundtrip"]
+            ctx = gate.GateContext(root=root, profile="dashboard", log_path=root / "log")
+            env = {key: value for key, value in os.environ.items() if key not in {"WEAVON_BIN", "CARGO_TARGET_DIR"}}
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIs(check.run(ctx).status, gate.Status.SKIP)
+            weavon = gate.repo_paths.cargo_binary("weavon", "release", root=root, env_value="")
+            weavon.parent.mkdir(parents=True)
+            weavon.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "weavon 0" && exit 0\nexit 3\n', encoding="utf-8")
+            weavon.chmod(0o755)
+            with mock.patch.dict(os.environ, env, clear=True):
+                reason = self.assertFails(check.run(ctx))
+            log = (root / "log").read_text(encoding="utf-8")
+            weavon.rename(root / "weavon")
+            with mock.patch.dict(os.environ, env | {"WEAVON_BIN": str(root / "weavon")}, clear=True):
+                self.assertFails(check.run(ctx))
+            env_log = (root / "log").read_text(encoding="utf-8")
+        self.assertIn("exit code 1", reason)
+        self.assertIn("markdown: the text score 0.0 is lower than the baseline 100.0", log)
+        self.assertGreater(env_log.count("markdown: the text score 0.0"), 1)
+
     @planted_fault("site-recorded")
     def test_site_recorded_fails_on_an_unrecorded_result_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="weavon-site-unrecorded-") as tmp:
@@ -991,6 +1056,28 @@ class SiteAssetsAndSizeLedgerTests(GateTestCase):
                 script.write_text("import sys\nprint('row missing', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
                 reason = self.assertFails(gate.CHECKS_BY_NAME[name].run(gate.GateContext(root=root, profile="ci")))
                 self.assertIn(f"exit code 1 of {gate.PYTHON} -B {rel}", reason)
+
+    @planted_fault("pdf-epub-compliance", "visual-gate")
+    def test_validation_checks_fail_on_a_failed_conversion_and_skip_with_no_checker(self) -> None:
+        tools = ("validate/corpus.py", "validate/verapdf_check.py", "validate/visual_gate.py", "tool_missing.py", "paths.py")
+        python = f'"{sys.executable}" -c pass'
+        present = {name: python for name in ("VERAPDF", "EPUBCHECK", "PDFTOPPM", "PDFTOTEXT")}
+        for name, script in (("pdf-epub-compliance", "verapdf_check.py"), ("visual-gate", "visual_gate.py")):
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="weavon-validate-") as tmp:
+                root = Path(tmp)
+                for rel in tools:
+                    (root / "tools" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(gate.ROOT / "tools" / rel, root / "tools" / rel)
+                output = {"id": "a-md.pdf", "kind": "pdf", "input": "a.md", "args": [], "standards": [], "reference": None, "exit": 3, "converted": False, "diagnostics": [], "stderr": ""}
+                (root / "bench/validate").mkdir(parents=True)
+                (root / "bench/validate/manifest.json").write_text(json.dumps({"outputs": [output]}), encoding="utf-8")
+                check = gate.CHECKS_BY_NAME[name]
+                with mock.patch.dict(os.environ, present):
+                    reason = self.assertFails(check.run(gate.GateContext(root=root, profile="validate", log_path=root / "log")))
+                self.assertIn(f"exit code 1 of {gate.PYTHON} -B tools/validate/{script}", reason)
+                self.assertIn("a-md.pdf: conversion failed (exit 3)", (root / "log").read_text(encoding="utf-8"))
+                with mock.patch.dict(os.environ, {**present, "VERAPDF": "no-such-checker", "PDFTOPPM": "no-such-checker"}):
+                    self.assertIn("missing tool", self.assertSkips(check.run(gate.GateContext(root=root, profile="validate", log_path=root / "log"))))
 
     @planted_fault("weakened-checks")
     def test_weakened_checks_fails_on_a_new_ignore_with_no_id(self) -> None:
@@ -1321,6 +1408,34 @@ class MockedCommandPlantedFaultTests(GateTestCase):
             self.assertIn("binary size gate failed", reason)
             reason = self.assertFails(gate.check_binary_size(gate.GateContext(binary=Path(tmp) / "absent")))
             self.assertIn("binary not found", reason)
+
+    @planted_fault("dup-blobs")
+    def test_planted_fault_duplicated_blob_fails(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dup-gate-") as tmp:
+            blob = os.urandom(5000)
+            binary = Path(tmp) / "weavon"
+            binary.write_bytes(b"\x01" + blob + b"\x02" + blob + b"\x03")
+            ctx = gate.GateContext(profile="dist", binary=binary)
+            reason = self.assertFails(gate.check_dup_blobs(ctx))
+            self.assertIn(f"duplicated blob of {gate.DUP_BLOB_BYTES} B or more", reason)
+            binary.write_bytes(b"\x01" + blob + b"\x02")
+            self.assertPasses(gate.check_dup_blobs(ctx))
+            reason = self.assertFails(gate.check_dup_blobs(gate.GateContext(binary=Path(tmp) / "absent")))
+            self.assertIn("binary not found", reason)
+
+    def test_dup_blobs_crash_is_not_reported_as_a_duplicated_blob(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-dup-gate-") as tmp:
+            binary = Path(tmp) / "weavon"
+            binary.write_bytes(b"0")
+            ctx = gate.GateContext(profile="dist", binary=binary)
+            for code, out in ((2, "error: binary not found\n"), (1, "Traceback (most recent call last):\nValueError: boom\n")):
+                with mock.patch.object(gate, "run_cmd", return_value=(code, out)):
+                    reason = self.assertFails(gate.check_dup_blobs(ctx))
+                self.assertIn(f"dup_blobs.py failed with exit code {code}", reason)
+                self.assertNotIn("duplicated blob", reason)
+            with mock.patch.object(gate, "run_cmd", return_value=(1, f"FAIL: {5000:,} B in extra copies, limit {0} B\n")):
+                reason = self.assertFails(gate.check_dup_blobs(ctx))
+            self.assertIn(f"holds a duplicated blob of {gate.DUP_BLOB_BYTES} B or more", reason)
 
     @planted_fault("python-binding")
     def test_planted_fault_python_binding_test_failure(self) -> None:

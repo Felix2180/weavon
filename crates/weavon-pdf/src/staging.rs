@@ -88,7 +88,7 @@ impl<'a> Staging<'a> {
         let Some(guard) = &self.guard else {
             return self.host.run_process_with(request);
         };
-        let program = guard.program(request)?;
+        let program = guard.program(request).map_err(io::Error::from)?;
         self.host.run_process_with(&ProcessRequest {
             program: &program,
             ..*request

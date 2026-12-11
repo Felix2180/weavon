@@ -31,6 +31,15 @@ pub(crate) fn activate(lua: &Lua, op: Option<Function>) -> mlua::Result<()> {
     control.get::<Function>("install")?.call::<()>(value)
 }
 
+pub(crate) fn install_cputime(lua: &Lua) -> mlua::Result<()> {
+    let Value::Table(control) = lua.named_registry_value(CONTROL)? else {
+        return Ok(());
+    };
+    let pandoc: Table = lua.globals().get("pandoc")?;
+    let system: Table = pandoc.get("system")?;
+    system.set("cputime", control.get::<Function>("cputime")?)
+}
+
 /// Flushes and closes each open file of the scripts, while the operation
 /// function of the conversion still works.
 pub(crate) fn close_all(lua: &Lua) -> mlua::Result<()> {

@@ -129,7 +129,9 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/timing.yml": {"--profile timing": True},
+    ".github/workflows/dashboard.yml": {"--profile dashboard": True},
     ".github/workflows/font-metrics.yml": {"--profile font-metrics": True},
+    ".github/workflows/recipes.yml": {"--profile recipes": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
@@ -142,6 +144,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     },
     ".github/workflows/pages.yml": {"--profile pages": True},
     ".github/workflows/docker.yml": {"--check container-image": True},
+    ".github/workflows/validate.yml": {"--profile validate": True},
 }
 
 # The pinned versions of the Cargo tools of the gate. To update a pin, change it
@@ -311,6 +314,12 @@ def cmd_check(
         return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(argv)[:160]}")
 
     return _run
+
+
+def check_roundtrip(ctx: GateContext) -> Result:
+    weavon = os.environ.get("WEAVON_BIN") or str(repo_paths.cargo_binary("weavon", "release", root=ctx.root))
+    argv = [PYTHON, "-B", "tools/roundtrip/run.py", "--weavon", weavon, "--out", "target/roundtrip/result.json", "--baseline", "benchmarks/roundtrip/baseline.json"]
+    return cmd_check(argv)(ctx)
 
 
 def visible(paths: Iterable[Path]) -> list[Path]:
@@ -1240,6 +1249,18 @@ def check_font_metrics(ctx: GateContext) -> Result:
     return PASSED
 
 
+def check_recipes(ctx: GateContext) -> Result:
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return failed(err or "no weavon binary")
+    code, _ = run_cmd(
+        [PYTHON, "-B", "tools/recipes/run_recipes.py", "--weavon", str(binary.resolve())],
+        ctx,
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    return PASSED if code == 0 else failed(f"tools/recipes/run_recipes.py failed (exit {code})")
+
+
 def check_install_ps1(ctx: GateContext) -> Result:
     """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
     binary, err = ensure_weavon_binary(ctx)
@@ -1518,6 +1539,23 @@ def check_binary_size(ctx: GateContext) -> Result:
         argv += ["--target", target]
     code, _ = run_cmd(argv, ctx)
     return PASSED if code == 0 else failed(f"binary size gate failed for {binary} ({target})")
+
+
+DUP_BLOB_BYTES = 4096
+
+
+def check_dup_blobs(ctx: GateContext) -> Result:
+    binary = release_binary(ctx)
+    if not binary.is_file():
+        return failed(f"binary not found for the duplicated blob gate: {binary}")
+    argv = [PYTHON, "-B", "tools/measure/dup_blobs.py", "binary", str(binary), "--min-bytes", str(DUP_BLOB_BYTES)]
+    code, out = run_cmd([*argv, "--fail-above-wasted", "0"], ctx, capture=True)
+    if code == 0:
+        return PASSED
+    if code == 1 and any(line.startswith("FAIL: ") for line in out.splitlines()):
+        return failed(f"{binary} holds a duplicated blob of {DUP_BLOB_BYTES} B or more; run tools/measure/dup_blobs.py binary {binary} --source-root .")
+    last = out.strip().splitlines()[-1:]
+    return failed(f"tools/measure/dup_blobs.py failed with exit code {code}" + (f": {last[0]}" if last else ""))
 
 
 def check_bindings_native(ctx: GateContext) -> Result:
@@ -2161,7 +2199,8 @@ CHECKS: list[Check] = [
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("adr-records", cmd_check([PYTHON, "-B", "tools/check_adrs.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/adr/ index, record status and required record sections"),
     Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
-    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck"), "site/ matches site generator output"),
+    Check("site-build", cmd_check([PYTHON, "-B", "tools/site/build_site.py", "--check"]), ("local", "ci", "platform", "pages", "release", "publish", "measure", "precheck", "dashboard"), "site/ matches site generator output"),
+    Check("dashboard-data", cmd_check([PYTHON, "-B", "tools/site/check_dashboard.py"]), ("dashboard",), "site/data/latest.json matches its schema, and its summary counts match its rows"),
     Check("issues-tidy", cmd_check([PYTHON, "-B", "tools/issues_tidy.py", "--check"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/ISSUES.md table sorting and closed rows"),
     Check("generated-files", check_generated_files, ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Generated files match the output of their generator"),
     # The licence index is private to the maintainer machine, so CI does not list this check.
@@ -2190,15 +2229,23 @@ CHECKS: list[Check] = [
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
     Check("bench-results", check_bench_results, ("local", "ci", "measure"), "Benchmark result files: fields, medians, inputs, and a measured commit in the history"),
     Check("wallclock-tests", cmd_check([PYTHON, "-B", "tools/wallclock_tests.py"]), ("local", "quick", "ci", "platform", "measure"), "No test outside the timing profile asserts on a wall-clock time"),
+    Check(
+        "roundtrip",
+        check_roundtrip,
+        ("dashboard",),
+        "Round-trip scores through Markdown are not lower, and no more conversions fail, than in benchmarks/roundtrip/baseline.json",
+    ),
     Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
     Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored", "--skip", SECOND_USER_TEST]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("font-metrics", check_font_metrics, ("font-metrics",), "Advance widths of each Office font against its open font (tools/fonts/)"),
+    Check("recipes", check_recipes, ("recipes",), "Each recipe of docs/recipes/ with its test in tools/recipes/tests/"),
     Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
     Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),
+    Check("dup-blobs", check_dup_blobs, ("dist",), f"No duplicated blob of {DUP_BLOB_BYTES} B or more in the dist binary"),
     Check("msrv-check", check_msrv_build, ("msrv",), "Compile workspace and native bindings on declared MSRV"),
     Check("musl-binary", check_musl_binary, ("musl",), "Static musl binary: no ELF interpreter, a Lua filter, the sandbox limit, weavon-lua tests", hosts=("linux",)),
     Check("bindings-native", check_bindings_native, ("bindings",), "Build and test PyO3 and Node N-API native bindings"),
@@ -2214,6 +2261,8 @@ CHECKS: list[Check] = [
     Check("python-sdist", check_python_sdist, ("publish-pypi",), "PyPI upload set in dist/: 5 wheels, the source distribution, twine"),
     Check("npm-package", check_npm_package, ("publish-npm",), "npm package: tests with the packaged module and the packed file list"),
     Check("container-image", check_container_image, ("container",), "Container image (--image): weavon, pandoc name, one conversion"),
+    Check("pdf-epub-compliance", cmd_check([PYTHON, "-B", "tools/validate/verapdf_check.py"]), ("validate",), "veraPDF PDF/A-2u and PDF/UA-1 and EPUBCheck records for each output of tools/validate/corpus.py"),
+    Check("visual-gate", cmd_check([PYTHON, "-B", "tools/validate/visual_gate.py"]), ("validate",), "No missing glyph and no changed page in each PDF of tools/validate/corpus.py"),
 ]
 
 CHECKS_BY_NAME: dict[str, Check] = {check.name: check for check in CHECKS}
@@ -2244,7 +2293,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", help="release tag to validate (for example v0.3.1)")
     parser.add_argument("--notes-file", type=Path, help="release notes file to validate")
     parser.add_argument("--write-notes", type=Path, help="write verified release notes text to PATH")
-    parser.add_argument("--binary", type=Path, help="binary path for binary-size or docs-fmt")
+    parser.add_argument("--binary", type=Path, help="binary path for binary-size, dup-blobs or docs-fmt")
     parser.add_argument("--target", help="target triple for binary-size")
     parser.add_argument("--keep-going", action="store_true", help="run each check after a failure, then fail with the list of failed checks")
     parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")

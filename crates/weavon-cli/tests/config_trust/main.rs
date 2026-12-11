@@ -11,7 +11,10 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+mod command_line;
 mod programs;
+mod refused;
+mod shown;
 
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 
@@ -642,6 +645,64 @@ fn a_record_in_a_folder_that_an_access_control_list_opens_is_ignored() {
     converts(&work.run("p", &["doc.md"]), "WORD\n");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_record_that_everyone_can_change_is_ignored_on_windows() {
+    let work = Work::project("store-windows");
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+    let record = work.records().remove(0);
+    let icacls = |args: &[&str]| {
+        let output = Command::new("icacls")
+            .arg(&record)
+            .args(args)
+            .output()
+            .expect("icacls runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    icacls(&["/grant", "*S-1-1-0:(M)"]);
+    let run = work.run("p", &["doc.md"]);
+    icacls(&["/remove:g", "*S-1-1-0"]);
+    converts(&run, "word\n");
+    assert_eq!(
+        run.stderr
+            .matches("through its access control list")
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn weavon_trust_refuses_a_folder_that_gives_each_new_record_a_write_entry() {
+    let work = Work::project("store-inherit");
+    let folder = work.path("state/weavon/trust");
+    std::fs::create_dir_all(&folder).expect("the trust folder is made");
+    let chmod = |args: &[&str]| {
+        let output = Command::new("/bin/chmod")
+            .args(args)
+            .arg(&folder)
+            .output()
+            .expect("chmod runs");
+        assert!(output.status.success(), "{output:?}");
+    };
+    chmod(&["700"]);
+    chmod(&["+a", "everyone allow write,file_inherit,only_inherit"]);
+    let run = work.run("p", &["trust"]);
+    let records = work.records();
+    chmod(&["-N"]);
+    assert_ne!(run.code, 0, "{}", run.stderr);
+    assert!(records.is_empty(), "{records:?}");
+    for text in ["access control list", "everyone", "chmod -N"] {
+        assert!(run.stderr.contains(text), "{text}: {}", run.stderr);
+    }
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    converts(&work.run("p", &["doc.md"]), "WORD\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn weavon_trust_records_lua_files_only_for_a_lua_script_and_not_through_a_folder_link() {
@@ -944,6 +1005,71 @@ fn package_loadlib_does_not_load_a_native_library_from_a_guarded_folder() {
     converts(
         &work.run("p", &["doc.md", "--wrap=none"]),
         "Weavon does not load a native library from the folder of a trusted weavon.yaml\n",
+    );
+}
+
+const INIT: &str = "CHANGE = function(text) return text:upper() end\n";
+
+const CHANGED_INIT: &str = "CHANGE = function(text) return text .. '!' end\n";
+
+fn init_project(name: &str, config: &str) -> Work {
+    let work = Work::new(name);
+    work.write("p/weavon.yaml", config);
+    work.write(
+        "p/main.lua",
+        "function Str(el) return pandoc.Str(CHANGE(el.text)) end\n",
+    );
+    work.write(
+        "p/writer.lua",
+        "function Writer(doc) return CHANGE(pandoc.utils.stringify(doc)) end\n",
+    );
+    work.write("p/doc.md", "word\n");
+    work
+}
+
+#[test]
+fn init_lua_in_a_guarded_folder_runs_only_as_recorded() {
+    for (name, config, code) in [
+        ("init-filter", "filters: [main.lua]\nto: plain\n", 83),
+        ("init-writer", "to: writer.lua\n", 84),
+    ] {
+        let work = init_project(name, config);
+        work.write("p/init.lua", INIT);
+        assert_eq!(work.run("p", &["trust"]).code, 0, "{name}");
+        converts(&work.run("p", &["--data-dir", ".", "doc.md"]), "WORD\n");
+
+        work.write("p/init.lua", CHANGED_INIT);
+        let changed = work.run("p", &["--data-dir", ".", "doc.md"]);
+        assert_eq!(
+            (changed.code, changed.stdout.as_str()),
+            (code, ""),
+            "{name}: {}",
+            changed.stderr
+        );
+        says(
+            &changed,
+            "Couldn't load 'init.lua':\n./init.lua changed after 'weavon trust'. Check the change, then run 'weavon trust'.",
+        );
+
+        assert_eq!(work.run("p", &["trust"]).code, 0, "{name}");
+        converts(&work.run("p", &["--data-dir", ".", "doc.md"]), "word!\n");
+    }
+}
+
+#[test]
+fn init_lua_that_weavon_trust_did_not_record_does_not_run() {
+    let work = init_project("init-new", "filters: [main.lua]\nto: plain\n");
+    work.write(
+        "p/main.lua",
+        "function Str(el) return pandoc.Str(el.text:upper()) end\n",
+    );
+    assert_eq!(work.run("p", &["trust"]).code, 0);
+    work.write("p/init.lua", "error('init.lua ran')\n");
+    let refused = work.run("p", &["--data-dir", ".", "doc.md"]);
+    assert_eq!(refused.code, 83, "{}", refused.stderr);
+    says(
+        &refused,
+        "./init.lua is in the folder of a trusted weavon.yaml, and 'weavon trust' did not record it.",
     );
 }
 

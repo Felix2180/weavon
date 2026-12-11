@@ -335,67 +335,11 @@ fn decode_vp8l_stream(
     context: &Context,
     mem_left: &mut usize,
 ) -> Result<Vec<u32>, Failure> {
-    let mut transforms = Vec::new();
-    if top_level {
-        let mut seen = [false; 4];
-        while bits.read(1)? == 1 {
-            let kind = bits.read(2)? as usize;
-            if seen[kind] {
-                return skip("duplicate VP8L transform");
-            }
-            seen[kind] = true;
-            match kind {
-                0 => {
-                    let sbits = bits.read(3)? + 2;
-                    let tw = width.div_ceil(1usize << sbits);
-                    let th = height.div_ceil(1usize << sbits);
-                    let data = decode_vp8l_stream(bits, tw, th, false, context, mem_left)?;
-                    transforms.push(Vp8lTransform::Predictor {
-                        bits: sbits,
-                        w: tw,
-                        data,
-                    });
-                }
-                1 => {
-                    let sbits = bits.read(3)? + 2;
-                    let tw = width.div_ceil(1usize << sbits);
-                    let th = height.div_ceil(1usize << sbits);
-                    let data = decode_vp8l_stream(bits, tw, th, false, context, mem_left)?;
-                    transforms.push(Vp8lTransform::Color {
-                        bits: sbits,
-                        w: tw,
-                        data,
-                    });
-                }
-                2 => transforms.push(Vp8lTransform::SubtractGreen),
-                3 => {
-                    let palette_size = bits.read(8)? as usize + 1;
-                    let mut palette =
-                        decode_vp8l_stream(bits, palette_size, 1, false, context, mem_left)?;
-                    for i in 1..palette.len() {
-                        palette[i] = add_pixels(palette[i], palette[i - 1]);
-                    }
-                    let width_bits = if palette_size <= 2 {
-                        3
-                    } else if palette_size <= 4 {
-                        2
-                    } else if palette_size <= 16 {
-                        1
-                    } else {
-                        0
-                    };
-                    let orig_width = width;
-                    width = width.div_ceil(1usize << width_bits);
-                    transforms.push(Vp8lTransform::ColorIndexing {
-                        orig_width,
-                        width_bits,
-                        palette,
-                    });
-                }
-                _ => return skip("unknown VP8L transform"),
-            }
-        }
-    }
+    let transforms = if top_level {
+        read_vp8l_transforms(bits, &mut width, height, context, mem_left)?
+    } else {
+        Vec::new()
+    };
 
     let color_cache_bits = if bits.read(1)? == 1 {
         let cb = bits.read(4)?;
@@ -525,97 +469,198 @@ fn decode_vp8l_stream(
                 bits: sbits,
                 w: tw,
                 data,
-            } => {
-                for y in 0..height {
-                    for x in 0..width {
-                        let c = data[(y >> sbits) * tw + (x >> sbits)];
-                        let g_to_r = (c & 0xFF) as i8 as i32;
-                        let g_to_b = ((c >> 8) & 0xFF) as i8 as i32;
-                        let r_to_b = ((c >> 16) & 0xFF) as i8 as i32;
-                        let px = out[y * width + x];
-                        let g = ((px >> 8) & 0xFF) as i8 as i32;
-                        let mut r = ((px >> 16) & 0xFF) as i32;
-                        let mut b = (px & 0xFF) as i32;
-                        r = (r + ((g_to_r * g) >> 5)) & 0xFF;
-                        let r_signed = (r as u8) as i8 as i32;
-                        b = (b + ((g_to_b * g) >> 5) + ((r_to_b * r_signed) >> 5)) & 0xFF;
-                        out[y * width + x] = (px & 0xFF00_FF00) | ((r as u32) << 16) | (b as u32);
-                    }
-                }
-            }
+            } => inverse_color_transform(&mut out, width, height, sbits, tw, &data),
             Vp8lTransform::Predictor {
                 bits: sbits,
                 w: tw,
                 data,
-            } => {
-                if !out.is_empty() {
-                    out[0] = add_pixels(out[0], 0xFF00_0000);
-                }
-                for x in 1..width {
-                    out[x] = add_pixels(out[x], out[x - 1]);
-                }
-                for y in 1..height {
-                    out[y * width] = add_pixels(out[y * width], out[(y - 1) * width]);
-                    for x in 1..width {
-                        let mode = (data[(y >> sbits) * tw + (x >> sbits)] >> 8) & 0xFF;
-                        let l = out[y * width + x - 1];
-                        let t = out[(y - 1) * width + x];
-                        let tl = out[(y - 1) * width + x - 1];
-                        let tr = if x + 1 < width {
-                            out[(y - 1) * width + x + 1]
-                        } else {
-                            out[y * width]
-                        };
-                        let pred = match mode {
-                            0 => 0xFF00_0000,
-                            1 => l,
-                            2 => t,
-                            3 => tr,
-                            4 => tl,
-                            5 => avg2(avg2(l, tr), t),
-                            6 => avg2(l, tl),
-                            7 => avg2(l, t),
-                            8 => avg2(tl, t),
-                            9 => avg2(t, tr),
-                            10 => avg2(avg2(l, tl), avg2(t, tr)),
-                            11 => select_pred(l, t, tl),
-                            12 => clamp_add_sub_full(l, t, tl),
-                            13 => clamp_add_sub_half(avg2(l, t), tl),
-                            _ => 0xFF00_0000,
-                        };
-                        out[y * width + x] = add_pixels(out[y * width + x], pred);
-                    }
-                }
-            }
+            } => inverse_predictor(&mut out, width, height, sbits, tw, &data),
             Vp8lTransform::ColorIndexing {
                 orig_width,
                 width_bits,
                 palette,
             } => {
-                let expanded_pixels = orig_width
-                    .checked_mul(height)
-                    .filter(|&n| n <= MAX_INPUT_PIXELS)
-                    .ok_or_else(|| skip_str("VP8L color-index dimensions overflow".to_owned()))?;
-                reserve_vp8l_mem(mem_left, expanded_pixels.checked_mul(4))?;
-                let mut expanded = vec![0u32; expanded_pixels];
-                let pixels_per_unit = 1usize << width_bits;
-                let shift_bits = 8 >> width_bits;
-                let mask = (1u32 << shift_bits) - 1;
-                for y in 0..height {
-                    for x in 0..orig_width {
-                        let packed_px = out[y * width + (x >> width_bits)];
-                        let g = (packed_px >> 8) & 0xFF;
-                        let shift = (x & (pixels_per_unit - 1)) * shift_bits;
-                        let p_idx = ((g >> shift) & mask) as usize;
-                        expanded[y * orig_width + x] = palette.get(p_idx).copied().unwrap_or(0);
-                    }
-                }
+                out = inverse_color_indexing(
+                    &out, width, height, orig_width, width_bits, &palette, mem_left,
+                )?;
                 width = orig_width;
-                out = expanded;
             }
         }
     }
     Ok(out)
+}
+
+fn read_vp8l_transforms(
+    bits: &mut LsbBits<'_>,
+    width: &mut usize,
+    height: usize,
+    context: &Context,
+    mem_left: &mut usize,
+) -> Result<Vec<Vp8lTransform>, Failure> {
+    let mut transforms = Vec::new();
+    let mut seen = [false; 4];
+    while bits.read(1)? == 1 {
+        let kind = bits.read(2)? as usize;
+        if seen[kind] {
+            return skip("duplicate VP8L transform");
+        }
+        seen[kind] = true;
+        match kind {
+            0 => {
+                let sbits = bits.read(3)? + 2;
+                let tw = width.div_ceil(1usize << sbits);
+                let th = height.div_ceil(1usize << sbits);
+                let data = decode_vp8l_stream(bits, tw, th, false, context, mem_left)?;
+                transforms.push(Vp8lTransform::Predictor {
+                    bits: sbits,
+                    w: tw,
+                    data,
+                });
+            }
+            1 => {
+                let sbits = bits.read(3)? + 2;
+                let tw = width.div_ceil(1usize << sbits);
+                let th = height.div_ceil(1usize << sbits);
+                let data = decode_vp8l_stream(bits, tw, th, false, context, mem_left)?;
+                transforms.push(Vp8lTransform::Color {
+                    bits: sbits,
+                    w: tw,
+                    data,
+                });
+            }
+            2 => transforms.push(Vp8lTransform::SubtractGreen),
+            3 => {
+                let palette_size = bits.read(8)? as usize + 1;
+                let mut palette =
+                    decode_vp8l_stream(bits, palette_size, 1, false, context, mem_left)?;
+                for i in 1..palette.len() {
+                    palette[i] = add_pixels(palette[i], palette[i - 1]);
+                }
+                let width_bits = if palette_size <= 2 {
+                    3
+                } else if palette_size <= 4 {
+                    2
+                } else if palette_size <= 16 {
+                    1
+                } else {
+                    0
+                };
+                let orig_width = *width;
+                *width = width.div_ceil(1usize << width_bits);
+                transforms.push(Vp8lTransform::ColorIndexing {
+                    orig_width,
+                    width_bits,
+                    palette,
+                });
+            }
+            _ => return skip("unknown VP8L transform"),
+        }
+    }
+    Ok(transforms)
+}
+
+fn inverse_color_transform(
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    sbits: u32,
+    tw: usize,
+    data: &[u32],
+) {
+    for y in 0..height {
+        for x in 0..width {
+            let c = data[(y >> sbits) * tw + (x >> sbits)];
+            let g_to_r = (c & 0xFF) as i8 as i32;
+            let g_to_b = ((c >> 8) & 0xFF) as i8 as i32;
+            let r_to_b = ((c >> 16) & 0xFF) as i8 as i32;
+            let px = out[y * width + x];
+            let g = ((px >> 8) & 0xFF) as i8 as i32;
+            let mut r = ((px >> 16) & 0xFF) as i32;
+            let mut b = (px & 0xFF) as i32;
+            r = (r + ((g_to_r * g) >> 5)) & 0xFF;
+            let r_signed = (r as u8) as i8 as i32;
+            b = (b + ((g_to_b * g) >> 5) + ((r_to_b * r_signed) >> 5)) & 0xFF;
+            out[y * width + x] = (px & 0xFF00_FF00) | ((r as u32) << 16) | (b as u32);
+        }
+    }
+}
+
+fn inverse_predictor(
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    sbits: u32,
+    tw: usize,
+    data: &[u32],
+) {
+    if !out.is_empty() {
+        out[0] = add_pixels(out[0], 0xFF00_0000);
+    }
+    for x in 1..width {
+        out[x] = add_pixels(out[x], out[x - 1]);
+    }
+    for y in 1..height {
+        out[y * width] = add_pixels(out[y * width], out[(y - 1) * width]);
+        for x in 1..width {
+            let mode = (data[(y >> sbits) * tw + (x >> sbits)] >> 8) & 0xFF;
+            let l = out[y * width + x - 1];
+            let t = out[(y - 1) * width + x];
+            let tl = out[(y - 1) * width + x - 1];
+            let tr = if x + 1 < width {
+                out[(y - 1) * width + x + 1]
+            } else {
+                out[y * width]
+            };
+            let pred = match mode {
+                0 => 0xFF00_0000,
+                1 => l,
+                2 => t,
+                3 => tr,
+                4 => tl,
+                5 => avg2(avg2(l, tr), t),
+                6 => avg2(l, tl),
+                7 => avg2(l, t),
+                8 => avg2(tl, t),
+                9 => avg2(t, tr),
+                10 => avg2(avg2(l, tl), avg2(t, tr)),
+                11 => select_pred(l, t, tl),
+                12 => clamp_add_sub_full(l, t, tl),
+                13 => clamp_add_sub_half(avg2(l, t), tl),
+                _ => 0xFF00_0000,
+            };
+            out[y * width + x] = add_pixels(out[y * width + x], pred);
+        }
+    }
+}
+
+fn inverse_color_indexing(
+    out: &[u32],
+    width: usize,
+    height: usize,
+    orig_width: usize,
+    width_bits: u32,
+    palette: &[u32],
+    mem_left: &mut usize,
+) -> Result<Vec<u32>, Failure> {
+    let expanded_pixels = orig_width
+        .checked_mul(height)
+        .filter(|&n| n <= MAX_INPUT_PIXELS)
+        .ok_or_else(|| skip_str("VP8L color-index dimensions overflow".to_owned()))?;
+    reserve_vp8l_mem(mem_left, expanded_pixels.checked_mul(4))?;
+    let mut expanded = vec![0u32; expanded_pixels];
+    let pixels_per_unit = 1usize << width_bits;
+    let shift_bits = 8 >> width_bits;
+    let mask = (1u32 << shift_bits) - 1;
+    for y in 0..height {
+        for x in 0..orig_width {
+            let packed_px = out[y * width + (x >> width_bits)];
+            let g = (packed_px >> 8) & 0xFF;
+            let shift = (x & (pixels_per_unit - 1)) * shift_bits;
+            let p_idx = ((g >> shift) & mask) as usize;
+            expanded[y * orig_width + x] = palette.get(p_idx).copied().unwrap_or(0);
+        }
+    }
+    Ok(expanded)
 }
 
 pub(super) fn add_green(px: u32) -> u32 {

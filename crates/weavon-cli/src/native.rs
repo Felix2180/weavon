@@ -107,6 +107,8 @@ pub struct NativeSettings {
     pub jobs: Option<usize>,
     /// `--keep-going`.
     pub keep_going: bool,
+    /// `--max-memory=MIB` sets the memory limit of the conversion.
+    pub max_memory: Option<weavon::memory::MemoryLimit>,
     /// `--emit-llms-txt`.
     pub emit_llms_txt: bool,
     /// `--config=PATH` names a project file, which the user trusts.
@@ -180,6 +182,27 @@ impl NativeSettings {
         } else {
             FilterApiVersion::V1_23
         }
+    }
+
+    /// Returns `false` when a trusted project file is in use and does not
+    /// name `setting` as a filter, a custom script or a PDF engine.
+    pub fn guards(&self, setting: &str) -> bool {
+        self.trusted
+            .as_ref()
+            .is_none_or(|trusted| trusted.names(setting))
+    }
+}
+
+/// Runs `step`, with no start guard when `guarded` is `false`.
+pub fn run_step<T>(
+    guarded: bool,
+    context: &mut weavon::Context,
+    step: impl FnOnce(&mut weavon::Context) -> T,
+) -> T {
+    if guarded {
+        step(context)
+    } else {
+        context.without_start_guard(step)
     }
 }
 
@@ -359,6 +382,11 @@ pub fn apply(native: &mut NativeSettings, action: &NativeAction) -> Result<()> {
         "no-config" => native.no_config = true,
         "output-dir" => native.output_dir = Some(value),
         "jobs" => native.jobs = Some(parse_jobs(&value)?),
+        "max-memory" => {
+            let limit = weavon::memory::MemoryLimit::parse_mib(&value)
+                .map_err(|message| crate::opt_err(&message))?;
+            native.max_memory = Some(limit);
+        }
         "keep-going" => native.keep_going = true,
         "emit-llms-txt" => native.emit_llms_txt = true,
         "config" => native.config = Some(value),

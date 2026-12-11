@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the index, the status, the sections and the locator vectors of the decision records in docs/adr/."""
+"""Check the index, the links, the status, the sections and the locator vectors of the decision records in docs/adr/."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RECORD_NAME = re.compile(r"^\d{4}-[a-z0-9-]+\.md$")
 OTHER_FILES = ("README.md", "review-sheet.md")
-LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
+DESTINATION = r"(?:<([^>\n]*)>|([^\s)>]+))"
+INLINE_LINK = re.compile(r"\]\(\s*" + DESTINATION + r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)""")
+LINK_DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:\s*" + DESTINATION, re.MULTILINE)
 INDEX_HEADER = "| Record | Question that it answers |"
 STATUS = re.compile(r"^Status\. (\w+)\.")
 STATUS_VALUES = ("Proposed", "Accepted")
@@ -23,8 +25,13 @@ VECTOR_HEADER = "| Input | Path | Part | Error |"
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
+def link_targets(text: str) -> set[str]:
+    matches = INLINE_LINK.findall(text) + LINK_DEFINITION.findall(text)
+    return {target for target in ((angle or bare).partition("#")[0] for angle, bare in matches) if target}
+
+
 def local_links(text: str) -> set[str]:
-    return {target for target in LINK.findall(text) if "/" not in target and ":" not in target}
+    return {target for target in link_targets(text) if "/" not in target and ":" not in target}
 
 
 def table_rows(lines: list[str], header: str) -> list[list[str]] | None:
@@ -81,9 +88,10 @@ def check(folder: Path) -> list[str]:
         return [f"{index}: missing"]
     index_lines = index.read_text(encoding="utf-8").splitlines()
     errors = [
-        f"README.md names {name}, which does not exist"
-        for name in sorted(local_links("\n".join(index_lines)))
-        if not (folder / name).is_file()
+        f"{path.name} names {target}, which does not exist"
+        for path in sorted(folder.glob("*.md"))
+        for target in sorted(link_targets(path.read_text(encoding="utf-8")))
+        if ":" not in target and not (folder / target).exists()
     ]
     rows = table_rows(index_lines, INDEX_HEADER)
     if rows is None:

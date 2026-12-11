@@ -325,8 +325,11 @@ mod tests {
         let mut context = Context::new(Box::new(StreamProbe(Arc::clone(&writes))));
         struct NoStart;
         impl StartGuard for NoStart {
-            fn program(&self, _request: &ProcessRequest<'_>) -> io::Result<Text> {
-                Err(io::ErrorKind::PermissionDenied.into())
+            fn program(
+                &self,
+                _request: &ProcessRequest<'_>,
+            ) -> std::result::Result<Text, crate::StartRefusal> {
+                Err(crate::StartRefusal::Refused("no start".into()))
             }
         }
         context.set_start_guard(Arc::new(NoStart));

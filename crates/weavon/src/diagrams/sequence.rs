@@ -313,6 +313,44 @@ const MIN_GAP: f64 = 60.0;
 const SELF_WIDTH: f64 = 36.0;
 
 fn layout(diagram: &Diagram, ids: &str) -> crate::StrResult<String> {
+    let Columns { widths, xs } = column_positions(diagram);
+    let mut svg = Svg::new(ids);
+    let PlacedEvents {
+        later,
+        frames,
+        bottom,
+    } = place_events(diagram, &xs, ids);
+    // Frames go first, behind the lines.
+    let (left_edge, right_edge) = (
+        xs.first().copied().unwrap_or(0.0) - widths.first().copied().unwrap_or(80.0) / 2.0,
+        xs.last().copied().unwrap_or(0.0) + widths.last().copied().unwrap_or(80.0) / 2.0,
+    );
+    draw_frames(&mut svg, frames, left_edge, right_edge);
+    // Lifelines. An actor has its name under the figure.
+    for (participant, &x) in diagram.participants.iter().zip(&xs) {
+        let start = if participant.actor {
+            TOP + ACTOR_HEIGHT
+        } else {
+            TOP + BOX_HEIGHT
+        };
+        svg.line((x, start), (x, bottom), true);
+    }
+    // Participant boxes at the top and the bottom.
+    for ((participant, &x), &w) in diagram.participants.iter().zip(&xs).zip(&widths) {
+        for top in [TOP, bottom] {
+            draw_participant(&mut svg, participant, x, top, w);
+        }
+    }
+    svg.append(later);
+    svg.finish("Sequence diagram")
+}
+
+struct Columns {
+    widths: Vec<f64>,
+    xs: Vec<f64>,
+}
+
+fn column_positions(diagram: &Diagram) -> Columns {
     let count = diagram.participants.len();
     let widths: Vec<f64> = diagram
         .participants
@@ -353,7 +391,16 @@ fn layout(diagram: &Diagram, ids: &str) -> crate::StrResult<String> {
         xs.push(x);
         x += gaps.get(index).copied().unwrap_or(0.0);
     }
-    let mut svg = Svg::new(ids);
+    Columns { widths, xs }
+}
+
+struct PlacedEvents {
+    later: Svg,
+    frames: Vec<Frame>,
+    bottom: f64,
+}
+
+fn place_events(diagram: &Diagram, xs: &[f64], ids: &str) -> PlacedEvents {
     let mut y = TOP + ACTOR_HEIGHT + 16.0;
     let mut frames: Vec<Frame> = Vec::new();
     let mut drawn_frames: Vec<Frame> = Vec::new();
@@ -470,14 +517,16 @@ fn layout(diagram: &Diagram, ids: &str) -> crate::StrResult<String> {
             }
         }
     }
-    let bottom = y + 8.0;
-    // Frames go first, behind the lines.
-    let (left_edge, right_edge) = (
-        xs.first().copied().unwrap_or(0.0) - widths.first().copied().unwrap_or(80.0) / 2.0,
-        xs.last().copied().unwrap_or(0.0) + widths.last().copied().unwrap_or(80.0) / 2.0,
-    );
-    drawn_frames.sort_cold_by_key(|frame| frame.depth);
-    for frame in &drawn_frames {
+    PlacedEvents {
+        later,
+        frames: drawn_frames,
+        bottom: y + 8.0,
+    }
+}
+
+fn draw_frames(svg: &mut Svg, mut frames: Vec<Frame>, left_edge: f64, right_edge: f64) {
+    frames.sort_cold_by_key(|frame| frame.depth);
+    for frame in &frames {
         let Frame {
             kind,
             text,
@@ -535,23 +584,6 @@ fn layout(diagram: &Diagram, ids: &str) -> crate::StrResult<String> {
             }
         }
     }
-    // Lifelines. An actor has its name under the figure.
-    for (participant, &x) in diagram.participants.iter().zip(&xs) {
-        let start = if participant.actor {
-            TOP + ACTOR_HEIGHT
-        } else {
-            TOP + BOX_HEIGHT
-        };
-        svg.line((x, start), (x, bottom), true);
-    }
-    // Participant boxes at the top and the bottom.
-    for ((participant, &x), &w) in diagram.participants.iter().zip(&xs).zip(&widths) {
-        for top in [TOP, bottom] {
-            draw_participant(&mut svg, participant, x, top, w);
-        }
-    }
-    svg.append(later);
-    svg.finish("Sequence diagram")
 }
 
 fn draw_participant(svg: &mut Svg, participant: &Participant, x: f64, top: f64, width: f64) {

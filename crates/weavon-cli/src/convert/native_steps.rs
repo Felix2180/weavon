@@ -3,7 +3,6 @@
 //! model and the structured diagnostics. Compat mode does not call them.
 
 use std::collections::HashSet;
-use std::io::{IsTerminal, Write};
 use std::path::{Path, is_separator};
 use std::sync::{Mutex, PoisonError};
 
@@ -19,7 +18,7 @@ use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
     Context, Diagnostic, DiagnosticFormat, Error, Extension, LogMessage, ReaderOptions, Result,
-    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_human, render_json, render_sarif,
+    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_json, render_sarif, render_terminal,
 };
 
 use crate::native::NativeSettings;
@@ -194,6 +193,7 @@ pub(super) fn write_latex_media_pngs(
                 .strip_prefix(&prefix)
                 .or_else(|| key.strip_prefix("./"))
                 .unwrap_or(key.as_str());
+            crate::memory::child::record_output(&Path::new(dir).join(rel_path));
             context
                 .host()
                 .write_media_file(dir, rel_path, &bytes)
@@ -214,6 +214,7 @@ pub(super) fn write_latex_media_pngs(
             .unwrap_or_else(|| ".".to_owned());
         for (key, bytes) in pngs {
             let rel_path = key.strip_prefix("./").unwrap_or(key.as_str());
+            crate::memory::child::record_output(&Path::new(&out_dir).join(rel_path));
             context
                 .host()
                 .write_media_file(&out_dir, rel_path, &bytes)
@@ -343,12 +344,12 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
                 *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(error.to_string());
             }
-            let text = render_human(
+            let text = render_terminal(
                 &shown,
                 context.source_map(),
-                std::io::stderr().is_terminal(),
+                crate::memory::child::stderr_is_terminal(),
             );
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = crate::stderr::styled(&text);
             return;
         }
     };
@@ -360,12 +361,12 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         {
             *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
         }
-        let text = render_human(
+        let text = render_terminal(
             diagnostics,
             context.source_map(),
-            std::io::stderr().is_terminal(),
+            crate::memory::child::stderr_is_terminal(),
         );
-        let _ = std::io::stderr().write_all(text.as_bytes());
+        let _ = crate::stderr::styled(&text);
         return;
     }
     // One JSON document holds the log messages, the diagnostics and the
@@ -386,8 +387,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         }
         *SHOWN_ERROR.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
     }
-    let text = render_machine(&all, context.source_map(), format);
-    let _ = std::io::stderr().write_all(text.as_bytes());
+    let _ = crate::stderr::text(&render_machine(&all, context.source_map(), format));
 }
 
 /// The `--diagnostics` form of the conversion of `weavon FILE...`, when it

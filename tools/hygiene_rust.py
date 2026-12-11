@@ -33,6 +33,7 @@ RUST_RULES = (
     "unused-dep",
     "host-call",
     "process-start",
+    "stderr-write",
 )
 FILE_LINES_LIMIT = 1000
 TEST_FILE_LINES_LIMIT = 2000
@@ -43,11 +44,7 @@ SHAPE_MIN_TOKENS = 60
 REPO_CRATE = "(repo)"
 HELPER_COPY_ALLOW_FILE = "tools/repo-hygiene-baseline.json"
 LAYER_CHECK_SCRIPT = "tools/adr/check_crates.py"
-FORMAT_LIST_FILES = (
-    "crates/weavon-data/data/cold/cli_info_input_formats.txt",
-    "crates/weavon-data/data/cold/cli_info_output_formats.txt",
-)
-NATIVE_FORMATS_FILE = "crates/weavon/src/formats.rs"
+FORMAT_ID_FILE = "crates/weavon-core/src/format_id.rs"
 HOST_EXEMPT_CRATES = frozenset(
     {
         "weavon",
@@ -70,6 +67,18 @@ PROCESS_START_ALLOW = {
     ("crates/weavon-pdf/src/embedded/latex_boundary.rs", "compile_fragment"): "the host is context.host()",
     ("crates/weavon-lua/src/system.rs", "call"): "pandoc.pipe of a Lua script, which starts what the script names",
 }
+STDERR_WRITE_ALLOW = {
+    ("crates/weavon-core/src/context/native.rs", "show_log_message"): "NativeHost shows a log message of the library through terminal_text",
+    ("crates/weavon-core/src/context/native.rs", "show_process_stderr"): "NativeHost passes on the standard error of a child program unchanged, as Pandoc does",
+    ("crates/weavon-core/src/context/native.rs", "write_standard_stream"): "NativeHost writes the standard error of a script through terminal_bytes",
+    ("crates/weavon-cli/src/stderr.rs", "text"): "the program writes a message through terminal_text",
+    ("crates/weavon-cli/src/stderr.rs", "styled"): "the program writes a TerminalText, which shows each control character of its text as a picture",
+    ("crates/weavon-server/src/server.rs", "run"): "the start line of weavon server holds only a socket address",
+    ("crates/weavon-server/src/worker.rs", "log"): "the server writes a message for its operator through terminal_text",
+    ("crates/weavon-cli/src/memory.rs", "watch"): "the watcher writes the stop mark or a report that terminal_text made before, with no allocation, then ends the process",
+    ("crates/weavon-lua/src/filter.rs", "run_scoped_op"): "a script of full mode writes its warning unchanged, as in Pandoc",
+}
+STDERR_WRITE_EXEMPT = ("crates/weavon-harness/",)
 PROCESS_START_EXEMPT = ("crates/weavon-core/src/context/", "crates/weavon-core/src/context.rs", "crates/weavon-harness/")
 TOOL_SCRIPT_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl"}
 TOOL_DATA_DIRS = {"fixtures", "data", "cases", "golden", "expected", "results", "inputs", "__pycache__", "node_modules"}
@@ -110,13 +119,14 @@ _RUST_KEYWORDS = frozenset(
     "struct true type use where while Some None Ok Err".split()
 )
 _HOST_CALL_RE = re.compile(r"\bstd\s*::\s*(?:fs|env|process)\b|\bstd\s*::\s*\{[^}]*\b(?:fs|env|process)\b[^}]*\}")
+_STDERR_WRITE_RE = re.compile(r"\beprint(?:ln)?\s*!|(?<![.\w])stderr\s*\(\s*\)(?!\s*\.\s*is_terminal\s*\()")
 _PROCESS_START_RE = re.compile(r"\brun_process\w*\s*\(")
 _CONTEXT_HOST_RE = re.compile(r"\.\s*host\s*\(\s*\)\s*\.\s*$")
 _HOST_IMPL_RE = re.compile(r"\bimpl\b[^{;]*\bHost\s+for\b[^{;]*\{")
 _BOX_ERROR_RE = re.compile(r"\b(?:struct|type)\s+BoxError\b")
 _ESCAPE_NAME_RE = re.compile(r"escape|esc\b|esc_")
 _MARKUP_ENTITY_RE = re.compile(r"&amp;|&lt;")
-_FORMAT_ARRAY_RE = re.compile(r"const\s+NATIVE_(?:READERS|WRITERS)\b[^=]*=\s*&\[(?P<body>.*?)\];", re.S)
+_FORMAT_IDS_RE = re.compile(r"^format_ids!\s*\{(?P<body>.*?)^\}", re.S | re.M)
 _FORMAT_FOLLOW_RE = re.compile(r'\s*(?:==|!=|(?:\|\s*"[^"\n]*"\s*)*=>)')
 _WORD_RE = re.compile(r"[\w.\-/]+")
 _HELPER_FAMILIES = (
@@ -406,16 +416,11 @@ class RustTree:
 
     @cached_property
     def format_names(self) -> frozenset[str]:
-        names: set[str] = set()
-        for rel in FORMAT_LIST_FILES:
-            path = self.root / rel
-            if path.is_file():
-                names.update(line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
-        path = self.root / NATIVE_FORMATS_FILE
-        if path.is_file():
-            for array in Source(__file__, path).finditer(_FORMAT_ARRAY_RE):
-                names.update(re.findall(r'"([^"]+)"', array.group("body")))
-        return frozenset(names)
+        path = self.root / FORMAT_ID_FILE
+        if not path.is_file():
+            return frozenset()
+        body = Source(__file__, path).search(_FORMAT_IDS_RE.pattern, _FORMAT_IDS_RE.flags).group("body")
+        return frozenset(re.findall(r'=>\s*"([^"]+)",', body))
 
 
 def _single_call(expr: str) -> bool:
@@ -484,7 +489,7 @@ def is_flat_match(file: RustFile, span: FnSpan) -> bool:
 def rule_file_lines(tree: RustTree) -> list[Hit]:
     hits: list[Hit] = []
     for file in tree.files:
-        if file.test_file or "/data/" in file.rel or "@generated" in file.text.split("\n", 1)[0]:
+        if file.test_file or file.rel.split("/")[2] == "data" or "@generated" in file.text.split("\n", 1)[0]:
             continue
         lines = file.total_lines - file.test_lines
         if lines > FILE_LINES_LIMIT:
@@ -666,7 +671,7 @@ def rule_format_string(tree: RustTree) -> list[Hit]:
         if file.test_file:
             continue
         for literal in file.literals:
-            if literal.value not in names or file.in_test(literal.start):
+            if literal.value not in names or file.text[literal.start] == "b" or file.in_test(literal.start):
                 continue
             before = file.masked[max(0, literal.start - 4) : literal.start].rstrip()
             if before.endswith(("==", "!=")) or _FORMAT_FOLLOW_RE.match(file.masked, literal.end):
@@ -717,6 +722,29 @@ def rule_process_start(tree: RustTree) -> list[Hit]:
     for rel, name in sorted(set(PROCESS_START_ALLOW) - used):
         if rel in known:
             hits.append((rel.split("/")[1], f"{rel}: PROCESS_START_ALLOW names fn {name}, which starts no program"))
+    return hits
+
+
+def rule_stderr_write(tree: RustTree) -> list[Hit]:
+    hits: list[Hit] = []
+    used: set[tuple[str, str]] = set()
+    for file in tree.files:
+        if file.test_file or file.rel.startswith(STDERR_WRITE_EXEMPT) or file.rel.endswith("/build.rs") or "/examples/" in file.rel:
+            continue
+        for match in _STDERR_WRITE_RE.finditer(file.masked):
+            start = match.start()
+            if file.in_test(start):
+                continue
+            enclosing = [span for span in file.functions if span.open < start < span.close]
+            name = min(enclosing, key=lambda span: span.close - span.open).name if enclosing else ""
+            if (file.rel, name) in STDERR_WRITE_ALLOW:
+                used.add((file.rel, name))
+                continue
+            hits.append((file.crate, f"{file.rel}:{file.line_of(start)}: a write to standard error outside its sinks, in fn {name or '?'}"))
+    known = {file.rel for file in tree.files}
+    for rel, name in sorted(set(STDERR_WRITE_ALLOW) - used):
+        if rel in known:
+            hits.append((rel.split("/")[1], f"{rel}: STDERR_WRITE_ALLOW names fn {name}, which writes nothing to standard error"))
     return hits
 
 
@@ -832,6 +860,7 @@ RULE_FUNCTIONS = {
     "unused-dep": rule_unused_dep,
     "host-call": rule_host_call,
     "process-start": rule_process_start,
+    "stderr-write": rule_stderr_write,
 }
 
 

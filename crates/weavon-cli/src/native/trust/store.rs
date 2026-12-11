@@ -5,9 +5,7 @@ use weavon::Host;
 use weavon::config::ProjectFile;
 use weavon::shared::sha256_hex;
 
-#[cfg(unix)]
-use super::rule;
-use super::{MAX_SCRIPT_BYTES, Sha256};
+use super::{MAX_SCRIPT_BYTES, Sha256, rule};
 
 const HEADER: &str = "weavon-trust 1";
 
@@ -194,15 +192,12 @@ impl Store {
         }
     }
 
-    /// On Windows, the profile folder of the user is private by default, so
-    /// the record has no rule check there.
     fn read(&self, name: &str) -> Result<Record, Unread> {
         use std::io::Read;
         let separator = if cfg!(windows) { '\\' } else { '/' };
         let file = format!("{}{separator}{name}", self.dir);
         let opened = weavon::open_regular_nofollow(std::path::Path::new(&file))
             .map_err(|_| Unread::Missing)?;
-        #[cfg(unix)]
         rule::check(&file, &mut weavon::NativeHost).map_err(|refusal| {
             Unread::Ignored(format!(
                 "the trust record {file} is not safe, because {}, so Weavon ignores the record. Run 'weavon trust' to write it again.",
@@ -228,7 +223,6 @@ impl Store {
         let file = self.file(&record.config.path);
         let failed = |error: std::io::Error| format!("cannot write {file}: {error}");
         owner_only::create_folder(&self.dir, host).map_err(failed)?;
-        #[cfg(unix)]
         rule::check(&self.dir, host)
             .map_err(|refusal| format!("cannot write {file}, because {}", refusal.fact()))?;
         let suffix: String = host
@@ -238,6 +232,10 @@ impl Store {
             .collect();
         let temporary = format!("{file}.{suffix}.tmp");
         owner_only::write_file(&temporary, record.to_text().as_bytes(), host).map_err(failed)?;
+        if let Err(refusal) = rule::check(&temporary, host) {
+            let _ = host.remove_file(&temporary);
+            return Err(unsafe_record(&file, &temporary, &self.dir, &refusal));
+        }
         if let Err(error) = host.rename(&temporary, &file) {
             let _ = host.remove_file(&temporary);
             return Err(failed(error));
@@ -293,6 +291,24 @@ impl Store {
 
 fn record_name(config: &str) -> String {
     format!("{}{EXTENSION}", sha256_hex(config.as_bytes()))
+}
+
+fn unsafe_record(file: &str, written: &str, dir: &str, refusal: &rule::Refusal) -> String {
+    match &refusal.cause {
+        rule::Cause::Acl(account) if refusal.entry == written => {
+            let example = if cfg!(target_os = "macos") {
+                format!(", for example with 'chmod -N {dir}',")
+            } else if cfg!(target_os = "linux") {
+                format!(", for example with 'setfacl -k {dir}',")
+            } else {
+                String::new()
+            };
+            format!(
+                "cannot write {file}, because the trust folder {dir} gives each new file an entry of its access control list that lets {account} write the file. Remove that entry from the folder{example} and run 'weavon trust' again."
+            )
+        }
+        _ => format!("cannot write {file}, because {}", refusal.fact()),
+    }
 }
 
 fn damaged(file: &str) -> String {

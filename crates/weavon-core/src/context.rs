@@ -43,7 +43,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
-pub use start::{StartGuard, find_on_absolute_path};
+pub use start::{StartGuard, StartRefusal, find_on_absolute_path};
 
 /// A point in time with the local time zone offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -227,6 +227,7 @@ impl FetchResponse {
 
 /// A standard stream of the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StandardStream {
     /// The standard output.
     Output,
@@ -1401,6 +1402,47 @@ impl Context {
     /// [`Context::replace_host`] gives later.
     pub fn set_start_guard(&mut self, guard: std::sync::Arc<dyn StartGuard>) {
         self.inner.host.guard = Some(guard);
+    }
+
+    /// Runs `body` with no start guard, and then puts the guard back, also
+    /// when `body` panics.
+    pub fn without_start_guard<T>(&mut self, body: impl FnOnce(&mut Context) -> T) -> T {
+        struct Restore<'a> {
+            context: &'a mut Context,
+            guard: Option<Arc<dyn StartGuard>>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.context.inner.host.guard = self.guard.take();
+            }
+        }
+        let guard = self.inner.host.guard.take();
+        let restore = Restore {
+            context: self,
+            guard,
+        };
+        body(restore.context)
+    }
+
+    /// Checks the file `path` with the start guard, before an interpreter or
+    /// the shell runs it as a script. The guard does not see such a start.
+    ///
+    /// # Errors
+    ///
+    /// A file that the guard refuses gives the refusal.
+    pub fn check_program(&mut self, path: &str) -> io::Result<()> {
+        self.inner.host.check_file(path)
+    }
+
+    /// Checks `contents`, the bytes of the file `path`, with the start
+    /// guard. Use it when the caller runs the bytes itself, for example a
+    /// WebAssembly module.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that the guard refuses give the refusal.
+    pub fn check_contents(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.inner.host.check_contents(path, contents)
     }
 
     /// Returns the guard that [`Context::set_start_guard`] set, for a start

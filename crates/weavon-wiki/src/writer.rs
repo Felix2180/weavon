@@ -321,7 +321,11 @@ impl Writer<'_> {
                         if count == 0 {
                             return Ok(weavon_data::concat3(&id, &body, "\n\n"));
                         }
-                        let close_space = if body.ends_with('\n') { "" } else { " " };
+                        let close_space = if body.is_empty() || body.ends_with('\n') {
+                            ""
+                        } else {
+                            " "
+                        };
                         weavon_data::concat_slices(&[
                             &id,
                             &marks,
@@ -430,7 +434,11 @@ impl Writer<'_> {
                         "<div",
                         &html_attr(attr),
                         ">\n",
-                        &ensure_newline(content),
+                        &(if blocks.is_empty() {
+                            content
+                        } else {
+                            ensure_newline(content)
+                        }),
                         "</div>\n\n",
                     ),
                     Wiki::Doku if content.is_empty() => "\n\n".into(),

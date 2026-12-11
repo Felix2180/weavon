@@ -42,13 +42,22 @@ enum OptionValue<'a> {
     Port(&'a str),
     Timeout(&'a str),
     Host(&'a str),
+    MaxMemory(&'a str),
     Help,
     Version,
 }
 
 fn long_option(name: &str, native: bool) -> Option<&'static str> {
     const COMPAT_NAMES: &[&str] = &["port", "timeout", "help", "version"];
-    const NATIVE_NAMES: &[&str] = &["port", "timeout", "host", "bind", "help", "version"];
+    const NATIVE_NAMES: &[&str] = &[
+        "port",
+        "timeout",
+        "host",
+        "bind",
+        "max-memory",
+        "help",
+        "version",
+    ];
     let names = if native { NATIVE_NAMES } else { COMPAT_NAMES };
     let mut matches = names
         .iter()
@@ -68,10 +77,12 @@ fn push_option<'a>(
     errors: &mut String,
 ) {
     let value = match name {
-        "port" | "timeout" | "host" | "bind" => {
+        "port" | "timeout" | "host" | "bind" | "max-memory" => {
             let Some(value) = attached.or_else(|| args.next()) else {
                 let argument = if matches!(name, "host" | "bind") {
                     "ADDR"
+                } else if name == "max-memory" {
+                    "MIB"
                 } else {
                     "NUMBER"
                 };
@@ -83,6 +94,7 @@ fn push_option<'a>(
             match name {
                 "port" => OptionValue::Port(value),
                 "timeout" => OptionValue::Timeout(value),
+                "max-memory" => OptionValue::MaxMemory(value),
                 _ => OptionValue::Host(value),
             }
         }
@@ -223,6 +235,11 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
             }
             OptionValue::Port(value) => config.port = number(value)?,
             OptionValue::Timeout(value) => config.timeout_secs = number(value)?,
+            OptionValue::MaxMemory(value) => {
+                let limit = weavon::memory::MemoryLimit::parse_mib(value)
+                    .map_err(|message| ServerArgError(format!("{message}\n")))?;
+                config.max_memory = Some(limit);
+            }
             OptionValue::Host(value) => {
                 let value = value.trim();
                 if value.is_empty() {
@@ -284,6 +301,15 @@ mod tests {
         assert_eq!(address(native(&["--host", "0.0.0.0"])), "0.0.0.0");
         assert_eq!(address(native(&["--bind=::1", "-p0"])), "::1");
         assert_eq!(address(native(&["--ho=10.0.0.2"])), "10.0.0.2");
+        let memory = |action| match action {
+            Ok(ServerCliAction::Run(config)) => config.max_memory.map(|limit| limit.bytes()),
+            other => unreachable!("{other:?}"),
+        };
+        assert_eq!(memory(native(&[])), None);
+        assert_eq!(memory(native(&["--max-memory", "64"])), Some(64 << 20));
+        assert_eq!(memory(native(&["--max-m=8"])), Some(8 << 20));
+        assert!(native(&["--max-memory", "0"]).is_err());
+        assert!(parse(&["--max-memory", "64"]).is_err());
         let Ok(ServerCliAction::Help(help)) = native(&["--help"]) else {
             unreachable!("native help");
         };

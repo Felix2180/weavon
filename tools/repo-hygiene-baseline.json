@@ -38,6 +38,10 @@
         "count": 1,
         "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
       },
+      "site/data/proof.json": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
+      },
       "site/faster-pandoc.html": {
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
@@ -61,6 +65,10 @@
       "site/pandoc-server-rust.html": {
         "count": 2,
         "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
+      },
+      "site/proof.html": {
+        "count": 1,
+        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
       },
       "spec/server-summary.json": {
         "count": 1,
@@ -111,7 +119,7 @@
   },
   "counts": {
     "file-lines": {
-      "weavon": 12,
+      "weavon": 0,
       "weavon-archive": 2,
       "weavon-asciidoc": 2,
       "weavon-ast": 2,
@@ -141,7 +149,6 @@
       "weavon-markdown-writer": 1,
       "weavon-office": 3,
       "weavon-org": 2,
-      "weavon-pdf": 16,
       "weavon-rtf": 2,
       "weavon-server": 3,
       "weavon-tagsoup-core": 1,
@@ -157,7 +164,7 @@
       "weavon-org": 1
     },
     "fn-lines": {
-      "weavon": 9,
+      "weavon": 0,
       "weavon-archive": 2,
       "weavon-asciidoc": 3,
       "weavon-ast-core": 3,
@@ -184,7 +191,6 @@
       "weavon-markdown-writer": 1,
       "weavon-office": 4,
       "weavon-org": 4,
-      "weavon-pdf": 31,
       "weavon-roff": 2,
       "weavon-rst": 4,
       "weavon-server": 1,
@@ -202,10 +208,7 @@
       "weavon-docx": 20
     },
     "ignore-reason": {},
-    "helper-copy": {
-      "weavon-archive": 2,
-      "weavon-docx": 2
-    },
+    "helper-copy": {},
     "test-assert": {},
     "format-string": {
       "weavon": 88,
@@ -218,7 +221,7 @@
       "weavon-commonmark": 1,
       "weavon-core": 7,
       "weavon-djot": 3,
-      "weavon-docx": 3,
+      "weavon-docx": 2,
       "weavon-epub": 4,
       "weavon-harness": 1,
       "weavon-highlight": 1,
@@ -256,6 +259,7 @@
     },
     "host-call": {},
     "process-start": {},
+    "stderr-write": {},
     "layer-link": {}
   },
   "allow": {

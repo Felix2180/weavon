@@ -27,7 +27,8 @@ pub enum Mode {
     /// [`PolicyHost`](weavon_core::PolicyHost). There is no `debug`,
     /// `package.loadlib`, `io.popen`, `os.execute`, `os.exit` or binary
     /// chunk. The system functions of `pandoc.system` are those of
-    /// restricted mode; the readers, the writers and `pandoc.mediabag` use
+    /// restricted mode and `cputime`, which reads the clock of `os.clock`.
+    /// The readers, the writers and `pandoc.mediabag` use
     /// the host of the conversion.
     ///
     /// [`Host`]: weavon_core::Host

@@ -8,7 +8,7 @@
 - 67,813 of 67,828 server matrix units were equal over HTTP and CGI (99.98%) when this was recorded for v0.2.0 against Pandoc 3.13, and 15 units differ on purpose.
 - 468 of 468 Pandoc Lua 5.4 API names are equal (100%).
 - 50 of 52 input formats and 75 of 77 output formats pass, and so do 90 of 90 extensions and 102 of 109 options. No entry fails.
-- 60 of 63 workspace crates enforce `#![forbid(unsafe_code)]` (only `weavon-c`, `weavon-lua`, and `weavon-wasm` use audited FFI boundary code).
+- 60 of 64 workspace crates enforce `#![forbid(unsafe_code)]` (only `weavon-c`, `weavon-lua`, and `weavon-wasm` use audited FFI and WebAssembly boundary code, and `weavon-alloc` uses audited code in the global allocator).
 - Syntax highlighting covers all 194 of 194 Pandoc built-in languages using 62 KDE language definitions (plus the shared Alerts helper) and 132 Rust definitions written for Weavon, with 0 differences across 13,986 replay cases.
 - On a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0, across 11 workloads (1 MB inputs, 106 KB DOCX), Weavon 0.3.0 is 27 to 115 times faster than Pandoc 3.14 and uses 8 to 29 times lower peak RSS (4.7 MiB to 28.1 MiB vs 138.4 MiB to 362.0 MiB). All 11 outputs are byte-identical with `--compat=pandoc`.
 - Cold start (`--version`) takes 8.66 ms and 2.27 MiB for Weavon 0.3.0, and 110.65 ms and 34.17 MiB for Pandoc 3.14.
@@ -27,6 +27,7 @@
 - [Playground](https://weavon.org/playground.html) runs the WebAssembly module in the browser.
 - [Benchmarks](https://weavon.org/benchmarks.html) has all 11 v0.3.0 workloads against Pandoc 3.14 on macOS, Linux, and Windows, the PDF engine results, SVG plots, and the method.
 - [Compatibility](https://weavon.org/dashboard.html) gives the status of each format, extension, option, and deliberate difference.
+- [Proof](https://weavon.org/proof.html) links each conformance, speed, and memory number to its result file and to the command that writes it, and shows the checks that have no run yet as pending.
 - [Install](https://weavon.org/install.html) covers one-line installers, Homebrew, Scoop, Cargo, GitHub Actions, Docker, pre-commit, Python, Node.js, VS Code, Neovim, Vim, and the pandoc link.
 - [Pandoc in Rust](https://weavon.org/pandoc-rust.html) explains the Rust architecture, provenance, safety, and drop-in migration.
 - [Weavon vs Carta](https://weavon.org/weavon-vs-carta.html) compares the scope of Weavon and Carta 0.0.16.
@@ -55,6 +56,8 @@
 - [facts.json](https://weavon.org/data/facts.json) holds key facts with their sources.
 - [latest.json](https://weavon.org/data/latest.json) holds the compatibility report.
 - [benchmarks-0.3.0.json](https://weavon.org/data/benchmarks-0.3.0.json) holds the v0.3.0 benchmark tables.
+- [proof.json](https://weavon.org/data/proof.json) holds each number of the proof page with its file and JSON pointer.
+- [proof.schema.json](https://weavon.org/data/proof.schema.json) is the schema of a receipt for a pending check.
 - [llms-full.txt](https://weavon.org/llms-full.txt) is the complete reference in one file.
 
 ## Optional

@@ -26,5 +26,6 @@ fn main() {
     let args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    let args = weavon_cli::memory::child::enter(args);
     std::process::exit(weavon_cli::main_with_args(args));
 }

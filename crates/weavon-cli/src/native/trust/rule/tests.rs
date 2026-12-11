@@ -62,7 +62,7 @@ impl Host for FakeHost {
     fn user_id(&mut self) -> io::Result<u32> {
         match &self.accounts {
             Accounts::Unix(accounts) => Ok(accounts.uid),
-            Accounts::Windows(_) => Err(io::ErrorKind::Unsupported.into()),
+            _ => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 
@@ -383,6 +383,7 @@ fn open_to_others(entry: &UnixEntry, mallory_in_alice: bool, sole_account: bool)
     let in_named = |principal: &Principal| match principal {
         Principal::User(name) => name == "mallory" || name == "1002",
         Principal::Group(name) => !(name == "admin" || (name == "alice" && !mallory_in_alice)),
+        _ => true,
     };
     if entry.ignores_owners {
         return !sole_account;
