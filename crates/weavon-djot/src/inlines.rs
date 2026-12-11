@@ -134,16 +134,11 @@ struct Scan<'a> {
     limit: usize,
 }
 
-/// The character at the scan position and its neighbours. Each `*_at` method
-/// of `Scan` reads one construct that starts at `pos` and returns the position
-/// after it, or `None` when the construct does not start there.
 #[derive(Clone, Copy)]
 struct At<'a> {
     pos: usize,
-    /// The source from `pos`.
     text: &'a str,
     c: char,
-    /// The source after `c`.
     after: &'a str,
     prev: Option<char>,
     next: Option<char>,
