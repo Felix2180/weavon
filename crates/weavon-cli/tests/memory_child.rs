@@ -256,6 +256,53 @@ fn a_memory_stop_keeps_the_files_that_were_there_before() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A filter that ends the program with the exit code of a memory stop is
+/// not a memory stop. The code, the standard error and the media files are
+/// the same as with no limit.
+#[test]
+fn a_filter_that_exits_with_251_keeps_its_exit_and_its_files() {
+    let dir = folder("filter-exit");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    std::fs::write(
+        dir.join("in.md"),
+        format!("![dot](data:image/png;base64,{png})\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("exit.lua"),
+        "io.stderr:write('the filter stops here\\n')\nos.exit(251)\n",
+    )
+    .unwrap();
+    let run = |limit: &[&str], media: &str| {
+        let mut args = vec![
+            "in.md",
+            "--lua-filter=exit.lua",
+            "-t",
+            "html",
+            "-o",
+            "out.html",
+        ];
+        let extract = format!("--extract-media={media}");
+        args.push(&extract);
+        args.extend_from_slice(limit);
+        weavon(&dir, &args, b"")
+    };
+    let plain = run(&[], "plain");
+    let limited = run(&["--max-memory=256"], "limited");
+    assert_eq!(plain.status.code(), Some(MEMORY_EXIT_CODE), "{plain:?}");
+    assert_eq!(limited.status.code(), plain.status.code(), "{limited:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&limited.stderr),
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert_eq!(
+        dir.join("limited").exists(),
+        dir.join("plain").exists(),
+        "the media folder"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_file_named_like_a_child_marker_converts_as_a_file() {
     let dir = folder("marker-files");
