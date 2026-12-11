@@ -104,10 +104,9 @@ impl Cold<'_> {
             if loose {
                 k += 1;
             }
-            let mut first_def = lines.get(k).and_then(|l| self.def_marker(l.t()));
-            if first_def.is_none() {
+            let Some(first) = lines.get(k).and_then(|l| self.def_marker(l.t())) else {
                 break;
-            }
+            };
             // The first definition after a blank line is the caption of a
             // table that follows it: the term is then a paragraph.
             if j == 0
@@ -122,160 +121,8 @@ impl Cold<'_> {
             {
                 return Ok(None);
             }
-            let mut defs = Vec::new();
-            while let Some(first) = first_def.take() {
-                let first_ln = lines.get(k);
-                let n = first_ln.map_or(0, |l| l.n);
-                let col = first_ln.map_or(4, |l| {
-                    let ind = l.indent();
-                    let after = l.t().get(ind + 1..).unwrap_or("");
-                    let spaces = indent(after);
-                    if spaces >= 5 || after.len() == spaces {
-                        ind + 2
-                    } else {
-                        ind + 1 + spaces
-                    }
-                });
-                let first_entry = match (first_ln, first) {
-                    (Some(l), Cow::Borrowed(s)) => l.tail(s, n),
-                    (_, first) => Ln::new(first, n),
-                };
-                let mut inner = self.take_ln_buf();
-                inner.push(first_entry);
-                k += 1;
-                let mut prev_blank = false;
-                let mut had_blank = false;
-                while let Some(line) = lines.get(k) {
-                    if line.is_blank() {
-                        inner.push(line.as_empty());
-                        prev_blank = true;
-                        had_blank = true;
-                        k += 1;
-                        continue;
-                    }
-                    let ind = line.indent();
-                    if ind >= col {
-                        inner.push(line.dedent(col));
-                        prev_blank = false;
-                        k += 1;
-                        continue;
-                    }
-                    // A list marker or a code fence with less indentation
-                    // than the content ends the definition list, as in a
-                    // list item.
-                    let lt = line.t();
-                    let fb = lt.as_bytes().get(ind).copied().unwrap_or(0);
-                    if prev_blank {
-                        break;
-                    }
-                    if matches!(fb, b':' | b'~')
-                        && let Some(next_def) = self.def_marker(lt)
-                    {
-                        first_def = Some(next_def);
-                        break;
-                    }
-                    if ((matches!(fb, b'*' | b'+' | b'-')
-                        || weavon_markdown_core::block::may_start_ordered_list(
-                            lt.as_bytes(),
-                            ind,
-                            fb,
-                        ))
-                        && !is_hrule(lt)
-                        && self.marker(lt, None).is_some())
-                        || !had_blank
-                            && matches!(fb, b'`' | b'~')
-                            && fence_open(lt).is_some()
-                            && self
-                                .fenced_code(
-                                    lines.get(k..).unwrap_or(&[]),
-                                    k,
-                                    fences.get_or_insert_with(FenceMemo::default),
-                                    &mut Vec::new(),
-                                )
-                                .is_some()
-                    {
-                        break;
-                    }
-                    inner.push(line.tail(lt.trim_start_matches(SPACE), line.n));
-                    k += 1;
-                }
-                let preserve_blank = !loose
-                    && inner.last().is_some_and(|l| l.is_blank())
-                    && inner
-                        .iter()
-                        .rev()
-                        .find(|l| !l.is_blank())
-                        .is_some_and(|l| ends_with_space_break(l.t()));
-                while inner.last().is_some_and(|l| l.is_blank()) && !loose {
-                    inner.pop();
-                }
-                if preserve_blank {
-                    inner.push(Ln::new("", 0));
-                }
-                let k_back = {
-                    let mut b = k;
-                    while b > 0 && lines.get(b - 1).is_some_and(|l| l.is_blank()) {
-                        b -= 1;
-                    }
-                    b
-                };
-                let blocks = if inner.len() == 1
-                    && self.depth + 8 < self.max_depth
-                    && !self.has_spans
-                    && !self.ext(Extension::RebaseRelativePaths)
-                    && let Some(only) = inner.first()
-                    && !only.is_blank()
-                    && only.indent() < 4
-                    && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
-                    && let only_t = only.t()
-                    && !ends_with_space_break(only_t)
-                    && let only_ind = only.indent()
-                    && let Some(&b0) = only_t.as_bytes().get(only_ind)
-                    && b0.is_ascii_alphabetic()
-                    && (!weavon_markdown_core::block::may_start_ordered_list(
-                        only_t.as_bytes(),
-                        only_ind,
-                        b0,
-                    ) || self.marker(only_t, None).is_none())
-                {
-                    let trimmed = Parser::trim_start_space(only_t);
-                    let inlines = self
-                        .try_parse_plain_inlines(trimmed)
-                        .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));
-                    self.put_ln_buf(inner);
-                    vec![Block::Plain(inlines)]
-                } else {
-                    // A definition is a list item: a list marker ends its
-                    // paragraph, and a nested ordered list starts at 1.
-                    let saved = std::mem::replace(&mut self.in_list, true);
-                    let blocks = self.blocks(&inner);
-                    self.in_list = saved;
-                    self.put_ln_buf(inner);
-                    let mut blocks = blocks?;
-                    if !loose {
-                        for block in &mut blocks {
-                            if let Block::Para(xs) = block {
-                                *block = Block::Plain(std::mem::take(xs));
-                            }
-                        }
-                    }
-                    blocks
-                };
-                defs.push(blocks);
-                if first_def.is_none() {
-                    let next_def = lines.get(k).and_then(|l| self.def_marker(l.t()));
-                    if next_def.is_some() {
-                        first_def = next_def;
-                    } else {
-                        let mut b = k_back;
-                        while lines.get(b).is_some_and(|l| l.is_blank()) {
-                            b += 1;
-                        }
-                        k = b;
-                        first_def = lines.get(b).and_then(|l| self.def_marker(l.t()));
-                    }
-                }
-            }
+            let (defs, end) = self.definitions_of_term(lines, k, first, loose, &mut fences)?;
+            k = end;
             let term_inlines = self.inline_or_placeholder(Parser::trim_space(term.t()));
             items.push((term_inlines, defs));
             j = k;
@@ -285,6 +132,170 @@ impl Cold<'_> {
         }
         out.push(Block::DefinitionList(items));
         Ok(Some(j))
+    }
+
+    /// Reads the definitions of one term from line `k` on, and returns them
+    /// with the line after the last one.
+    fn definitions_of_term<'l>(
+        &mut self,
+        lines: &'l [Ln],
+        mut k: usize,
+        first: Cow<'l, str>,
+        loose: bool,
+        fences: &mut Option<FenceMemo>,
+    ) -> Result<(Vec<Vec<Block>>, usize)> {
+        let mut first_def = Some(first);
+        let mut defs = Vec::new();
+        while let Some(first) = first_def.take() {
+            let first_ln = lines.get(k);
+            let n = first_ln.map_or(0, |l| l.n);
+            let col = first_ln.map_or(4, |l| {
+                let ind = l.indent();
+                let after = l.t().get(ind + 1..).unwrap_or("");
+                let spaces = indent(after);
+                if spaces >= 5 || after.len() == spaces {
+                    ind + 2
+                } else {
+                    ind + 1 + spaces
+                }
+            });
+            let first_entry = match (first_ln, first) {
+                (Some(l), Cow::Borrowed(s)) => l.tail(s, n),
+                (_, first) => Ln::new(first, n),
+            };
+            let mut inner = self.take_ln_buf();
+            inner.push(first_entry);
+            k += 1;
+            let mut prev_blank = false;
+            let mut had_blank = false;
+            while let Some(line) = lines.get(k) {
+                if line.is_blank() {
+                    inner.push(line.as_empty());
+                    prev_blank = true;
+                    had_blank = true;
+                    k += 1;
+                    continue;
+                }
+                let ind = line.indent();
+                if ind >= col {
+                    inner.push(line.dedent(col));
+                    prev_blank = false;
+                    k += 1;
+                    continue;
+                }
+                // A list marker or a code fence with less indentation
+                // than the content ends the definition list, as in a
+                // list item.
+                let lt = line.t();
+                let fb = lt.as_bytes().get(ind).copied().unwrap_or(0);
+                if prev_blank {
+                    break;
+                }
+                if matches!(fb, b':' | b'~')
+                    && let Some(next_def) = self.def_marker(lt)
+                {
+                    first_def = Some(next_def);
+                    break;
+                }
+                if ((matches!(fb, b'*' | b'+' | b'-')
+                    || weavon_markdown_core::block::may_start_ordered_list(lt.as_bytes(), ind, fb))
+                    && !is_hrule(lt)
+                    && self.marker(lt, None).is_some())
+                    || !had_blank
+                        && matches!(fb, b'`' | b'~')
+                        && fence_open(lt).is_some()
+                        && self
+                            .fenced_code(
+                                lines.get(k..).unwrap_or(&[]),
+                                k,
+                                fences.get_or_insert_with(FenceMemo::default),
+                                &mut Vec::new(),
+                            )
+                            .is_some()
+                {
+                    break;
+                }
+                inner.push(line.tail(lt.trim_start_matches(SPACE), line.n));
+                k += 1;
+            }
+            let preserve_blank = !loose
+                && inner.last().is_some_and(|l| l.is_blank())
+                && inner
+                    .iter()
+                    .rev()
+                    .find(|l| !l.is_blank())
+                    .is_some_and(|l| ends_with_space_break(l.t()));
+            while inner.last().is_some_and(|l| l.is_blank()) && !loose {
+                inner.pop();
+            }
+            if preserve_blank {
+                inner.push(Ln::new("", 0));
+            }
+            let k_back = {
+                let mut b = k;
+                while b > 0 && lines.get(b - 1).is_some_and(|l| l.is_blank()) {
+                    b -= 1;
+                }
+                b
+            };
+            let blocks = if inner.len() == 1
+                && self.depth + 8 < self.max_depth
+                && !self.has_spans
+                && !self.ext(Extension::RebaseRelativePaths)
+                && let Some(only) = inner.first()
+                && !only.is_blank()
+                && only.indent() < 4
+                && (only.flags() & (LN_HAS_LT | LN_HAS_BSLASH | LN_HAS_EAGER_BLOCKER)) == 0
+                && let only_t = only.t()
+                && !ends_with_space_break(only_t)
+                && let only_ind = only.indent()
+                && let Some(&b0) = only_t.as_bytes().get(only_ind)
+                && b0.is_ascii_alphabetic()
+                && (!weavon_markdown_core::block::may_start_ordered_list(
+                    only_t.as_bytes(),
+                    only_ind,
+                    b0,
+                ) || self.marker(only_t, None).is_none())
+            {
+                let trimmed = Parser::trim_start_space(only_t);
+                let inlines = self
+                    .try_parse_plain_inlines(trimmed)
+                    .unwrap_or_else(|| self.parse_inlines_skip_plain(trimmed));
+                self.put_ln_buf(inner);
+                vec![Block::Plain(inlines)]
+            } else {
+                // A definition is a list item: a list marker ends its
+                // paragraph, and a nested ordered list starts at 1.
+                let saved = std::mem::replace(&mut self.in_list, true);
+                let blocks = self.blocks(&inner);
+                self.in_list = saved;
+                self.put_ln_buf(inner);
+                let mut blocks = blocks?;
+                if !loose {
+                    for block in &mut blocks {
+                        if let Block::Para(xs) = block {
+                            *block = Block::Plain(std::mem::take(xs));
+                        }
+                    }
+                }
+                blocks
+            };
+            defs.push(blocks);
+            if first_def.is_none() {
+                let next_def = lines.get(k).and_then(|l| self.def_marker(l.t()));
+                if next_def.is_some() {
+                    first_def = next_def;
+                } else {
+                    let mut b = k_back;
+                    while lines.get(b).is_some_and(|l| l.is_blank()) {
+                        b += 1;
+                    }
+                    k = b;
+                    first_def = lines.get(b).and_then(|l| self.def_marker(l.t()));
+                }
+            }
+        }
+        Ok((defs, k))
     }
 
     pub(super) fn line_block(&mut self, lines: &[Ln], out: &mut Vec<Block>) -> Option<usize> {
