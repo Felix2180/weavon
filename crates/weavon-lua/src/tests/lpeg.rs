@@ -469,3 +469,59 @@ fn a_match_of_nested_captures_gives_each_value_in_a_new_coroutine() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
+fn child_matches_utf_r_ranges_out_of_range() {
+    const SCRIPT: &str = r#"
+        local lines = {}
+        for _, range in ipairs {
+          {0, 0x80000000}, {0x100000041, 0x100000041}, {-2, -1}, {0x80, 0x110000},
+          {-65535, -1}, {0x80, -256},
+        } do
+          local ok, p = pcall(lpeg.utfR, range[1], range[2])
+          local line = ok and 'pattern' or p:match("%(.*%)")
+          if ok then
+            for _, q in ipairs { p, p + lpeg.P'z', lpeg.P'z' + p, p^1 } do
+              for _, subject in ipairs { 'A', '\0', 'z', '\xff' } do
+                line = line .. ' ' .. tostring(lpeg.match(q, subject))
+              end
+            end
+          end
+          lines[#lines + 1] = line
+        end
+        local any = lpeg.utfR(0, 0x10ffff) + lpeg.P'a'
+        lines[#lines + 1] = any:match('\u{10FFFF}') .. ' '
+          .. lpeg.utfR(0x80, 0x7ff):match('\u{7FF}')
+        return table.concat(lines, '\n')
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        println!("{mode:?}\n{}", eval(&state(mode), SCRIPT));
+    }
+}
+
+/// Lines 1 to 4 and the last line are the output of Pandoc 3.14. Pandoc
+/// stops with a segmentation fault on the ranges of lines 5 and 6.
+#[cfg(unix)]
+#[test]
+fn utf_r_gives_the_result_of_pandoc_for_a_code_point_out_of_range() {
+    const LINES: &str = "\
+pattern nil 2 nil nil nil 2 2 nil nil 2 2 nil nil 2 nil nil
+pattern 2 nil nil nil 2 nil 2 nil 2 nil 2 nil 2 nil nil nil
+pattern nil nil nil nil nil nil 2 nil nil nil 2 nil nil nil nil nil
+(invalid code point)
+pattern nil nil nil nil nil nil 2 nil nil nil 2 nil nil nil nil nil
+pattern nil nil nil nil nil nil 2 nil nil nil 2 nil nil nil nil nil
+5 3
+";
+    let output =
+        super::host::run_child_test("tests::lpeg::child_matches_utf_r_ranges_out_of_range", &[]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for mode in ["Full", "Restricted", "Sandboxed"] {
+        assert!(stdout.contains(&format!("{mode}\n{LINES}")), "{stdout}");
+    }
+}
