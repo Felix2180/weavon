@@ -598,16 +598,21 @@ impl Renderer<'_> {
         } else {
             quoted(url)
         };
-        // A link whose text is its own target has no body, as in Pandoc.
-        Ok(if matches!(inlines, [Inline::Str(text)] if text == url) {
-            literal(weavon_data::concat3("#link(", &destination, ")"))
-        } else {
-            surround(
-                weavon_data::concat3("#link(", &destination, ")["),
-                weavon_layout::nowrap(self.inlines(inlines, depth)?),
-                "]",
-            )
-        })
+        // A link whose text is its own target has no body, as in Pandoc. Native mode keeps the
+        // body of a link to a label, because Typst needs a body for such a link.
+        Ok(
+            if matches!(inlines, [Inline::Str(text)] if text == url)
+                && (!self.native || !url.starts_with('#'))
+            {
+                literal(weavon_data::concat3("#link(", &destination, ")"))
+            } else {
+                surround(
+                    weavon_data::concat3("#link(", &destination, ")["),
+                    weavon_layout::nowrap(self.inlines(inlines, depth)?),
+                    "]",
+                )
+            },
+        )
     }
 
     /// Writes a span. `first` is true when the span is the first inline of its list.
