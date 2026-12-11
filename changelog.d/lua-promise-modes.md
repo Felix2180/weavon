@@ -51,3 +51,6 @@
   call the functions of `pandoc`, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
 - An `init.lua` file in the data folder that holds a NUL byte, for example
   a compiled Lua chunk, now runs, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+- `pandoc.json.encode` and `pandoc.json.decode` now work for each element
+  within the nesting limit, also for nested tables and definition lists,
+  as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.

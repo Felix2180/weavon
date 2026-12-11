@@ -7,7 +7,7 @@
 
 use mlua::{Lua, Table, Value};
 use weavon_ast::SortCold as _;
-use weavon_ast::json::{value_from_json, value_to_json};
+use weavon_ast::json::{value_from_json_with_limit, value_to_json};
 use weavon_ast::{Block, Inline, Pandoc};
 
 use crate::construct::Call;
@@ -77,7 +77,7 @@ pub(crate) fn call(call: &Call, name: &str) -> Peek<Vec<Value>> {
             if typed && may_be_typed_json(text) {
                 crate::runtime::charge_host_work(lua, (text.len() as u64).min(100_000_000))?;
                 crate::tree::check_can_alloc_peek(cx, text.len().saturating_mul(4))?;
-                if let Some(value) = decode_typed(lua, text)? {
+                if let Some(value) = decode_typed(lua, text, json_depth(cx.max_depth))? {
                     return Ok(vec![value]);
                 }
             }
@@ -169,9 +169,16 @@ impl EncodeTracker {
     }
 }
 
+/// The largest depth of the JSON text of a document within `max_depth`
+/// levels: one level of a document is at most nine levels of JSON, in the
+/// body of a table.
+fn json_depth(max_depth: usize) -> usize {
+    max_depth.saturating_mul(9).saturating_add(2)
+}
+
 /// Reads the JSON text of a document value into a [`Json`] value.
 fn document_json(text: &str, max_depth: usize) -> Result<Json, Fail> {
-    Parser::new(text, max_depth.saturating_mul(4))
+    Parser::new(text, json_depth(max_depth))
         .document()
         .map_err(|()| Fail::Error(PeekError::throw("internal error: bad JSON".into())))
 }
@@ -449,23 +456,23 @@ fn may_be_typed_json(text: &str) -> bool {
 }
 
 /// Tries the document types in the order of Pandoc.
-fn decode_typed(lua: &Lua, text: &str) -> Peek<Option<Value>> {
+fn decode_typed(lua: &Lua, text: &str, limit: usize) -> Peek<Option<Value>> {
     let first = text.trim_start().as_bytes().first().copied();
     if first == Some(b'{') {
-        if let Ok(inline) = value_from_json::<Inline>(text) {
+        if let Ok(inline) = value_from_json_with_limit::<Inline>(text, limit) {
             return Ok(Some(push::inline(lua, &inline)?));
         }
-        if let Ok(block) = value_from_json::<Block>(text) {
+        if let Ok(block) = value_from_json_with_limit::<Block>(text, limit) {
             return Ok(Some(push::block(lua, &block)?));
         }
-        if let Ok(doc) = value_from_json::<Pandoc>(text) {
+        if let Ok(doc) = value_from_json_with_limit::<Pandoc>(text, limit) {
             return Ok(Some(push::pandoc(lua, &doc)?));
         }
     } else if first == Some(b'[') {
-        if let Ok(inlines) = value_from_json::<Vec<Inline>>(text) {
+        if let Ok(inlines) = value_from_json_with_limit::<Vec<Inline>>(text, limit) {
             return Ok(Some(push::inlines(lua, &inlines)?));
         }
-        if let Ok(blocks) = value_from_json::<Vec<Block>>(text) {
+        if let Ok(blocks) = value_from_json_with_limit::<Vec<Block>>(text, limit) {
             return Ok(Some(push::blocks(lua, &blocks)?));
         }
     }
