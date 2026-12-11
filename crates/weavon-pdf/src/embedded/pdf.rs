@@ -237,81 +237,32 @@ pub(super) fn assemble(
     context: &mut Context,
 ) -> Result<Vec<u8>> {
     let has_attachments = !attachments.prepend.is_empty() || !attachments.append.is_empty();
-    if profile.ua && has_attachments {
-        return Err(pdf_err(
-            "PDF/UA-1 cannot be combined with prepended or appended PDFs because imported pages cannot preserve full /StructTreeRoot and /ParentTree remapping.",
-        ));
-    }
-    if profile.archive.is_some() {
-        for (kind, list) in [
-            ("prepended", &attachments.prepend),
-            ("appended", &attachments.append),
-        ] {
-            for (idx, doc) in list.iter().enumerate() {
-                if doc.uses_device_cmyk() {
-                    let message = format!(
-                        "Cannot assemble {kind} PDF #{} under PDF/A-2: it uses DeviceCMYK color space, which is incompatible with the emitted sRGB OutputIntent.",
-                        idx + 1
-                    );
-                    context.emit_diagnostic(Diagnostic::error(
-                        "E_PDF_PDFA_CMYK_ATTACHMENT",
-                        message.clone(),
-                    ));
-                    return Err(pdf_err(message));
-                }
-            }
-        }
-    }
+    check_attachments(profile, attachments, has_attachments, context)?;
 
     let mut file = PdfFile::new(context.limits.max_output_size);
-    let catalog = file.alloc();
-    let pages = file.alloc();
-    let info_id = file.alloc();
-    let resources = file.alloc();
-    let watermark_gs_id = stamps.has_watermark.then(|| file.alloc());
-    let prepend_page_ids: Vec<Vec<(u32, u32)>> = attachments
-        .prepend
-        .iter()
-        .map(|doc| {
-            doc.pages
-                .iter()
-                .map(|_| (file.alloc(), file.alloc()))
-                .collect()
-        })
-        .collect();
-    let page_ids: Vec<(u32, u32)> = rendered
-        .pages
-        .iter()
-        .map(|_| (file.alloc(), file.alloc()))
-        .collect();
-    let append_page_ids: Vec<Vec<(u32, u32)>> = attachments
-        .append
-        .iter()
-        .map(|doc| {
-            doc.pages
-                .iter()
-                .map(|_| (file.alloc(), file.alloc()))
-                .collect()
-        })
-        .collect();
-    let annot_ids: Vec<u32> = rendered.annots.iter().map(|_| file.alloc()).collect();
-    let outline_root = (!rendered.outlines.is_empty()).then(|| file.alloc());
-    let outline_ids: Vec<u32> = rendered.outlines.iter().map(|_| file.alloc()).collect();
-    let image_ids: Vec<(u32, Option<u32>)> = rendered
-        .images
-        .iter()
-        .map(|image| (file.alloc(), image.alpha.as_ref().map(|_| file.alloc())))
-        .collect();
-    let metadata = file.alloc();
+    let ids = ObjectIds::allocate(&mut file, rendered, attachments, stamps);
+    let ObjectIds {
+        catalog,
+        pages,
+        info: info_id,
+        resources,
+        watermark_gs: watermark_gs_id,
+        outline_root,
+        metadata,
+        ..
+    } = ids;
+    let page_ids = &ids.body_pages;
+    let image_ids = &ids.images;
 
     if let Some(gs_id) = watermark_gs_id {
         file.object(gs_id, "<< /Type /ExtGState /ca 0.16 /CA 0.16 >>")?;
     }
 
+    let fonts = write_fonts(&mut file, &rendered.fonts, context)?;
     let WrittenFonts {
         entries: font_entries,
         maps,
-    } = write_fonts(&mut file, &rendered.fonts, context)?;
+    } = &fonts;
     let mut resource_dict = format!("<< /Font <<{font_entries} >>");
     if let Some(gs_id) = watermark_gs_id {
         let _ = write!(
@@ -330,10 +281,10 @@ pub(super) fn assemble(
     }
     file.object(resources, &resource_dict)?;
 
-    for (image, &(id, alpha_id)) in rendered.images.iter().zip(&image_ids) {
+    for (image, &(id, alpha_id)) in rendered.images.iter().zip(image_ids) {
         context.check_deadline()?;
         match &image.form {
-            Some(form) => write_form(&mut file, form, id, resources, &font_entries, &maps)?,
+            Some(form) => write_form(&mut file, form, id, resources, font_entries, maps)?,
             None => write_image(&mut file, image, id, alpha_id)?,
         }
     }
@@ -343,151 +294,23 @@ pub(super) fn assemble(
         format!("[{page_id} 0 R /XYZ {} {} null]", Num(x), Num(y))
     };
 
-    // Each tagged annotation gets a parent tree key after the page keys.
-    let page_count = rendered.pages.len();
-    let mut annot_refs: Vec<Option<AnnotRef>> = Vec::with_capacity(rendered.annots.len());
-    let mut next_key = page_count;
-    for (annot, &id) in rendered.annots.iter().zip(&annot_ids) {
-        let tagged = annot.elem.map(|_| {
-            next_key += 1;
-            AnnotRef {
-                obj: id,
-                page: annot.page,
-                key: next_key - 1,
-            }
-        });
-        let [x1, y1, x2, y2] = annot.rect;
-        let target = match &annot.action {
-            Action::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
-            Action::Dest { page, x, y } => format!("/Dest {}", dest(*page, *x, *y)),
-        };
-        let contents_text = if annot.contents.is_empty() {
-            match &annot.action {
-                Action::Uri(uri) if !uri.is_empty() => uri.as_str(),
-                _ => "Link",
-            }
-        } else {
-            annot.contents.as_str()
-        };
-        let contents = format!(" /Contents {}", text_string(contents_text));
-        let parent = tagged.as_ref().map_or(String::new(), |tagged| {
-            format!(" /StructParent {}", tagged.key)
-        });
-        file.object_fmt(
-            id,
-            format_args!(
-                "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {target} /F 4{contents}{parent} >>",
-                Num(x1),
-                Num(y1),
-                Num(x2),
-                Num(y2)
-            ),
-        )?;
-        annot_refs.push(tagged);
-    }
+    let annot_refs = write_annots(&mut file, rendered, &ids.annots, &dest)?;
 
-    let mut global_page_idx = 0usize;
-    let mut all_page_ids: Vec<u32> = Vec::new();
-
-    for (doc, doc_page_ids) in attachments.prepend.iter().zip(&prepend_page_ids) {
-        write_imported_document(
-            &mut file,
-            doc,
-            doc_page_ids,
-            pages,
-            &font_entries,
-            watermark_gs_id,
-            &maps,
-            &stamps.overlays,
-            &mut global_page_idx,
-            context,
-        )?;
-        all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
-    }
-
-    let mut by_page: Vec<Vec<u32>> = vec![Vec::new(); page_count];
-    for (annot, &id) in rendered.annots.iter().zip(&annot_ids) {
-        if let Some(ids) = by_page.get_mut(annot.page) {
-            ids.push(id);
-        }
-    }
-    for (index, ((content, &(page_id, content_id)), page_annots)) in rendered
-        .pages
-        .iter()
-        .zip(&page_ids)
-        .zip(&by_page)
-        .enumerate()
-    {
-        context.check_deadline()?;
-        let mut combined = remap_glyphs(content, &maps);
-        if let Some(overlay) = stamps.overlays.get(global_page_idx)
-            && !overlay.is_empty()
-        {
-            combined.push('\n');
-            combined.push_str(&remap_glyphs(overlay, &maps));
-        }
-        global_page_idx += 1;
-        file.flate_stream(content_id, "", combined.as_bytes())?;
-        let (pw, ph) = rendered
-            .page_sizes
-            .get(index)
-            .copied()
-            .unwrap_or((rendered.width, rendered.height));
-        let media_box = format!("[0 0 {} {}]", Num(pw), Num(ph));
-        let mut annots = String::new();
-        for id in page_annots {
-            let _ = write!(annots, " {id} 0 R");
-        }
-        let annots = if annots.is_empty() {
-            String::new()
-        } else {
-            format!(" /Annots [{} ]", annots)
-        };
-        file.object_fmt(
-            page_id,
-            format_args!(
-                "<< /Type /Page /Parent {pages} 0 R /MediaBox {media_box} /Resources {resources} 0 R /Contents {content_id} 0 R{annots} /StructParents {index} /Tabs /S >>"
-            ),
-        )?;
-        all_page_ids.push(page_id);
-    }
-
-    for (doc, doc_page_ids) in attachments.append.iter().zip(&append_page_ids) {
-        write_imported_document(
-            &mut file,
-            doc,
-            doc_page_ids,
-            pages,
-            &font_entries,
-            watermark_gs_id,
-            &maps,
-            &stamps.overlays,
-            &mut global_page_idx,
-            context,
-        )?;
-        all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
-    }
-
-    let mut kids = String::new();
-    for (idx, id) in all_page_ids.iter().enumerate() {
-        if idx > 0 {
-            kids.push(' ');
-        }
-        let _ = write!(kids, "{id} 0 R");
-    }
-    file.object_fmt(
-        pages,
-        format_args!(
-            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
-            all_page_ids.len()
-        ),
+    write_page_tree(
+        &mut file,
+        rendered,
+        attachments,
+        &ids,
+        &fonts,
+        stamps,
+        context,
     )?;
 
     if let Some(root) = outline_root {
         write_outlines(
             &mut file,
             root,
-            &outline_ids,
+            &ids.outlines,
             &rendered.outlines,
             &dest,
             context,
@@ -579,6 +402,294 @@ pub(super) fn assemble(
         ),
     )?;
     file.finish(catalog, info_id, &stamp.salt)
+}
+
+fn check_attachments(
+    profile: Profile,
+    attachments: &AssemblyDocs,
+    has_attachments: bool,
+    context: &mut Context,
+) -> Result<()> {
+    if profile.ua && has_attachments {
+        return Err(pdf_err(
+            "PDF/UA-1 cannot be combined with prepended or appended PDFs because imported pages cannot preserve full /StructTreeRoot and /ParentTree remapping.",
+        ));
+    }
+    if profile.archive.is_some() {
+        for (kind, list) in [
+            ("prepended", &attachments.prepend),
+            ("appended", &attachments.append),
+        ] {
+            for (idx, doc) in list.iter().enumerate() {
+                if doc.uses_device_cmyk() {
+                    let message = format!(
+                        "Cannot assemble {kind} PDF #{} under PDF/A-2: it uses DeviceCMYK color space, which is incompatible with the emitted sRGB OutputIntent.",
+                        idx + 1
+                    );
+                    context.emit_diagnostic(Diagnostic::error(
+                        "E_PDF_PDFA_CMYK_ATTACHMENT",
+                        message.clone(),
+                    ));
+                    return Err(pdf_err(message));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct ObjectIds {
+    catalog: u32,
+    pages: u32,
+    info: u32,
+    resources: u32,
+    watermark_gs: Option<u32>,
+    prepend_pages: Vec<Vec<(u32, u32)>>,
+    body_pages: Vec<(u32, u32)>,
+    append_pages: Vec<Vec<(u32, u32)>>,
+    annots: Vec<u32>,
+    outline_root: Option<u32>,
+    outlines: Vec<u32>,
+    images: Vec<(u32, Option<u32>)>,
+    metadata: u32,
+}
+
+impl ObjectIds {
+    fn allocate(
+        file: &mut PdfFile,
+        rendered: &Rendered,
+        attachments: &AssemblyDocs,
+        stamps: &PageStamps,
+    ) -> Self {
+        let catalog = file.alloc();
+        let pages = file.alloc();
+        let info_id = file.alloc();
+        let resources = file.alloc();
+        let watermark_gs_id = stamps.has_watermark.then(|| file.alloc());
+        let prepend_page_ids: Vec<Vec<(u32, u32)>> = attachments
+            .prepend
+            .iter()
+            .map(|doc| {
+                doc.pages
+                    .iter()
+                    .map(|_| (file.alloc(), file.alloc()))
+                    .collect()
+            })
+            .collect();
+        let page_ids: Vec<(u32, u32)> = rendered
+            .pages
+            .iter()
+            .map(|_| (file.alloc(), file.alloc()))
+            .collect();
+        let append_page_ids: Vec<Vec<(u32, u32)>> = attachments
+            .append
+            .iter()
+            .map(|doc| {
+                doc.pages
+                    .iter()
+                    .map(|_| (file.alloc(), file.alloc()))
+                    .collect()
+            })
+            .collect();
+        let annot_ids: Vec<u32> = rendered.annots.iter().map(|_| file.alloc()).collect();
+        let outline_root = (!rendered.outlines.is_empty()).then(|| file.alloc());
+        let outline_ids: Vec<u32> = rendered.outlines.iter().map(|_| file.alloc()).collect();
+        let image_ids: Vec<(u32, Option<u32>)> = rendered
+            .images
+            .iter()
+            .map(|image| (file.alloc(), image.alpha.as_ref().map(|_| file.alloc())))
+            .collect();
+        let metadata = file.alloc();
+        Self {
+            catalog,
+            pages,
+            info: info_id,
+            resources,
+            watermark_gs: watermark_gs_id,
+            prepend_pages: prepend_page_ids,
+            body_pages: page_ids,
+            append_pages: append_page_ids,
+            annots: annot_ids,
+            outline_root,
+            outlines: outline_ids,
+            images: image_ids,
+            metadata,
+        }
+    }
+}
+
+fn write_annots(
+    file: &mut PdfFile,
+    rendered: &Rendered,
+    annot_ids: &[u32],
+    dest: &dyn Fn(usize, f64, f64) -> String,
+) -> Result<Vec<Option<AnnotRef>>> {
+    // Each tagged annotation gets a parent tree key after the page keys.
+    let page_count = rendered.pages.len();
+    let mut annot_refs: Vec<Option<AnnotRef>> = Vec::with_capacity(rendered.annots.len());
+    let mut next_key = page_count;
+    for (annot, &id) in rendered.annots.iter().zip(annot_ids) {
+        let tagged = annot.elem.map(|_| {
+            next_key += 1;
+            AnnotRef {
+                obj: id,
+                page: annot.page,
+                key: next_key - 1,
+            }
+        });
+        let [x1, y1, x2, y2] = annot.rect;
+        let target = match &annot.action {
+            Action::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
+            Action::Dest { page, x, y } => format!("/Dest {}", dest(*page, *x, *y)),
+        };
+        let contents_text = if annot.contents.is_empty() {
+            match &annot.action {
+                Action::Uri(uri) if !uri.is_empty() => uri.as_str(),
+                _ => "Link",
+            }
+        } else {
+            annot.contents.as_str()
+        };
+        let contents = format!(" /Contents {}", text_string(contents_text));
+        let parent = tagged.as_ref().map_or(String::new(), |tagged| {
+            format!(" /StructParent {}", tagged.key)
+        });
+        file.object_fmt(
+            id,
+            format_args!(
+                "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {target} /F 4{contents}{parent} >>",
+                Num(x1),
+                Num(y1),
+                Num(x2),
+                Num(y2)
+            ),
+        )?;
+        annot_refs.push(tagged);
+    }
+    Ok(annot_refs)
+}
+
+fn write_page_tree(
+    file: &mut PdfFile,
+    rendered: &Rendered,
+    attachments: &AssemblyDocs,
+    ids: &ObjectIds,
+    fonts: &WrittenFonts,
+    stamps: &PageStamps,
+    context: &Context,
+) -> Result<()> {
+    let &ObjectIds {
+        pages,
+        resources,
+        watermark_gs: watermark_gs_id,
+        prepend_pages: ref prepend_page_ids,
+        body_pages: ref page_ids,
+        append_pages: ref append_page_ids,
+        annots: ref annot_ids,
+        ..
+    } = ids;
+    let WrittenFonts {
+        entries: font_entries,
+        maps,
+    } = fonts;
+    let page_count = rendered.pages.len();
+    let mut global_page_idx = 0usize;
+    let mut all_page_ids: Vec<u32> = Vec::new();
+
+    for (doc, doc_page_ids) in attachments.prepend.iter().zip(prepend_page_ids) {
+        write_imported_document(
+            file,
+            doc,
+            doc_page_ids,
+            pages,
+            font_entries,
+            watermark_gs_id,
+            maps,
+            &stamps.overlays,
+            &mut global_page_idx,
+            context,
+        )?;
+        all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
+    }
+
+    let mut by_page: Vec<Vec<u32>> = vec![Vec::new(); page_count];
+    for (annot, &id) in rendered.annots.iter().zip(annot_ids) {
+        if let Some(ids) = by_page.get_mut(annot.page) {
+            ids.push(id);
+        }
+    }
+    for (index, ((content, &(page_id, content_id)), page_annots)) in rendered
+        .pages
+        .iter()
+        .zip(page_ids)
+        .zip(&by_page)
+        .enumerate()
+    {
+        context.check_deadline()?;
+        let mut combined = remap_glyphs(content, maps);
+        if let Some(overlay) = stamps.overlays.get(global_page_idx)
+            && !overlay.is_empty()
+        {
+            combined.push('\n');
+            combined.push_str(&remap_glyphs(overlay, maps));
+        }
+        global_page_idx += 1;
+        file.flate_stream(content_id, "", combined.as_bytes())?;
+        let (pw, ph) = rendered
+            .page_sizes
+            .get(index)
+            .copied()
+            .unwrap_or((rendered.width, rendered.height));
+        let media_box = format!("[0 0 {} {}]", Num(pw), Num(ph));
+        let mut annots = String::new();
+        for id in page_annots {
+            let _ = write!(annots, " {id} 0 R");
+        }
+        let annots = if annots.is_empty() {
+            String::new()
+        } else {
+            format!(" /Annots [{} ]", annots)
+        };
+        file.object_fmt(
+            page_id,
+            format_args!(
+                "<< /Type /Page /Parent {pages} 0 R /MediaBox {media_box} /Resources {resources} 0 R /Contents {content_id} 0 R{annots} /StructParents {index} /Tabs /S >>"
+            ),
+        )?;
+        all_page_ids.push(page_id);
+    }
+
+    for (doc, doc_page_ids) in attachments.append.iter().zip(append_page_ids) {
+        write_imported_document(
+            file,
+            doc,
+            doc_page_ids,
+            pages,
+            font_entries,
+            watermark_gs_id,
+            maps,
+            &stamps.overlays,
+            &mut global_page_idx,
+            context,
+        )?;
+        all_page_ids.extend(doc_page_ids.iter().map(|(id, _)| *id));
+    }
+
+    let mut kids = String::new();
+    for (idx, id) in all_page_ids.iter().enumerate() {
+        if idx > 0 {
+            kids.push(' ');
+        }
+        let _ = write!(kids, "{id} 0 R");
+    }
+    file.object_fmt(
+        pages,
+        format_args!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
+            all_page_ids.len()
+        ),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
