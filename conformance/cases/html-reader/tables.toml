@@ -4475,3 +4475,9 @@ input = "<table><tr><th colspan=\"0\">h</th><td>a</td></tr></table>"
 id = "lowfix-026"
 input = "<table><tr><th rowspan=\"0\">h</th><td>a</td></tr></table>"
 
+
+# A `col` element turns off the even split of a table with a multi-line cell,
+# even when its width is a pixel count or missing. An empty `colgroup` does not.
+[[case]]
+id = "tables-col-width-default"
+input = "<table><colgroup><col width=\"30\"><col width=\"90\"></colgroup><tr><td>a</td><td>b<br>c</td></tr></table><table><col><col><tr><td>a</td><td>b<br>c</td></tr></table><table><colgroup><col width=\"30px\"><col width=\"70%\"></colgroup><tr><td>a</td><td>b<br>c</td></tr></table><table><colgroup><col span=\"2\"></colgroup><tr><td>a</td><td>b<br>c</td></tr></table><table><colgroup></colgroup><tr><td>a</td><td>b<br>c</td></tr></table>"

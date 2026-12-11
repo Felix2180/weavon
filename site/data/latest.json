@@ -18,9 +18,9 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 66963,
-      "total": 66988,
-      "byteIdentical": 66830,
+      "passing": 66997,
+      "total": 67022,
+      "byteIdentical": 66864,
       "skipped": 0,
       "deliberate": 25,
       "regressions": 0
@@ -394,8 +394,8 @@
         },
         {
           "kind": "read",
-          "passing": 7730,
-          "total": 7730
+          "passing": 7764,
+          "total": 7764
         }
       ]
     },

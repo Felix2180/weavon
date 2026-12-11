@@ -354,6 +354,17 @@ pub fn run(
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let mut environment = environment(format, settings, data_dir, options, context);
+    environment.init = read_init(&environment, data_dir, context).map_err(|(path, error)| {
+        weavon::Error::Filter {
+            filter: label.as_str().into(),
+            message: format!(
+                "PandocIOError {} {}",
+                weavon::ast::json::show_string(&path),
+                weavon::error::io_error(&path, "withBinaryFile", &error)
+            )
+            .into(),
+        }
+    })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let _api = crate::filter::scope_lua_api_version(settings.native.effective_filter_api());
     if let Some((_, guard)) = &trusted {
@@ -405,6 +416,31 @@ fn trusted_script(
     Some((script, guard))
 }
 
+/// Reads `init.lua` of the first data folder that has it: the user data
+/// folder, then each folder of `PANDOC_DATA_DIRS`. Native `--sandbox` reads
+/// no data folder.
+#[cfg(feature = "lua")]
+fn read_init(
+    environment: &weavon_lua::FilterEnvironment,
+    data_dir: &str,
+    context: &Context,
+) -> std::result::Result<Option<std::sync::Arc<[u8]>>, (String, std::io::Error)> {
+    if environment.mode == weavon_lua::Mode::Sandboxed {
+        return Ok(None);
+    }
+    let found = std::iter::once(data_dir)
+        .chain(context.state.data_dirs.iter().map(|dir| dir.as_str()))
+        .map(|dir| crate::convert::data_path(dir, "init.lua"))
+        .find(|path| matches!(NativeHost.path_kind(path, true), Ok(weavon::PathKind::File)));
+    let Some(path) = found else {
+        return Ok(None);
+    };
+    match NativeHost.read_regular_file(&path, Some(max_script_bytes(context))) {
+        Ok(bytes) => Ok(Some(bytes.into())),
+        Err(error) => Err((path, error)),
+    }
+}
+
 /// The largest script file that the program reads: the input limit of the
 /// conversion.
 #[cfg(feature = "lua")]
@@ -454,6 +490,8 @@ pub fn load_custom(
         source: &source,
     };
     let mut environment = environment("", settings, data_dir, options, context);
+    environment.init = read_init(&environment, data_dir, context)
+        .map_err(|(path, error)| weavon::error::io_error(&path, "withBinaryFile", &error))?;
     environment.loader_guard = trusted.map(|(_, guard)| guard);
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let filter_api = settings.native.effective_filter_api();
