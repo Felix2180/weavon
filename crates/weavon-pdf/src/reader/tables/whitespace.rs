@@ -1,5 +1,21 @@
 use super::*;
 
+type SpanPlacement = (usize, usize, usize);
+type Track = (f64, f64);
+
+#[derive(Clone)]
+struct GridCell<'r> {
+    runs: Vec<(&'r TextRun, bool)>,
+    col_span: usize,
+    row_span: usize,
+}
+
+struct GridRow<'r> {
+    y: f64,
+    bold: bool,
+    cells: Vec<Option<GridCell<'r>>>,
+}
+
 /// Scans lines starting at `start` for a whitespace-aligned table, supporting
 /// `col_span` (spanning headers, centered headers, cmidrule groups) and
 /// `row_span` (multi-row headers, vertically-centered labels, grouped first
@@ -11,17 +27,84 @@ pub(crate) fn scan_whitespace_table(
     rules: &[PageRule],
     cells_left: &mut usize,
 ) -> TableScan {
-    let Some(first) = lines.get(start) else {
+    let Some(anchor) = table_anchor(lines, start, body, rules) else {
         return TableScan::None;
     };
-    if first.size >= 1.18 * body || is_caption_text(&first.text()) {
+    let Some((tracks, bounds)) = column_tracks(lines, anchor, body) else {
         return TableScan::None;
+    };
+    let k = tracks.len();
+    let mapped_rows = map_lines_to_tracks(lines, start, anchor, body, &tracks, &bounds);
+    let Some(&(last_line_idx, _)) = mapped_rows.last() else {
+        return TableScan::None;
+    };
+    let count = last_line_idx + 1 - start;
+    let multi_span_rows = mapped_rows
+        .iter()
+        .filter(|&&(line_idx, _)| lines.get(line_idx).is_some_and(|l| l.spans.len() >= 2))
+        .count();
+    if count < 2 || multi_span_rows < 2 {
+        return TableScan::None;
+    }
+    let Some(budget_cells) = count.checked_mul(k) else {
+        return TableScan::Refused(start + count);
+    };
+    if budget_cells > *cells_left {
+        return TableScan::Refused(start + count);
+    }
+
+    let grid_rows = build_grid_rows(lines, &mapped_rows, rules, &tracks, &bounds, body);
+    let mut collapsed = collapse_rowspan_lines(grid_rows);
+    let num_rows = collapsed.len();
+    if num_rows < 2 {
+        return TableScan::None;
+    }
+    let head_rows = whitespace_header_rows(&collapsed);
+    let mut occupied = clamp_spans(&mut collapsed, head_rows, k);
+    if head_rows >= 2 {
+        expand_header_spans(&mut collapsed, &mut occupied, head_rows, &tracks, rules);
+    }
+    expand_first_column_spans(&mut collapsed, &mut occupied, head_rows, &tracks, rules);
+
+    let Some((head, body_rows)) = collapsed.split_at_checked(head_rows) else {
+        return TableScan::None;
+    };
+    let head = build_section(head, true, k);
+    let body_rows = build_section(body_rows, false, k);
+    *cells_left -= budget_cells;
+    let table = Table {
+        attr: Attr::default(),
+        caption: Caption::default(),
+        col_specs: vec![ColSpec::default(); k],
+        head: TableHead {
+            attr: Attr::default(),
+            rows: head,
+        },
+        bodies: vec![TableBody {
+            body: body_rows,
+            ..TableBody::default()
+        }],
+        foot: TableFoot::default(),
+    };
+    debug_assert!(
+        verify_table_grid_invariant(&table),
+        "whitespace table violates Pandoc grid invariant"
+    );
+    TableScan::Table(Block::Table(Box::new(table)), count)
+}
+
+/// The line of the first multi-span row: `start`, or the line below a
+/// spanning header line at `start`.
+fn table_anchor(lines: &[Line<'_>], start: usize, body: f64, rules: &[PageRule]) -> Option<usize> {
+    let first = lines.get(start)?;
+    if first.size >= 1.18 * body || is_caption_text(&first.text()) {
+        return None;
     }
 
     // Determine whether `start` is a multi-span line or a spanning header line
     // directly above a multi-span line.
-    let anchor = if first.spans.len() >= 2 {
-        start
+    if first.spans.len() >= 2 {
+        Some(start)
     } else if first.spans.len() == 1
         && let Some(next) = lines.get(start + 1)
         && next.spans.len() >= 2
@@ -37,17 +120,19 @@ pub(crate) fn scan_whitespace_table(
         && first.span_start(0) >= next.span_start(0) - 2.0 * body
         && first.span_end(0) <= next.span_end(next.spans.len() - 1) + 2.0 * body
     {
-        start + 1
+        Some(start + 1)
     } else {
-        return TableScan::None;
-    };
+        None
+    }
+}
 
+/// The column tracks `(left, right)` of the table from a bounded lookahead
+/// window at `anchor`, and the column bounds between them.
+fn column_tracks(lines: &[Line<'_>], anchor: usize, body: f64) -> Option<(Vec<Track>, Vec<f64>)> {
     // Inspect a bounded lookahead window from `anchor` to discover the column
     // tracks cleanly in O(1).
     let mut window_end = anchor + 1;
-    let Some(lookahead) = lines.get(anchor..(anchor + 16).min(lines.len())) else {
-        return TableScan::None;
-    };
+    let lookahead = lines.get(anchor..(anchor + 16).min(lines.len()))?;
     for pair in lookahead.windows(2) {
         let [prev, line] = pair else {
             continue;
@@ -61,19 +146,15 @@ pub(crate) fn scan_whitespace_table(
         window_end += 1;
     }
 
-    let Some(window) = lines.get(anchor..window_end) else {
-        return TableScan::None;
-    };
+    let window = lines.get(anchor..window_end)?;
     let max_spans = window.iter().map(|l| l.spans.len()).max().unwrap_or(0);
     if max_spans < 2 {
-        return TableScan::None;
+        return None;
     }
 
     // Prefer the highest span count that appears on at least 2 aligned lines,
     // falling back to `lines[anchor].spans.len()`.
-    let Some(anchor_line) = window.first() else {
-        return TableScan::None;
-    };
+    let anchor_line = window.first()?;
     let mut target_cols = anchor_line.spans.len();
     for cand in (2..=max_spans).rev() {
         let matching: Vec<&Line<'_>> = window.iter().filter(|l| l.spans.len() == cand).collect();
@@ -88,9 +169,7 @@ pub(crate) fn scan_whitespace_table(
         .iter()
         .filter(|l| l.spans.len() == target_cols)
         .collect();
-    let Some(&seed) = template_lines.first() else {
-        return TableScan::None;
-    };
+    let &seed = template_lines.first()?;
     let mut tracks: Vec<(f64, f64)> = (0..target_cols)
         .map(|c| (seed.span_start(c), seed.span_end(c)))
         .collect();
@@ -121,13 +200,13 @@ pub(crate) fn scan_whitespace_table(
         .windows(2)
         .any(|pair| matches!(*pair, [a, b] if a.1 >= b.0))
     {
-        return TableScan::None;
+        return None;
     }
 
     let k = tracks.len();
     let mut bounds = Vec::with_capacity(k + 1);
     let (Some(&(left, _)), Some(&(_, right))) = (tracks.first(), tracks.last()) else {
-        return TableScan::None;
+        return None;
     };
     bounds.push(left);
     for pair in tracks.windows(2) {
@@ -136,8 +215,20 @@ pub(crate) fn scan_whitespace_table(
         }
     }
     bounds.push(right);
+    Some((tracks, bounds))
+}
 
-    type SpanPlacement = (usize, usize, usize);
+/// Maps each line from `start` to the tracks, up to the first line that
+/// does not fit, without trailing 1-span lines.
+fn map_lines_to_tracks(
+    lines: &[Line<'_>],
+    start: usize,
+    anchor: usize,
+    body: f64,
+    tracks: &[(f64, f64)],
+    bounds: &[f64],
+) -> Vec<(usize, Vec<SpanPlacement>)> {
+    let k = tracks.len();
     // Scan rows from `start` forward using track mapping.
     let mut mapped_rows: Vec<(usize, Vec<SpanPlacement>)> = Vec::new();
     let mut previous: Option<&Line<'_>> = None;
@@ -160,7 +251,7 @@ pub(crate) fn scan_whitespace_table(
         for span_idx in 0..line.spans.len() {
             let sx0 = line.span_start(span_idx);
             let sx1 = line.span_end(span_idx);
-            let Some((c0, c1)) = map_span_to_tracks(sx0, sx1, &tracks, &bounds, line.size) else {
+            let Some((c0, c1)) = map_span_to_tracks(sx0, sx1, tracks, bounds, line.size) else {
                 valid = false;
                 break;
             };
@@ -209,40 +300,20 @@ pub(crate) fn scan_whitespace_table(
     {
         mapped_rows.pop();
     }
-    let Some(&(last_line_idx, _)) = mapped_rows.last() else {
-        return TableScan::None;
-    };
-    let count = last_line_idx + 1 - start;
-    let multi_span_rows = mapped_rows
-        .iter()
-        .filter(|&&(line_idx, _)| lines.get(line_idx).is_some_and(|l| l.spans.len() >= 2))
-        .count();
-    if count < 2 || multi_span_rows < 2 {
-        return TableScan::None;
-    }
-    let Some(budget_cells) = count.checked_mul(k) else {
-        return TableScan::Refused(start + count);
-    };
-    if budget_cells > *cells_left {
-        return TableScan::Refused(start + count);
-    }
+    mapped_rows
+}
 
-    // Build editable grid rows.
-    #[derive(Clone)]
-    struct GridCell<'r> {
-        runs: Vec<(&'r TextRun, bool)>,
-        col_span: usize,
-        row_span: usize,
-    }
-
-    struct GridRow<'r> {
-        y: f64,
-        bold: bool,
-        cells: Vec<Option<GridCell<'r>>>,
-    }
-
+fn build_grid_rows<'r>(
+    lines: &[Line<'r>],
+    mapped_rows: &[(usize, Vec<SpanPlacement>)],
+    rules: &[PageRule],
+    tracks: &[(f64, f64)],
+    bounds: &[f64],
+    body: f64,
+) -> Vec<GridRow<'r>> {
+    let k = tracks.len();
     let mut grid_rows: Vec<GridRow<'_>> = Vec::with_capacity(mapped_rows.len());
-    for &(line_idx, ref placements) in &mapped_rows {
+    for &(line_idx, ref placements) in mapped_rows {
         let Some(line) = lines.get(line_idx) else {
             continue;
         };
@@ -254,7 +325,7 @@ pub(crate) fn scan_whitespace_table(
                 if r.horizontal
                     && r.y0 < y
                     && y - r.y0 <= 1.2 * line.size.max(body)
-                    && let Some((rc0, rc1)) = map_span_to_tracks(r.x0, r.x1, &tracks, &bounds, body)
+                    && let Some((rc0, rc1)) = map_span_to_tracks(r.x0, r.x1, tracks, bounds, body)
                     && rc0 <= c0
                     && rc1 >= c1
                     && rc1 > c1
@@ -279,14 +350,17 @@ pub(crate) fn scan_whitespace_table(
             cells,
         });
     }
+    grid_rows
+}
 
-    let row_slot_occupied = |row: &GridRow<'_>, col: usize| -> bool {
-        row.cells.iter().enumerate().any(|(c, cell)| {
-            cell.as_ref()
-                .is_some_and(|cell| col >= c && col < c + cell.col_span)
-        })
-    };
+fn row_slot_occupied(row: &GridRow<'_>, col: usize) -> bool {
+    row.cells.iter().enumerate().any(|(c, cell)| {
+        cell.as_ref()
+            .is_some_and(|cell| col >= c && col < c + cell.col_span)
+    })
+}
 
+fn collapse_rowspan_lines(mut grid_rows: Vec<GridRow<'_>>) -> Vec<GridRow<'_>> {
     // Collapse vertically-centered single-cell rowspan lines into the row above,
     // respecting full col_span/row_span occupancy on both adjacent rows.
     let mut collapsed: Vec<GridRow<'_>> = Vec::with_capacity(grid_rows.len());
@@ -352,12 +426,11 @@ pub(crate) fn scan_whitespace_table(
         }
         idx += 1;
     }
+    collapsed
+}
 
+fn whitespace_header_rows(collapsed: &[GridRow<'_>]) -> usize {
     let num_rows = collapsed.len();
-    if num_rows < 2 {
-        return TableScan::None;
-    }
-
     // Determine header rows.
     let all_bold = collapsed.iter().all(|r| r.bold);
     let mut head_rows = 0usize;
@@ -386,10 +459,14 @@ pub(crate) fn scan_whitespace_table(
     if head_rows >= num_rows {
         head_rows = 0;
     }
+    head_rows
+}
 
-    // Clamp any pre-existing row_spans so they never cross the header/body
-    // boundary or exceed the table, and build an exact occupancy matrix
-    // `occupied` covering every cell's full `(row..row+row_span, col..col+col_span)`.
+// Clamp any pre-existing row_spans so they never cross the header/body
+// boundary or exceed the table, and build an exact occupancy matrix
+// `occupied` covering every cell's full `(row..row+row_span, col..col+col_span)`.
+fn clamp_spans(collapsed: &mut [GridRow<'_>], head_rows: usize, k: usize) -> BoolGrid {
+    let num_rows = collapsed.len();
     let mut occupied = BoolGrid::new(num_rows, k);
     for (r, row) in collapsed.iter_mut().enumerate() {
         let section_end = if r < head_rows { head_rows } else { num_rows };
@@ -401,79 +478,100 @@ pub(crate) fn scan_whitespace_table(
             }
         }
     }
+    occupied
+}
 
-    let row_y = |rows: &[GridRow<'_>], r: usize| rows.get(r).map_or(0.0, |row| row.y);
-    let cell_spans = |rows: &[GridRow<'_>], r: usize, c: usize| {
-        rows.get(r)
-            .and_then(|row| row.cells.get(c))
-            .and_then(Option::as_ref)
-            .map(|cell| (cell.col_span, cell.row_span))
-    };
-    // Expand multi-row header col_span / row_span while strictly honoring `occupied`.
-    if head_rows >= 2 {
-        for r in 0..head_rows {
-            // Left-aligned header cell above sub-headers in c..=c1.
-            let mut c = 0usize;
-            while c < k {
-                if let Some((mut cs, rs)) = cell_spans(&collapsed, r, c) {
-                    if r + 1 < head_rows {
-                        while c + cs < k
-                            && (r..r + rs).all(|rr| !occupied.get(rr, c + cs))
-                            && cell_spans(&collapsed, r + 1, c).is_some()
-                            && cell_spans(&collapsed, r + 1, c + cs).is_some()
-                        {
-                            occupied.fill_rect(r, c + cs, rs, 1);
-                            cs += 1;
-                        }
-                    }
-                    if let Some(cell_mut) = collapsed
-                        .get_mut(r)
-                        .and_then(|row| row.cells.get_mut(c))
-                        .and_then(Option::as_mut)
+fn row_y(rows: &[GridRow<'_>], r: usize) -> f64 {
+    rows.get(r).map_or(0.0, |row| row.y)
+}
+
+fn cell_spans(rows: &[GridRow<'_>], r: usize, c: usize) -> Option<(usize, usize)> {
+    rows.get(r)
+        .and_then(|row| row.cells.get(c))
+        .and_then(Option::as_ref)
+        .map(|cell| (cell.col_span, cell.row_span))
+}
+
+/// Expands multi-row header col_span / row_span while strictly honoring `occupied`.
+fn expand_header_spans(
+    collapsed: &mut [GridRow<'_>],
+    occupied: &mut BoolGrid,
+    head_rows: usize,
+    tracks: &[(f64, f64)],
+    rules: &[PageRule],
+) {
+    let k = tracks.len();
+    for r in 0..head_rows {
+        // Left-aligned header cell above sub-headers in c..=c1.
+        let mut c = 0usize;
+        while c < k {
+            if let Some((mut cs, rs)) = cell_spans(collapsed, r, c) {
+                if r + 1 < head_rows {
+                    while c + cs < k
+                        && (r..r + rs).all(|rr| !occupied.get(rr, c + cs))
+                        && cell_spans(collapsed, r + 1, c).is_some()
+                        && cell_spans(collapsed, r + 1, c + cs).is_some()
                     {
-                        cell_mut.col_span = cs;
+                        occupied.fill_rect(r, c + cs, rs, 1);
+                        cs += 1;
                     }
-                    c += cs;
-                } else {
-                    c += 1;
-                }
-            }
-            // Header cells whose column is genuinely unoccupied in the sub-header row(s) below.
-            for (c, &(tx0, tx1)) in tracks.iter().enumerate().take(k) {
-                let Some((1, mut rs)) = cell_spans(&collapsed, r, c) else {
-                    continue;
-                };
-                while r + rs < head_rows
-                    && !occupied.get(r + rs, c)
-                    && !has_h_rule_between(
-                        rules,
-                        row_y(&collapsed, r + rs - 1),
-                        row_y(&collapsed, r + rs),
-                        tx0,
-                        tx1,
-                    )
-                {
-                    occupied.set(r + rs, c, true);
-                    rs += 1;
                 }
                 if let Some(cell_mut) = collapsed
                     .get_mut(r)
                     .and_then(|row| row.cells.get_mut(c))
                     .and_then(Option::as_mut)
                 {
-                    cell_mut.row_span = rs;
+                    cell_mut.col_span = cs;
                 }
+                c += cs;
+            } else {
+                c += 1;
+            }
+        }
+        // Header cells whose column is genuinely unoccupied in the sub-header row(s) below.
+        for (c, &(tx0, tx1)) in tracks.iter().enumerate().take(k) {
+            let Some((1, mut rs)) = cell_spans(collapsed, r, c) else {
+                continue;
+            };
+            while r + rs < head_rows
+                && !occupied.get(r + rs, c)
+                && !has_h_rule_between(
+                    rules,
+                    row_y(collapsed, r + rs - 1),
+                    row_y(collapsed, r + rs),
+                    tx0,
+                    tx1,
+                )
+            {
+                occupied.set(r + rs, c, true);
+                rs += 1;
+            }
+            if let Some(cell_mut) = collapsed
+                .get_mut(r)
+                .and_then(|row| row.cells.get_mut(c))
+                .and_then(Option::as_mut)
+            {
+                cell_mut.row_span = rs;
             }
         }
     }
+}
 
-    // Expand grouped first-column row_span in body rows (when column 0 is
-    // unoccupied below a populated cell and other columns are populated
-    // without an intervening horizontal rule).
+// Expand grouped first-column row_span in body rows (when column 0 is
+// unoccupied below a populated cell and other columns are populated
+// without an intervening horizontal rule).
+fn expand_first_column_spans(
+    collapsed: &mut [GridRow<'_>],
+    occupied: &mut BoolGrid,
+    head_rows: usize,
+    tracks: &[(f64, f64)],
+    rules: &[PageRule],
+) {
+    let num_rows = collapsed.len();
     let (t0x0, t0x1) = tracks.first().copied().unwrap_or((0.0, 0.0));
     let mut r = head_rows;
     while r < num_rows {
-        let Some((1, mut rs)) = cell_spans(&collapsed, r, 0) else {
+        let Some((1, mut rs)) = cell_spans(collapsed, r, 0) else {
             r += 1;
             continue;
         };
@@ -485,8 +583,8 @@ pub(crate) fn scan_whitespace_table(
                 .is_some_and(|s| s.iter().any(Option::is_some))
             && !has_h_rule_between(
                 rules,
-                row_y(&collapsed, r + rs - 1),
-                row_y(&collapsed, r + rs),
+                row_y(collapsed, r + rs - 1),
+                row_y(collapsed, r + rs),
                 t0x0,
                 t0x1,
             )
@@ -503,92 +601,66 @@ pub(crate) fn scan_whitespace_table(
         }
         r += rs.max(1);
     }
+}
 
-    // Build Pandoc rows while strictly respecting covered slots for row_span / col_span
-    // so every row satisfies `sum(col_span) + carried_row_spans == k`.
-    let build_section = |rows: &[GridRow<'_>], is_header: bool| -> Vec<Row> {
-        let mut covered = BoolGrid::new(rows.len(), k);
-        let mut out = Vec::with_capacity(rows.len());
-        for (ri, row) in rows.iter().enumerate() {
-            let mut pandoc_cells = Vec::new();
-            let mut c = 0usize;
-            while c < k {
-                if covered.get(ri, c) {
-                    c += 1;
-                    continue;
-                }
-                if let Some(cell) = row.cells.get(c).and_then(Option::as_ref) {
-                    let max_cs = cell.col_span.min(k - c).max(1);
-                    let mut cs = 1usize;
-                    while cs < max_cs && !covered.get(ri, c + cs) {
-                        cs += 1;
-                    }
-                    let max_rs = cell.row_span.min(rows.len() - ri).max(1);
-                    let mut rs = 1usize;
-                    while rs < max_rs
-                        && rows.get(ri + rs).is_some_and(|nr| {
-                            (c..c + cs)
-                                .all(|cc| !covered.get(ri + rs, cc) && !row_slot_occupied(nr, cc))
-                        })
-                    {
-                        rs += 1;
-                    }
-                    covered.fill_rect(ri, c, rs, cs);
-                    let plain_refs: Vec<&TextRun> = cell.runs.iter().map(|&(run, _)| run).collect();
-                    let ignore = if is_header {
-                        Ignore::uniform(&plain_refs)
-                    } else {
-                        Ignore::default()
-                    };
-                    let inlines = assemble_with_scripts(&cell.runs, ignore);
-                    pandoc_cells.push(Cell {
-                        row_span: rs as i64,
-                        col_span: cs as i64,
-                        content: if inlines.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![Block::Plain(inlines)]
-                        },
-                        ..Cell::default()
-                    });
-                    c += cs;
-                } else {
-                    covered.set(ri, c, true);
-                    pandoc_cells.push(Cell::default());
-                    c += 1;
-                }
+// Build Pandoc rows while strictly respecting covered slots for row_span / col_span
+// so every row satisfies `sum(col_span) + carried_row_spans == k`.
+fn build_section(rows: &[GridRow<'_>], is_header: bool, k: usize) -> Vec<Row> {
+    let mut covered = BoolGrid::new(rows.len(), k);
+    let mut out = Vec::with_capacity(rows.len());
+    for (ri, row) in rows.iter().enumerate() {
+        let mut pandoc_cells = Vec::new();
+        let mut c = 0usize;
+        while c < k {
+            if covered.get(ri, c) {
+                c += 1;
+                continue;
             }
-            out.push(Row {
-                attr: Attr::default(),
-                cells: pandoc_cells,
-            });
+            if let Some(cell) = row.cells.get(c).and_then(Option::as_ref) {
+                let max_cs = cell.col_span.min(k - c).max(1);
+                let mut cs = 1usize;
+                while cs < max_cs && !covered.get(ri, c + cs) {
+                    cs += 1;
+                }
+                let max_rs = cell.row_span.min(rows.len() - ri).max(1);
+                let mut rs = 1usize;
+                while rs < max_rs
+                    && rows.get(ri + rs).is_some_and(|nr| {
+                        (c..c + cs)
+                            .all(|cc| !covered.get(ri + rs, cc) && !row_slot_occupied(nr, cc))
+                    })
+                {
+                    rs += 1;
+                }
+                covered.fill_rect(ri, c, rs, cs);
+                let plain_refs: Vec<&TextRun> = cell.runs.iter().map(|&(run, _)| run).collect();
+                let ignore = if is_header {
+                    Ignore::uniform(&plain_refs)
+                } else {
+                    Ignore::default()
+                };
+                let inlines = assemble_with_scripts(&cell.runs, ignore);
+                pandoc_cells.push(Cell {
+                    row_span: rs as i64,
+                    col_span: cs as i64,
+                    content: if inlines.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Block::Plain(inlines)]
+                    },
+                    ..Cell::default()
+                });
+                c += cs;
+            } else {
+                covered.set(ri, c, true);
+                pandoc_cells.push(Cell::default());
+                c += 1;
+            }
         }
-        out
-    };
-
-    let Some((head, body_rows)) = collapsed.split_at_checked(head_rows) else {
-        return TableScan::None;
-    };
-    let head = build_section(head, true);
-    let body_rows = build_section(body_rows, false);
-    *cells_left -= budget_cells;
-    let table = Table {
-        attr: Attr::default(),
-        caption: Caption::default(),
-        col_specs: vec![ColSpec::default(); k],
-        head: TableHead {
+        out.push(Row {
             attr: Attr::default(),
-            rows: head,
-        },
-        bodies: vec![TableBody {
-            body: body_rows,
-            ..TableBody::default()
-        }],
-        foot: TableFoot::default(),
-    };
-    debug_assert!(
-        verify_table_grid_invariant(&table),
-        "whitespace table violates Pandoc grid invariant"
-    );
-    TableScan::Table(Block::Table(Box::new(table)), count)
+            cells: pandoc_cells,
+        });
+    }
+    out
 }
