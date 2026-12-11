@@ -510,6 +510,36 @@ fn each_write_to_the_host_counts_against_the_instruction_limit() {
     }
 }
 
+/// `print`, `warn` and the `read` and `write` of a file take each of many
+/// values once, so a call with many values stays far below the limit.
+#[test]
+fn a_call_with_many_values_stays_below_the_instruction_limit() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(5_000_000),
+        max_memory: Some(128 << 20),
+    };
+    for call in [
+        "print(table.unpack(numbers))",
+        "warn(table.unpack(words))",
+        "local f = io.open('/srv/out/x.txt', 'w') f:write(table.unpack(words)) f:close()",
+        "local f = io.open('/srv/out/y.txt', 'w') f:write(('l\\n'):rep(N)) f:close() \
+         f = io.open('/srv/out/y.txt') f:read(table.unpack(formats)) f:close()",
+    ] {
+        let result = sandboxed_with(
+            &format!(
+                "N = 5000 \
+                 numbers, words, formats = {{}}, {{}}, {{}} \
+                 for i = 1, N do numbers[i], words[i], formats[i] = i, 'w', 'l' end \
+                 {call} \
+                 return 'done'"
+            ),
+            &mut sandbox_context(),
+            limits,
+        );
+        assert_eq!(result.as_deref().ok(), Some("done"), "{call}: {result:?}");
+    }
+}
+
 /// `os.date` keeps each byte of the format, raises the error of the C
 /// library as a string, and gives a table only for the format `*t`.
 #[test]

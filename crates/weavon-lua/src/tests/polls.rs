@@ -241,3 +241,86 @@ fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
         .collect();
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
+
+/// One instruction or one call can do work in proportion to the length of
+/// a string or to the number of values that it moves. The cases compare,
+/// hash and copy long strings, convert a long string to a number, parse
+/// long chunks, and copy many varargs, results and values of a coroutine.
+/// That work counts against the instruction limit.
+#[test]
+fn the_work_inside_one_instruction_stops_at_the_instruction_limit() {
+    const SETUP: &str = r#"
+        local MB = 1 << 20
+        local big, other = ('x'):rep(8 * MB), ('x'):rep(8 * MB)
+        local one, two = ('x'):rep(MB), ('x'):rep(MB)
+        local values = {}
+        for i = 1, 20000 do values[i] = i end
+        "#;
+    let cases = [
+        (
+            "equal strings",
+            "for _ = 1, 300 do local _ = big == other end",
+        ),
+        (
+            "ordered strings",
+            "for _ = 1, 300 do local _ = big < other end",
+        ),
+        (
+            "table.sort",
+            "local t = {} for i = 1, 64 do t[i] = i % 2 == 0 and big or other end table.sort(t)",
+        ),
+        (
+            "string keys",
+            "local t = {[one] = true} for _ = 1, 2000 do local _ = t[two] end",
+        ),
+        (
+            "hashed strings",
+            "for i = 1, 100 do local _ = {[one .. i] = true} end",
+        ),
+        ("concat", "for _ = 1, 300 do local _ = big .. 'y' end"),
+        (
+            "number",
+            "local s = ('1'):rep(MB) for _ = 1, 40 do local _ = s + 0 end",
+        ),
+        (
+            "load",
+            "local c = ('x=1 '):rep(MB // 4) for _ = 1, 5 do load(c) end",
+        ),
+        (
+            "long string literal",
+            "local c = 'return [[' .. big .. ']]' for _ = 1, 5 do load(c) end",
+        ),
+        (
+            "varargs",
+            "local function f(...) for _ = 1, 4000 do local _ = select('#', ...) end end \
+             f(table.unpack(values))",
+        ),
+        (
+            "results",
+            "local function g(...) return ... end \
+             local function f(...) for _ = 1, 1000 do local _ = select('#', g(...)) end end \
+             f(table.unpack(values))",
+        ),
+        (
+            "coroutine",
+            "local co = coroutine.wrap(function() while true do coroutine.yield() end end) \
+             local function f(...) for _ = 1, 2000 do co(...) end end \
+             f(table.unpack(values))",
+        ),
+    ];
+    let limits = RuntimeLimits {
+        max_instructions: Some(20_000_000),
+        max_memory: Some(128 << 20),
+    };
+    let missed: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, code)| {
+            let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+            match run(&runtime, &format!("{SETUP}{code}")) {
+                Err(Error::Lua(message)) if message.contains(INSTRUCTION_LIMIT_MESSAGE) => None,
+                other => Some(format!("{name}: {other:?}")),
+            }
+        })
+        .collect();
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
