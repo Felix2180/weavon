@@ -61,15 +61,19 @@ const WEAVON_LPEG_H: &str = r#"/*
 
 /*
 ** The stack that a walker leaves for the frames after it: the largest
-** walker frame, and the calls that can end a walk, which are a Lua error,
-** a check of the limits, and the allocator. No Lua code runs on the stack
-** of a walk: a message handler gets the error in the frame of the LPeg
-** function that began the walk, and no finalizer runs during a walk.
+** walker frame, which is the frame of 'codegrammar' with MAXRULES
+** positions, and the calls that can end a walk, which are a Lua error, a
+** check of the limits, and the allocator. No Lua code runs on the stack of
+** a walk: a message handler gets the error in the frame of the LPeg
+** function that began the walk, and no finalizer runs during a walk. Each
+** value is more than ten times the largest need that a test of each walk
+** measured in a clang build of its kind. The build with no optimization
+** was also measured with the address sanitizer.
 */
 #if defined(__OPTIMIZE__)
-#define WEAVON_LPEG_RESERVE	(256 * 1024)
+#define WEAVON_LPEG_RESERVE	(64 * 1024)
 #else
-#define WEAVON_LPEG_RESERVE	(1024 * 1024)
+#define WEAVON_LPEG_RESERVE	(128 * 1024)
 #endif
 
 /*

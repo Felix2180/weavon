@@ -182,10 +182,10 @@ fn a_pattern_too_large_for_lpeg_gives_a_lua_error() {
 
 /// Each recursive walk of a pattern tree stops before the C stack of its
 /// thread ends, and a deeper tree gives the Lua error "pattern nesting too
-/// deep". The test runs on a thread with the C stack of a library caller,
-/// below many nested Lua calls. Each shape grows a pattern, and walks it at
-/// sizes that double, until the walk gives an error. The result gives the
-/// largest size that walked.
+/// deep". The test runs on a thread with a stack smaller than the stack of a
+/// library caller, below many nested Lua calls. Each shape grows a pattern,
+/// and walks it at sizes that double, until the walk gives an error. The
+/// result gives the largest size that walked.
 #[test]
 fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
     const SCRIPT: &str = r#"
@@ -230,12 +230,12 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
         end)
         "#;
     // A run with the C address sanitizer has larger C frames, and it sets
-    // RUST_MIN_STACK to a larger stack. The walks stop on a stack of 8 MiB
-    // before the sizes of the script end.
+    // RUST_MIN_STACK to a larger stack. The clamp keeps the stack small
+    // enough that each walk stops before the sizes of the script end.
     let stack = std::env::var("RUST_MIN_STACK")
         .ok()
         .and_then(|value| value.parse().ok())
-        .map_or(2 << 20, |size: usize| size.clamp(2 << 20, 8 << 20));
+        .map_or(3 << 19, |size: usize| size.clamp(2 << 20, 4 << 20));
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
@@ -262,7 +262,8 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
 /// A pattern of nested captures that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
 /// compiles on its main thread also compiles on a thread with the same stack.
 /// `GHCRTS=-M3g $WEAVON_ORACLE_PANDOC lua FILE` gives `true nil` for each
-/// depth here, on a main thread of 8 MiB.
+/// depth here, on a main thread with a stack of the size of the thread of
+/// the test.
 #[test]
 fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
     const SCRIPT: &str = r#"
@@ -290,6 +291,31 @@ fn a_pattern_as_deep_as_pandoc_compiles_also_compiles() {
             result, "3000 true nil\n3999 true nil\n20000 true nil",
             "{mode:?}"
         );
+    }
+}
+
+/// A walk keeps only a small part of the stack for the frames after it, so
+/// a library caller on a thread of the default size compiles a pattern of
+/// 7500 nested captures. Pandoc also compiles it.
+#[test]
+fn a_pattern_of_many_nested_captures_compiles_on_the_stack_of_a_library_caller() {
+    const SCRIPT: &str = r#"
+        local p = lpeg.P'a'
+        for _ = 1, 7500 do p = lpeg.C(p) end
+        return tostring(lpeg.match(p, 'b'))
+        "#;
+    let stack = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(2 << 20, |size: usize| size.clamp(2 << 20, 8 << 20));
+    for mode in [Mode::Restricted, Mode::Sandboxed] {
+        let result = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || eval(&state(mode), SCRIPT))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(result, "nil", "{mode:?}");
     }
 }
 
@@ -347,7 +373,7 @@ fn child_collects_garbage_during_a_deep_pattern_walk() {
     const SCRIPT: &str = r#"
         local depth, nested = 0
         nested = lpeg.Cmt(lpeg.P(true), function()
-          if depth < 190 then
+          if depth < 100 then
             depth = depth + 1
             lpeg.match(nested, '')
             depth = depth - 1
@@ -387,7 +413,7 @@ fn child_collects_garbage_during_a_deep_pattern_walk() {
         return;
     }
     let result = std::thread::Builder::new()
-        .stack_size(8 << 20)
+        .stack_size(4 << 20)
         .spawn(|| eval(&state(Mode::Full), SCRIPT))
         .unwrap()
         .join()
@@ -398,7 +424,7 @@ fn child_collects_garbage_during_a_deep_pattern_walk() {
 /// A finalizer does not run on the C stack of a pattern walk. The code
 /// block of a pattern grows at about half the depth of its walk, and the
 /// script makes that depth come near the end of the stack. A finalizer that
-/// nests 190 calls of `lpeg.match` then has the stack that it needs.
+/// nests 100 calls of `lpeg.match` then has the stack that it needs.
 #[cfg(unix)]
 #[test]
 fn a_finalizer_does_not_run_on_the_stack_of_a_pattern_walk() {
