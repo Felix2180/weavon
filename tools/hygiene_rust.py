@@ -44,11 +44,7 @@ SHAPE_MIN_TOKENS = 60
 REPO_CRATE = "(repo)"
 HELPER_COPY_ALLOW_FILE = "tools/repo-hygiene-baseline.json"
 LAYER_CHECK_SCRIPT = "tools/adr/check_crates.py"
-FORMAT_LIST_FILES = (
-    "crates/weavon-data/data/cold/cli_info_input_formats.txt",
-    "crates/weavon-data/data/cold/cli_info_output_formats.txt",
-)
-NATIVE_FORMATS_FILE = "crates/weavon/src/formats.rs"
+FORMAT_ID_FILE = "crates/weavon-core/src/format_id.rs"
 HOST_EXEMPT_CRATES = frozenset(
     {
         "weavon",
@@ -130,7 +126,7 @@ _HOST_IMPL_RE = re.compile(r"\bimpl\b[^{;]*\bHost\s+for\b[^{;]*\{")
 _BOX_ERROR_RE = re.compile(r"\b(?:struct|type)\s+BoxError\b")
 _ESCAPE_NAME_RE = re.compile(r"escape|esc\b|esc_")
 _MARKUP_ENTITY_RE = re.compile(r"&amp;|&lt;")
-_FORMAT_ARRAY_RE = re.compile(r"const\s+NATIVE_(?:READERS|WRITERS)\b[^=]*=\s*&\[(?P<body>.*?)\];", re.S)
+_FORMAT_IDS_RE = re.compile(r"^format_ids!\s*\{(?P<body>.*?)^\}", re.S | re.M)
 _FORMAT_FOLLOW_RE = re.compile(r'\s*(?:==|!=|(?:\|\s*"[^"\n]*"\s*)*=>)')
 _WORD_RE = re.compile(r"[\w.\-/]+")
 _HELPER_FAMILIES = (
@@ -420,16 +416,11 @@ class RustTree:
 
     @cached_property
     def format_names(self) -> frozenset[str]:
-        names: set[str] = set()
-        for rel in FORMAT_LIST_FILES:
-            path = self.root / rel
-            if path.is_file():
-                names.update(line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
-        path = self.root / NATIVE_FORMATS_FILE
-        if path.is_file():
-            for array in Source(__file__, path).finditer(_FORMAT_ARRAY_RE):
-                names.update(re.findall(r'"([^"]+)"', array.group("body")))
-        return frozenset(names)
+        path = self.root / FORMAT_ID_FILE
+        if not path.is_file():
+            return frozenset()
+        body = Source(__file__, path).search(_FORMAT_IDS_RE.pattern, _FORMAT_IDS_RE.flags).group("body")
+        return frozenset(re.findall(r'=>\s*"([^"]+)",', body))
 
 
 def _single_call(expr: str) -> bool:
@@ -498,7 +489,7 @@ def is_flat_match(file: RustFile, span: FnSpan) -> bool:
 def rule_file_lines(tree: RustTree) -> list[Hit]:
     hits: list[Hit] = []
     for file in tree.files:
-        if file.test_file or "/data/" in file.rel or "@generated" in file.text.split("\n", 1)[0]:
+        if file.test_file or file.rel.split("/")[2] == "data" or "@generated" in file.text.split("\n", 1)[0]:
             continue
         lines = file.total_lines - file.test_lines
         if lines > FILE_LINES_LIMIT:
@@ -680,7 +671,7 @@ def rule_format_string(tree: RustTree) -> list[Hit]:
         if file.test_file:
             continue
         for literal in file.literals:
-            if literal.value not in names or file.in_test(literal.start):
+            if literal.value not in names or file.text[literal.start] == "b" or file.in_test(literal.start):
                 continue
             before = file.masked[max(0, literal.start - 4) : literal.start].rstrip()
             if before.endswith(("==", "!=")) or _FORMAT_FOLLOW_RE.match(file.masked, literal.end):
