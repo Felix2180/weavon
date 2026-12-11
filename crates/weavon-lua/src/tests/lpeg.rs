@@ -229,9 +229,10 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
           return table.concat(results, '\n')
         end)
         "#;
-    // The upper bound keeps the stack small enough that each walk stops
-    // before the sizes of the script end.
-    let stack = super::thread_stack(3 << 19, 6 << 20);
+    // The stack is small enough that each walk stops before the sizes of
+    // the script end. An optimized build uses less stack for each level.
+    let small = if cfg!(debug_assertions) { 3 << 19 } else { 1 << 19 };
+    let stack = super::thread_stack(small, 6 << 20);
     for mode in [Mode::Restricted, Mode::Sandboxed] {
         let result = std::thread::Builder::new()
             .stack_size(stack)
