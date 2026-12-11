@@ -329,9 +329,13 @@ impl Renderer<'_> {
             Block::CodeBlock(b) => {
                 let (_, code) = &**b;
                 let code = code.strip_suffix('\n').unwrap_or(code);
+                let end = if code.is_empty() || code.ends_with('\n') {
+                    "@end verbatim"
+                } else {
+                    "\n@end verbatim"
+                };
                 return (
-                    literal(weavon_data::concat3("@verbatim\n", code, "\n@end verbatim"))
-                        + blankline(),
+                    literal(weavon_data::concat3("@verbatim\n", code, end)) + blankline(),
                     true,
                 );
             }
