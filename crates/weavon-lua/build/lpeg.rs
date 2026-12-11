@@ -61,8 +61,10 @@ const WEAVON_LPEG_H: &str = r#"/*
 
 /*
 ** The stack that a walker leaves for the frames after it: the largest
-** walker frame, a Lua error, and the LUAI_MAXCCALLS levels of C calls that
-** a message handler or a finalizer can make during that error.
+** walker frame, and the calls that can end a walk, which are a Lua error,
+** a check of the limits, and the allocator. No Lua code runs on the stack
+** of a walk: a message handler gets the error in the frame of the LPeg
+** function that began the walk, and no finalizer runs during a walk.
 */
 #if defined(__OPTIMIZE__)
 #define WEAVON_LPEG_RESERVE	(256 * 1024)
@@ -91,7 +93,6 @@ typedef struct WeavonLpegWalk {
   int stop;  /* WEAVON_LPEG_GO, or why a walker stopped */
 } WeavonLpegWalk;
 
-extern int weavon_in_finalizer (lua_State *L);
 extern int weavon_stack_limits (uintptr_t *low, uintptr_t *high);
 extern int weavon_protected_call (lua_State *L,
                                   void (*f) (lua_State *L, void *ud), void *ud);
@@ -648,18 +649,15 @@ static int toodeep (int cost) {
 
 
 /*
-** Begin a walk. A finalizer can begin a walk inside another walk, so its
-** walk adds to the depth of the other walk. Each other walk begins at
-** depth 0. Return the walk to give back at the end.
+** Begin a walk at depth 0, and return the walk to give back at the end.
+** No finalizer runs during a walk, so no walk begins inside another one.
 */
 WeavonLpegWalk weavon_lpeg_begin (lua_State *L) {
-  WeavonLpegWalk saved = {NULL, 0, WEAVON_LPEG_GO};
+  WeavonLpegWalk saved = weavon_walk;
   if (!weavon_stack_read)
     readstack();
-  if (weavon_in_finalizer(L))
-    saved = weavon_walk;
   weavon_walk.L = L;
-  weavon_walk.depth = saved.depth;
+  weavon_walk.depth = 0;
   weavon_walk.stop = WEAVON_LPEG_GO;
   return saved;
 }

@@ -91,21 +91,19 @@ int weavon_called_by_gc (lua_State *L) {
 
 
 /*
-** True while a finalizer runs. The collector stops its own steps for the
-** time of a finalizer, so no finalizer runs inside another one.
-*/
-int weavon_in_finalizer (lua_State *L) {
-  return (G(L)->gcstp & GCSTPGC) != 0;
-}
-
-
-/*
 ** Calls 'f' with 'ud' in protected mode with no message handler, in the
 ** frame of the running C function, so 'f' uses the stack indices of that
-** frame. Returns the status. After an error, the error object is on the
-** top of the stack.
+** frame. The collector makes no step during the call, as during a
+** finalizer, so no finalizer runs on the C stack of 'f'. Returns the
+** status. After an error, the error object is on the top of the stack.
 */
 int weavon_protected_call (lua_State *L, void (*f) (lua_State *L, void *ud),
                            void *ud) {
-  return luaD_pcall(L, f, ud, savestack(L, L->top.p), 0);
+  global_State *g = G(L);
+  lu_byte oldgcstp = g->gcstp;
+  int status;
+  g->gcstp |= GCSTPGC;
+  status = luaD_pcall(L, f, ud, savestack(L, L->top.p), 0);
+  g->gcstp = oldgcstp;
+  return status;
 }

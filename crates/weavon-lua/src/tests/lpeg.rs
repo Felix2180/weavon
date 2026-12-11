@@ -340,6 +340,79 @@ fn the_error_of_a_deep_pattern_leaves_the_stack_to_the_message_handler() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below"]
+fn child_collects_garbage_during_a_deep_pattern_walk() {
+    const SCRIPT: &str = r#"
+        local depth, nested = 0
+        nested = lpeg.Cmt(lpeg.P(true), function()
+          if depth < 190 then
+            depth = depth + 1
+            lpeg.match(nested, '')
+            depth = depth - 1
+          end
+          return true
+        end)
+        lpeg.match(nested, '')
+        local mt, runs, arm = {}, 0, 0
+        mt.__gc = function()
+          if arm > 0 then arm = arm - 1 setmetatable({}, mt) end
+          lpeg.match(nested, '')
+          runs = runs + 1
+        end
+        local p, size, good = lpeg.P'a', 0, nil
+        for _, stop in ipairs({1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000}) do
+          while size < stop do p, size = lpeg.C(p), size + 1 end
+          if not pcall(lpeg.match, p, 'b') then break end
+          good = {p, size}
+        end
+        p, size, good = good[1], good[2], nil
+        repeat
+          for _ = 1, 500 do p, size = lpeg.C(p), size + 1 end
+        until not pcall(lpeg.match, p, 'b')
+        local last = 2 * (size - 1000)
+        while size < last do p, size = lpeg.C(p), size + 1 end
+        collectgarbage()
+        collectgarbage('generational', 1, 100)
+        collectgarbage('stop')
+        arm = 20
+        for _ = 1, 20 do setmetatable({}, mt) end
+        collectgarbage('restart')
+        local ok, message = pcall(lpeg.match, p, 'b')
+        collectgarbage()
+        return message .. ' ' .. tostring(runs > 0)
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    let result = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| eval(&state(Mode::Full), SCRIPT))
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{result}");
+}
+
+/// A finalizer does not run on the C stack of a pattern walk. The code
+/// block of a pattern grows at about half the depth of its walk, and the
+/// script makes that depth come near the end of the stack. A finalizer that
+/// nests 190 calls of `lpeg.match` then has the stack that it needs.
+#[cfg(unix)]
+#[test]
+fn a_finalizer_does_not_run_on_the_stack_of_a_pattern_walk() {
+    let output = super::host::run_child_test(
+        "tests::lpeg::child_collects_garbage_during_a_deep_pattern_walk",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("pattern nesting too deep true\n"),
+        "{stdout}"
+    );
+}
+
 /// A walk of a pattern tree counts against the instruction limit. In a
 /// grammar where each rule calls the next rule two times, a walk visits the
 /// last rule once for each path, so the number of visits doubles with each
