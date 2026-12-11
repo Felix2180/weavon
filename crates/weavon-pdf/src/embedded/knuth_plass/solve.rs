@@ -180,28 +180,8 @@ pub(super) fn solve_dp(
     let ragged_slack_body = (3.0 * config.base_size).max(config.width * 0.25) + emergency_stretch;
 
     for b in 0..items.len() {
-        // Determine whether item `b` is a legal break point.
-        let (pen_w, penalty, flagged) = match items[b] {
-            KpItem::Box { .. } => continue,
-            KpItem::Glue { .. } => {
-                // Legal break at glue only if immediately preceded by a box.
-                if b == 0 || !matches!(items[b - 1], KpItem::Box { .. }) {
-                    continue;
-                }
-                (0.0, 0, false)
-            }
-            KpItem::Penalty {
-                width,
-                penalty,
-                flagged,
-                auto_hyphen,
-                ..
-            } => {
-                if penalty >= INF_PENALTY || (auto_hyphen && !allow_auto) {
-                    continue;
-                }
-                (width, penalty, flagged)
-            }
+        let Some((pen_w, penalty, flagged)) = legal_break(items, b, allow_auto) else {
+            continue;
         };
 
         let is_final = penalty <= NEG_INF_PENALTY;
@@ -277,43 +257,16 @@ pub(super) fn solve_dp(
                 0.0
             };
 
-            let r = if is_final {
-                // Final un-justified line is always rendered unshrunk/flush-left;
-                // never accept a line wider than `target_w`.
-                if actual_w <= target_w + 0.01 {
-                    0.0
-                } else {
-                    -INF_RATIO
-                }
-            } else if config.align == Align::Justify {
-                if actual_w < target_w {
-                    let avail_stretch = y + exp_budget_stretch + emergency_stretch;
-                    if avail_stretch > 1e-6 {
-                        (target_w - actual_w) / avail_stretch
-                    } else {
-                        INF_RATIO
-                    }
-                } else if actual_w > target_w {
-                    let avail_shrink = z + exp_budget_shrink;
-                    if avail_shrink > 1e-6 {
-                        (target_w - actual_w) / avail_shrink
-                    } else {
-                        -INF_RATIO
-                    }
-                } else {
-                    0.0
-                }
-            } else {
-                // Ragged-right / center / right: never compress spaces past width;
-                // penalize short lines smoothly via ragged slack.
-                if actual_w > target_w + 0.01 {
-                    -INF_RATIO
-                } else {
-                    let ragged_slack =
-                        (3.0 * config.base_size).max(line_w * 0.25) + emergency_stretch;
-                    (target_w - actual_w) / ragged_slack
-                }
+            let fit = LineFit {
+                actual_w,
+                target_w,
+                line_w,
+                y,
+                z,
+                exp_budget_stretch,
+                exp_budget_shrink,
             };
+            let r = adjustment_ratio(fit, is_final, config, emergency_stretch);
 
             // Keep active node alive unless it is irreversibly overfull (even
             // allowing for right-margin protrusion at a future break) or we
@@ -330,33 +283,12 @@ pub(super) fn solve_dp(
             }
 
             if r >= -1.0 && r <= max_r {
-                let badness = (100.0 * r.abs().powi(3)).min(10_000.0);
-                let pen = f64::from(penalty);
-                let mut demerits = if penalty >= 0 {
-                    (LINE_PENALTY + badness + pen).powi(2)
-                } else if penalty > NEG_INF_PENALTY {
-                    (LINE_PENALTY + badness).powi(2) - pen * pen
-                } else {
-                    (LINE_PENALTY + badness).powi(2)
-                };
-                if a.flagged && flagged {
-                    demerits += FLAGGED_DEMERITS;
-                }
                 let class = fitness_class(r);
-                if a.line_no > 0 && (i32::from(a.fitness) - i32::from(class)).abs() > 1 {
-                    demerits += FITNESS_DEMERITS;
-                }
-                if has_cjk_items
+                let cjk_widow = has_cjk_items
                     && is_final
                     && a.line_no > 0
-                    && is_cjk_widow_last_line(items, start, b, config.base_size)
-                {
-                    // JLReq §3.9 / CLReq §3.4.3: strongly discourage leaving a
-                    // lone single CJK character (+ punctuation/note marker) on
-                    // the final line of a multi-line paragraph.
-                    demerits += 200_000.0;
-                }
-                let total = a.demerits + demerits;
+                    && is_cjk_widow_last_line(items, start, b, config.base_size);
+                let total = a.demerits + line_demerits(r, class, penalty, flagged, &a, cjk_widow);
                 let slot = &mut best[usize::from(class)];
                 if slot.is_none_or(|(_, prev_best)| total < prev_best) {
                     *slot = Some((a_idx, total));
@@ -365,37 +297,8 @@ pub(super) fn solve_dp(
         }
 
         // Insert up to 4 best nodes (one per fitness class) at break `b`.
-        let next_start = prefix
-            .next_box
-            .get((b + 1).min(items.len()))
-            .copied()
-            .unwrap_or(items.len());
-        let next_start_w = prefix.w.get(next_start).copied().unwrap_or(0.0);
-        let next_start_y = prefix.y.get(next_start).copied().unwrap_or(0.0);
-        let next_start_z = prefix.z.get(next_start).copied().unwrap_or(0.0);
-        let next_start_exp = prefix.exp.get(next_start).copied().unwrap_or(0.0);
-        let next_left_prot = line_left_protrusion(items, next_start, config);
-        for (class, candidate) in best.into_iter().enumerate() {
-            if let Some((prev_idx, total_demerits)) = candidate {
-                let new_idx = nodes.len();
-                let prev_line_no = nodes.get(prev_idx).map_or(0, |n| n.line_no);
-                nodes.push(Node {
-                    pos: b,
-                    next_start,
-                    start_w: next_start_w,
-                    start_y: next_start_y,
-                    start_z: next_start_z,
-                    start_exp: next_start_exp,
-                    next_left_prot,
-                    fitness: class as u8,
-                    flagged,
-                    demerits: total_demerits,
-                    prev: Some(prev_idx),
-                    line_no: prev_line_no + 1,
-                });
-                next_active.push(new_idx);
-            }
-        }
+        let line_start = line_start_after(items, prefix, config, b);
+        push_best_nodes(&mut nodes, &mut next_active, best, b, flagged, line_start);
 
         std::mem::swap(&mut active, &mut next_active);
         if active.is_empty() {
@@ -403,8 +306,186 @@ pub(super) fn solve_dp(
         }
     }
 
-    // Pick minimum-demerit path ending at the final forced break.
-    let final_pos = items.len().saturating_sub(1);
+    best_path(&nodes, &active, items.len().saturating_sub(1))
+}
+
+fn legal_break(items: &[KpItem], b: usize, allow_auto: bool) -> Option<(f64, i32, bool)> {
+    // Determine whether item `b` is a legal break point.
+    match items[b] {
+        KpItem::Box { .. } => None,
+        KpItem::Glue { .. } => {
+            // Legal break at glue only if immediately preceded by a box.
+            if b == 0 || !matches!(items[b - 1], KpItem::Box { .. }) {
+                return None;
+            }
+            Some((0.0, 0, false))
+        }
+        KpItem::Penalty {
+            width,
+            penalty,
+            flagged,
+            auto_hyphen,
+            ..
+        } => {
+            if penalty >= INF_PENALTY || (auto_hyphen && !allow_auto) {
+                return None;
+            }
+            Some((width, penalty, flagged))
+        }
+    }
+}
+
+/// The widths and elasticity of one candidate line in [`solve_dp`].
+#[derive(Clone, Copy)]
+struct LineFit {
+    actual_w: f64,
+    target_w: f64,
+    line_w: f64,
+    y: f64,
+    z: f64,
+    exp_budget_stretch: f64,
+    exp_budget_shrink: f64,
+}
+
+fn adjustment_ratio(
+    fit: LineFit,
+    is_final: bool,
+    config: BreakConfig,
+    emergency_stretch: f64,
+) -> f64 {
+    let LineFit {
+        actual_w,
+        target_w,
+        line_w,
+        y,
+        z,
+        exp_budget_stretch,
+        exp_budget_shrink,
+    } = fit;
+    if is_final {
+        // Final un-justified line is always rendered unshrunk/flush-left;
+        // never accept a line wider than `target_w`.
+        if actual_w <= target_w + 0.01 {
+            0.0
+        } else {
+            -INF_RATIO
+        }
+    } else if config.align == Align::Justify {
+        if actual_w < target_w {
+            let avail_stretch = y + exp_budget_stretch + emergency_stretch;
+            if avail_stretch > 1e-6 {
+                (target_w - actual_w) / avail_stretch
+            } else {
+                INF_RATIO
+            }
+        } else if actual_w > target_w {
+            let avail_shrink = z + exp_budget_shrink;
+            if avail_shrink > 1e-6 {
+                (target_w - actual_w) / avail_shrink
+            } else {
+                -INF_RATIO
+            }
+        } else {
+            0.0
+        }
+    } else {
+        // Ragged-right / center / right: never compress spaces past width;
+        // penalize short lines smoothly via ragged slack.
+        if actual_w > target_w + 0.01 {
+            -INF_RATIO
+        } else {
+            let ragged_slack = (3.0 * config.base_size).max(line_w * 0.25) + emergency_stretch;
+            (target_w - actual_w) / ragged_slack
+        }
+    }
+}
+
+/// Returns the demerits of a line with ratio `r` that ends at a break after node `a`.
+fn line_demerits(r: f64, class: u8, penalty: i32, flagged: bool, a: &Node, cjk_widow: bool) -> f64 {
+    let badness = (100.0 * r.abs().powi(3)).min(10_000.0);
+    let pen = f64::from(penalty);
+    let mut demerits = if penalty >= 0 {
+        (LINE_PENALTY + badness + pen).powi(2)
+    } else if penalty > NEG_INF_PENALTY {
+        (LINE_PENALTY + badness).powi(2) - pen * pen
+    } else {
+        (LINE_PENALTY + badness).powi(2)
+    };
+    if a.flagged && flagged {
+        demerits += FLAGGED_DEMERITS;
+    }
+    if a.line_no > 0 && (i32::from(a.fitness) - i32::from(class)).abs() > 1 {
+        demerits += FITNESS_DEMERITS;
+    }
+    if cjk_widow {
+        // JLReq §3.9 / CLReq §3.4.3: strongly discourage leaving a
+        // lone single CJK character (+ punctuation/note marker) on
+        // the final line of a multi-line paragraph.
+        demerits += 200_000.0;
+    }
+    demerits
+}
+
+/// The first box of the line after a break, with the prefix sums at it.
+#[derive(Clone, Copy)]
+struct LineStart {
+    next_start: usize,
+    w: f64,
+    y: f64,
+    z: f64,
+    exp: f64,
+    left_prot: f64,
+}
+
+fn line_start_after(items: &[KpItem], prefix: &Prefix, config: BreakConfig, b: usize) -> LineStart {
+    let next_start = prefix
+        .next_box
+        .get((b + 1).min(items.len()))
+        .copied()
+        .unwrap_or(items.len());
+    LineStart {
+        next_start,
+        w: prefix.w.get(next_start).copied().unwrap_or(0.0),
+        y: prefix.y.get(next_start).copied().unwrap_or(0.0),
+        z: prefix.z.get(next_start).copied().unwrap_or(0.0),
+        exp: prefix.exp.get(next_start).copied().unwrap_or(0.0),
+        left_prot: line_left_protrusion(items, next_start, config),
+    }
+}
+
+fn push_best_nodes(
+    nodes: &mut Vec<Node>,
+    next_active: &mut Vec<usize>,
+    best: [Option<(usize, f64)>; 4],
+    b: usize,
+    flagged: bool,
+    line_start: LineStart,
+) {
+    for (class, candidate) in best.into_iter().enumerate() {
+        if let Some((prev_idx, total_demerits)) = candidate {
+            let new_idx = nodes.len();
+            let prev_line_no = nodes.get(prev_idx).map_or(0, |n| n.line_no);
+            nodes.push(Node {
+                pos: b,
+                next_start: line_start.next_start,
+                start_w: line_start.w,
+                start_y: line_start.y,
+                start_z: line_start.z,
+                start_exp: line_start.exp,
+                next_left_prot: line_start.left_prot,
+                fitness: class as u8,
+                flagged,
+                demerits: total_demerits,
+                prev: Some(prev_idx),
+                line_no: prev_line_no + 1,
+            });
+            next_active.push(new_idx);
+        }
+    }
+}
+
+/// Picks the minimum-demerit path that ends at the final forced break.
+fn best_path(nodes: &[Node], active: &[usize], final_pos: usize) -> Option<Vec<usize>> {
     let best_end = active
         .iter()
         .copied()
