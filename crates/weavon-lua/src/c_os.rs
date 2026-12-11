@@ -3,6 +3,7 @@
 //! The safe standard library of Rust has neither.
 
 use std::cell::OnceCell;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use mlua::{Function, Lua, LuaOptions, StdLib};
@@ -33,6 +34,11 @@ fn with_os<T>(call: impl FnOnce(&Function, &Function) -> Option<T>) -> Option<T>
 /// the environment. Returns the locale, or `None` when the C library has no
 /// locale `name`.
 pub(crate) fn setlocale(name: Option<&str>, category: &str) -> Option<String> {
+    // The C library writes the name of the locale of all categories into
+    // one buffer for each read, so two threads that read it at one time can
+    // get a mix of both names.
+    static LOCALE: Mutex<()> = Mutex::new(());
+    let _lock = LOCALE.lock().unwrap_or_else(PoisonError::into_inner);
     with_os(|_, setlocale| setlocale.call((name, category)).ok())
 }
 
