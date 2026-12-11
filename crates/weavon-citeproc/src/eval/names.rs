@@ -209,7 +209,6 @@ impl<'a> Eval<'a, '_> {
         ))
     }
 
-    /// The `et-al` settings of the current position, applied to `names`.
     fn et_al_cut(&self, name_format: &NameFormat, names: &[Name]) -> EtAlCut {
         let subsequent = !self.in_bibliography && self.positions.contains(&Position::Subsequent);
         let (et_al_min, et_al_use_first) = if subsequent {
@@ -243,8 +242,6 @@ impl<'a> Eval<'a, '_> {
         }
     }
 
-    /// The text before the last name: the name delimiter and the `and` term,
-    /// as `and` and `delimiter-precedes-last` select.
     fn last_name_delimiter(
         &self,
         name_format: &NameFormat,
@@ -299,8 +296,6 @@ impl<'a> Eval<'a, '_> {
         weavon_data::concat2(before_last, &and_delimiter)
     }
 
-    /// The `et-al` term, or the ellipsis of `et-al-use-last`, after
-    /// `before_et_al`.
     fn et_al_output(
         &mut self,
         names_format: &NamesFormat,
@@ -343,8 +338,6 @@ impl<'a> Eval<'a, '_> {
         ))
     }
 
-    /// The formatted names, each after its delimiter and cut at `et-al`.
-    /// The second value counts the names shown.
     fn join_names(
         &mut self,
         formatted_names: Vec<Output>,
@@ -759,17 +752,12 @@ pub(crate) fn initialize_name(
     out.replace(" -", "-").trim_matches(' ').to_owned()
 }
 
-/// Where `et-al` cuts one list of names.
 struct EtAlCut {
     count: i64,
-    /// The number of names before `et-al`, or `None` when no `et-al` follows.
     threshold: Option<i64>,
-    /// `et-al-use-last` applies: the last name follows an ellipsis.
     show_last: bool,
 }
 
-/// The delimiter between two names, without the spaces that the prefix and
-/// the suffix of `formatting` give.
 fn name_delimiter(name_format: &NameFormat, formatting: &Formatting) -> String {
     let delimiter = formatting
         .delimiter
@@ -787,8 +775,6 @@ fn name_delimiter(name_format: &NameFormat, formatting: &Formatting) -> String {
     .to_owned()
 }
 
-/// The text before `et-al`: the name delimiter or a space, as
-/// `delimiter-precedes-et-al` selects.
 fn before_et_al(
     name_format: &NameFormat,
     formatting: &Formatting,
@@ -821,7 +807,6 @@ fn before_et_al(
     .to_owned()
 }
 
-/// Name `i` (from 1) shows in sort order, family name first.
 fn inverted(name_format: &NameFormat, names: &[Name], i: i64) -> bool {
     usize::try_from(i - 1)
         .ok()
