@@ -1,3 +1,4 @@
+mod attributes;
 mod captions;
 mod tables;
 
@@ -15,6 +16,7 @@ use weavon_layout::{self as layout, Doc, Parts, Stream};
 use weavon_templates::Val;
 
 use crate::{depth_error, identifier, size_error};
+use attributes::{attributes, block_attr, link_attributes};
 
 pub(crate) fn write(
     doc: &Pandoc,
@@ -688,64 +690,6 @@ impl<'a> Render<'a> {
         };
         Ok(layout::literal(start) + label + layout::literal(tail) + attr)
     }
-}
-
-fn block_attr(attr: &Attr) -> Doc {
-    layout::literal(attributes(attr))
-}
-
-fn link_attributes(attr: &Attr, title: &str) -> Doc {
-    let mut parts = attribute_parts(attr);
-    if !title.is_empty() {
-        parts.insert(
-            0,
-            weavon_data::concat3("title=\"", &escape_attribute(title), "\""),
-        );
-    }
-    if parts.is_empty() {
-        layout::empty()
-    } else {
-        layout::literal("{")
-            + layout::hsep(parts.into_iter().map(layout::literal))
-            + layout::literal("}")
-    }
-}
-
-fn attributes(attr: &Attr) -> String {
-    if attr.is_empty() {
-        String::new()
-    } else {
-        weavon_data::concat3("{", &(attribute_parts(attr).join(" ")), "}")
-    }
-}
-
-fn attribute_parts(attr: &Attr) -> Vec<String> {
-    let mut parts = Vec::new();
-    if !attr.id.is_empty() {
-        parts.push(weavon_data::concat2("#", &attr.id));
-    }
-    parts.extend(
-        attr.classes
-            .iter()
-            .map(|class| weavon_data::concat2(".", class)),
-    );
-    parts.extend(
-        attr.attributes
-            .iter()
-            .map(|(k, v)| weavon_data::concat4(k, "=\"", &escape_attribute(v), "\"")),
-    );
-    parts
-}
-
-fn escape_attribute(text: &str) -> String {
-    let mut result = String::new();
-    for c in text.chars() {
-        if matches!(c, '\\' | '"' | ':') {
-            result.push('\\');
-        }
-        result.push(c);
-    }
-    result
 }
 
 /// Escapes text for Djot. A space that starts a line gets an empty `{}`

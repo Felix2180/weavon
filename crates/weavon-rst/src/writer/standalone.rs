@@ -79,7 +79,7 @@ impl Writer<'_> {
 fn has_raw_tex(blocks: &Vec<Block>) -> bool {
     let mut found = false;
     weavon_ast::walk::query_inlines(blocks, |inline| {
-        found |= matches!(inline, Inline::RawInline(raw) if raw.0 == "tex" || raw.0 == "latex");
+        found |= matches!(inline, Inline::RawInline(raw) if super::inlines::is_tex(&raw.0));
     });
     found
 }

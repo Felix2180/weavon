@@ -599,13 +599,13 @@ fn escape(format: Format, s: &str) -> Cow<'_, str> {
         let text = s.replace("</verbatim>", "<</verbatim><verbatim>/verbatim>");
         return Cow::Owned(weavon_data::concat3("<verbatim>", &text, "</verbatim>"));
     }
-    let Some(start) = s.find(|c| escaped(format, c).is_some()) else {
+    let Some(start) = s.find(|c| escape_of(format, c).is_some()) else {
         return Cow::Borrowed(s);
     };
     let mut out = String::with_capacity(s.len());
     out.push_str(&s[..start]);
     for c in s[start..].chars() {
-        match escaped(format, c) {
+        match escape_of(format, c) {
             Some(Escaped::Text(text)) => out.push_str(text),
             Some(Escaped::NumericReference) => {
                 out.push_str(&weavon_data::wrap_u64("&#", u64::from(c as u32), ";"));
@@ -626,7 +626,7 @@ enum Escaped {
     BackslashBefore,
 }
 
-fn escaped(format: Format, c: char) -> Option<Escaped> {
+fn escape_of(format: Format, c: char) -> Option<Escaped> {
     Some(Escaped::Text(match (format, c) {
         (Format::Textile, '<') => "&lt;",
         (Format::Textile, '>') => "&gt;",

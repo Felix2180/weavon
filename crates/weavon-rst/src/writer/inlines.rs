@@ -1,6 +1,6 @@
 use crate::CrateResult as Result;
 use std::borrow::Cow;
-use weavon_ast::{Attr, Inline, MathType, QuoteType, Target};
+use weavon_ast::{Attr, Format, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
 use weavon_core::{Extension, LogMessage, WrapOption};
 use weavon_layout::{Doc, blankline, cr, hcat, literal, nest, space, vcat};
@@ -278,7 +278,7 @@ impl Writer<'_> {
                 blankline() + math + blankline()
             }
             Inline::RawInline(b) if b.0 == "rst" => literal(&b.1),
-            Inline::RawInline(b) if b.0 == "tex" || b.0 == "latex" => {
+            Inline::RawInline(b) if is_tex(&b.0) => {
                 self.raw_tex = true;
                 literal(crate::concat_slices(&[":raw-latex:`", &b.1, "`"]))
             }
@@ -579,4 +579,8 @@ pub(super) fn image_options(
         out.push(literal(crate::concat_slices(&["   :target: ", link])));
     }
     out
+}
+
+pub(super) fn is_tex(format: &Format) -> bool {
+    format.0 == "tex" || format.0 == "latex"
 }
