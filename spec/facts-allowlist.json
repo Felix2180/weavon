@@ -2611,13 +2611,13 @@
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (bytes 32)"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/image.rs",
+      "path": "crates/weavon-pdf/src/embedded/image/png.rs",
       "text": "/// The largest compressed size: stored deflate blocks add 5 bytes for",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-pdf/src/embedded/image.rs",
+      "path": "crates/weavon-pdf/src/embedded/image/png.rs",
       "text": "/// each 65535 bytes, and zlib adds 6 bytes.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
