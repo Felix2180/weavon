@@ -1,6 +1,6 @@
 //! Checks how the Jira writer writes a link with no text.
 
-use weavon_ast::{Attr, Block, Inline, Meta, Pandoc, Target};
+use weavon_ast::{Attr, Block, Format, Inline, Meta, Pandoc, Target};
 use weavon_core::{Context, Output, WriterOptions};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -68,6 +68,24 @@ fn jira_writer_writes_a_link_with_no_text_as_its_target_like_pandoc() -> TestRes
         ),
     ];
     for (blocks, expected) in cases {
+        assert_eq!(write(blocks)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn jira_writer_keeps_the_bar_of_a_link_that_holds_raw_jira_like_pandoc() -> TestResult {
+    let raw = |format: &str| Inline::RawInline(Box::new((Format(format.into()), "".into())));
+    let span = |inlines| Inline::span(Attr::default(), inlines);
+    let cases = [
+        (vec![raw("jira")], "[|u]\n"),
+        (vec![span(vec![raw("jira")])], "[|u]\n"),
+        (vec![Inline::Str("".into()), raw("jira")], "[|u]\n"),
+        (vec![raw("html")], "[u]\n"),
+        (vec![span(vec![])], "[u]\n"),
+    ];
+    for (inlines, expected) in cases {
+        let blocks = vec![Block::Para(vec![link("", inlines, "u", "")])];
         assert_eq!(write(blocks)?, expected);
     }
     Ok(())
