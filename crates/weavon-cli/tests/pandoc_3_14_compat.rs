@@ -914,6 +914,35 @@ fn a_figure_without_an_image_starts_with_a_blank_line_in_rst() {
 }
 
 #[test]
+fn an_rst_container_header_breaks_at_the_space_before_its_classes() {
+    let work = Work::new("rst-div-cell");
+    let input = json_doc(
+        r#"{"t":"Table","c":[["",[],[]],[null,[]],[[{"t":"AlignDefault"},{"t":"ColWidthDefault"}]],[["",[],[]],[]],[[["",[],[]],0,[],[[["",[],[]],[[["",[],[]],{"t":"AlignDefault"},1,1,[{"t":"Div","c":[["",[],[]],[{"t":"Para","c":[{"t":"Str","c":"v"}]}]]}]]]]]]],[["",[],[]],[]]]}"#,
+    );
+    let run = run_stdin(&work, &["-f", "json", "-t", "rst"], &input, |_| {});
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "+-----------------+\n\
+         | .. container::  |\n\
+         |                 |\n\
+         |    v            |\n\
+         +-----------------+\n"
+    );
+    let run = run_stdin(
+        &work,
+        &["-f", "markdown", "-t", "rst", "--columns=10"],
+        "::: {.averyveryverylongclassname .b}\nv\n:::\n",
+        |_| {},
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        ".. container::\naveryveryverylongclassname b\n\n   v\n"
+    );
+}
+
+#[test]
 fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
     let work = Work::new("rst-block-joins");
     for (input, expected) in [
