@@ -79,6 +79,38 @@ class FinanceWorkbookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"nope", result.stderr)
 
+    def test_control_characters_keep_the_sheet_well_formed(self) -> None:
+        source = self.root / "control.csv"
+        source.write_text("name,note\nA\x0bB,x\x00y\x1fz\nliteral,_x000B_\n", encoding="utf-8")
+        output = self.workbook(source)
+        with zipfile.ZipFile(output) as archive:
+            sheet = archive.read("xl/worksheets/sheet1.xml")
+        ET.fromstring(sheet)
+        got = cells(output)
+        self.assertEqual(got["A2"].value, "A_x000B_B")
+        self.assertEqual(got["B2"].value, "x_x0000_y_x001F_z")
+        self.assertEqual(got["B3"].value, "_x005F_x000B_")
+
+    def test_a_control_character_in_the_sheet_name_is_an_error(self) -> None:
+        result = recipe("finance_workbook.py", str(FIXTURES / "accounts.csv"), "-o", str(self.root / "x.xlsx"), "--sheet", "A\x0bB")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"--sheet", result.stderr)
+
+    def test_a_row_with_more_cells_than_the_header_is_an_error(self) -> None:
+        source = self.root / "ragged.csv"
+        source.write_text("a,b\n1,2\n3,4,5\n", encoding="utf-8")
+        result = recipe("finance_workbook.py", str(source), "-o", str(self.root / "x.xlsx"))
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertIn(b"ragged.csv:3: 3 cells, but the header has 2", result.stderr)
+
+    def test_a_short_row_has_empty_cells(self) -> None:
+        source = self.root / "short.csv"
+        source.write_text("a,b,c\n1,2,3\n4\n", encoding="utf-8")
+        got = cells(self.workbook(source))
+        self.assertEqual(got["A3"], ("number", "4", "0"))
+        self.assertNotIn("B3", got)
+
     @live
     def test_weavon_reads_the_workbook_back(self) -> None:
         text = weavon(str(self.workbook(FIXTURES / "accounts.csv")), "-t", "gfm").stdout.decode("utf-8")
@@ -123,6 +155,16 @@ class ReconcileTests(unittest.TestCase):
         result = self.reconcile()
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"ledger.csv:6: the key A1 is in more than one row", result.stderr)
+
+    def test_a_row_with_too_many_or_too_few_cells_is_an_input_error(self) -> None:
+        for bad, line in (("A9,2026-12-09,1.00,extra\n", 6), ("A9\n", 6)):
+            with self.subTest(row=bad):
+                (self.root / "ledger.csv").write_text(LEDGER + bad, encoding="utf-8")
+                result = self.reconcile()
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn(b"Traceback", result.stderr)
+                self.assertIn(f"ledger.csv:{line}: ".encode(), result.stderr)
+                self.assertIn(b"the header has 3", result.stderr)
 
     @live
     def test_report_converts_to_html_tables(self) -> None:

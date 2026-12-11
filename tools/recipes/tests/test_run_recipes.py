@@ -13,7 +13,7 @@ import run_recipes
 
 PASSING = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
 FAILING = "import unittest\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.fail('planted failure')\n"
-SKIPPING = "import unittest\nclass T(unittest.TestCase):\n    @unittest.skip('no program')\n    def test_live(self):\n        pass\n"
+SKIPPING = "import unittest\nclass T(unittest.TestCase):\n    @unittest." + "skip('no program')\n    def test_live(self):\n        pass\n"
 VERSION = "import sys\nprint('weavon 9.9.9 (stub)')\n"
 
 

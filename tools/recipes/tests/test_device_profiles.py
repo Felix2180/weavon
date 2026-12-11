@@ -23,11 +23,11 @@ class DeviceProfileTests(unittest.TestCase):
         listed = set(re.findall(r"profiles/([a-z]+)\.yaml", PAGE.read_text(encoding="utf-8")))
         self.assertEqual(listed, {path.stem for path in PROFILES.glob("*.yaml")})
 
-    def convert(self, profile: str, ext: str) -> Path:
+    def convert(self, profile: str, ext: str, source: Path = FIXTURES / "profile.md") -> Path:
         tmp = tempfile.TemporaryDirectory(prefix="weavon-profile-")
         self.addCleanup(tmp.cleanup)
         output = Path(tmp.name) / f"{profile}.{ext}"
-        weavon("-d", str(PROFILES / f"{profile}.yaml"), str(FIXTURES / "profile.md"), "-o", str(output))
+        weavon("-d", str(PROFILES / f"{profile}.yaml"), str(source), "-o", str(output))
         return output
 
     @live
@@ -72,6 +72,30 @@ class DeviceProfileTests(unittest.TestCase):
                 "&lt;div class=“note”&gt;Raw HTML block&lt;/div&gt;",
                 "*Second chapter*",
                 "- one\n- two\n",
+            ],
+        )
+
+    @live
+    def test_slack_keeps_nested_marks_links_and_code(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="weavon-slack-")
+        self.addCleanup(tmp.cleanup)
+        source = Path(tmp.name) / "nested.md"
+        source.write_text(
+            "# Release [v2](https://example.org/v2)\n\n"
+            "**Deadline is _Friday_ noon**\n\n"
+            "**See [the docs](https://example.org/docs) first**\n\n"
+            "Run `make test` & `a<b` now.\n\n"
+            "```sh\nmake test && echo \"<ok>\"\n```\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            self.convert("slack", "txt", source).read_text(encoding="utf-8").split("\n\n"),
+            [
+                "*Release <https://example.org/v2|v2>*",
+                "*Deadline is _Friday_ noon*",
+                "*See <https://example.org/docs|the docs> first*",
+                "Run `make test` &amp; `a&lt;b` now.",
+                "```\nmake test &amp;&amp; echo \"&lt;ok&gt;\"\n```\n",
             ],
         )
 

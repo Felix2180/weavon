@@ -27,6 +27,11 @@ with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
     log.write(text.splitlines()[0] + "\\n")
 if "PLANTED-FAILURE" in text:
     sys.exit("stub: planted failure")
+if "PLANTED-BYTES" in text:
+    sys.stderr.buffer.write(b"stub: \\xff\\xfe is not UTF-8\\n")
+    sys.exit(1)
+if "PLANTED-SLOW" in text and os.environ.get("STUB_SLOW"):
+    time.sleep(30)
 with open(output, "w", encoding="utf-8") as out:
     out.write("converted\\n")
     out.flush()
@@ -79,11 +84,16 @@ class HotFolderCase(unittest.TestCase):
             "--to", to, "--weavon", weavon, "--settle", "0.3", "--poll", "0.05", *extra,
         ]
 
-    def once(self, weavon: str | None = None, to: str = "txt") -> subprocess.CompletedProcess:
+    def once(self, weavon: str | None = None, to: str = "txt", *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
-            self.argv(weavon or str(self.stub), to, "--once"),
-            env=self.env, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL,
+            self.argv(weavon or str(self.stub), to, "--once", *extra),
+            env=env or self.env, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL,
         )
+
+    def drop_last_journal_line(self) -> None:
+        path = self.outbox / ".hot-folder" / "journal.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
 
     def stub_runs(self) -> Counter:
         return Counter(self.log.read_text(encoding="utf-8").splitlines()) if self.log.exists() else Counter()
@@ -165,26 +175,87 @@ class HotFolderCase(unittest.TestCase):
         self.assertEqual(self.stub_runs(), Counter({"# One": 1, "# Two": 1}))
         self.assertEqual((self.outbox / "a.txt").read_text(encoding="utf-8"), "converted\n# Two\n")
 
-    def test_open_job_with_a_published_output_is_closed_without_a_new_run(self) -> None:
+    def test_open_job_with_a_published_output_runs_again(self) -> None:
         (self.inbox / "a.md").write_text("# A\n", encoding="utf-8")
         self.assertEqual(self.once().returncode, 0)
-        path = self.outbox / ".hot-folder" / "journal.jsonl"
-        lines = path.read_text(encoding="utf-8").splitlines()
-        path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+        self.drop_last_journal_line()
         self.assertEqual(self.once().returncode, 0)
-        self.assertEqual(self.stub_runs(), Counter({"# A": 1}))
-        self.assertTrue(journal(self.outbox)[-1]["recovered"])
+        self.assertEqual(self.stub_runs(), Counter({"# A": 2}))
+        self.assertEqual(journal(self.outbox)[-1]["state"], "done")
+        self.assertEqual((self.outbox / "a.txt").read_text(encoding="utf-8"), "converted\n# A\n")
 
     def test_open_job_with_no_output_runs_again(self) -> None:
         (self.inbox / "a.md").write_text("# A\n", encoding="utf-8")
         self.assertEqual(self.once().returncode, 0)
-        path = self.outbox / ".hot-folder" / "journal.jsonl"
-        lines = path.read_text(encoding="utf-8").splitlines()
-        path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+        self.drop_last_journal_line()
         (self.outbox / "a.txt").unlink()
         self.assertEqual(self.once().returncode, 0)
         self.assertEqual(self.stub_runs(), Counter({"# A": 2}))
         self.assertEqual((self.outbox / "a.txt").read_text(encoding="utf-8"), "converted\n# A\n")
+
+    def test_open_job_is_not_closed_when_an_older_output_was_deleted(self) -> None:
+        source = self.inbox / "a.md"
+        source.write_text("# One\n", encoding="utf-8")
+        self.assertEqual(self.once().returncode, 0)
+        source.write_text("# Two\n", encoding="utf-8")
+        self.assertEqual(self.once().returncode, 0)
+        self.drop_last_journal_line()
+        (self.outbox / "a.txt").unlink()
+        self.assertEqual(self.once().returncode, 0)
+        self.assertEqual((self.outbox / "a.txt").read_text(encoding="utf-8"), "converted\n# Two\n")
+
+    def test_unreadable_input_fails_its_job_and_the_others_convert(self) -> None:
+        bad = self.inbox / "bad.md"
+        bad.write_text("# Bad\n", encoding="utf-8")
+        bad.chmod(0)
+        self.addCleanup(bad.chmod, 0o644)
+        self.assertFalse(os.access(bad, os.R_OK), "this test needs a file that the user cannot read")
+        (self.inbox / "good.md").write_text("# Good\n", encoding="utf-8")
+        result = self.once()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("failed bad.md", result.stderr)
+        self.assertTrue((self.outbox / "good.txt").is_file())
+        self.assertEqual({r["input"]: r["state"] for r in journal(self.outbox) if r["state"] != "start"}, {"bad.md": "retry", "good.md": "done"})
+
+    def test_output_path_that_is_a_folder_fails_its_job_and_the_others_convert(self) -> None:
+        (self.inbox / "a.md").write_text("# A\n", encoding="utf-8")
+        (self.inbox / "b.md").write_text("# B\n", encoding="utf-8")
+        (self.outbox / "a.txt").mkdir(parents=True)
+        result = self.once()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("failed a.md", result.stderr)
+        self.assertEqual((self.outbox / "b.txt").read_text(encoding="utf-8"), "converted\n# B\n")
+        (self.outbox / "a.txt").rmdir()
+        self.assertEqual(self.once().returncode, 0)
+        self.assertEqual((self.outbox / "a.txt").read_text(encoding="utf-8"), "converted\n# A\n")
+
+    def test_stderr_that_is_not_utf8_is_journaled(self) -> None:
+        (self.inbox / "a.md").write_text("# A\n\nPLANTED-BYTES\n", encoding="utf-8")
+        (self.inbox / "b.md").write_text("# B\n", encoding="utf-8")
+        result = self.once()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        failed = [r for r in journal(self.outbox) if r["state"] == "failed"]
+        self.assertEqual([r["input"] for r in failed], ["a.md"])
+        self.assertIn("\ufffd", failed[0]["error"])
+        self.assertTrue((self.outbox / "b.txt").is_file())
+
+    def test_missing_program_is_refused_before_any_job(self) -> None:
+        (self.inbox / "a.md").write_text("# A\n", encoding="utf-8")
+        result = self.once(str(self.root / "no-such-weavon"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("no-such-weavon", result.stderr)
+        self.assertFalse((self.outbox / ".hot-folder" / "journal.jsonl").exists())
+
+    def test_timeout_is_tried_again_at_the_next_start(self) -> None:
+        (self.inbox / "a.md").write_text("# A\n\nPLANTED-SLOW\n", encoding="utf-8")
+        slow = self.once(None, "txt", "--timeout", "0.5", env={**self.env, "STUB_SLOW": "1"})
+        self.assertEqual(slow.returncode, 1, slow.stderr)
+        self.assertEqual(journal(self.outbox)[-1]["state"], "retry")
+        self.assertEqual(self.once().returncode, 0)
+        self.assertEqual((self.outbox / "a.txt").read_text(encoding="utf-8"), "converted\n# A\n\nPLANTED-SLOW\n")
 
     def test_torn_last_journal_line_is_dropped(self) -> None:
         (self.inbox / "a.md").write_text("# A\n", encoding="utf-8")
