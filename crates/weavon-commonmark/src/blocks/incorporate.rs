@@ -138,8 +138,6 @@ impl<'c> Parser<'c> {
         self.add_text_to_tip(container);
     }
 
-    /// Resets the line state for `line`, or returns `false` when the parser
-    /// skips the line.
     #[inline(always)]
     fn begin_line(&mut self, line: &'c str) -> bool {
         if self.skip_lines > 0 {
@@ -174,8 +172,6 @@ impl<'c> Parser<'c> {
         true
     }
 
-    /// Matches the open containers against the line. Returns the last matched
-    /// container, or `None` when a container takes the whole line.
     #[inline(always)]
     fn match_containers(&mut self) -> Option<usize> {
         let mut container = 0;
@@ -236,8 +232,6 @@ impl<'c> Parser<'c> {
         Some(container)
     }
 
-    /// Opens the blocks that start on the line. Returns the innermost new
-    /// container, or `None` when a block start takes the whole line.
     #[inline(always)]
     fn open_new_blocks(&mut self, mut container: usize) -> Option<usize> {
         let mut matched_leaf =
@@ -269,8 +263,6 @@ impl<'c> Parser<'c> {
         Some(container)
     }
 
-    /// Closes the unmatched blocks and adds the rest of the line to
-    /// `container`, to the open paragraph, or to a new paragraph.
     #[inline(always)]
     fn add_text_to_tip(&mut self, container: usize) {
         if !self.all_closed && !self.blank && matches!(self.kind(self.tip), Kind::Paragraph) {
