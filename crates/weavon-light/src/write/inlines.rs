@@ -594,8 +594,6 @@ fn muse_verbatim(text: &str) -> bool {
     text.contains(['*', '=', '#', '<', '|'])
 }
 
-/// Escapes `s`. Text with no character to escape is returned as it is,
-/// with no copy.
 fn escape(format: Format, s: &str) -> Cow<'_, str> {
     if format == Format::Muse && muse_verbatim(s) {
         let text = s.replace("</verbatim>", "<</verbatim><verbatim>/verbatim>");
@@ -622,16 +620,12 @@ fn escape(format: Format, s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// How [`escape`] writes a character.
 enum Escaped {
     Text(&'static str),
-    /// A numeric character reference.
     Entity,
-    /// The character after a backslash.
     Backslash,
 }
 
-/// How `c` is escaped in `format`, or `None` when it needs no escape.
 fn escaped(format: Format, c: char) -> Option<Escaped> {
     Some(Escaped::Text(match (format, c) {
         (Format::Textile, '<') => "&lt;",

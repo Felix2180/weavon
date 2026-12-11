@@ -233,8 +233,6 @@ impl Renderer<'_> {
         Ok((body, last))
     }
 
-    /// Lays out the blocks into `out` and returns the last block that is
-    /// not empty.
     fn block_layout_into<'a>(
         &mut self,
         blocks: &'a [Block],

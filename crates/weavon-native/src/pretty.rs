@@ -6,18 +6,12 @@
 //! goes on one line when the line has space for the group and for the text
 //! that follows the group on that line. Otherwise each item of the group
 //! starts a new line.
-//!
-//! The renderer lays out a [`Value`] directly. A first pass stores the width
-//! of each value on one line, in the order that the second pass visits the
-//! values. A document is rendered one top-level block at a time.
 
 use weavon_ast::Pandoc;
 use weavon_core::shared::show_string;
 
 use crate::value::{Builder, TooDeep, Value};
 
-/// The width of `value` on one line. The widths of `value` and of each value
-/// inside it go to `table` in visit order.
 fn measure(value: &Value, table: &mut Vec<usize>) -> usize {
     let slot = table.len();
     table.push(0);
@@ -44,12 +38,10 @@ fn measure(value: &Value, table: &mut Vec<usize>) -> usize {
     width
 }
 
-/// The width of a constructor argument, with its parentheses.
 fn atom_width(value: &Value, table: &mut Vec<usize>) -> usize {
     measure(value, table) + if value.is_atom() { 0 } else { 2 }
 }
 
-/// The width of the bracketed sequence `[ a , b ]` with items of these widths.
 fn block_width(items: impl Iterator<Item = usize>) -> usize {
     let (count, sum) = items.fold((0, 0), |(count, sum), width| (count + 1, sum + width));
     if count == 0 { 2 } else { sum + 3 * count + 1 }
@@ -69,7 +61,6 @@ struct Renderer {
     indent: usize,
     line_length: usize,
     ribbon: usize,
-    /// The widths of the value that is in layout, in visit order.
     widths: Vec<usize>,
     next: usize,
 }
@@ -108,8 +99,6 @@ impl Renderer {
         self.column += content.len();
     }
 
-    /// Lays out `value` at the current column. `trailing` is the length of the
-    /// text that follows `value` on its last line.
     fn value(&mut self, value: &Value, trailing: usize) {
         self.widths.clear();
         self.next = 0;
@@ -198,7 +187,6 @@ impl Renderer {
         }
     }
 
-    /// Lays out `field = value` of a record, at the current column.
     fn field(&mut self, field: &str, value: &Value) {
         let width = field.len() + 3 + self.widths[self.next];
         if self.fits(width) {
@@ -213,7 +201,6 @@ impl Renderer {
         self.emit(value, 0);
     }
 
-    /// Lays out the bracketed sequence `[ a , b ]` with one item on each line.
     fn block<T>(
         &mut self,
         open: char,
@@ -236,7 +223,6 @@ impl Renderer {
         self.column += 1;
     }
 
-    /// Writes `value` on one line. The caller moves the column.
     fn flat(&mut self, value: &Value) {
         self.take();
         match value {
@@ -305,13 +291,8 @@ impl Renderer {
     }
 }
 
-/// Renders a document as `pretty-show` lays out its value, for a line length
-/// of `columns`. Standalone output is the `Pandoc` value, and a fragment is
-/// the list of blocks. Pandoc counts the final newline of standalone output as
-/// a character of the last line.
-///
-/// A list of blocks that is wider than a line breaks, and so does each group
-/// around it. The renderer then keeps one top-level block in memory at a time.
+/// Pandoc counts the final newline of standalone output as a character of
+/// the last line.
 pub(crate) fn render(
     builder: &Builder,
     doc: &Pandoc,
@@ -348,7 +329,6 @@ pub(crate) fn render(
     Ok(renderer.out)
 }
 
-/// Returns `true` when the list of blocks has items and is wider than `columns`.
 fn wider_than(builder: &Builder, doc: &Pandoc, columns: usize) -> Result<bool, TooDeep> {
     let mut table = Vec::new();
     let mut width = 1;

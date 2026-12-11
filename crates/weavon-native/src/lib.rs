@@ -115,7 +115,6 @@ fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> Result
             "the document is nested too deeply for the native writer",
         ))
     })?;
-    // The program adds the final newline of a fragment.
     if standalone {
         out.push('\n');
     }

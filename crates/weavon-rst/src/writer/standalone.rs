@@ -48,8 +48,6 @@ impl Writer<'_> {
             return Ok(String::new());
         };
         fields.0.remove("body");
-        // Without raw TeX in the body, the field `rawtex` is known before the
-        // body, so the body is laid out into the template block by block.
         if !has_raw_tex(&doc.blocks) {
             if self.raw_tex {
                 fields.insert("rawtex", Val::Bool(true));
@@ -78,8 +76,6 @@ impl Writer<'_> {
     }
 }
 
-/// Whether `blocks` have a raw TeX inline, which makes the writer set the
-/// field `rawtex`.
 fn has_raw_tex(blocks: &Vec<Block>) -> bool {
     let mut found = false;
     weavon_ast::walk::query_inlines(blocks, |inline| {

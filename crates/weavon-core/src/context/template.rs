@@ -1,14 +1,9 @@
-//! Template rendering within the conversion limits.
-
 use weavon_layout::{Doc, Parts, Stream, Tape, doc_to_tape, remove_final_newline, tape_to_doc};
 use weavon_templates::{Template, Val};
 
 use super::Context;
 use crate::error::{Error, Result};
 
-/// The estimated size from which [`Context::render_template`] lays out the
-/// body in parts. A smaller body costs less than the second evaluation of
-/// the template that this needs.
 const STREAMED_BODY_BYTES: usize = 8 << 20;
 
 /// The body of a template that a writer adds in parts, laid out between
@@ -16,8 +11,6 @@ const STREAMED_BODY_BYTES: usize = 8 << 20;
 /// body.
 pub struct TemplateBody {
     out: Stream,
-    /// The last part that is not empty. It waits until the end, because
-    /// the template removes the final newline of the body.
     last: Doc,
     after: Doc,
     empty: bool,
@@ -39,9 +32,6 @@ impl Parts for TemplateBody {
 
 impl Context {
     /// Renders template fields within the conversion limits.
-    ///
-    /// A large body is laid out one part at a time between the parts of the
-    /// template around it, when the template puts the body in one place.
     pub fn render_template(
         &self,
         template: &Template,
@@ -66,9 +56,7 @@ impl Context {
     }
 
     /// Renders template fields with the events of `body` as the value of
-    /// `body`, unless `fields` has a body. When the template puts the body
-    /// in one place, the template and the body are laid out in one pass,
-    /// without a document of the body.
+    /// `body`, unless `fields` has a body.
     pub fn render_template_body(
         &self,
         template: &Template,
@@ -139,7 +127,6 @@ impl Context {
         output.ok_or_else(output_limit_error)
     }
 
-    /// The limits of the output and of the work of a template.
     fn template_limits(&self) -> (usize, usize) {
         let limit = usize::try_from(self.limits.max_output_size).unwrap_or(usize::MAX);
         (limit, limit.saturating_mul(4))

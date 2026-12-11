@@ -122,7 +122,6 @@ pub(super) fn write(
     Ok(output)
 }
 
-/// Adds the rule and the waiting notes after the body.
 fn append_notes(dialect: Dialect, notes: &mut Vec<Doc>, body: &mut impl Parts) {
     if notes.is_empty() {
         return;

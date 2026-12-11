@@ -59,7 +59,6 @@ pub(crate) fn write(
         state.vim_prefix = weavon_data::concat2(&prefix, "-");
     }
     state.top_level = true;
-    // Textile and txt2tags keep the line end of the body.
     let chomped = !matches!(format, Format::Textile | Format::T2t);
     let mut stream = state.body_stream();
     if chomped {
@@ -68,8 +67,6 @@ pub(crate) fn write(
     state.blocks_into(&doc.blocks, &mut stream)?;
     stream.push(state.footnotes(doc.blocks.last())?);
     let mut body = stream.finish_limited().ok_or_else(output_limit)?;
-    // The Textile line count below for a `bc.` code block at the end
-    // expects a body without a line end, as for a `Plain` at the end.
     let textile_code_end = format == Format::Textile
         && matches!(doc.blocks.last(), Some(Block::CodeBlock(b)) if textile_native_code(&b.1));
     if !chomped
@@ -214,8 +211,6 @@ impl<'a, 'd> State<'a, 'd> {
         Ok(())
     }
 
-    /// The layout of the body. Textile and txt2tags never wrap, and the
-    /// text stops at the output budget.
     fn body_stream(&self) -> layout::Stream {
         let wrap = self.options.wrap_text == WrapOption::WrapAuto
             && !matches!(self.format, Format::Textile | Format::T2t);

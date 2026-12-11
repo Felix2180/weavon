@@ -68,8 +68,6 @@ impl<'doc> Renderer<'_, 'doc> {
         }
     }
 
-    /// Escapes `text`. Text with no character to escape is returned as it
-    /// is, with no copy.
     pub(super) fn escape<'t>(&self, text: &'t str) -> Cow<'t, str> {
         let Some(start) = text.find(|ch| self.escaped(ch).is_some()) else {
             return Cow::Borrowed(text);
@@ -85,7 +83,6 @@ impl<'doc> Renderer<'_, 'doc> {
         Cow::Owned(out)
     }
 
-    /// The roff text for `ch`, or `None` when `ch` needs no escape.
     fn escaped(&self, ch: char) -> Option<&'static str> {
         Some(match ch {
             '\\' => "\\(rs",

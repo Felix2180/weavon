@@ -168,8 +168,6 @@ pub trait Parts {
     }
 }
 
-/// The number of items in a part of [`Parts::push_items`]. A layout of a
-/// part has a fixed cost, so a part of a few items is slow.
 const PART_ITEMS: usize = 4096;
 
 impl Parts for Doc {
@@ -366,7 +364,6 @@ fn children(node: &Node) -> &[Doc] {
     }
 }
 
-/// Whether `doc` is the text leaf `text` or a concatenation that holds it.
 fn holds_text(doc: &Doc, text: &str) -> bool {
     let mut docs = vec![doc];
     while let Some(doc) = docs.pop() {
@@ -527,10 +524,8 @@ impl std::fmt::Debug for Doc {
     }
 }
 
-/// See [`keep_dropped_documents`].
 static KEEP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-/// The output bytes of the last layout, which count at the next layout.
 static LAST_LAYOUT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Lets dropped documents keep their memory until the layouts have made
@@ -547,8 +542,6 @@ pub fn keep_dropped_documents(bytes: usize) {
     KEEP_BYTES.store(bytes, Ordering::Relaxed);
 }
 
-/// Takes the output of the layout before this one from the budget of
-/// [`keep_dropped_documents`]. `bytes` is the output of this layout.
 fn spend_kept(bytes: usize) {
     let bytes = LAST_LAYOUT_BYTES.swap(bytes, Ordering::Relaxed);
     let mut left = KEEP_BYTES.load(Ordering::Relaxed);
@@ -561,8 +554,6 @@ fn spend_kept(bytes: usize) {
     }
 }
 
-/// Whether `node` can have nodes below it. A drop that frees nothing below
-/// its node returns after this check.
 #[inline(always)]
 fn has_children(node: &Node) -> bool {
     matches!(

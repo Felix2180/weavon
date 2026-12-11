@@ -614,7 +614,6 @@ impl<'a> W<'a> {
         Ok(())
     }
 
-    /// Renders a document body to a [`Doc`].
     fn document_doc(&mut self, blocks: &[Block]) -> Result<Doc> {
         let mut out = empty();
         self.document(blocks, &mut out)?;

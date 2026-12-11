@@ -812,7 +812,6 @@ fn break_and_space_helpers_work_and_scale_linearly() {
     assert!(cost < 200_000, "freeze_space_before took {cost} steps");
 }
 
-/// A small random number generator, so that the test needs no crate.
 struct Rng(u64);
 
 impl Rng {
@@ -824,7 +823,6 @@ impl Rng {
     }
 }
 
-/// A random document of each kind of node.
 fn random_doc(rng: &mut Rng, depth: usize) -> Doc {
     const WORDS: &[&str] = &["a", "word", "x y", " ", "a\nb", "x\n\n\n", "\n", "語", ""];
     let mut doc = Doc::default();

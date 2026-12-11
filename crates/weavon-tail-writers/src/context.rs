@@ -159,8 +159,6 @@ impl Renderer<'_> {
         out
     }
 
-    /// Lays out the blocks into `out`, and the content of each section
-    /// part by part.
     fn blocks_into(&mut self, blocks: &[Block], out: &mut impl Parts) {
         for block in blocks {
             if self.text_limit_exceeded {
@@ -1048,7 +1046,6 @@ fn highlighting_commands(theme: &weavon_highlight::Style) -> String {
     out.trim_end_matches('\n').into()
 }
 
-/// The level, the attributes, the title and the content of a section div.
 fn section(block: &Block) -> Option<(i64, &Attr, &[Inline], &[Block])> {
     let Block::Div(b) = block else { return None };
     let (attr, blocks) = &**b;

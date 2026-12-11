@@ -206,8 +206,6 @@ fn render_template_with(
     )
 }
 
-/// The layout of a fragment body, as `render_template_width` lays it out:
-/// without a line width, the text stops at the input limit.
 fn fragment_stream(context: &Context, width: Option<usize>) -> Stream {
     Stream::limited(
         width,

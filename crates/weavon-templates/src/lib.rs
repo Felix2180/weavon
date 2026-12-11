@@ -339,7 +339,6 @@ impl Template {
             doc
         };
         let doc = around(MARK)?;
-        // A column after the value moves an indented part of the template.
         let wide = around(WIDE_MARK)?;
         if doc.render(None).matches(MARK).count() != 1 {
             return None;

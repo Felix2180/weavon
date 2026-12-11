@@ -54,8 +54,6 @@ use resources::{
     read_sandbox_named_files, read_syntax_definitions,
 };
 
-/// The output that the writer lays out before its dropped layout trees are
-/// freed. The trees of a normal document are kept until the process ends.
 const KEPT_LAYOUT_BYTES: usize = 1 << 20;
 
 /// Returns the error of Pandoc for a failed write of a file. The system
@@ -1825,8 +1823,6 @@ fn convert_with_cache(
         }
         return Ok(Converted::Streamed);
     }
-    // The process ends after this write, so the layout trees of the writer
-    // need not be freed, up to a budget.
     if process_exits {
         weavon_layout::keep_dropped_documents(KEPT_LAYOUT_BYTES);
     }

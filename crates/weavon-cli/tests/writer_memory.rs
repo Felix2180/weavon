@@ -1,9 +1,5 @@
-//! The peak memory of `weavon` for a Markdown document of many short
-//! paragraphs, for each writer that lays out its body one block at a time.
-//!
 //! Each test file is a separate program, so the peak of the children of this
-//! program is the peak of the largest conversion. The HTML writer streams
-//! its output, so its peak is the reference: the document tree and the text.
+//! program is the peak of the largest conversion.
 #![cfg(unix)]
 #![allow(
     clippy::expect_used,

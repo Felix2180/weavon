@@ -158,7 +158,6 @@ enum Open<'a> {
     Flush,
 }
 
-/// Flattens `doc` after the items of `start`.
 fn flatten<'a>(
     mut start: Vec<Flat<'a>>,
     doc: &'a Doc,
@@ -298,10 +297,6 @@ fn normalize(items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
     end_list(join_breaks(items, 0))
 }
 
-/// Joins adjacent line breaks and spaces. The first `joined` items are the
-/// end of a list that this function joined before. The join is not
-/// idempotent: `NewLine NewLine BlankLines` joins to `NewLine BlankLines`,
-/// and once more to `BlankLines`.
 fn join_breaks(mut items: Vec<Flat<'_>>, joined: usize) -> Vec<Flat<'_>> {
     // `join` takes and gives only line-break items, which own no memory, so
     // the list is compacted in place.
@@ -321,8 +316,6 @@ fn join_breaks(mut items: Vec<Flat<'_>>, joined: usize) -> Vec<Flat<'_>> {
     items
 }
 
-/// Makes a line break at the end of a list a carriage return, and removes
-/// a space at the end.
 fn end_list(mut items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
     match items.last() {
         Some(Flat::NewLine | Flat::BlankLines(_)) => {
@@ -379,7 +372,6 @@ struct State<'a> {
     newlines: usize,
     fonts: Vec<Font>,
     link: Option<&'a str>,
-    /// The bytes of text appended so far.
     written: usize,
 }
 
@@ -849,7 +841,6 @@ fn merge_blocks(height: usize, first: BlockSpec, second: BlockSpec) -> BlockSpec
     (w1.wrapping_add(w2), merged)
 }
 
-/// A line-break item, which borrows nothing from a document.
 fn owned_break(item: &Flat<'_>) -> Option<Flat<'static>> {
     Some(match item {
         Flat::BreakingSpace => Flat::BreakingSpace,
@@ -860,17 +851,6 @@ fn owned_break(item: &Flat<'_>) -> Option<Flat<'static>> {
     })
 }
 
-/// The layout of a document that arrives in parts, with the state that
-/// crosses the border between two parts.
-///
-/// The waiting parts are laid out when they have `PART_ITEMS`
-/// items and a line break follows them. Up to the last item
-/// that is not a line break, no later item changes its layout: a space
-/// looks ahead only to the next line break, and `before_non_blank` and
-/// adjacent blocks only to the next printable item. The line breaks at the
-/// end wait in `carry`, because they join the line breaks at the start of
-/// the next part. The parts that are not laid out wait in `pending`, so
-/// that `finish` can remove the trailing line breaks.
 pub(crate) struct Stream {
     output: Vec<Attr>,
     remaining_bytes: Option<usize>,
@@ -880,7 +860,6 @@ pub(crate) struct Stream {
     column: isize,
     newlines: usize,
     carry: Vec<Flat<'static>>,
-    /// The parts that are not laid out.
     pending: Doc,
     chomp: bool,
 }
@@ -905,8 +884,6 @@ impl Stream {
         }
     }
 
-    /// Makes [`Stream::finish`] remove the trailing spaces, line breaks and
-    /// blank lines, as [`crate::chomp`] does.
     pub(crate) fn chomp_end(&mut self) {
         self.chomp = true;
     }
@@ -970,8 +947,6 @@ impl Stream {
         self.newlines = state.newlines;
     }
 
-    /// Lays out the rest. Returns `None` when the output passed the byte
-    /// limit or the deadline.
     pub(crate) fn finish(mut self) -> Option<Vec<Attr>> {
         if !self.limit_exceeded {
             let mut part = std::mem::take(&mut self.pending);
@@ -985,8 +960,6 @@ impl Stream {
     }
 }
 
-/// Whether `doc` has only line breaks and spaces, so that [`crate::chomp`]
-/// removes all of it.
 fn only_breaks(doc: &Doc) -> bool {
     let is_break = |node: &Node| {
         matches!(
@@ -1001,7 +974,6 @@ fn only_breaks(doc: &Doc) -> bool {
     let Node::Concat(items, _) = &doc.0 else {
         return is_break(&doc.0);
     };
-    // A part with text usually has it right below the concatenation.
     if items
         .iter()
         .any(|item| !is_break(&item.0) && !matches!(item.0, Node::Concat(..)))
@@ -1019,8 +991,6 @@ fn only_breaks(doc: &Doc) -> bool {
     true
 }
 
-/// Whether the first or the last item of the flat list of `doc` is a line
-/// break. `edge` picks the item of a concatenation.
 fn edge_is_break(doc: &Doc, edge: fn(&[Doc]) -> Option<&Doc>) -> bool {
     let mut node = &doc.0;
     loop {

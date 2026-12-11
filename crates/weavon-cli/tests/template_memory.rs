@@ -1,7 +1,3 @@
-//! The peak memory of `weavon` for a standalone document of many short
-//! paragraphs. The template lays out a large body in parts, so the peak
-//! stays a small multiple of the peak of the HTML fragment.
-//!
 //! Each test file is a separate program, so the peak of the children of this
 //! program is the peak of the largest conversion.
 #![cfg(unix)]
