@@ -99,11 +99,11 @@ impl Renderer {
         self.column += content.len();
     }
 
-    fn value(&mut self, value: &Value, trailing: usize) {
+    fn value(&mut self, value: &Value, following_width: usize) {
         self.widths.clear();
         self.next = 0;
         measure(value, &mut self.widths);
-        self.emit(value, trailing);
+        self.emit(value, following_width);
     }
 
     fn take(&mut self) -> usize {
@@ -112,7 +112,7 @@ impl Renderer {
         width
     }
 
-    fn emit(&mut self, value: &Value, trailing: usize) {
+    fn emit(&mut self, value: &Value, following_width: usize) {
         let width = self.widths[self.next];
         let group = match value {
             Value::Con(_, args) => !args.is_empty(),
@@ -120,7 +120,7 @@ impl Renderer {
             Value::List(items) | Value::Tuple(items) => !items.is_empty(),
             Value::Str(_) | Value::Char(_) | Value::Num { .. } => false,
         };
-        if !group || self.fits(width + trailing) {
+        if !group || self.fits(width + following_width) {
             self.flat(value);
             self.column += width;
             return;
@@ -132,7 +132,7 @@ impl Renderer {
                 self.text(name);
                 self.newline(base + 2);
                 let width = width - name.len() - 1;
-                if self.fits(width + trailing) {
+                if self.fits(width + following_width) {
                     for (index, arg) in args.iter().enumerate() {
                         if index > 0 {
                             self.out.push(' ');
@@ -148,7 +148,7 @@ impl Renderer {
                     if index > 0 {
                         self.newline(base);
                     }
-                    self.atom(arg, if index == last { trailing } else { 0 });
+                    self.atom(arg, if index == last { following_width } else { 0 });
                 }
             }
             Value::Rec(name, fields) => {
@@ -156,7 +156,7 @@ impl Renderer {
                 self.text(name);
                 self.newline(base + 2);
                 let width = width - name.len() - 1;
-                if fields.is_empty() || self.fits(width + trailing) {
+                if fields.is_empty() || self.fits(width + following_width) {
                     self.flat_sequence('{', '}', fields, |renderer, (field, value)| {
                         renderer.flat_field(field, value)
                     });
@@ -177,12 +177,12 @@ impl Renderer {
         }
     }
 
-    fn atom(&mut self, value: &Value, trailing: usize) {
+    fn atom(&mut self, value: &Value, following_width: usize) {
         if value.is_atom() {
-            self.emit(value, trailing);
+            self.emit(value, following_width);
         } else {
             self.text("(");
-            self.emit(value, trailing + 1);
+            self.emit(value, following_width + 1);
             self.text(")");
         }
     }
@@ -299,15 +299,15 @@ pub(crate) fn render(
     standalone: bool,
     columns: usize,
 ) -> Result<String, TooDeep> {
-    let trailing = usize::from(standalone);
+    let following_width = usize::from(standalone);
     let mut renderer = Renderer::new(columns);
-    if !wider_than(builder, doc, columns)? {
+    if !blocks_wider_than(builder, doc, columns)? {
         let value = if standalone {
             builder.pandoc(doc)?
         } else {
             builder.blocks(&doc.blocks, 0)?
         };
-        renderer.value(&value, trailing);
+        renderer.value(&value, following_width);
         return Ok(renderer.out);
     }
     if standalone {
@@ -329,7 +329,7 @@ pub(crate) fn render(
     Ok(renderer.out)
 }
 
-fn wider_than(builder: &Builder, doc: &Pandoc, columns: usize) -> Result<bool, TooDeep> {
+fn blocks_wider_than(builder: &Builder, doc: &Pandoc, columns: usize) -> Result<bool, TooDeep> {
     let mut table = Vec::new();
     let mut width = 1;
     for block in &doc.blocks {

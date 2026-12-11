@@ -607,10 +607,10 @@ fn escape(format: Format, s: &str) -> Cow<'_, str> {
     for c in s[start..].chars() {
         match escaped(format, c) {
             Some(Escaped::Text(text)) => out.push_str(text),
-            Some(Escaped::Entity) => {
+            Some(Escaped::NumericReference) => {
                 out.push_str(&weavon_data::wrap_u64("&#", u64::from(c as u32), ";"));
             }
-            Some(Escaped::Backslash) => {
+            Some(Escaped::BackslashBefore) => {
                 out.push('\\');
                 out.push(c);
             }
@@ -622,8 +622,8 @@ fn escape(format: Format, s: &str) -> Cow<'_, str> {
 
 enum Escaped {
     Text(&'static str),
-    Entity,
-    Backslash,
+    NumericReference,
+    BackslashBefore,
 }
 
 fn escaped(format: Format, c: char) -> Option<Escaped> {
@@ -632,7 +632,9 @@ fn escaped(format: Format, c: char) -> Option<Escaped> {
         (Format::Textile, '>') => "&gt;",
         (Format::Textile, '&') => "&amp;",
         (Format::Textile, '"') => "&quot;",
-        (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => return Some(Escaped::Entity),
+        (Format::Textile, '*' | '+' | '-' | '@' | '_' | '|') => {
+            return Some(Escaped::NumericReference);
+        }
         (Format::Textile | Format::Vimdoc, '’') => "'",
         (Format::Vimdoc, '—') => "---",
         (Format::Vimdoc, '–') => "--",
@@ -641,7 +643,7 @@ fn escaped(format: Format, c: char) -> Option<Escaped> {
         (Format::Textile, '–') => " - ",
         (Format::Textile, '…') => "...",
         (Format::Haddock, '/' | '\'' | '`' | '"' | '@' | '<' | '\\') => {
-            return Some(Escaped::Backslash);
+            return Some(Escaped::BackslashBefore);
         }
         _ => return None,
     }))

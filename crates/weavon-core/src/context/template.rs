@@ -4,14 +4,14 @@ use weavon_templates::{Template, Val};
 use super::Context;
 use crate::error::{Error, Result};
 
-const STREAMED_BODY_BYTES: usize = 8 << 20;
+const MIN_STREAMED_BODY_BYTES: usize = 8 << 20;
 
 /// The body of a template that a writer adds in parts, laid out between
 /// the parts of the template around it. [`Parts::is_empty`] sees only the
 /// body.
 pub struct TemplateBody {
     out: Stream,
-    last: Doc,
+    may_be_last: Doc,
     after: Doc,
     empty: bool,
 }
@@ -20,7 +20,7 @@ impl Parts for TemplateBody {
     fn push(&mut self, doc: Doc) {
         if !doc.is_empty() {
             self.empty = false;
-            let ready = std::mem::replace(&mut self.last, doc);
+            let ready = std::mem::replace(&mut self.may_be_last, doc);
             self.out.push(ready);
         }
     }
@@ -41,7 +41,7 @@ impl Context {
         let (limit, work_limit) = self.template_limits();
         let deadline = self.inner.deadline;
         if let Some(Val::Simple(body)) = fields.get("body")
-            && (STREAMED_BODY_BYTES..=work_limit).contains(&body.estimated_size())
+            && (MIN_STREAMED_BODY_BYTES..=work_limit).contains(&body.estimated_size())
             && let Some(Val::Simple(body)) = fields.0.remove("body")
         {
             if let Some(mut out) = self.template_body(template, &mut fields, width) {
@@ -103,7 +103,7 @@ impl Context {
         out.push(before);
         Some(TemplateBody {
             out,
-            last: Doc::default(),
+            may_be_last: Doc::default(),
             after,
             empty: true,
         })
@@ -120,7 +120,7 @@ impl Context {
     }
 
     fn finish_body(&self, mut body: TemplateBody) -> Result<String> {
-        body.out.push(remove_final_newline(body.last));
+        body.out.push(remove_final_newline(body.may_be_last));
         body.out.push(body.after);
         let output = body.out.finish_limited();
         self.check_deadline()?;

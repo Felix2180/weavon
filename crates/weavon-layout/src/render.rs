@@ -159,7 +159,7 @@ enum Open<'a> {
 }
 
 fn flatten<'a>(
-    mut start: Vec<Flat<'a>>,
+    mut before: Vec<Flat<'a>>,
     doc: &'a Doc,
     deadline: Option<std::time::Instant>,
 ) -> Option<Vec<Flat<'a>>> {
@@ -168,8 +168,8 @@ fn flatten<'a>(
         Emit(Flat<'a>),
         Close(Open<'a>),
     }
-    start.reserve(crate::item_count(doc));
-    let mut levels: Vec<Vec<Flat<'_>>> = vec![start];
+    before.reserve(crate::item_count(doc));
+    let mut levels: Vec<Vec<Flat<'_>>> = vec![before];
     let mut work = vec![Work::Doc(doc)];
     let mut steps = 0usize;
     while let Some(step) = work.pop() {
@@ -294,14 +294,14 @@ fn join<'a>(first: &Flat<'a>, second: &Flat<'a>) -> Option<Flat<'a>> {
 /// Joins adjacent line breaks and spaces. A line break at the end becomes a
 /// carriage return, and a space at the end goes away.
 fn normalize(items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
-    end_list(join_breaks(items, 0))
+    trim_list_end(join_breaks(items, 0))
 }
 
-fn join_breaks(mut items: Vec<Flat<'_>>, joined: usize) -> Vec<Flat<'_>> {
+fn join_breaks(mut items: Vec<Flat<'_>>, already_joined: usize) -> Vec<Flat<'_>> {
     // `join` takes and gives only line-break items, which own no memory, so
     // the list is compacted in place.
-    let mut len = joined;
-    for next in joined..items.len() {
+    let mut len = already_joined;
+    for next in already_joined..items.len() {
         if let Some(joined) = len
             .checked_sub(1)
             .and_then(|last| join(&items[last], &items[next]))
@@ -316,7 +316,7 @@ fn join_breaks(mut items: Vec<Flat<'_>>, joined: usize) -> Vec<Flat<'_>> {
     items
 }
 
-fn end_list(mut items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
+fn trim_list_end(mut items: Vec<Flat<'_>>) -> Vec<Flat<'_>> {
     match items.last() {
         Some(Flat::NewLine | Flat::BlankLines(_)) => {
             items.pop();
@@ -896,10 +896,7 @@ impl Stream {
         if self.limit_exceeded {
             return;
         }
-        if crate::item_count(&self.pending) >= crate::PART_ITEMS
-            && !only_breaks(&doc)
-            && (edge_is_break(&doc, <[Doc]>::first) || edge_is_break(&self.pending, <[Doc]>::last))
-        {
+        if is_safe_split(&self.pending, &doc) {
             let part = std::mem::take(&mut self.pending);
             self.lay_out(&part, false);
         }
@@ -908,14 +905,14 @@ impl Stream {
 
     fn lay_out(&mut self, doc: &Doc, last: bool) {
         let carry = std::mem::take(&mut self.carry);
-        let joined = carry.len();
+        let already_joined = carry.len();
         let Some(list) = flatten(carry, doc, self.deadline) else {
             self.limit_exceeded = true;
             return;
         };
-        let mut list = join_breaks(list, joined);
+        let mut list = join_breaks(list, already_joined);
         if last {
-            list = end_list(list);
+            list = trim_list_end(list);
         } else {
             let head = list
                 .iter()
@@ -960,6 +957,12 @@ impl Stream {
     }
 }
 
+fn is_safe_split(pending: &Doc, next: &Doc) -> bool {
+    crate::item_count(pending) >= crate::PART_ITEMS
+        && !only_breaks(next)
+        && (edge_is_break(next, <[Doc]>::first) || edge_is_break(pending, <[Doc]>::last))
+}
+
 fn only_breaks(doc: &Doc) -> bool {
     let is_break = |node: &Node| {
         matches!(
@@ -996,7 +999,7 @@ fn edge_is_break(doc: &Doc, edge: fn(&[Doc]) -> Option<&Doc>) -> bool {
     loop {
         match node {
             Node::Concat(items, _) => match edge(items) {
-                Some(last) => node = &last.0,
+                Some(item) => node = &item.0,
                 None => return false,
             },
             Node::BreakingSpace | Node::CarriageReturn | Node::NewLine | Node::BlankLines(_) => {

@@ -526,7 +526,7 @@ impl std::fmt::Debug for Doc {
 
 static KEEP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-static LAST_LAYOUT_BYTES: AtomicUsize = AtomicUsize::new(0);
+static PENDING_LAYOUT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Lets dropped documents keep their memory until the layouts have made
 /// `bytes` bytes of output.
@@ -542,8 +542,8 @@ pub fn keep_dropped_documents(bytes: usize) {
     KEEP_BYTES.store(bytes, Ordering::Relaxed);
 }
 
-fn spend_kept(bytes: usize) {
-    let bytes = LAST_LAYOUT_BYTES.swap(bytes, Ordering::Relaxed);
+fn spend_kept(this_layout: usize) {
+    let bytes = PENDING_LAYOUT_BYTES.swap(this_layout, Ordering::Relaxed);
     let mut left = KEEP_BYTES.load(Ordering::Relaxed);
     while left > 0 {
         let rest = left.saturating_sub(bytes);
