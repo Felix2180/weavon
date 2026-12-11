@@ -7,7 +7,7 @@ mod plain_scan;
 mod symbols;
 mod words;
 
-use fast_run::FastRun;
+use fast_run::{FastRun, LastInline};
 pub use plain_scan::push_extracting_spaces_from;
 use plain_scan::{coalesce_plain_text, is_plain_other_payload, try_fast_inline_cmd};
 pub use symbols::letter_symbol;
@@ -121,13 +121,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             if kind == Kind::Other('\'') && self.code_text == 0 {
                 match effective_until {
                     Until::Quote(QuoteType::DoubleQuote) if self.next_is_other_after('\'') => {
-                        if self.close_open_quote(root_out, open_quotes, 2)? {
+                        if self.close_open_quote(root_out, open_quotes, 2)? == QuoteClose::Closed {
                             continue;
                         }
                         break;
                     }
                     Until::Quote(QuoteType::SingleQuote) if !self.next_is_letters_after() => {
-                        if self.close_open_quote(root_out, open_quotes, 1)? {
+                        if self.close_open_quote(root_out, open_quotes, 1)? == QuoteClose::Closed {
                             continue;
                         }
                         break;
@@ -250,14 +250,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             records_info,
             pos: self.position,
             extra_bumps: 0,
-            last_kind: match out.0.last() {
-                None => 0,
-                Some(Inline::Str(s)) if !s.is_empty() => 1,
-                Some(Inline::Space) => 2,
-                Some(Inline::SoftBreak) => 3,
-                Some(Inline::LineBreak) => 4,
-                Some(_) => 5,
-            },
+            last_inline: LastInline::of(out),
         };
         run.run(out);
         let FastRun {
@@ -314,9 +307,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         root_out: &mut Inlines,
         open_quotes: &mut Vec<(QuoteType, Inlines, usize)>,
         closer_tokens: usize,
-    ) -> R<bool> {
+    ) -> R<QuoteClose> {
         let Some((qkind, inner, child_depth)) = open_quotes.pop() else {
-            return Ok(false);
+            return Ok(QuoteClose::NoneOpen);
         };
         let quoted_depth = child_depth + 1;
         if self.depth + quoted_depth > self.max_depth {
@@ -333,7 +326,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         } else {
             root_out.push(Inline::Quoted(qkind, exact));
         }
-        Ok(true)
+        Ok(QuoteClose::Closed)
     }
 
     pub fn next_is_other_after(&self, c: char) -> bool {
@@ -428,6 +421,12 @@ enum LoopStep {
     Continue,
     Break,
     Fallback,
+}
+
+#[derive(PartialEq, Eq)]
+enum QuoteClose {
+    Closed,
+    NoneOpen,
 }
 
 fn overlay_may_follow(tokens: &[Tok], pos: usize) -> bool {

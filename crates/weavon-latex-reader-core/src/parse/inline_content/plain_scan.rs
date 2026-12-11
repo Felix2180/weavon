@@ -72,7 +72,7 @@ pub(super) fn try_fast_inline_cmd(
     code_text: bool,
     can_fast_label: bool,
     out: &mut Inlines,
-) -> Option<(usize, usize, u8)> {
+) -> Option<(usize, usize, LastInline)> {
     match w {
         b"emph" | b"textit" | b"textsl" | b"textbf" => {
             let (close_pos, inner_extra, mut inner) =
@@ -85,37 +85,22 @@ pub(super) fn try_fast_inline_cmd(
             let is_space = |inline: &Inline| matches!(inline, Inline::Space | Inline::SoftBreak);
             if !inner.0.first().is_some_and(is_space) && !inner.0.last().is_some_and(is_space) {
                 out.push(wrap(inner.0));
-                return Some((close_pos + 1, inner_extra, 5));
+                return Some((close_pos + 1, inner_extra, LastInline::Other));
             }
             push_extracting_spaces_from(out, &mut inner, wrap);
-            let last_kind = match out.0.last() {
-                None => 0,
-                Some(Inline::Str(s)) if !s.is_empty() => 1,
-                Some(Inline::Space) => 2,
-                Some(Inline::SoftBreak) => 3,
-                Some(Inline::LineBreak) => 4,
-                Some(_) => 5,
-            };
-            Some((close_pos + 1, inner_extra, last_kind))
+            Some((close_pos + 1, inner_extra, LastInline::of(out)))
         }
         b"texttt" => {
             let (close_pos, inner_extra, text_slice) =
                 scan_plain_code_group(tokens, input, arg_start)?;
-            let last_kind = if !text_slice.is_empty() {
+            let last_inline = if !text_slice.is_empty() {
                 out.0
                     .push(Inline::code(Attr::default(), Text::new(text_slice)));
-                5
+                LastInline::Other
             } else {
-                match out.0.last() {
-                    None => 0,
-                    Some(Inline::Str(s)) if !s.is_empty() => 1,
-                    Some(Inline::Space) => 2,
-                    Some(Inline::SoftBreak) => 3,
-                    Some(Inline::LineBreak) => 4,
-                    Some(_) => 5,
-                }
+                LastInline::of(out)
             };
-            Some((close_pos + 1, inner_extra, last_kind))
+            Some((close_pos + 1, inner_extra, last_inline))
         }
         b"url" => {
             let (close_pos, inner_extra, url_slice) = scan_plain_url_arg(tokens, input, arg_start)?;
@@ -125,7 +110,7 @@ pub(super) fn try_fast_inline_cmd(
                 vec![Inline::Str(url.clone())],
                 weavon_ast::Target::new(url, ""),
             ));
-            Some((close_pos + 1, inner_extra, 5))
+            Some((close_pos + 1, inner_extra, LastInline::Other))
         }
         b"href" => {
             let (url_close, url_extra, url_slice) = scan_plain_url_arg(tokens, input, arg_start)?;
@@ -142,7 +127,7 @@ pub(super) fn try_fast_inline_cmd(
                 text_inlines.0,
                 weavon_ast::Target::new(Text::new(url_slice), ""),
             ));
-            Some((text_close + 1, url_extra + text_extra, 5))
+            Some((text_close + 1, url_extra + text_extra, LastInline::Other))
         }
         b"label" if can_fast_label => {
             let (close_pos, inner_extra, label_slice) =
@@ -152,7 +137,7 @@ pub(super) fn try_fast_inline_cmd(
                 Attr::new(label.clone(), vec![], vec![("label".into(), label)]),
                 vec![],
             ));
-            Some((close_pos + 1, inner_extra, 5))
+            Some((close_pos + 1, inner_extra, LastInline::Other))
         }
         _ => None,
     }
@@ -197,7 +182,7 @@ fn scan_plain_group_inlines(
     let mut pos = start_pos;
     let mut extra_bumps = 0usize;
     let mut inner = Inlines(Vec::with_capacity(4));
-    let mut last_kind: u8 = 0;
+    let mut last_inline = LastInline::Empty;
     while let Some(&tok) = tokens.get(pos) {
         match tok.tag() {
             KindTag::Close if tok.span.len() == 1 => {
@@ -205,21 +190,21 @@ fn scan_plain_group_inlines(
             }
             KindTag::Space => {
                 pos += 1;
-                if last_kind != 2 && last_kind != 3 {
+                if last_inline != LastInline::Space && last_inline != LastInline::SoftBreak {
                     inner.0.push(Inline::Space);
-                    last_kind = 2;
+                    last_inline = LastInline::Space;
                 }
             }
             KindTag::Newline => {
                 pos += 1;
-                if last_kind == 2 {
+                if last_inline == LastInline::Space {
                     if let Some(last) = inner.0.last_mut() {
                         *last = Inline::SoftBreak;
                     }
-                    last_kind = 3;
-                } else if last_kind != 3 {
+                    last_inline = LastInline::SoftBreak;
+                } else if last_inline != LastInline::SoftBreak {
                     inner.0.push(Inline::SoftBreak);
-                    last_kind = 3;
+                    last_inline = LastInline::SoftBreak;
                 }
             }
             KindTag::Comment => {
@@ -227,13 +212,13 @@ fn scan_plain_group_inlines(
             }
             KindTag::Tilde => {
                 pos += 1;
-                if last_kind == 1 {
+                if last_inline == LastInline::NonEmptyStr {
                     if let Some(Inline::Str(last)) = inner.0.last_mut() {
                         last.push_str(NBSP);
                     }
                 } else {
                     inner.0.push(Inline::Str(Text::new(NBSP)));
-                    last_kind = 1;
+                    last_inline = LastInline::NonEmptyStr;
                 }
             }
             KindTag::TextRun if tok.span.is_source() => {
@@ -245,7 +230,7 @@ fn scan_plain_group_inlines(
                 inner.0.reserve(words * 2);
                 let mut iter = run.split(' ');
                 if let Some(first) = iter.next() {
-                    if last_kind == 1 {
+                    if last_inline == LastInline::NonEmptyStr {
                         if let Some(Inline::Str(last)) = inner.0.last_mut() {
                             last.push_str(first);
                         }
@@ -256,7 +241,7 @@ fn scan_plain_group_inlines(
                         inner.0.push(Inline::Space);
                         inner.0.push(Inline::Str(Text::new(word)));
                     }
-                    last_kind = 1;
+                    last_inline = LastInline::NonEmptyStr;
                 }
                 pos += 1;
             }
@@ -272,13 +257,13 @@ fn scan_plain_group_inlines(
                 );
                 pos = next_pos;
                 let slice = &input[start_byte..end_byte];
-                if last_kind == 1 {
+                if last_inline == LastInline::NonEmptyStr {
                     if let Some(Inline::Str(last)) = inner.0.last_mut() {
                         last.push_str(slice);
                     }
                 } else {
                     inner.0.push(Inline::Str(Text::new(slice)));
-                    last_kind = 1;
+                    last_inline = LastInline::NonEmptyStr;
                 }
             }
             KindTag::Other
@@ -303,13 +288,13 @@ fn scan_plain_group_inlines(
                 );
                 pos = next_pos;
                 let slice = &input[start_byte..end_byte];
-                if last_kind == 1 {
+                if last_inline == LastInline::NonEmptyStr {
                     if let Some(Inline::Str(last)) = inner.0.last_mut() {
                         last.push_str(slice);
                     }
                 } else {
                     inner.0.push(Inline::Str(Text::new(slice)));
-                    last_kind = 1;
+                    last_inline = LastInline::NonEmptyStr;
                 }
             }
             _ => return None,

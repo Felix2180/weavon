@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use super::*;
 
 pub(super) struct FastRun<'r> {
@@ -26,7 +28,7 @@ pub(super) struct FastRun<'r> {
     pub(super) records_info: bool,
     pub(super) pos: usize,
     pub(super) extra_bumps: usize,
-    pub(super) last_kind: u8,
+    pub(super) last_inline: LastInline,
 }
 
 impl FastRun<'_> {
@@ -40,7 +42,7 @@ impl FastRun<'_> {
             let pos = self.pos;
             match tok.tag() {
                 KindTag::Word if self.fast_symbols && tok.span.is_source() && !tok.frozen => {
-                    if !self.word_token(tok, out) {
+                    if self.word_token(tok, out).is_break() {
                         break;
                     }
                 }
@@ -83,8 +85,8 @@ impl FastRun<'_> {
                 }
                 KindTag::Tilde => {
                     self.pos += 1;
-                    push_text(out, self.last_kind, NBSP);
-                    self.last_kind = 1;
+                    push_text(out, self.last_inline, NBSP);
+                    self.last_inline = LastInline::NonEmptyStr;
                 }
                 KindTag::Symbol
                     if self.fast_symbols
@@ -137,7 +139,7 @@ impl FastRun<'_> {
     }
 
     #[inline(always)]
-    fn word_token(&mut self, tok: Tok, out: &mut Inlines) -> bool {
+    fn word_token(&mut self, tok: Tok, out: &mut Inlines) -> ControlFlow<()> {
         let tokens = self.tokens;
         let pos = self.pos;
         let word_start = tok.span.byte_start();
@@ -171,17 +173,22 @@ impl FastRun<'_> {
                     out,
                 )
             {
-                self.last_kind = new_last;
+                self.last_inline = new_last;
                 self.extra_bumps += added_bumps;
                 self.pos = next_pos;
-                return true;
+                return ControlFlow::Continue(());
             }
         }
-        false
+        ControlFlow::Break(())
     }
 
     #[inline(always)]
-    fn skip_unknown_command(&mut self, word_start: usize, word_len: usize, b0: u8) -> bool {
+    fn skip_unknown_command(
+        &mut self,
+        word_start: usize,
+        word_len: usize,
+        b0: u8,
+    ) -> ControlFlow<()> {
         let tokens = self.tokens;
         let pos = self.pos;
         // Super-common fast path: `\cmd{}` (e.g. `\textbar{}`) with no further args.
@@ -200,7 +207,7 @@ impl FastRun<'_> {
             let suffix_end = t2.span.byte_start() + t2.span.len();
             self.report_skipped(word_start, suffix_end, next.span.byte_start());
             self.pos += 3;
-            return true;
+            return ControlFlow::Continue(());
         }
         let mut scan = pos + 1;
         let mut suffix_extra = 0usize;
@@ -243,7 +250,7 @@ impl FastRun<'_> {
             }
         }
         if raw_fast::may_start_raw_dimension(tokens, scan, self.input, self.pool) {
-            return false;
+            return ControlFlow::Break(());
         }
         while let Some(&t) = tokens.get(scan) {
             if t.tag() == KindTag::Open {
@@ -288,15 +295,15 @@ impl FastRun<'_> {
                 {
                     last_suffix.span.byte_start() + last_suffix.span.len()
                 } else {
-                    return false;
+                    return ControlFlow::Break(());
                 }
             };
             self.report_skipped(word_start, suffix_end, next.span.byte_start());
             self.extra_bumps += suffix_extra;
             self.pos = scan;
-            return true;
+            return ControlFlow::Continue(());
         }
-        false
+        ControlFlow::Break(())
     }
 
     #[inline(always)]
@@ -328,36 +335,41 @@ impl FastRun<'_> {
             Attr::default(),
             vec![Inline::Str(Text::new(s))],
         ));
-        self.last_kind = 5;
+        self.last_inline = LastInline::Other;
         self.pos += 3;
     }
 
     #[inline(always)]
     fn space_token(&mut self, out: &mut Inlines) {
         self.pos += 1;
-        if self.last_kind == 0 && self.trim_leading {
+        if self.last_inline == LastInline::Empty && self.trim_leading {
             return;
         }
-        if self.last_kind != 2 && self.last_kind != 3 && self.last_kind != 4 {
+        if self.last_inline != LastInline::Space
+            && self.last_inline != LastInline::SoftBreak
+            && self.last_inline != LastInline::LineBreak
+        {
             out.0.push(Inline::Space);
-            self.last_kind = 2;
+            self.last_inline = LastInline::Space;
         }
     }
 
     #[inline(always)]
     fn newline_token(&mut self, out: &mut Inlines) {
         self.pos += 1;
-        if self.last_kind == 0 && self.trim_leading {
+        if self.last_inline == LastInline::Empty && self.trim_leading {
             return;
         }
-        if self.last_kind == 2 {
+        if self.last_inline == LastInline::Space {
             if let Some(last) = out.0.last_mut() {
                 *last = Inline::SoftBreak;
             }
-            self.last_kind = 3;
-        } else if self.last_kind != 3 && self.last_kind != 4 {
+            self.last_inline = LastInline::SoftBreak;
+        } else if self.last_inline != LastInline::SoftBreak
+            && self.last_inline != LastInline::LineBreak
+        {
             out.0.push(Inline::SoftBreak);
-            self.last_kind = 3;
+            self.last_inline = LastInline::SoftBreak;
         }
     }
 
@@ -365,7 +377,7 @@ impl FastRun<'_> {
     fn symbol_char(&mut self, tok: Tok, out: &mut Inlines, len: usize) {
         self.pos += len;
         let ch = tok.raw_payload() as u8 as char;
-        if self.last_kind == 1 {
+        if self.last_inline == LastInline::NonEmptyStr {
             if let Some(Inline::Str(last)) = out.0.last_mut() {
                 last.push(ch);
             }
@@ -373,7 +385,7 @@ impl FastRun<'_> {
             let mut text = Text::default();
             text.push(ch);
             out.0.push(Inline::Str(text));
-            self.last_kind = 1;
+            self.last_inline = LastInline::NonEmptyStr;
         }
     }
 
@@ -393,7 +405,7 @@ impl FastRun<'_> {
                 let word = &run[w_start..idx];
                 if first_word {
                     first_word = false;
-                    push_text(out, self.last_kind, word);
+                    push_text(out, self.last_inline, word);
                 } else {
                     out.0.push(Inline::Space);
                     out.0.push(Inline::Str(Text::new(word)));
@@ -403,12 +415,12 @@ impl FastRun<'_> {
         }
         let tail = &run[w_start..];
         if first_word {
-            push_text(out, self.last_kind, tail);
+            push_text(out, self.last_inline, tail);
         } else {
             out.0.push(Inline::Space);
             out.0.push(Inline::Str(Text::new(tail)));
         }
-        self.last_kind = 1;
+        self.last_inline = LastInline::NonEmptyStr;
         self.pos += 1;
     }
 
@@ -421,9 +433,9 @@ impl FastRun<'_> {
             .get(self.pos + 1)
             .is_some_and(|n| n.tag() == KindTag::Space)
         {
-            push_text(out, self.last_kind, &self.input[start_byte..tok_end]);
+            push_text(out, self.last_inline, &self.input[start_byte..tok_end]);
             out.0.push(Inline::Space);
-            self.last_kind = 2;
+            self.last_inline = LastInline::Space;
             self.pos += 2;
             return;
         }
@@ -439,8 +451,8 @@ impl FastRun<'_> {
             .get(self.pos + 1)
             .is_none_or(|n| !matches!(n.tag(), KindTag::Letters | KindTag::Other))
         {
-            push_text(out, self.last_kind, &self.input[start_byte..tok_end]);
-            self.last_kind = 1;
+            push_text(out, self.last_inline, &self.input[start_byte..tok_end]);
+            self.last_inline = LastInline::NonEmptyStr;
             self.pos += 1;
             return;
         }
@@ -458,18 +470,42 @@ impl FastRun<'_> {
             self.code_text,
         );
         self.pos = next_pos;
-        push_text(out, self.last_kind, &self.input[start_byte..end_byte]);
-        self.last_kind = 1;
+        push_text(out, self.last_inline, &self.input[start_byte..end_byte]);
+        self.last_inline = LastInline::NonEmptyStr;
     }
 }
 
 #[inline(always)]
-fn push_text(out: &mut Inlines, last_kind: u8, text: &str) {
-    if last_kind == 1 {
+fn push_text(out: &mut Inlines, last_inline: LastInline, text: &str) {
+    if last_inline == LastInline::NonEmptyStr {
         if let Some(Inline::Str(last)) = out.0.last_mut() {
             last.push_str(text);
         }
     } else {
         out.0.push(Inline::Str(Text::new(text)));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LastInline {
+    Empty,
+    NonEmptyStr,
+    Space,
+    SoftBreak,
+    LineBreak,
+    Other,
+}
+
+impl LastInline {
+    #[inline(always)]
+    pub(super) fn of(out: &Inlines) -> Self {
+        match out.0.last() {
+            None => Self::Empty,
+            Some(Inline::Str(s)) if !s.is_empty() => Self::NonEmptyStr,
+            Some(Inline::Space) => Self::Space,
+            Some(Inline::SoftBreak) => Self::SoftBreak,
+            Some(Inline::LineBreak) => Self::LineBreak,
+            Some(_) => Self::Other,
+        }
     }
 }
