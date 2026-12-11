@@ -1,8 +1,6 @@
 //! Office Math Markup Language (OMML) to TeX conversion.
 //!
-//! The output is the TeX that Pandoc writes for the same equation. The input
-//! is each XML tree that implements [`OmmlNode`], for example the tree of
-//! [`crate::xml`] and the DOCX tree.
+//! The output is the TeX that Pandoc writes for the same equation.
 
 mod tex;
 
@@ -21,7 +19,8 @@ pub const M_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/math";
 pub enum OmmlNamespace {
     /// The math namespace.
     Math,
-    /// The WordprocessingML namespace.
+    /// The namespace of the prefix `w` at the root, WordprocessingML in a
+    /// Word file.
     Word,
     /// A different namespace, or no namespace.
     Other,
@@ -59,46 +58,11 @@ pub fn omml_to_tex<'a>(el: impl OmmlNode<'a>, max_depth: usize) -> Text {
     Text::new(tex::write(&joined(reader.list(el, 0))))
 }
 
-/// Converts the pre-validated body of a simple `<m:oMath>...</m:oMath>` containing
-/// only `<m:r>[<m:rPr><m:sty m:val="..." /></m:rPr>]<m:t>TEXT</m:t></m:r>` runs
-/// directly into a TeX string without building an XML DOM.
-pub fn omml_fast_runs_to_tex(body: &str) -> Text {
-    let bytes = body.as_bytes();
-    let len = bytes.len();
-    let mut p = 0usize;
-    let mut items = Vec::with_capacity(8);
-    while p < len {
-        // Expect `<m:r>`
-        p += 5;
-        let mut sty: Option<&str> = None;
-        if bytes.get(p..p + 7) == Some(b"<m:rPr>") {
-            p += 7;
-            // Expect `<m:sty m:val="..."/>` or `<m:sty m:val="..." />`
-            p += 14; // `<m:sty m:val="`
-            let vs = p;
-            while p < len && bytes[p] != b'"' {
-                p += 1;
-            }
-            sty = body.get(vs..p);
-            p += 1; // closing `"`
-            if bytes.get(p) == Some(&b' ') {
-                p += 1;
-            }
-            p += 2; // `/>`
-            p += 8; // `</m:rPr>`
-        }
-        // Expect `<m:t>` or `<m:t xml:space="preserve">`
-        if bytes.get(p..p + 5) == Some(b"<m:t>") {
-            p += 5;
-        } else {
-            p += 26; // `<m:t xml:space="preserve">`
-        }
-        let ts = p;
-        while p < len && bytes[p] != b'<' {
-            p += 1;
-        }
-        let text = body.get(ts..p).unwrap_or_default();
-        p += 12; // `</m:t></m:r>`
+/// Converts plain OMML runs into a TeX string. Each run is its `m:sty`
+/// value and its text.
+pub fn omml_runs_to_tex<'s>(runs: impl IntoIterator<Item = (Option<&'s str>, &'s str)>) -> Text {
+    let mut items = Vec::new();
+    for (sty, text) in runs {
         push_run(&mut items, text, RunStyle::Math(Style::of(None, sty)));
     }
     Text::new(tex::write(&joined(items)))
