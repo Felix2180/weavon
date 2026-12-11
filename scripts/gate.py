@@ -130,6 +130,7 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
     ".github/workflows/timing.yml": {"--profile timing": True},
     ".github/workflows/font-metrics.yml": {"--profile font-metrics": True},
+    ".github/workflows/recipes.yml": {"--profile recipes": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
     ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
     ".github/workflows/publish.yml": {
@@ -1240,6 +1241,18 @@ def check_font_metrics(ctx: GateContext) -> Result:
     return PASSED
 
 
+def check_recipes(ctx: GateContext) -> Result:
+    binary, err = ensure_weavon_binary(ctx)
+    if err or binary is None:
+        return failed(err or "no weavon binary")
+    code, _ = run_cmd(
+        [PYTHON, "-B", "tools/recipes/run_recipes.py", "--weavon", str(binary.resolve())],
+        ctx,
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    return PASSED if code == 0 else failed(f"tools/recipes/run_recipes.py failed (exit {code})")
+
+
 def check_install_ps1(ctx: GateContext) -> Result:
     """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
     binary, err = ensure_weavon_binary(ctx)
@@ -2140,6 +2153,7 @@ CHECKS: list[Check] = [
     Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored"]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("font-metrics", check_font_metrics, ("font-metrics",), "Advance widths of each Office font against its open font (tools/fonts/)"),
+    Check("recipes", check_recipes, ("recipes",), "Each recipe of docs/recipes/ with its test in tools/recipes/tests/"),
     Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
