@@ -29,7 +29,7 @@ mod v1;
 pub mod worker;
 pub mod ws;
 
-pub use cgi::run_cgi;
+pub use cgi::{run_cgi, run_cgi_with_isolation};
 pub use cli::{
     NATIVE_DEFAULT_BIND_ADDR, ServerArgError, ServerCliAction, parse_native_server_args,
     parse_server_args,

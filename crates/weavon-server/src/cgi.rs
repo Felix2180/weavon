@@ -15,14 +15,21 @@ use crate::{ServerConfig, ServerLimits};
 const DEFAULT_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 
 /// Reads one Common Gateway Interface (CGI) request from the environment and
-/// standard input. Writes its CGI response to standard output.
-///
-/// With [`Isolation::Children`], the conversion runs in a child process with
-/// the memory limit of a server worker. A conversion over the limit gets
-/// `413`, and a conversion over the time limit gets `503`.
+/// standard input. Writes its CGI response to standard output. The
+/// conversion runs in this process.
 ///
 /// Returns an I/O error if the worker cannot start or the response cannot be written.
-pub fn run_cgi(isolation: &Isolation) -> io::Result<()> {
+pub fn run_cgi() -> io::Result<()> {
+    run_cgi_with_isolation(&Isolation::InProcess)
+}
+
+/// Runs [`run_cgi`] with `isolation`. With [`Isolation::Children`], the
+/// conversion runs in a child process with the memory limit of a server
+/// worker. A conversion over the limit gets `413`, and a conversion over the
+/// time limit gets `503`.
+///
+/// Returns an I/O error if the worker cannot start or the response cannot be written.
+pub fn run_cgi_with_isolation(isolation: &Isolation) -> io::Result<()> {
     let timeout = number("PANDOC_SERVER_TIMEOUT").unwrap_or(ServerConfig::default().timeout_secs);
     let deadline = Deadline::new(Duration::from_secs(timeout));
     let method = env::var("REQUEST_METHOD").unwrap_or_default();

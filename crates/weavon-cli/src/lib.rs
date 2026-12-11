@@ -222,7 +222,7 @@ pub fn main_with_args(mut args: Vec<String>) -> i32 {
                     ))
                 } else {
                     memory::child_isolation().and_then(|isolation| {
-                        weavon_server::run_cgi(&isolation)
+                        weavon_server::run_cgi_with_isolation(&isolation)
                             .map_err(|error| Error::App(error.to_string().into()))
                     })
                 };
