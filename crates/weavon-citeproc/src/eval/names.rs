@@ -175,197 +175,20 @@ impl<'a> Eval<'a, '_> {
         for (order, name) in (1..).zip(names) {
             formatted_names.push(self.format_name(name_format, formatting, order, name));
         }
-        let subsequent = !self.in_bibliography && self.positions.contains(&Position::Subsequent);
-        let (et_al_min, et_al_use_first) = if subsequent {
-            (
-                name_format.et_al_subsequent_min.or(name_format.et_al_min),
-                name_format
-                    .et_al_subsequent_use_first
-                    .or(name_format.et_al_use_first),
-            )
-        } else {
-            (name_format.et_al_min, name_format.et_al_use_first)
-        };
-        let delimiter = formatting
-            .delimiter
-            .as_deref()
-            .or(name_format.delimiter.as_deref())
-            .unwrap_or(", ");
-        let suffix_space = formatting.suffix.as_deref().is_some_and(begins_with_space);
-        let prefix_space = formatting.prefix.as_deref().is_some_and(ends_with_space);
-        let delimiter = match (suffix_space, prefix_space) {
-            (true, true) => crate::haskell::strip(delimiter),
-            (true, false) => delimiter.trim_start_matches(crate::haskell::is_space),
-            (false, true) => delimiter.trim_end_matches(crate::haskell::is_space),
-            (false, false) => delimiter,
-        }
-        .to_owned();
-        let count = i64::try_from(names.len()).unwrap_or(i64::MAX);
+        let cut = self.et_al_cut(name_format, names);
+        let delimiter = name_delimiter(name_format, formatting);
         let label = match &names_format.label {
             Some((form, pluralize, label_formatting)) if !self.in_sort_key => {
                 Some(self.label(variable, *form, *pluralize, label_formatting, depth)?)
             }
             _ => None,
         };
-        let and_term = match name_format.and_style {
-            Some(TermForm::Symbol) => Some(
-                self.lookup_term(&Term {
-                    form: TermForm::Symbol,
-                    ..term_named("and")
-                })
-                .unwrap_or("&")
-                .to_owned(),
-            ),
-            Some(_) => self.lookup_term(&term_named("and")).map(str::to_owned),
-            None => None,
-        };
-        let final_is_others = names
-            .last()
-            .is_some_and(|name| name.literal.as_deref() == Some("others"));
-        let use_last = name_format.et_al_use_last.unwrap_or(false);
-        let threshold = match et_al_min {
-            Some(min) if count >= min => {
-                match (self.disamb.and_then(|d| d.et_al_names), et_al_use_first) {
-                    (Some(n), Some(m)) => Some(m.max(n)),
-                    (_, y) => y,
-                }
-            }
-            Some(_) if final_is_others => Some(count - 1),
-            _ => None,
-        };
-        let inverted = |i: i64| {
-            usize::try_from(i - 1)
-                .ok()
-                .and_then(|i| names.get(i))
-                .is_some_and(|name| name.family.is_some())
-                && match name_format.as_sort_order {
-                    Some(NameAsSortOrder::All) => true,
-                    Some(NameAsSortOrder::First) => i == 1,
-                    None => false,
-                }
-        };
-        let before_last = match and_term {
-            None => delimiter.as_str(),
-            Some(_) => {
-                let precedes = name_format
-                    .delimiter_precedes_last
-                    .unwrap_or(DelimiterPrecedes::Contextual);
-                let with_delimiter = match precedes {
-                    DelimiterPrecedes::Contextual => count > 2,
-                    DelimiterPrecedes::AfterInvertedName => inverted(count - 1),
-                    DelimiterPrecedes::Always => true,
-                    DelimiterPrecedes::Never => false,
-                };
-                if with_delimiter {
-                    delimiter.as_str()
-                } else {
-                    ""
-                }
-            }
-        };
-        let suffix_ends_space = formatting.suffix.as_deref().is_some_and(ends_with_space);
-        let and_pre_space = if before_last.is_empty() {
-            if suffix_ends_space { "" } else { " " }
-        } else if ends_with_space(before_last) {
-            ""
-        } else {
-            " "
-        };
-        let and_post_space = if formatting.prefix.as_deref().is_some_and(begins_with_space) {
-            ""
-        } else {
-            " "
-        };
-        let and_delimiter = and_term
-            .map(|term| weavon_data::concat3(and_pre_space, &term, and_post_space))
-            .unwrap_or_default();
-        let et_al_pre_space = if suffix_ends_space { "" } else { " " };
-        let before_et_al = match name_format
-            .delimiter_precedes_et_al
-            .unwrap_or(DelimiterPrecedes::Contextual)
-        {
-            DelimiterPrecedes::Contextual if count > 2 && threshold.is_some_and(|t| t > 1) => {
-                delimiter.as_str()
-            }
-            DelimiterPrecedes::AfterInvertedName if threshold.is_some_and(inverted) => {
-                delimiter.as_str()
-            }
-            DelimiterPrecedes::Always => delimiter.as_str(),
-            _ => et_al_pre_space,
-        }
-        .to_owned();
-        let et_al_term = match &names_format.et_al {
-            Some((term, _)) => term.as_str(),
-            None => "et-al",
-        };
-        let et_al = match &names_format.et_al {
-            Some((term, f)) => {
-                let prefix = weavon_data::concat2(&before_et_al, f.prefix.as_deref().unwrap_or(""));
-                let f = Formatting {
-                    prefix: Some(remove_double_spaces(prefix)),
-                    ..f.clone()
-                };
-                let term = self.term(&term_named(term), depth)?;
-                self.with_formatting(&f, term)
-            }
-            None if use_last && !final_is_others => Output::Formatted(
-                Box::new(Formatting {
-                    prefix: Some(before_et_al),
-                    ..Formatting::default()
-                }),
-                vec![Output::Literal(output::from_text("\u{2026} "))],
-            ),
-            None => Output::Formatted(
-                Box::new(Formatting {
-                    prefix: Some(before_et_al),
-                    ..Formatting::default()
-                }),
-                vec![self.term(&term_named("et-al"), depth)?],
-            ),
-        };
-        let et_al = Output::Tagged(Tag::Term(Box::new(term_named(et_al_term))), Box::new(et_al));
-        let with_prefix = |prefix: String, name: Output| {
-            output::formatted(
-                Formatting {
-                    prefix: Some(prefix),
-                    ..Formatting::default()
-                },
-                vec![name],
-            )
-        };
-        let mut shown = 0;
-        let mut parts = Vec::with_capacity(formatted_names.len() + 1);
-        for (index, name) in (1..).zip(formatted_names) {
-            self.budget.step()?;
-            let after_threshold = |by: i64| threshold.is_some_and(|t| index - 1 - by >= t);
-            let part = if threshold == Some(0) {
-                Output::Null
-            } else if index == 1 {
-                shown += 1;
-                name
-            } else if threshold == Some(index - 1) {
-                if self.in_sort_key {
-                    Output::Null
-                } else {
-                    et_al.clone()
-                }
-            } else if index == count && use_last && !final_is_others && after_threshold(0) {
-                shown += 1;
-                name
-            } else if after_threshold(1) {
-                Output::Null
-            } else if self.in_sort_key {
-                shown += 1;
-                name
-            } else if index == count {
-                shown += 1;
-                with_prefix(weavon_data::concat2(before_last, &and_delimiter), name)
-            } else {
-                shown += 1;
-                with_prefix(delimiter.clone(), name)
-            };
-            parts.push(part);
-        }
+        let last_delimiter =
+            self.last_name_delimiter(name_format, formatting, &delimiter, names, cut.count);
+        let before_et_al = before_et_al(name_format, formatting, &delimiter, names, &cut);
+        let et_al = self.et_al_output(names_format, before_et_al, cut.show_last, depth)?;
+        let (mut parts, shown) =
+            self.join_names(formatted_names, &cut, &et_al, &delimiter, &last_delimiter)?;
         if let Some(label) = label {
             if names_format.label_before_name {
                 parts.insert(0, label);
@@ -384,6 +207,196 @@ impl<'a> Eval<'a, '_> {
             ),
             shown,
         ))
+    }
+
+    /// The `et-al` settings of the current position, applied to `names`.
+    fn et_al_cut(&self, name_format: &NameFormat, names: &[Name]) -> EtAlCut {
+        let subsequent = !self.in_bibliography && self.positions.contains(&Position::Subsequent);
+        let (et_al_min, et_al_use_first) = if subsequent {
+            (
+                name_format.et_al_subsequent_min.or(name_format.et_al_min),
+                name_format
+                    .et_al_subsequent_use_first
+                    .or(name_format.et_al_use_first),
+            )
+        } else {
+            (name_format.et_al_min, name_format.et_al_use_first)
+        };
+        let count = i64::try_from(names.len()).unwrap_or(i64::MAX);
+        let final_is_others = names
+            .last()
+            .is_some_and(|name| name.literal.as_deref() == Some("others"));
+        let threshold = match et_al_min {
+            Some(min) if count >= min => {
+                match (self.disamb.and_then(|d| d.et_al_names), et_al_use_first) {
+                    (Some(n), Some(m)) => Some(m.max(n)),
+                    (_, y) => y,
+                }
+            }
+            Some(_) if final_is_others => Some(count - 1),
+            _ => None,
+        };
+        EtAlCut {
+            count,
+            threshold,
+            show_last: name_format.et_al_use_last.unwrap_or(false) && !final_is_others,
+        }
+    }
+
+    /// The text before the last name: the name delimiter and the `and` term,
+    /// as `and` and `delimiter-precedes-last` select.
+    fn last_name_delimiter(
+        &self,
+        name_format: &NameFormat,
+        formatting: &Formatting,
+        delimiter: &str,
+        names: &[Name],
+        count: i64,
+    ) -> String {
+        let and_term = match name_format.and_style {
+            Some(TermForm::Symbol) => Some(
+                self.lookup_term(&Term {
+                    form: TermForm::Symbol,
+                    ..term_named("and")
+                })
+                .unwrap_or("&")
+                .to_owned(),
+            ),
+            Some(_) => self.lookup_term(&term_named("and")).map(str::to_owned),
+            None => None,
+        };
+        let before_last = match and_term {
+            None => delimiter,
+            Some(_) => {
+                let precedes = name_format
+                    .delimiter_precedes_last
+                    .unwrap_or(DelimiterPrecedes::Contextual);
+                let with_delimiter = match precedes {
+                    DelimiterPrecedes::Contextual => count > 2,
+                    DelimiterPrecedes::AfterInvertedName => inverted(name_format, names, count - 1),
+                    DelimiterPrecedes::Always => true,
+                    DelimiterPrecedes::Never => false,
+                };
+                if with_delimiter { delimiter } else { "" }
+            }
+        };
+        let suffix_ends_space = formatting.suffix.as_deref().is_some_and(ends_with_space);
+        let and_pre_space = if before_last.is_empty() {
+            if suffix_ends_space { "" } else { " " }
+        } else if ends_with_space(before_last) {
+            ""
+        } else {
+            " "
+        };
+        let and_post_space = if formatting.prefix.as_deref().is_some_and(begins_with_space) {
+            ""
+        } else {
+            " "
+        };
+        let and_delimiter = and_term
+            .map(|term| weavon_data::concat3(and_pre_space, &term, and_post_space))
+            .unwrap_or_default();
+        weavon_data::concat2(before_last, &and_delimiter)
+    }
+
+    /// The `et-al` term, or the ellipsis of `et-al-use-last`, after
+    /// `before_et_al`.
+    fn et_al_output(
+        &mut self,
+        names_format: &NamesFormat,
+        before_et_al: String,
+        show_last: bool,
+        depth: usize,
+    ) -> Result<Output, EvalError> {
+        let et_al_term = match &names_format.et_al {
+            Some((term, _)) => term.as_str(),
+            None => "et-al",
+        };
+        let et_al = match &names_format.et_al {
+            Some((term, f)) => {
+                let prefix = weavon_data::concat2(&before_et_al, f.prefix.as_deref().unwrap_or(""));
+                let f = Formatting {
+                    prefix: Some(remove_double_spaces(prefix)),
+                    ..f.clone()
+                };
+                let term = self.term(&term_named(term), depth)?;
+                self.with_formatting(&f, term)
+            }
+            None if show_last => Output::Formatted(
+                Box::new(Formatting {
+                    prefix: Some(before_et_al),
+                    ..Formatting::default()
+                }),
+                vec![Output::Literal(output::from_text("\u{2026} "))],
+            ),
+            None => Output::Formatted(
+                Box::new(Formatting {
+                    prefix: Some(before_et_al),
+                    ..Formatting::default()
+                }),
+                vec![self.term(&term_named("et-al"), depth)?],
+            ),
+        };
+        Ok(Output::Tagged(
+            Tag::Term(Box::new(term_named(et_al_term))),
+            Box::new(et_al),
+        ))
+    }
+
+    /// The formatted names, each after its delimiter and cut at `et-al`.
+    /// The second value counts the names shown.
+    fn join_names(
+        &mut self,
+        formatted_names: Vec<Output>,
+        cut: &EtAlCut,
+        et_al: &Output,
+        delimiter: &str,
+        last_delimiter: &str,
+    ) -> Result<(Vec<Output>, usize), EvalError> {
+        let with_prefix = |prefix: String, name: Output| {
+            output::formatted(
+                Formatting {
+                    prefix: Some(prefix),
+                    ..Formatting::default()
+                },
+                vec![name],
+            )
+        };
+        let threshold = cut.threshold;
+        let mut shown = 0;
+        let mut parts = Vec::with_capacity(formatted_names.len() + 1);
+        for (index, name) in (1..).zip(formatted_names) {
+            self.budget.step()?;
+            let after_threshold = |by: i64| threshold.is_some_and(|t| index - 1 - by >= t);
+            let part = if threshold == Some(0) {
+                Output::Null
+            } else if index == 1 {
+                shown += 1;
+                name
+            } else if threshold == Some(index - 1) {
+                if self.in_sort_key {
+                    Output::Null
+                } else {
+                    et_al.clone()
+                }
+            } else if index == cut.count && cut.show_last && after_threshold(0) {
+                shown += 1;
+                name
+            } else if after_threshold(1) {
+                Output::Null
+            } else if self.in_sort_key {
+                shown += 1;
+                name
+            } else if index == cut.count {
+                shown += 1;
+                with_prefix(last_delimiter.to_owned(), name)
+            } else {
+                shown += 1;
+                with_prefix(delimiter.to_owned(), name)
+            };
+            parts.push(part);
+        }
+        Ok((parts, shown))
     }
 
     /// `formatName`: a literal name, or the parts of a personal name.
@@ -744,6 +757,81 @@ pub(crate) fn initialize_name(
         }
     }
     out.replace(" -", "-").trim_matches(' ').to_owned()
+}
+
+/// Where `et-al` cuts one list of names.
+struct EtAlCut {
+    count: i64,
+    /// The number of names before `et-al`, or `None` when no `et-al` follows.
+    threshold: Option<i64>,
+    /// `et-al-use-last` applies: the last name follows an ellipsis.
+    show_last: bool,
+}
+
+/// The delimiter between two names, without the spaces that the prefix and
+/// the suffix of `formatting` give.
+fn name_delimiter(name_format: &NameFormat, formatting: &Formatting) -> String {
+    let delimiter = formatting
+        .delimiter
+        .as_deref()
+        .or(name_format.delimiter.as_deref())
+        .unwrap_or(", ");
+    let suffix_space = formatting.suffix.as_deref().is_some_and(begins_with_space);
+    let prefix_space = formatting.prefix.as_deref().is_some_and(ends_with_space);
+    match (suffix_space, prefix_space) {
+        (true, true) => crate::haskell::strip(delimiter),
+        (true, false) => delimiter.trim_start_matches(crate::haskell::is_space),
+        (false, true) => delimiter.trim_end_matches(crate::haskell::is_space),
+        (false, false) => delimiter,
+    }
+    .to_owned()
+}
+
+/// The text before `et-al`: the name delimiter or a space, as
+/// `delimiter-precedes-et-al` selects.
+fn before_et_al(
+    name_format: &NameFormat,
+    formatting: &Formatting,
+    delimiter: &str,
+    names: &[Name],
+    cut: &EtAlCut,
+) -> String {
+    let et_al_pre_space = if formatting.suffix.as_deref().is_some_and(ends_with_space) {
+        ""
+    } else {
+        " "
+    };
+    match name_format
+        .delimiter_precedes_et_al
+        .unwrap_or(DelimiterPrecedes::Contextual)
+    {
+        DelimiterPrecedes::Contextual if cut.count > 2 && cut.threshold.is_some_and(|t| t > 1) => {
+            delimiter
+        }
+        DelimiterPrecedes::AfterInvertedName
+            if cut
+                .threshold
+                .is_some_and(|t| inverted(name_format, names, t)) =>
+        {
+            delimiter
+        }
+        DelimiterPrecedes::Always => delimiter,
+        _ => et_al_pre_space,
+    }
+    .to_owned()
+}
+
+/// Name `i` (from 1) shows in sort order, family name first.
+fn inverted(name_format: &NameFormat, names: &[Name], i: i64) -> bool {
+    usize::try_from(i - 1)
+        .ok()
+        .and_then(|i| names.get(i))
+        .is_some_and(|name| name.family.is_some())
+        && match name_format.as_sort_order {
+            Some(NameAsSortOrder::All) => true,
+            Some(NameAsSortOrder::First) => i == 1,
+            None => false,
+        }
 }
 
 /// `removeDoubleSpaces`: each run of spaces becomes one space.
