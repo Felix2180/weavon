@@ -18,7 +18,7 @@ const DEFAULT_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 /// standard input. Writes its CGI response to standard output. The
 /// conversion runs in this process.
 ///
-/// Returns an I/O error if the worker cannot start or the response cannot be written.
+/// Returns an I/O error if the conversion thread cannot start or the response cannot be written.
 pub fn run_cgi() -> io::Result<()> {
     run_cgi_with_isolation(&Isolation::InProcess)
 }
