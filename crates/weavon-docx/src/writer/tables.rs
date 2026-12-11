@@ -16,6 +16,18 @@ struct Span {
     cols: usize,
 }
 
+/// A row of a table section, and where it is in the section.
+#[derive(Clone, Copy)]
+struct RowSpec<'r> {
+    row: &'r Row,
+    /// Whether the row repeats as a header row on each page.
+    header: bool,
+    /// The number of row head columns of the section.
+    row_head: usize,
+    /// The number of rows that a vertical merge from this row can span.
+    rows_left: usize,
+}
+
 impl Renderer<'_> {
     pub(super) fn table(
         &mut self,
@@ -198,21 +210,17 @@ impl Renderer<'_> {
         let mut remaining_rows = num_rows;
         for (rows, header, row_head) in sections {
             for (index, row) in rows.iter().enumerate() {
-                self.table_row(
-                    &mut tbl,
-                    table,
+                let spec = RowSpec {
                     row,
                     header,
                     row_head,
-                    &mut active,
-                    if self.native {
+                    rows_left: if self.native {
                         remaining_rows
                     } else {
                         rows.len() - index
                     },
-                    table_flow,
-                    depth + 1,
-                )?;
+                };
+                self.table_row(&mut tbl, table, spec, &mut active, table_flow, depth + 1)?;
                 remaining_rows -= 1;
             }
         }
@@ -231,19 +239,21 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn table_row(
         &mut self,
         out: &mut Xml,
         table: &Table,
-        row: &Row,
-        header: bool,
-        row_head: usize,
+        spec: RowSpec<'_>,
         active: &mut [Span],
-        rows_left: usize,
         flow: Flow<'_>,
         depth: usize,
     ) -> Result<()> {
+        let RowSpec {
+            row,
+            header,
+            row_head,
+            rows_left,
+        } = spec;
         out.raw("<w:tr>");
         if header {
             out.raw(r#"<w:trPr><w:tblHeader w:val="on" /></w:trPr>"#);
