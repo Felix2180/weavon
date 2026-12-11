@@ -203,7 +203,6 @@ pub(crate) struct Child {
     replies: Option<Receiver<io::Result<Option<Vec<u8>>>>>,
     tail: Option<JoinHandle<Vec<u8>>>,
     job: u64,
-    limit: MemoryLimit,
 }
 
 impl Child {
@@ -230,7 +229,6 @@ impl Child {
             replies: None,
             tail: None,
             job: 0,
-            limit,
         };
         let stderr =
             stderr.ok_or_else(|| io::Error::other("the conversion process has no pipe"))?;
@@ -628,7 +626,6 @@ mod tests {
             replies: None,
             tail: None,
             job: 0,
-            limit: MemoryLimit::from_bytes(0),
         });
         let exists = Command::new("kill")
             .args(["-0", &id])
