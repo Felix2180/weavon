@@ -3313,7 +3313,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon/src/citations_lock.rs",
+      "path": "crates/weavon/src/citations_lock/fetch.rs",
       "text": "// An entity is at most 10 bytes, so the scan for `;` stops there",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -3325,7 +3325,7 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon/src/citations_lock.rs",
+      "path": "crates/weavon/src/citations_lock/fetch.rs",
       "text": "/// Returns the largest reply that the resolver reads: 8 MiB or less when",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
