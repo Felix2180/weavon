@@ -441,224 +441,11 @@ fn fast_plain_inlines_loop_with_close<'a>(
 ) -> (Option<&'a str>, bool) {
     let len = inlines.len();
     let wraps = cfg.wraps;
-    let can_nest = cfg.can_nest;
-    let html5 = cfg.html5;
-    let in_link = cfg.in_link;
-    let in_cite = cfg.in_cite;
-    let plain_fragment_ok = cfg.plain_fragment_ok;
-    let text_mask = if wraps {
-        TEXT_ONLY_MASK
-    } else {
-        TEXT_ONLY_MASK & !4
-    };
     let mut closed = false;
 
     while *i < len {
         let step = if let Some(mut fast) = out.try_fast_line() {
-            loop {
-                if *i >= len {
-                    if let Some(tag) = close_tag
-                        && fast.write_word_no_space(tag)
-                    {
-                        closed = true;
-                    }
-                    break InlineStep::Done;
-                }
-                match &inlines[*i] {
-                    Inline::Str(text) => {
-                        if text.is_empty() {
-                            *i += 1;
-                            continue;
-                        }
-                        if (text_flags(text) & text_mask) != 0 {
-                            break InlineStep::Escape(text.as_str());
-                        }
-                        let followed_by_space = wraps
-                            && matches!(
-                                inlines.get(*i + 1),
-                                Some(Inline::Space | Inline::SoftBreak)
-                            );
-                        let wrote = if followed_by_space {
-                            fast.write_word_space(text)
-                        } else {
-                            fast.write_word_no_space(text)
-                        };
-                        if wrote {
-                            *i += 1 + usize::from(followed_by_space);
-                            continue;
-                        }
-                        break InlineStep::Plain(text.as_str(), followed_by_space);
-                    }
-                    Inline::Space => {
-                        if wraps {
-                            fast.push_space();
-                            *i += 1;
-                            continue;
-                        }
-                        if fast.write_word_no_space(" ") {
-                            *i += 1;
-                            continue;
-                        }
-                        break InlineStep::SpaceOverflow;
-                    }
-                    Inline::SoftBreak if wraps => {
-                        fast.push_space();
-                        *i += 1;
-                        continue;
-                    }
-                    Inline::Emph(inner)
-                    | Inline::Strong(inner)
-                    | Inline::Underline(inner)
-                    | Inline::Strikeout(inner)
-                    | Inline::Superscript(inner)
-                    | Inline::Subscript(inner)
-                        if can_nest =>
-                    {
-                        let (open, close) = match &inlines[*i] {
-                            Inline::Emph(_) => ("<em>", "</em>"),
-                            Inline::Strong(_) => ("<strong>", "</strong>"),
-                            Inline::Underline(_) => ("<u>", "</u>"),
-                            Inline::Strikeout(_) => ("<del>", "</del>"),
-                            Inline::Superscript(_) => ("<sup>", "</sup>"),
-                            _ => ("<sub>", "</sub>"),
-                        };
-                        let cp = fast.checkpoint();
-                        if !fast.write_word_no_space(open)
-                            || !write_plain_slice_checked(&mut fast, inner, wraps)
-                            || !fast.write_word_no_space(close)
-                        {
-                            fast.rollback(cp);
-                            if is_plain_ascii_slice(inner, wraps) {
-                                break InlineStep::WrapOverflow(open, close, inner);
-                            }
-                            break InlineStep::Done;
-                        }
-                        *i += 1;
-                        continue;
-                    }
-                    Inline::Code(b)
-                        if can_nest
-                            && b.0.is_empty()
-                            && !b.1.is_empty()
-                            && (text_flags(&b.1) & (TEXT_ONLY_MASK & !4)) == 0 =>
-                    {
-                        let code = b.1.as_str();
-                        if !fast.write_parts_no_space(&["<code>", code, "</code>"], 13 + code.len())
-                        {
-                            break InlineStep::CodeOverflow(code);
-                        }
-                        *i += 1;
-                        continue;
-                    }
-                    Inline::Link(b)
-                        if can_nest
-                            && !in_link
-                            && html5
-                            && b.0.id.is_empty()
-                            && b.0.attributes.is_empty()
-                            && b.0.classes.len() <= 1
-                            && !b.2.url.starts_with("mailto:")
-                            && (!in_cite || !b.2.url.starts_with("#ref-"))
-                            && (!b.2.url.starts_with('#') || plain_fragment_ok)
-                            && is_plain_attr_val(&b.2.url)
-                            && is_plain_attr_val(&b.2.title)
-                            && b.0.classes.first().is_none_or(|c| is_plain_attr_val(c)) =>
-                    {
-                        let cp = fast.checkpoint();
-                        let class =
-                            b.0.classes
-                                .first()
-                                .map(weavon_ast::Text::as_str)
-                                .filter(|c| !c.is_empty());
-                        let title = (!b.2.title.is_empty()).then_some(b.2.title.as_str());
-                        let url = b.2.url.as_str();
-                        let open_ok = if !fast.write_word_space("<a") {
-                            false
-                        } else {
-                            match (class, title) {
-                                (None, None) => fast
-                                    .write_parts_no_space(&["href=\"", url, "\">"], 8 + url.len()),
-                                (None, Some(t)) => {
-                                    fast.write_parts_no_space(
-                                        &["href=\"", url, "\""],
-                                        7 + url.len(),
-                                    ) && {
-                                        fast.push_space();
-                                        fast.write_parts_no_space(
-                                            &["title=\"", t, "\">"],
-                                            9 + t.len(),
-                                        )
-                                    }
-                                }
-                                (Some(c), None) => {
-                                    fast.write_parts_no_space(
-                                        &["href=\"", url, "\""],
-                                        7 + url.len(),
-                                    ) && {
-                                        fast.push_space();
-                                        fast.write_parts_no_space(
-                                            &["class=\"", c, "\">"],
-                                            9 + c.len(),
-                                        )
-                                    }
-                                }
-                                (Some(c), Some(t)) => {
-                                    fast.write_parts_no_space(
-                                        &["href=\"", url, "\""],
-                                        7 + url.len(),
-                                    ) && {
-                                        fast.push_space();
-                                        fast.write_parts_no_space(
-                                            &["class=\"", c, "\""],
-                                            8 + c.len(),
-                                        )
-                                    } && {
-                                        fast.push_space();
-                                        fast.write_parts_no_space(
-                                            &["title=\"", t, "\">"],
-                                            9 + t.len(),
-                                        )
-                                    }
-                                }
-                            }
-                        };
-                        if !open_ok
-                            || !write_plain_slice_checked(&mut fast, &b.1, wraps)
-                            || !fast.write_word_no_space("</a>")
-                        {
-                            fast.rollback(cp);
-                            if is_plain_ascii_slice(&b.1, wraps) {
-                                break InlineStep::LinkOverflow(url, class, title, &b.1);
-                            }
-                            break InlineStep::Done;
-                        }
-                        *i += 1;
-                        continue;
-                    }
-                    Inline::Cite(b)
-                        if can_nest && html5 && b.0.len() == 1 && is_plain_attr_val(&b.0[0].id) =>
-                    {
-                        let cp = fast.checkpoint();
-                        let id = b.0[0].id.as_str();
-                        let ok = fast.write_word_space("<span")
-                            && fast.write_word_space("class=\"citation\"")
-                            && fast
-                                .write_parts_no_space(&["data-cites=\"", id, "\">"], 14 + id.len())
-                            && write_plain_slice_checked(&mut fast, &b.1, wraps)
-                            && fast.write_word_no_space("</span>");
-                        if !ok {
-                            fast.rollback(cp);
-                            if is_plain_ascii_slice(&b.1, wraps) {
-                                break InlineStep::CiteOverflow(id, &b.1);
-                            }
-                            break InlineStep::Done;
-                        }
-                        *i += 1;
-                        continue;
-                    }
-                    _ => break InlineStep::Done,
-                }
-            }
+            fast_line_steps(&mut fast, inlines, i, cfg, close_tag, &mut closed)
         } else {
             step_without_fast_line(inlines, i, cfg)
         };
@@ -739,6 +526,224 @@ fn fast_plain_inlines_loop_with_close<'a>(
         }
     }
     (None, closed)
+}
+
+/// Writes `inlines[*i..]` on the active `FastLine` until an inline does not fit
+/// or needs the slow path, and returns that step.
+#[inline(always)]
+fn fast_line_steps<'a>(
+    fast: &mut FastLine<'_>,
+    inlines: &'a [Inline],
+    i: &mut usize,
+    cfg: FastInlineConfig,
+    close_tag: Option<&str>,
+    closed: &mut bool,
+) -> InlineStep<'a> {
+    let len = inlines.len();
+    let wraps = cfg.wraps;
+    let can_nest = cfg.can_nest;
+    let html5 = cfg.html5;
+    let in_link = cfg.in_link;
+    let in_cite = cfg.in_cite;
+    let plain_fragment_ok = cfg.plain_fragment_ok;
+    let text_mask = if wraps {
+        TEXT_ONLY_MASK
+    } else {
+        TEXT_ONLY_MASK & !4
+    };
+
+    loop {
+        if *i >= len {
+            if let Some(tag) = close_tag
+                && fast.write_word_no_space(tag)
+            {
+                *closed = true;
+            }
+            break InlineStep::Done;
+        }
+        match &inlines[*i] {
+            Inline::Str(text) => {
+                if text.is_empty() {
+                    *i += 1;
+                    continue;
+                }
+                if (text_flags(text) & text_mask) != 0 {
+                    break InlineStep::Escape(text.as_str());
+                }
+                let followed_by_space =
+                    wraps && matches!(inlines.get(*i + 1), Some(Inline::Space | Inline::SoftBreak));
+                let wrote = if followed_by_space {
+                    fast.write_word_space(text)
+                } else {
+                    fast.write_word_no_space(text)
+                };
+                if wrote {
+                    *i += 1 + usize::from(followed_by_space);
+                    continue;
+                }
+                break InlineStep::Plain(text.as_str(), followed_by_space);
+            }
+            Inline::Space => {
+                if wraps {
+                    fast.push_space();
+                    *i += 1;
+                    continue;
+                }
+                if fast.write_word_no_space(" ") {
+                    *i += 1;
+                    continue;
+                }
+                break InlineStep::SpaceOverflow;
+            }
+            Inline::SoftBreak if wraps => {
+                fast.push_space();
+                *i += 1;
+                continue;
+            }
+            Inline::Emph(inner)
+            | Inline::Strong(inner)
+            | Inline::Underline(inner)
+            | Inline::Strikeout(inner)
+            | Inline::Superscript(inner)
+            | Inline::Subscript(inner)
+                if can_nest =>
+            {
+                let (open, close) = match &inlines[*i] {
+                    Inline::Emph(_) => ("<em>", "</em>"),
+                    Inline::Strong(_) => ("<strong>", "</strong>"),
+                    Inline::Underline(_) => ("<u>", "</u>"),
+                    Inline::Strikeout(_) => ("<del>", "</del>"),
+                    Inline::Superscript(_) => ("<sup>", "</sup>"),
+                    _ => ("<sub>", "</sub>"),
+                };
+                let cp = fast.checkpoint();
+                if !fast.write_word_no_space(open)
+                    || !write_plain_slice_checked(fast, inner, wraps)
+                    || !fast.write_word_no_space(close)
+                {
+                    fast.rollback(cp);
+                    if is_plain_ascii_slice(inner, wraps) {
+                        break InlineStep::WrapOverflow(open, close, inner);
+                    }
+                    break InlineStep::Done;
+                }
+                *i += 1;
+                continue;
+            }
+            Inline::Code(b)
+                if can_nest
+                    && b.0.is_empty()
+                    && !b.1.is_empty()
+                    && (text_flags(&b.1) & (TEXT_ONLY_MASK & !4)) == 0 =>
+            {
+                let code = b.1.as_str();
+                if !fast.write_parts_no_space(&["<code>", code, "</code>"], 13 + code.len()) {
+                    break InlineStep::CodeOverflow(code);
+                }
+                *i += 1;
+                continue;
+            }
+            Inline::Link(b)
+                if can_nest
+                    && !in_link
+                    && html5
+                    && b.0.id.is_empty()
+                    && b.0.attributes.is_empty()
+                    && b.0.classes.len() <= 1
+                    && !b.2.url.starts_with("mailto:")
+                    && (!in_cite || !b.2.url.starts_with("#ref-"))
+                    && (!b.2.url.starts_with('#') || plain_fragment_ok)
+                    && is_plain_attr_val(&b.2.url)
+                    && is_plain_attr_val(&b.2.title)
+                    && b.0.classes.first().is_none_or(|c| is_plain_attr_val(c)) =>
+            {
+                if let Some(step) = fast_line_link(fast, b, wraps) {
+                    break step;
+                }
+                *i += 1;
+                continue;
+            }
+            Inline::Cite(b)
+                if can_nest && html5 && b.0.len() == 1 && is_plain_attr_val(&b.0[0].id) =>
+            {
+                let cp = fast.checkpoint();
+                let id = b.0[0].id.as_str();
+                let ok = fast.write_word_space("<span")
+                    && fast.write_word_space("class=\"citation\"")
+                    && fast.write_parts_no_space(&["data-cites=\"", id, "\">"], 14 + id.len())
+                    && write_plain_slice_checked(fast, &b.1, wraps)
+                    && fast.write_word_no_space("</span>");
+                if !ok {
+                    fast.rollback(cp);
+                    if is_plain_ascii_slice(&b.1, wraps) {
+                        break InlineStep::CiteOverflow(id, &b.1);
+                    }
+                    break InlineStep::Done;
+                }
+                *i += 1;
+                continue;
+            }
+            _ => break InlineStep::Done,
+        }
+    }
+}
+
+/// Writes a plain link on the active `FastLine`. Returns `None` when it fits.
+#[inline(always)]
+fn fast_line_link<'a>(
+    fast: &mut FastLine<'_>,
+    b: &'a (weavon_ast::Attr, Vec<Inline>, weavon_ast::Target),
+    wraps: bool,
+) -> Option<InlineStep<'a>> {
+    let cp = fast.checkpoint();
+    let class =
+        b.0.classes
+            .first()
+            .map(weavon_ast::Text::as_str)
+            .filter(|c| !c.is_empty());
+    let title = (!b.2.title.is_empty()).then_some(b.2.title.as_str());
+    let url = b.2.url.as_str();
+    let open_ok = if !fast.write_word_space("<a") {
+        false
+    } else {
+        match (class, title) {
+            (None, None) => fast.write_parts_no_space(&["href=\"", url, "\">"], 8 + url.len()),
+            (None, Some(t)) => {
+                fast.write_parts_no_space(&["href=\"", url, "\""], 7 + url.len()) && {
+                    fast.push_space();
+                    fast.write_parts_no_space(&["title=\"", t, "\">"], 9 + t.len())
+                }
+            }
+            (Some(c), None) => {
+                fast.write_parts_no_space(&["href=\"", url, "\""], 7 + url.len()) && {
+                    fast.push_space();
+                    fast.write_parts_no_space(&["class=\"", c, "\">"], 9 + c.len())
+                }
+            }
+            (Some(c), Some(t)) => {
+                fast.write_parts_no_space(&["href=\"", url, "\""], 7 + url.len())
+                    && {
+                        fast.push_space();
+                        fast.write_parts_no_space(&["class=\"", c, "\""], 8 + c.len())
+                    }
+                    && {
+                        fast.push_space();
+                        fast.write_parts_no_space(&["title=\"", t, "\">"], 9 + t.len())
+                    }
+            }
+        }
+    };
+    if !open_ok
+        || !write_plain_slice_checked(fast, &b.1, wraps)
+        || !fast.write_word_no_space("</a>")
+    {
+        fast.rollback(cp);
+        if is_plain_ascii_slice(&b.1, wraps) {
+            return Some(InlineStep::LinkOverflow(url, class, title, &b.1));
+        }
+        return Some(InlineStep::Done);
+    }
+    None
 }
 
 #[inline]
