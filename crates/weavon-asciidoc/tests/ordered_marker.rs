@@ -111,6 +111,64 @@ fn native_mode_escapes_a_dash_that_asciidoctor_reads_as_a_bullet() {
 }
 
 #[test]
+fn native_mode_escapes_the_other_markers_of_asciidoctor() {
+    for marker in ["Iv)", "xxxxxxxxx)", "......", "\u{2022}"] {
+        let compat = format!("{marker} x\n");
+        check_modes(
+            &from_native(&format!(r#"Str "{marker}",Space,Str "x""#)),
+            &compat,
+            &format!("{{empty}}{compat}"),
+        );
+    }
+    for (doc, expected) in [
+        (
+            from_native(r#"Str "\8226\8226",Space,Str "x""#),
+            "\u{2022}\u{2022} x\n",
+        ),
+        (from_native(r#"Str "\8226x""#), "\u{2022}x\n"),
+        (from_native(r#"Str "Ivy)",Space,Str "x""#), "Ivy) x\n"),
+    ] {
+        check_modes(&doc, expected, expected);
+    }
+}
+
+#[test]
+fn native_mode_escapes_a_description_list_delimiter() {
+    for (inlines, compat, native) in [
+        (
+            r#"Str "term::",Space,Str "def""#,
+            "term:: def\n",
+            "term::{empty} def\n",
+        ),
+        (
+            r#"Str "a",Space,Str "b;;",Space,Str "c""#,
+            "a b;; c\n",
+            "a b;;{empty} c\n",
+        ),
+        (
+            r#"Str "x",Space,Str "::",Space,Str "y""#,
+            "x :: y\n",
+            "x ::{empty} y\n",
+        ),
+        (r#"Str "a::::""#, "a::::\n", "a::::{empty}\n"),
+        (
+            r#"Str "a:::",LineBreak,Str "b""#,
+            "a::: +\nb\n",
+            "a:::{empty} +\nb\n",
+        ),
+    ] {
+        check_modes(&from_native(inlines), compat, native);
+    }
+    for (inlines, expected) in [
+        (r#"Str "std::vector""#, "std::vector\n"),
+        (r#"Str "a:",Space,Str "b""#, "a: b\n"),
+        (r#"Str "a;""#, "a;\n"),
+    ] {
+        check_modes(&from_native(inlines), expected, expected);
+    }
+}
+
+#[test]
 fn simple_table_cells_and_tight_items_keep_their_text() {
     check(
         &from_html("<table><tr><td>1. Sing.</td><td>a. b</td></tr></table>"),
