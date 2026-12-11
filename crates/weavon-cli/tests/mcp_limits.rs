@@ -60,6 +60,9 @@ fn mcp(work: &Work, options: &[&str], lines: &[String]) -> Session {
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", work.0.join("home"))
+        // Without SYSTEMROOT, Windows cannot start the socket library that
+        // the conversion process uses.
+        .envs(std::env::var_os("SYSTEMROOT").map(|root| ("SYSTEMROOT", root)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

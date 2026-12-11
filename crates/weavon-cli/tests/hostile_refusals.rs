@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use weavon_archive::zip::ArchiveWriter;
 
+mod eol;
+
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -222,7 +224,11 @@ fn an_unused_external_entity_declaration_still_converts() {
         args.extend(mode);
         let run = weavon(&work.0, &args);
         assert_eq!(run.code, 0, "{mode:?}: {}", run.stderr);
-        assert_eq!(run.stdout, format!("{SENTENCE}\n\nlol\n"), "{mode:?}");
+        assert_eq!(
+            run.stdout,
+            eol::native(&format!("{SENTENCE}\n\nlol\n")),
+            "{mode:?}"
+        );
     }
 }
 
@@ -245,7 +251,7 @@ fn the_first_declaration_of_an_entity_binds_it_in_native_mode() {
             "&xxe;",
         )),
     );
-    let converted = format!("{SENTENCE}\n\nSAFE\n");
+    let converted = eol::native(&format!("{SENTENCE}\n\nSAFE\n"));
 
     let native = weavon(&work.0, &[&external_first, "-t", "plain"]);
     assert_native_refusal(
@@ -285,7 +291,7 @@ fn a_used_external_parameter_entity_is_refused_by_name() {
         &native,
         &["DOCX", "external entity %pe;", "file:///etc/hosts"],
     );
-    let converted = format!("{SENTENCE}\n\nok\n");
+    let converted = eol::native(&format!("{SENTENCE}\n\nok\n"));
     let compat = weavon(&work.0, &["--compat=pandoc-3.14", &used, "-t", "plain"]);
     assert_eq!(
         (compat.code, compat.stdout.as_str()),
@@ -324,14 +330,17 @@ fn the_html_reader_skips_an_internal_dtd_subset_in_native_mode() {
         b"<!DOCTYPE html [<!ENTITY xxe SYSTEM \"file:///etc/hosts\">]>\n<p>&xxe; text</p>\n",
     );
     let native = weavon(&work.0, &["-f", "html", &input, "-t", "plain"]);
-    assert_eq!((native.code, native.stdout.as_str()), (0, "&xxe; text\n"));
+    assert_eq!(
+        (native.code, native.stdout.as_str()),
+        (0, eol::native("&xxe; text\n").as_str())
+    );
     let compat = weavon(
         &work.0,
         &["--compat=pandoc-3.14", "-f", "html", &input, "-t", "plain"],
     );
     assert_eq!(
         (compat.code, compat.stdout.as_str()),
-        (0, "]>\n\n&xxe; text\n")
+        (0, eol::native("]>\n\n&xxe; text\n").as_str())
     );
 }
 
@@ -761,6 +770,9 @@ fn mcp_convert(dir: &Path, arguments: &str) -> String {
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", dir.join("home"))
+        // Without SYSTEMROOT, Windows cannot start the socket library that
+        // the conversion process uses.
+        .envs(std::env::var_os("SYSTEMROOT").map(|root| ("SYSTEMROOT", root)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -833,7 +845,7 @@ fn a_doc_file_that_holds_html_converts_in_native_mode() {
     let native = weavon(&work.0, &[&input, "-t", "plain"]);
     assert_eq!(
         (native.code, native.stdout.as_str()),
-        (0, "Saved as a web page.\n"),
+        (0, eol::native("Saved as a web page.\n").as_str()),
         "{}",
         native.stderr
     );

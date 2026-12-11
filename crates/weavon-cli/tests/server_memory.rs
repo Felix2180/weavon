@@ -387,6 +387,7 @@ fn wait_for_end(pid: u32) {
     panic!("the process {pid} did not end");
 }
 
+#[cfg(unix)]
 fn get(address: &str, target: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(address).expect("the server accepts");
     write!(

@@ -186,7 +186,13 @@ fn a_child_over_its_limit_ends_with_the_memory_exit_code() {
         .unwrap();
     channel.shutdown(Shutdown::Write).unwrap();
     let mut reply = Vec::new();
-    channel.read_to_end(&mut reply).unwrap();
+    // Windows resets the socket of a process that ends without closing it.
+    if let Err(error) = channel.read_to_end(&mut reply) {
+        assert!(
+            cfg!(windows) && error.kind() == std::io::ErrorKind::ConnectionReset,
+            "{error}"
+        );
+    }
     let output = child.wait_with_output().unwrap();
     assert_eq!(
         output.status.code(),

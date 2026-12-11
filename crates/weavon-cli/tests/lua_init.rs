@@ -5,8 +5,10 @@
 #![cfg(feature = "lua")]
 #![allow(clippy::unwrap_used, reason = "a failed step stops the test")]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+
+mod eol;
 
 const INIT: &str = "io.stderr:write('init\\n')\ngreeting = function() return 'from init.lua' end\n";
 const FILTER: &str =
@@ -76,8 +78,8 @@ fn a_filter_sees_the_globals_of_init_lua() {
     work.write("dd/init.lua", INIT);
     let output = work.compat(&["--data-dir=dd", "in.md", "-L", "filter.lua", "-t", "html"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stdout), HTML);
-    assert_eq!(text(&output.stderr), "init\n");
+    assert_eq!(text(&output.stdout), eol::native(HTML));
+    assert_eq!(text(&output.stderr), eol::native("init\n"));
 }
 
 #[test]
@@ -112,8 +114,11 @@ fn each_filter_reader_and_writer_runs_init_lua_in_its_own_state() {
         "writer.lua",
     ]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stdout), "gggg\n");
-    assert_eq!(text(&output.stderr), "init 1\ninit 1\ninit 1\ninit 1\n");
+    assert_eq!(text(&output.stdout), eol::native("gggg\n"));
+    assert_eq!(
+        text(&output.stderr),
+        eol::native("init 1\ninit 1\ninit 1\ninit 1\n")
+    );
 }
 
 #[test]
@@ -131,7 +136,7 @@ fn init_lua_runs_before_format_and_the_options_are_set() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         text(&output.stderr),
-        "nil nil nil nil dd\nhtml peek.lua state kept\n"
+        eol::native("nil nil nil nil dd\nhtml peek.lua state kept\n")
     );
 }
 
@@ -210,7 +215,7 @@ fn a_binary_init_lua_runs_and_a_nul_byte_ends_the_chunk_name() {
     let args = ["--data-dir=dd", "in.md", "-L", "peek.lua", "-t", "plain"];
     let output = work.compat(&args);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stdout), "Hi\n\nbinary\n");
+    assert_eq!(text(&output.stdout), eol::native("Hi\n\nbinary\n"));
     work.write("dd/init.lua", b"INIT_RAN = 1 -- a\0b\nerror('boom')\n");
     let output = work.compat(&args);
     assert_eq!(output.status.code(), Some(83));
@@ -230,7 +235,7 @@ fn an_init_lua_that_cannot_be_read_gives_the_error_of_the_oracle() {
         "reader.lua",
         "function Reader(input) return pandoc.Pandoc({}) end\n",
     );
-    let init = Path::new(&work.path("dd/init.lua")).to_owned();
+    let init = PathBuf::from(work.path("dd/init.lua"));
     std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&init).is_ok() {
         return;
@@ -264,7 +269,7 @@ fn compat_sandbox_runs_init_lua_and_native_sandbox_does_not() {
     ];
     let output = work.compat(&args);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stdout), HTML);
+    assert_eq!(text(&output.stdout), eol::native(HTML));
     let output = work.run("native", &args, &[]);
     assert_eq!(output.status.code(), Some(83), "{output:?}");
     assert!(text(&output.stderr).contains("attempt to call a nil value (global 'greeting')"));
@@ -280,7 +285,7 @@ fn native_mode_runs_init_lua() {
         &[],
     );
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stdout), HTML);
+    assert_eq!(text(&output.stdout), eol::native(HTML));
 }
 
 #[test]
@@ -289,6 +294,6 @@ fn pandoc_lua_does_not_run_init_lua() {
     work.write("home/.local/share/pandoc/init.lua", INIT);
     let output = work.compat(&["lua", "-e", "print(greeting == nil)"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(text(&output.stdout), "true\n");
+    assert_eq!(text(&output.stdout), eol::native("true\n"));
     assert!(output.stderr.is_empty(), "{output:?}");
 }
