@@ -853,7 +853,27 @@ impl<'a> Archive<'a> {
             None => 0,
         };
         let remaining_total = self.limits.max_total.saturating_sub(self.used);
-        // Reject a declared size over a limit before any byte inflates.
+        self.check_declared(name, declared, compressed, remaining_total)?;
+        let read_cap = self.limits.max_entry.min(remaining_total);
+        if entry.method == STORED {
+            return self.read_stored(name, data, expected, declared, read_cap);
+        }
+        let (buf, actual, crc) = self.inflate_entry(name, data, expected, read_cap)?;
+        let Some((size, expected_crc)) = expected else {
+            return Ok(buf);
+        };
+        check_size_and_crc(name, actual, size, crc, expected_crc)?;
+        Ok(buf)
+    }
+
+    /// Rejects a declared size over a limit before any byte inflates.
+    fn check_declared(
+        &self,
+        name: &str,
+        declared: u64,
+        compressed: u64,
+        remaining_total: u64,
+    ) -> Result<(), ArchiveError> {
         if let Some(max_ratio) = self.limits.max_ratio
             && declared > RATIO_CHECK_MIN_BYTES
         {
@@ -877,8 +897,21 @@ impl<'a> Archive<'a> {
                 limit: self.limits.max_total,
             });
         }
+        Ok(())
+    }
 
-        if entry.method == STORED && compressed == declared {
+    /// Returns the bytes of a stored entry. A stored entry whose size differs
+    /// from the declared size is corrupt, after the limits are charged.
+    fn read_stored(
+        &mut self,
+        name: &str,
+        data: &[u8],
+        expected: Option<(u64, u32)>,
+        declared: u64,
+        read_cap: u64,
+    ) -> Result<Vec<u8>, ArchiveError> {
+        let compressed = data.len() as u64;
+        if compressed == declared {
             self.used = self.used.saturating_add(declared);
             if let Some((_, crc)) = expected
                 && crc32_bytes(data) != crc
@@ -887,42 +920,56 @@ impl<'a> Archive<'a> {
             }
             return Ok(data.to_vec());
         }
+        let read_limit = declared.min(read_cap).saturating_add(1);
+        let actual = compressed.min(read_limit);
+        self.used = self.used.saturating_add(actual);
+        self.check_actual(name, actual, compressed)?;
+        Err(corrupt(
+            name,
+            "entry size does not match the declared uncompressed size",
+        ))
+    }
 
-        let read_cap = self.limits.max_entry.min(remaining_total);
-
-        if entry.method == STORED {
-            let read_limit = declared.min(read_cap).saturating_add(1);
-            let actual = compressed.min(read_limit);
-            self.used = self.used.saturating_add(actual);
-            if actual > self.limits.max_entry {
-                return Err(ArchiveError::EntryTooLarge {
-                    name: name.into(),
-                    limit: self.limits.max_entry,
-                });
-            }
-            if let Some(max_ratio) = self.limits.max_ratio
-                && actual > RATIO_CHECK_MIN_BYTES
-            {
-                let ratio = actual.div_ceil(compressed.max(1));
-                if ratio > max_ratio {
-                    return Err(ArchiveError::CompressionRatioExceeded {
-                        name: name.into(),
-                        ratio,
-                        limit: max_ratio,
-                    });
-                }
-            }
-            if self.used > self.limits.max_total {
-                return Err(ArchiveError::TotalTooLarge {
-                    limit: self.limits.max_total,
-                });
-            }
-            return Err(corrupt(
-                name,
-                "entry size does not match the declared uncompressed size",
-            ));
+    /// Rejects `actual` output bytes over the entry, ratio, or total limit.
+    #[inline]
+    fn check_actual(&self, name: &str, actual: u64, compressed: u64) -> Result<(), ArchiveError> {
+        if actual > self.limits.max_entry {
+            return Err(ArchiveError::EntryTooLarge {
+                name: name.into(),
+                limit: self.limits.max_entry,
+            });
         }
+        if let Some(max_ratio) = self.limits.max_ratio
+            && actual > RATIO_CHECK_MIN_BYTES
+        {
+            let ratio = actual.div_ceil(compressed.max(1));
+            if ratio > max_ratio {
+                return Err(ArchiveError::CompressionRatioExceeded {
+                    name: name.into(),
+                    ratio,
+                    limit: max_ratio,
+                });
+            }
+        }
+        if self.used > self.limits.max_total {
+            return Err(ArchiveError::TotalTooLarge {
+                limit: self.limits.max_total,
+            });
+        }
+        Ok(())
+    }
 
+    /// Inflates a deflated entry within the limits. Returns the output, its
+    /// length, and its CRC-32.
+    #[inline(always)]
+    fn inflate_entry(
+        &mut self,
+        name: &str,
+        data: &[u8],
+        expected: Option<(u64, u32)>,
+        read_cap: u64,
+    ) -> Result<(Vec<u8>, u64, u32), ArchiveError> {
+        let compressed = data.len() as u64;
         let ratio_cap = self.limits.max_ratio.map_or(u64::MAX, |max_ratio| {
             RATIO_CHECK_MIN_BYTES.max(max_ratio.saturating_mul(compressed.max(1)))
         });
@@ -999,29 +1046,7 @@ impl<'a> Archive<'a> {
                 in_pos += consumed;
                 actual = actual.saturating_add(produced);
                 self.used = self.used.saturating_add(produced);
-                if actual > self.limits.max_entry {
-                    return Err(ArchiveError::EntryTooLarge {
-                        name: name.into(),
-                        limit: self.limits.max_entry,
-                    });
-                }
-                if let Some(max_ratio) = self.limits.max_ratio
-                    && actual > RATIO_CHECK_MIN_BYTES
-                {
-                    let ratio = actual.div_ceil(compressed.max(1));
-                    if ratio > max_ratio {
-                        return Err(ArchiveError::CompressionRatioExceeded {
-                            name: name.into(),
-                            ratio,
-                            limit: max_ratio,
-                        });
-                    }
-                }
-                if self.used > self.limits.max_total {
-                    return Err(ArchiveError::TotalTooLarge {
-                        limit: self.limits.max_total,
-                    });
-                }
+                self.check_actual(name, actual, compressed)?;
                 if produced > 0 {
                     break;
                 }
@@ -1034,21 +1059,29 @@ impl<'a> Archive<'a> {
                 }
             }
         }
-
-        let Some((size, expected_crc)) = expected else {
-            return Ok(buf);
-        };
-        if actual != size {
-            return Err(corrupt(
-                name,
-                "entry size does not match the declared uncompressed size",
-            ));
-        }
-        if crc.sum() != expected_crc {
-            return Err(corrupt(name, "CRC-32 does not match the central directory"));
-        }
-        Ok(buf)
+        Ok((buf, actual, crc.sum()))
     }
+}
+
+/// Rejects inflated output whose size or CRC-32 differs from the central
+/// directory.
+fn check_size_and_crc(
+    name: &str,
+    actual: u64,
+    size: u64,
+    crc: u32,
+    expected_crc: u32,
+) -> Result<(), ArchiveError> {
+    if actual != size {
+        return Err(corrupt(
+            name,
+            "entry size does not match the declared uncompressed size",
+        ));
+    }
+    if crc != expected_crc {
+        return Err(corrupt(name, "CRC-32 does not match the central directory"));
+    }
+    Ok(())
 }
 
 /// Returns the compressed bytes of `entry` after its local header.
