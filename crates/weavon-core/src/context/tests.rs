@@ -902,6 +902,7 @@ fn native_host_runs_a_process_with_input_and_the_changed_environment() {
 }
 
 #[cfg(any(
+    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",
@@ -928,6 +929,7 @@ fn native_host_gives_a_processor_time_that_does_not_decrease() {
 }
 
 #[cfg(not(any(
+    windows,
     target_os = "linux",
     target_os = "android",
     target_vendor = "apple",

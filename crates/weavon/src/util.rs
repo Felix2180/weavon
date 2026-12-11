@@ -234,7 +234,7 @@ pub(crate) fn push_json_str(out: &mut String, text: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => push_json_u16(out, c as u16),
+            c if c.is_control() => push_json_u16(out, c as u16),
             c => out.push(c),
         }
     }

@@ -12,8 +12,8 @@ use crate::logging::LogMessage;
 
 use super::files::{is_plain_file_name, is_windows_device_name};
 use super::{
-    FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput, ProcessRequest,
-    Timestamp,
+    Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
+    ProcessRequest, StandardStream, Timestamp,
 };
 
 /// The system access that a [`PolicyHost`] permits.
@@ -596,6 +596,10 @@ impl<H: Host> Host for PolicyHost<H> {
         self.inner.show_process_stderr(bytes);
     }
 
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.inner.write_standard_stream(stream, bytes);
+    }
+
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
         self.check(path, Access::Read)?;
         self.inner.list_directory(path)
@@ -651,6 +655,32 @@ impl<H: Host> Host for PolicyHost<H> {
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         self.check(path, Access::Read)?;
         self.inner.canonical_path(path)
+    }
+
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        self.check(path, Access::Read)?;
+        self.inner.read_link(path)
+    }
+
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        for path in paths {
+            self.check(path, Access::Read)?;
+        }
+        self.inner.entry_access(paths)
+    }
+
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        if self.policy.sandboxed {
+            return Err(denied("the accounts of the system", "query"));
+        }
+        self.inner.accounts()
+    }
+
+    fn user_id(&mut self) -> io::Result<u32> {
+        if self.policy.sandboxed {
+            return Err(denied("the user ID", "query"));
+        }
+        self.inner.user_id()
     }
 
     fn working_directory(&mut self) -> io::Result<Text> {

@@ -135,6 +135,7 @@ pub(crate) fn install(lua: &Lua, max_depth: usize) -> mlua::Result<()> {
     lua.load(crate::chunks::prelude())
         .set_name(format!("={}", PRELUDE_NAME))
         .call::<()>(native.clone())?;
+    crate::sandbox::install_cputime(lua)?;
     let metatables = push::get_table(&native, "metatables")?;
     for pair in metatables.pairs::<Value, Value>() {
         if let (Value::String(name), Value::Table(metatable)) = pair? {

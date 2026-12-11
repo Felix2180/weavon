@@ -5,7 +5,8 @@ use std::io;
 
 use weavon_ast::{MetaValue, Pandoc, Text};
 use weavon_core::{
-    CapabilityPolicy, Context, Error, Host, LogMessage, PathKind, PolicyHost, PureHost, Timestamp,
+    CapabilityPolicy, Context, Error, Host, LogMessage, PathKind, PolicyHost, PureHost,
+    StandardStream, Timestamp,
 };
 
 use super::environment;
@@ -232,6 +233,60 @@ fn writes_reach_the_host_on_close_and_at_the_end_of_the_conversion() {
         "Bad file descriptor"
     );
     assert!(run("return io.open('/srv/in/a.txt', 'rw')").contains("invalid mode"));
+}
+
+/// A host whose processor clock reads 1.5 seconds.
+struct ClockHost;
+
+impl Host for ClockHost {
+    fn processor_time(&mut self) -> io::Result<std::time::Duration> {
+        Ok(std::time::Duration::from_millis(1500))
+    }
+}
+
+#[test]
+fn pandoc_system_cputime_reads_the_clock_of_os_clock() {
+    let mut context = Context::new(Box::new(ClockHost));
+    assert_eq!(sandboxed("return os.clock()", &mut context).unwrap(), "1.5");
+    assert_eq!(
+        sandboxed(
+            "local t = pandoc.system.cputime() return math.type(t) .. ' ' .. t",
+            &mut context
+        )
+        .unwrap(),
+        "integer 1500000000000"
+    );
+}
+
+type StreamWrites = std::sync::Arc<std::sync::Mutex<Vec<(StandardStream, Vec<u8>)>>>;
+
+/// A host that keeps each write to a standard stream.
+#[derive(Default)]
+struct StreamHost(StreamWrites);
+
+impl Host for StreamHost {
+    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+        self.0.lock().unwrap().push((stream, bytes.to_vec()));
+    }
+}
+
+#[test]
+fn io_stdout_and_io_stderr_write_to_the_host() {
+    let host = StreamHost::default();
+    let writes = std::sync::Arc::clone(&host.0);
+    let mut context = Context::new(Box::new(host));
+    sandboxed(
+        "io.write('w') io.stdout:flush() io.stderr:write('e\\27') return 1",
+        &mut context,
+    )
+    .unwrap();
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            (StandardStream::Output, b"w".to_vec()),
+            (StandardStream::Error, b"e\x1b".to_vec())
+        ]
+    );
 }
 
 #[test]

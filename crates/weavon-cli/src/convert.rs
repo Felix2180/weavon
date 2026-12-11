@@ -413,6 +413,9 @@ pub(crate) fn run_with(
     } else {
         Context::new(Box::new(crate::native_host(&settings, &inputs)))
     };
+    if let Some(trusted) = &settings.native.trusted {
+        context.set_start_guard(trusted.clone());
+    }
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context.state.verbosity = settings.verbosity;
     context.state.trace = settings.trace;
@@ -532,12 +535,12 @@ pub(crate) fn run_with(
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
-                    let text = weavon::render_human(
+                    let text = weavon::render_terminal(
                         &missing,
                         context.source_map(),
                         std::io::stderr().is_terminal(),
                     );
-                    let _ = std::io::stderr().write_all(text.as_bytes());
+                    let _ = crate::stderr::styled(&text);
                 }
             }
             finalized?;
@@ -654,12 +657,11 @@ fn emit_loss_report(
             std::fs::write(path, text).map_err(|error| write_error(path, "withFile", &error))
         }
         None => {
-            let text = report.render(
-                format,
-                std::io::stderr().is_terminal(),
-                weavon::WEAVON_VERSION,
-            );
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = if format == weavon::DiagnosticFormat::Human {
+                crate::stderr::styled(&report.render_terminal(std::io::stderr().is_terminal()))
+            } else {
+                crate::stderr::text(&report.render(format, false, weavon::WEAVON_VERSION))
+            };
             Ok(())
         }
     }
@@ -1673,30 +1675,35 @@ fn convert_with_cache(
     });
     for filter in &settings.filters {
         doc = match filter {
-            Filter::Json(path) => crate::filter::run(
-                path,
-                &doc,
-                std::slice::from_ref(&to_spec.name),
-                data_dir,
-                &reader_options,
-                settings.native.effective_filter_api(),
-                settings.native.trusted.as_deref(),
-                context,
-            )?,
+            Filter::Json(path) => {
+                crate::native::run_step(settings.native.guards(path), context, |context| {
+                    crate::filter::run(
+                        path,
+                        &doc,
+                        std::slice::from_ref(&to_spec.name),
+                        data_dir,
+                        &reader_options,
+                        settings.native.effective_filter_api(),
+                        context,
+                    )
+                })?
+            }
             Filter::Lua(path) => {
                 let options = crate::lua::Options {
                     reader: &reader_options,
                     writer: lua_writer_options.as_ref().unwrap_or(&writer_options),
                 };
-                crate::lua::run(
-                    path,
-                    &mut doc,
-                    &to_spec.name,
-                    settings,
-                    data_dir,
-                    options,
-                    context,
-                )?;
+                crate::native::run_step(settings.native.guards(path), context, |context| {
+                    crate::lua::run(
+                        path,
+                        &mut doc,
+                        &to_spec.name,
+                        settings,
+                        data_dir,
+                        options,
+                        context,
+                    )
+                })?;
                 doc
             }
             Filter::Citeproc => {
@@ -2151,39 +2158,31 @@ fn write_external_pdf_output(
         .iter()
         .map(|s| s.as_str().into())
         .collect();
-    let check_start = |host: &mut dyn weavon::Host, program: &str| match &settings.native.trusted {
-        Some(trusted) => {
-            let file = if program.contains(['/', '\\']) {
-                None
-            } else {
-                crate::filter::find_on_path(program, host)
-            };
-            trusted
-                .check_start(program, file.as_deref().unwrap_or(program), host)
-                .map_err(Into::into)
-        }
-        None => Ok(()),
-    };
-    let result = weavon_pdf::make_pdf(
-        plan,
-        doc,
-        writer_options,
-        context,
-        &mut weavon::NativeHost,
-        weavon_pdf::PdfOptions {
-            engine_arguments: &engine_arguments,
-            variables,
-            stderr: Some(&mut std::io::stderr()),
-            check_start: Some(&check_start),
-        },
-        |doc, options, context| {
-            let output = writer.write(doc, options, context);
-            for message in template_messages.drain(..) {
-                context.report(message);
-            }
-            output
-        },
-    );
+    let guarded = settings
+        .pdf_engine
+        .as_deref()
+        .is_none_or(|engine| settings.native.guards(engine));
+    let result = crate::native::run_step(guarded, context, |context| {
+        weavon_pdf::make_pdf(
+            plan,
+            doc,
+            writer_options,
+            context,
+            &mut weavon::NativeHost,
+            weavon_pdf::PdfOptions {
+                engine_arguments: &engine_arguments,
+                variables,
+                stderr: Some(&mut crate::stderr::Child),
+            },
+            |doc, options, context| {
+                let output = writer.write(doc, options, context);
+                for message in template_messages.drain(..) {
+                    context.report(message);
+                }
+                output
+            },
+        )
+    });
     for message in template_messages.drain(..) {
         context.report(message);
     }
@@ -2267,7 +2266,7 @@ fn run_pdf_compliance_gate(
         Some(weavon::DiagnosticFormat::Json | weavon::DiagnosticFormat::Sarif)
     );
     if !machine_diagnostics && settings.verbosity >= Verbosity::Warning {
-        let _ = std::io::stderr().write_all(report.format_human().as_bytes());
+        let _ = crate::stderr::text(&report.format_human());
     }
     Ok(())
 }

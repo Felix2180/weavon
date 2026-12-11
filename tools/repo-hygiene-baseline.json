@@ -255,6 +255,8 @@
       "weavon-lua": 1
     },
     "host-call": {},
+    "process-start": {},
+    "stderr-write": {},
     "layer-link": {}
   },
   "allow": {

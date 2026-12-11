@@ -24,6 +24,7 @@ mod node;
 pub mod opts;
 mod rts;
 pub mod settings;
+mod stderr;
 mod steps;
 pub mod subcommands;
 pub mod subsystem;
@@ -343,7 +344,7 @@ fn run_server(program: &str, mode: CompatMode, arguments: &[String]) -> i32 {
             &default_user_data_dir(),
         )),
         Err(error) => {
-            let _ = write!(std::io::stderr(), "{error}");
+            let _ = stderr::text(&error.to_string());
             return error.exit_code();
         }
     };
@@ -355,7 +356,7 @@ fn server_result(result: Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "{error}");
+            let _ = stderr::text(&format!("{error}\n"));
             error.exit_code()
         }
     }
@@ -414,10 +415,10 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
         let help = Some(hint.trim_start().to_owned()).filter(|hint| !hint.is_empty());
         let suggestion = native_args.and_then(|args| native::hints::error_suggestion(&error, args));
         let text = convert::native_steps::render_error(&error, help, suggestion, format);
-        let _ = std::io::stderr().write_all(text.as_bytes());
+        let _ = stderr::text(&text);
         return error.exit_code();
     }
-    let _ = writeln!(std::io::stderr(), "{error}{hint}");
+    let _ = stderr::text(&format!("{error}{hint}\n"));
     error.exit_code()
 }
 
@@ -514,7 +515,7 @@ struct NativeEnvironment {
 
 impl Environment for NativeEnvironment {
     fn warn(&mut self, text: &str) {
-        let _ = std::io::stderr().write_all(text.as_bytes());
+        let _ = stderr::text(text);
     }
 
     fn apply_defaults(&mut self, settings: &mut Settings, name: &str) -> Result<()> {

@@ -97,7 +97,6 @@ fn environment(
             &data_dir,
             &environment.reader_options,
             crate::filter::current_lua_api_version(),
-            None,
             context,
         );
         if let Some(host) = saved {
@@ -269,6 +268,14 @@ impl weavon::Host for LuaSandboxHost {
         weavon::Host::show_process_stderr(&mut NativeHost, bytes);
     }
 
+    fn write_standard_stream(&mut self, stream: weavon::StandardStream, bytes: &[u8]) {
+        weavon::Host::write_standard_stream(&mut NativeHost, stream, bytes);
+    }
+
+    fn processor_time(&mut self) -> std::io::Result<std::time::Duration> {
+        weavon::Host::processor_time(&mut NativeHost)
+    }
+
     fn environment_variable(&mut self, _name: &str) -> Option<weavon::ast::Text> {
         None
     }
@@ -354,22 +361,23 @@ pub fn run(
     crate::filter::report_progress(context, LogMessage::RunningFilter(label.as_str().into()));
     let started = std::time::Instant::now();
     let mut environment = environment(format, settings, data_dir, options, context);
-    environment.init = read_init(&environment, data_dir, context).map_err(|(path, error)| {
-        weavon::Error::Filter {
-            filter: label.as_str().into(),
-            message: format!(
+    environment.loader_guard = trusted.as_ref().map(|(_, guard)| guard.clone());
+    environment.init = read_init(&environment, data_dir, context).map_err(|failure| {
+        let message = match failure {
+            InitFailure::Read(path, error) => format!(
                 "PandocIOError {} {}",
                 weavon::ast::json::show_string(&path),
                 weavon::error::io_error(&path, "withBinaryFile", &error)
-            )
-            .into(),
+            ),
+            InitFailure::Refused(message) => message,
+        };
+        weavon::Error::Filter {
+            filter: label.as_str().into(),
+            message: message.into(),
         }
     })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
     let _api = crate::filter::scope_lua_api_version(settings.native.effective_filter_api());
-    if let Some((_, guard)) = &trusted {
-        environment.loader_guard = Some(guard.clone());
-    }
     with_sandbox_deadline(sandboxed, context, |context| match &trusted {
         Some((script, _)) => {
             let filter = weavon_lua::LuaFilter {
@@ -416,6 +424,12 @@ fn trusted_script(
     Some((script, guard))
 }
 
+#[cfg(feature = "lua")]
+enum InitFailure {
+    Read(String, std::io::Error),
+    Refused(String),
+}
+
 /// Reads `init.lua` of the first data folder that has it: the user data
 /// folder, then each folder of `PANDOC_DATA_DIRS`. Native `--sandbox` reads
 /// no data folder.
@@ -424,7 +438,7 @@ fn read_init(
     environment: &weavon_lua::FilterEnvironment,
     data_dir: &str,
     context: &Context,
-) -> std::result::Result<Option<std::sync::Arc<[u8]>>, (String, std::io::Error)> {
+) -> std::result::Result<Option<std::sync::Arc<[u8]>>, InitFailure> {
     if environment.mode == weavon_lua::Mode::Sandboxed {
         return Ok(None);
     }
@@ -435,9 +449,21 @@ fn read_init(
     let Some(path) = found else {
         return Ok(None);
     };
-    match NativeHost.read_regular_file(&path, Some(max_script_bytes(context))) {
-        Ok(bytes) => Ok(Some(bytes.into())),
-        Err(error) => Err((path, error)),
+    let decision = environment
+        .loader_guard
+        .as_ref()
+        .map_or(weavon_lua::LoadDecision::Outside, |guard| {
+            guard.lua_file(&path)
+        });
+    match decision {
+        weavon_lua::LoadDecision::Outside => NativeHost
+            .read_regular_file(&path, Some(max_script_bytes(context)))
+            .map(|bytes| Some(bytes.into()))
+            .map_err(|error| InitFailure::Read(path, error)),
+        weavon_lua::LoadDecision::Load(bytes) => Ok(Some(bytes.into())),
+        weavon_lua::LoadDecision::Refuse(message) => Err(InitFailure::Refused(format!(
+            "Couldn't load 'init.lua':\n{message}"
+        ))),
     }
 }
 
@@ -455,6 +481,7 @@ pub struct CustomScript {
     script: Box<weavon_lua::CustomScript>,
     filter_api: crate::native::FilterApiVersion,
     sandboxed: bool,
+    guarded: bool,
 }
 
 /// The kind of a custom reader or writer script.
@@ -490,19 +517,28 @@ pub fn load_custom(
         source: &source,
     };
     let mut environment = environment("", settings, data_dir, options, context);
-    environment.init = read_init(&environment, data_dir, context)
-        .map_err(|(path, error)| weavon::error::io_error(&path, "withBinaryFile", &error))?;
     environment.loader_guard = trusted.map(|(_, guard)| guard);
+    environment.init =
+        read_init(&environment, data_dir, context).map_err(|failure| match failure {
+            InitFailure::Read(path, error) => {
+                weavon::error::io_error(&path, "withBinaryFile", &error)
+            }
+            InitFailure::Refused(message) => weavon::Error::Lua(message.into()),
+        })?;
     let sandboxed = environment.mode == weavon_lua::Mode::Sandboxed;
+    let guarded = settings.native.guards(path);
     let filter_api = settings.native.effective_filter_api();
     let _api = crate::filter::scope_lua_api_version(filter_api);
-    with_sandbox_deadline(sandboxed, context, |context| {
-        weavon_lua::CustomScript::load(&script, environment, context)
+    crate::native::run_step(guarded, context, |context| {
+        with_sandbox_deadline(sandboxed, context, |context| {
+            weavon_lua::CustomScript::load(&script, environment, context)
+        })
     })
     .map(|script| CustomScript {
         script: Box::new(script),
         filter_api,
         sandboxed,
+        guarded,
     })
 }
 
@@ -527,13 +563,22 @@ impl CustomScript {
         self.script.extensions(&spec.changes, &spec.name)
     }
 
+    fn run_scoped<T>(
+        &mut self,
+        context: &mut Context,
+        body: impl FnOnce(&mut weavon_lua::CustomScript, &mut Context) -> T,
+    ) -> T {
+        let _api = crate::filter::scope_lua_api_version(self.filter_api);
+        let (script, sandboxed) = (&mut self.script, self.sandboxed);
+        crate::native::run_step(self.guarded, context, |context| {
+            with_sandbox_deadline(sandboxed, context, |context| body(script, context))
+        })
+    }
+
     /// The text of the global `Template`, or `None` without it.
     pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            Ok(self
-                .script
+        self.run_scoped(context, |script, context| {
+            Ok(script
                 .template(context)?
                 .map(weavon::ast::Text::into_string))
         })
@@ -547,10 +592,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            self.script.read_text(sources, options, extensions, context)
+        self.run_scoped(context, |script, context| {
+            script.read_text(sources, options, extensions, context)
         })
     }
 
@@ -562,10 +605,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Pandoc> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            self.script.read_binary(bytes, options, extensions, context)
+        self.run_scoped(context, |script, context| {
+            script.read_binary(bytes, options, extensions, context)
         })
     }
 
@@ -578,10 +619,8 @@ impl CustomScript {
         extensions: &[weavon::ast::Text],
         context: &mut Context,
     ) -> Result<Output> {
-        let _api = crate::filter::scope_lua_api_version(self.filter_api);
-        let sandboxed = self.sandboxed;
-        with_sandbox_deadline(sandboxed, context, |context| {
-            self.script.write(kind, doc, options, extensions, context)
+        self.run_scoped(context, |script, context| {
+            script.write(kind, doc, options, extensions, context)
         })
     }
 }
@@ -770,6 +809,46 @@ pub fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
 #[cfg(all(test, feature = "lua"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lua_sandbox_host_gives_the_processor_time_of_the_native_host() {
+        let mut host = LuaSandboxHost::from_inputs(&[]);
+        let native = weavon::Host::processor_time(&mut NativeHost);
+        let sandbox = weavon::Host::processor_time(&mut host);
+        assert_eq!(sandbox.is_ok(), native.is_ok());
+        assert!(sandbox.is_err() || sandbox.is_ok_and(|time| time > std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn the_lua_sandbox_host_writes_the_standard_streams_of_the_program() {
+        const CHILD: &str = "WEAVON_TEST_LUA_SANDBOX_STREAMS";
+        if std::env::var_os(CHILD).is_some() {
+            let mut host = LuaSandboxHost::from_inputs(&[]);
+            weavon::Host::write_standard_stream(
+                &mut host,
+                weavon::StandardStream::Output,
+                b"<out>",
+            );
+            weavon::Host::write_standard_stream(
+                &mut host,
+                weavon::StandardStream::Error,
+                b"<err\x1b>",
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lua::tests::the_lua_sandbox_host_writes_the_standard_streams_of_the_program",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+        assert!(has(&output.stdout, b"<out>"));
+        assert!(has(&output.stderr, "<err\u{241b}>".as_bytes()));
+    }
 
     #[test]
     fn the_command_line_user_agent_replaces_the_default() {

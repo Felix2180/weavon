@@ -1,3 +1,4 @@
+mod access;
 mod files;
 mod lent;
 mod native;
@@ -5,6 +6,7 @@ mod net;
 mod policy;
 mod recording;
 mod scoped;
+mod start;
 mod template;
 #[cfg(test)]
 mod tests;
@@ -25,6 +27,10 @@ use crate::error::{Error, Result};
 use crate::logging::{LogMessage, Verbosity};
 use crate::spans::{SourceMap, SpanTable};
 
+pub use access::{
+    Accounts, EntryAccess, Principal, UnixAccounts, UnixEntry, UnixGroup, WindowsAccount,
+    WindowsAccounts, WindowsEntry, WindowsGrant,
+};
 pub use files::{
     PureHost, canonicalize_real_path, is_safe_media_segment, open_regular_nofollow,
     read_real_file_limited, read_regular_nofollow_file, write_real_media_file,
@@ -38,6 +44,7 @@ pub use net::{
 pub use policy::{CapabilityPolicy, PolicyHost};
 pub use recording::{DependencyLog, ReadDigest, RecordingHost};
 pub use scoped::ScopedNativeHost;
+pub use start::{StartGuard, StartRefusal, find_on_absolute_path};
 pub use template::TemplateBody;
 
 /// A point in time with the local time zone offset.
@@ -220,6 +227,16 @@ impl FetchResponse {
     }
 }
 
+/// A standard stream of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StandardStream {
+    /// The standard output.
+    Output,
+    /// The standard error output.
+    Error,
+}
+
 /// The services that a conversion gets from its environment.
 ///
 /// A reader or a writer must not use the file system, the network, the clock
@@ -380,6 +397,10 @@ pub trait Host: Send {
     /// Pandoc passes it through.
     fn show_process_stderr(&mut self, _bytes: &[u8]) {}
 
+    /// Writes the bytes that a script gives to a standard stream of the
+    /// program. The default drops the bytes.
+    fn write_standard_stream(&mut self, _stream: StandardStream, _bytes: &[u8]) {}
+
     /// Returns the names of the entries of a directory, without `.` and `..`,
     /// in the order of the system.
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
@@ -436,6 +457,33 @@ pub trait Host: Send {
     /// and gives an error of the kind [`io::ErrorKind::Unsupported`].
     fn canonical_path(&mut self, path: &str) -> io::Result<Text> {
         Err(files::unsupported(path))
+    }
+
+    /// Returns the target of the symbolic link at a path, as the link holds
+    /// it.
+    fn read_link(&mut self, path: &str) -> io::Result<Text> {
+        Err(files::unsupported(path))
+    }
+
+    /// Returns the owner of each path and the other principals that can
+    /// change it, in the order of `paths`. A query does not follow a final
+    /// symbolic link. The rule for a trusted program of `weavon trust` reads
+    /// these facts.
+    fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+        Err(files::unsupported(
+            paths.first().copied().unwrap_or_default(),
+        ))
+    }
+
+    /// Returns the accounts of the system that the rule for a trusted
+    /// program needs.
+    fn accounts(&mut self) -> io::Result<Accounts> {
+        Err(files::not_available("the accounts of the system"))
+    }
+
+    /// Returns the effective user ID of the process on Unix.
+    fn user_id(&mut self) -> io::Result<u32> {
+        Err(files::not_available("the user ID"))
     }
 
     /// Returns the absolute path of the working directory.
@@ -903,7 +951,7 @@ pub struct Context {
 }
 
 struct ContextPrivate {
-    host: Box<dyn Host>,
+    host: start::GuardedHost,
     deadline: Option<Instant>,
     log: Vec<LogMessage>,
     held: Vec<MessageHold>,
@@ -1108,7 +1156,7 @@ impl Context {
             limits: Limits::default(),
             office_shadow: None,
             inner: Box::new(ContextPrivate {
-                host,
+                host: start::GuardedHost { host, guard: None },
                 deadline: None,
                 log: Vec::new(),
                 held: Vec::new(),
@@ -1323,14 +1371,67 @@ impl Context {
 
     /// Returns the host, for system access.
     pub fn host(&mut self) -> &mut dyn Host {
-        self.inner.host.as_mut()
+        &mut self.inner.host
     }
 
     /// Puts `host` in place of the host and returns the old host. A step
     /// that Pandoc runs outside `--sandbox`, such as the citation filter,
     /// uses the host of the program for its time.
     pub fn replace_host(&mut self, host: Box<dyn Host>) -> Box<dyn Host> {
-        std::mem::replace(&mut self.inner.host, host)
+        std::mem::replace(&mut self.inner.host.host, host)
+    }
+
+    /// Puts `guard` before each start of a program, also with a host that
+    /// [`Context::replace_host`] gives later.
+    pub fn set_start_guard(&mut self, guard: std::sync::Arc<dyn StartGuard>) {
+        self.inner.host.guard = Some(guard);
+    }
+
+    /// Runs `body` with no start guard, and then puts the guard back, also
+    /// when `body` panics.
+    pub fn without_start_guard<T>(&mut self, body: impl FnOnce(&mut Context) -> T) -> T {
+        struct Restore<'a> {
+            context: &'a mut Context,
+            guard: Option<Arc<dyn StartGuard>>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.context.inner.host.guard = self.guard.take();
+            }
+        }
+        let guard = self.inner.host.guard.take();
+        let restore = Restore {
+            context: self,
+            guard,
+        };
+        body(restore.context)
+    }
+
+    /// Checks the file `path` with the start guard, before an interpreter or
+    /// the shell runs it as a script. The guard does not see such a start.
+    ///
+    /// # Errors
+    ///
+    /// A file that the guard refuses gives the refusal.
+    pub fn check_program(&mut self, path: &str) -> io::Result<()> {
+        self.inner.host.check_file(path)
+    }
+
+    /// Checks `contents`, the bytes of the file `path`, with the start
+    /// guard. Use it when the caller runs the bytes itself, for example a
+    /// WebAssembly module.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that the guard refuses give the refusal.
+    pub fn check_contents(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.inner.host.check_contents(path, contents)
+    }
+
+    /// Returns the guard that [`Context::set_start_guard`] set, for a start
+    /// with a host outside the context.
+    pub fn start_guard(&self) -> Option<std::sync::Arc<dyn StartGuard>> {
+        self.inner.host.guard.clone()
     }
 
     /// Starts a hold for new messages. Held messages stay out of the conversion log.

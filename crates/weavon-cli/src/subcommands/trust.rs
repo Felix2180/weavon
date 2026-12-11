@@ -51,7 +51,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .working_directory()
         .map(|cwd| cwd.as_str().to_owned())
         .unwrap_or_default();
-    let shown = |path: &str| PathStyle::HOST.shown(path, &cwd);
+    let shown = |path: &str| weavon::terminal_text(&PathStyle::HOST.shown(path, &cwd)).into_owned();
     if list {
         return show_records(&store, &shown, &mut host);
     }

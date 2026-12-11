@@ -731,3 +731,23 @@ fn cached_host_read_regular_file_bounds_underlying_reads() {
         io::ErrorKind::FileTooLarge
     );
 }
+
+#[test]
+fn cached_host_passes_on_the_bytes_of_a_standard_stream() {
+    struct StreamProbe(Vec<(StandardStream, Vec<u8>)>);
+    impl Host for StreamProbe {
+        fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+            self.0.push((stream, bytes.to_vec()));
+        }
+    }
+    let mut host = CachedHost::new(StreamProbe(Vec::new()), BatchCache::new());
+    host.write_standard_stream(StandardStream::Output, b"out");
+    host.write_standard_stream(StandardStream::Error, b"err");
+    assert_eq!(
+        host.inner.0,
+        [
+            (StandardStream::Output, b"out".to_vec()),
+            (StandardStream::Error, b"err".to_vec()),
+        ]
+    );
+}

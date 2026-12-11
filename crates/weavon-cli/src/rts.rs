@@ -6,8 +6,6 @@
 //! not an option and for a `-R` option. Each option has no effect. Native
 //! mode does not read them.
 
-use std::io::Write;
-
 const OPTION_EXIT_CODE: i32 = 1;
 
 /// An error in `GHCRTS` comes before `--version`.
@@ -34,7 +32,7 @@ pub(crate) fn apply(program: &str, args: &mut Vec<String>) -> Option<i32> {
             None
         }
         Err(message) => {
-            let _ = std::io::stderr().write_all(message.as_bytes());
+            let _ = crate::stderr::text(&message);
             Some(OPTION_EXIT_CODE)
         }
     }
