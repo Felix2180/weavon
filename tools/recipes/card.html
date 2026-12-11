@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="$if(lang)$$lang$$else$en$endif$">
+<head>
+<meta charset="utf-8">
+<title>$pagetitle$</title>
+<style>
+body { margin: 0; }
+.card { box-sizing: border-box; width: 600px; height: 315px; padding: 32px; overflow: hidden;
+  font-family: system-ui, sans-serif; background: #f7f5f0; color: #1d1d1f; border: 1px solid #d6d3cc; }
+.card h1 { margin: 0 0 16px; font-size: 32px; line-height: 1.2; }
+.card p { margin: 0 0 12px; font-size: 18px; line-height: 1.4; }
+.card .byline { font-size: 14px; color: #5b5b60; }
+</style>
+</head>
+<body>
+<div class="card">
+<h1>$title$</h1>
+$if(description)$
+<p>$description$</p>
+$endif$
+<p class="byline">$for(author)$$author$$sep$, $endfor$$if(date)$ · $date$$endif$</p>
+</div>
+</body>
+</html>

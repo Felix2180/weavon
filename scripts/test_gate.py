@@ -166,6 +166,20 @@ class FontMetricsTests(GateTestCase):
                 self.assertIn("metric_widths.py", reason)
 
 
+class RecipesTests(GateTestCase):
+    @planted_fault("recipes")
+    def test_planted_fault_a_failed_recipe_fails_the_check(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="weavon-recipes-") as tmp:
+            root = Path(tmp)
+            (root / "tools/recipes").mkdir(parents=True)
+            (root / "tools/recipes/run_recipes.py").write_text("import sys\nprint('hot-folder: fail')\nsys.exit(1)\n", encoding="utf-8")
+            binary = root / "weavon"
+            binary.write_text("", encoding="utf-8")
+            ctx = gate.GateContext(root=root, profile="recipes", binary=binary, log_path=root / "log")
+            reason = self.assertFails(gate.CHECKS_BY_NAME["recipes"].run(ctx))
+            self.assertIn("run_recipes.py failed (exit 1)", reason)
+
+
 class WorkflowAuditTests(GateTestCase):
     def _seed_workflows(self, root: Path) -> None:
         for rel in [*gate.GATE_SCRIPTS, *gate.GATE_WORKFLOWS, *{key[0] for key in gate.workflow_audit.NON_CHECK_STEPS}]:

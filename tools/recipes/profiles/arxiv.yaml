@@ -1,0 +1,3 @@
+# arXiv: one standalone LaTeX source file for the arXiv TeX build.
+to: latex
+standalone: true

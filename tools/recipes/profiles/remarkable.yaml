@@ -1,0 +1,4 @@
+# reMarkable 2: a PDF page of 157 mm by 210 mm, the size of the screen.
+to: pdf
+variables:
+  pdf-css: "@page { size: 157mm 210mm; margin: 10mm; } body { font-size: 11pt; }"
