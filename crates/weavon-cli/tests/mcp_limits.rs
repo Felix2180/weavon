@@ -258,9 +258,6 @@ fn a_message_over_the_frame_limit_gets_an_error_and_the_session_goes_on() {
         json!({"input": "a", "to": "plain", "pad": "a".repeat(FRAME_LIMIT_OF_MAX_INPUT_1)}),
     );
     let ping = json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string();
-    // The frame of 1 MiB of escaped control characters and its conversion
-    // need about the memory limit that --max-input 1 gives, so the session
-    // sets a larger limit of its own.
     let session = mcp(
         &work,
         &["--max-input", "1", "--max-memory", "256"],
@@ -370,8 +367,6 @@ fn max_memory_must_be_a_positive_number_of_mebibytes() {
     assert_eq!(one.replies[0]["result"], json!({}));
 }
 
-/// A tool call that is larger than the memory limit gets the named error
-/// before a child reads it.
 #[test]
 fn a_call_larger_than_the_memory_limit_gets_the_named_error() {
     let work = Work::new("large-call");

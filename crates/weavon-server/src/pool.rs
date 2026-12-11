@@ -19,8 +19,6 @@ const KIND: &str = "http";
 /// replaced, because the allocator keeps freed memory.
 const REPLACE_AFTER_PEAK: u64 = 32 << 20;
 
-/// The time that a child gets after the deadline of its request to send
-/// its own timeout response, before the parent stops it.
 const KILL_GRACE: Duration = Duration::from_millis(250);
 
 pub(crate) struct HttpJob {
@@ -52,8 +50,6 @@ impl HttpJob {
             max_lua_memory_bytes: size()?,
             max_lua_filter_bytes: size()?,
         };
-        // The first request of the child does not pay for the start of the
-        // highlighting registry.
         crate::convert::prepare().map_err(io::Error::other)?;
         Ok(Self {
             config: ServerConfig {
@@ -109,8 +105,6 @@ impl Job for HttpJob {
     }
 }
 
-/// The reply of a routed request. After a caught panic or past its deadline
-/// the child is replaced.
 fn reply(routed: std::thread::Result<Response>, deadline: Deadline) -> Reply {
     Reply {
         last: routed.is_err() || deadline.remaining().is_zero(),
@@ -260,7 +254,6 @@ impl Pool {
                 decode_response(&payload).unwrap_or_else(|_| error_response(500, structured))
             }
             Outcome::MemoryStop => {
-                // A client cannot change the limit, so only the log names the option.
                 if self.native {
                     let hint = self.limit.message(LimitOptions::Memory);
                     let _ = writeln!(io::stderr(), "weavon server: {hint}");

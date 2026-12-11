@@ -1,9 +1,4 @@
 //! The memory limit of one conversion process.
-//!
-//! The `weavon` program counts its live heap and stops a conversion above
-//! the limit (see `weavon-cli`). This module holds only the value of the
-//! limit and the text of its error, so that each entry point gives the same
-//! error.
 
 use std::num::NonZeroU64;
 
@@ -14,9 +9,7 @@ const MIB: u64 = 1 << 20;
 pub const MEMORY_EXIT_CODE: i32 = 251;
 
 /// The start of the message of the Rust standard library when the allocator
-/// refuses an allocation. Above two times the limit the allocator refuses
-/// each allocation, so a child process that writes this line and then ends
-/// stopped at its memory limit.
+/// refuses an allocation.
 pub const ALLOCATION_FAILURE: &str = "memory allocation of";
 
 /// The largest live heap of one conversion process, in bytes.
@@ -76,9 +69,7 @@ impl MemoryLimit {
         self.0.get()
     }
 
-    /// Returns the ceiling of the allocator, two times the limit. The
-    /// watcher stops a conversion at the limit. The ceiling stops an
-    /// allocation that is too fast for the watcher.
+    /// Returns the ceiling of the allocator, two times the limit.
     pub fn ceiling(self) -> u64 {
         self.bytes().saturating_mul(2)
     }

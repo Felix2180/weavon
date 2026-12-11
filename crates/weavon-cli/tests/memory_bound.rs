@@ -42,8 +42,6 @@ fn probe() {
             )
             .unwrap();
             watcher.arm();
-            // Each part is far below the ceiling, and the probe waits above
-            // the limit, so only the watcher can end it.
             let mut parts = Vec::with_capacity(256);
             while live_bytes() <= limit.bytes() as usize {
                 parts.push(vec![1_u8; MIB as usize]);
@@ -62,8 +60,6 @@ fn probe() {
         "race" => {
             let watcher = Watcher::start(limit, OnStop::Exit).unwrap();
             watcher.arm();
-            // Each request is above the ceiling, so the allocator refuses
-            // each one. Two threads ask at the same time.
             let refused = || {
                 let mut bytes = Vec::<u8>::new();
                 bytes.try_reserve_exact(1 << 30).is_ok()
@@ -105,7 +101,6 @@ fn a_heap_over_the_limit_gives_the_exit_and_the_report_of_the_watcher() {
 fn an_allocation_that_passes_the_ceiling_during_a_refusal_stops_the_process() {
     let output = run_probe("race");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // A machine that runs one thread at a time can give no race.
     let no_race = output.status.success() && stderr.contains("passed the ceiling 0 times");
     assert!(
         no_race || output.status.code() == Some(MEMORY_EXIT_CODE),
@@ -153,7 +148,6 @@ fn convert_job(markdown: &str, to: &str) -> Vec<u8> {
         "name": "convert",
         "arguments": {"input": markdown, "from": "markdown", "to": to},
     });
-    // The job number, then the time left in milliseconds.
     let mut job = 1_u64.to_le_bytes().to_vec();
     job.extend_from_slice(&60_000_u64.to_le_bytes());
     field(&mut job, params.to_string().as_bytes());
@@ -167,8 +161,6 @@ fn markdown(paragraphs: usize) -> String {
         .repeat(paragraphs)
 }
 
-/// Starts a worker of `weavon mcp` with `limit` and returns it with its
-/// channel.
 fn child(limit: u64) -> (std::process::Child, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -215,7 +207,6 @@ fn a_child_converts_with_one_allocating_thread() {
     let (mut child, mut channel) = child(2048 * MIB);
     let pid = child.id();
     channel.write_all(&mcp_settings()).unwrap();
-    // The child is ready when its watcher runs, with three threads.
     let started = Instant::now();
     let mut idle = thread_count(pid);
     while idle.is_some_and(|count| count < 3) && started.elapsed() < Duration::from_secs(30) {
@@ -252,7 +243,6 @@ fn a_child_converts_with_one_allocating_thread() {
     assert_eq!(idle, 3);
 }
 
-/// The workers of `weavon server` also convert with one allocating thread.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_server_worker_converts_with_one_allocating_thread() {

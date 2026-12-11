@@ -3,13 +3,7 @@
 //! Above two times the limit the allocator refuses an allocation, and the
 //! standard library aborts the process. Only a parent can then give the
 //! named error, so the `weavon` program runs a conversion with a limit in a
-//! child process of itself. The child has the standard input and output of
-//! the parent. The parent passes the standard error of the child on, line by
-//! line.
-//!
-//! Before the child makes an output file or folder, it records the path in
-//! a file that the parent names. After a memory stop the parent removes each
-//! recorded path, so a stop leaves no partial output.
+//! child process of itself.
 
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
@@ -25,7 +19,6 @@ use weavon::memory::{ALLOCATION_FAILURE, MEMORY_EXIT_CODE, MemoryLimit};
 /// name converts as a file.
 const CHILD_ARGUMENT: &str = "__weavon-limited";
 
-/// The environment variable that names the record of the output paths.
 const RECORD_VARIABLE: &str = "WEAVON_OUTPUT_RECORD";
 
 /// The standard error that the parent keeps from an allocation failure on.
@@ -43,7 +36,6 @@ enum Role {
     },
 }
 
-/// No role (a library caller) watches the conversion in its own process.
 static ROLE: OnceLock<Role> = OnceLock::new();
 
 /// Sets the role of the `weavon` program from its arguments, and returns the
@@ -67,8 +59,6 @@ pub fn enter(args: Vec<String>) -> Vec<String> {
     args
 }
 
-/// Reads the arguments of a child: the stderr terminal flag, and the program
-/// name with the arguments of the conversion.
 fn child_args(args: &[String]) -> Option<(bool, Vec<String>)> {
     let [_, marker, program, stderr, rest @ ..] = args else {
         return None;
@@ -79,14 +69,6 @@ fn child_args(args: &[String]) -> Option<(bool, Vec<String>)> {
     })
 }
 
-/// Bounds the conversion of this process by `limit`. The parent runs the
-/// conversion in a child and returns its exit code. A child or a library
-/// caller starts the watcher, which writes `report` and ends the process
-/// above the limit, and returns `None`.
-///
-/// # Errors
-///
-/// The child or the watcher does not start.
 pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32>> {
     match ROLE.get() {
         Some(Role::Parent { args }) => run_child(args, &report).map(Some),
@@ -94,13 +76,10 @@ pub(crate) fn limit(limit: MemoryLimit, report: String) -> io::Result<Option<i32
     }
 }
 
-/// Returns `true` in the child process of a conversion with a limit.
 pub(crate) fn in_child() -> bool {
     matches!(ROLE.get(), Some(Role::Child { .. }))
 }
 
-/// Returns `true` when the standard error of the conversion is a terminal:
-/// in a child, the standard error of the parent.
 pub(crate) fn stderr_is_terminal() -> bool {
     match ROLE.get() {
         Some(Role::Child {
@@ -110,8 +89,6 @@ pub(crate) fn stderr_is_terminal() -> bool {
     }
 }
 
-/// Records `path` and each of its folders that does not exist yet. A child
-/// calls it before it makes an output file or folder.
 pub(crate) fn record_output(path: &Path) {
     let Some(Role::Child { record, .. }) = ROLE.get() else {
         return;
@@ -124,7 +101,6 @@ pub(crate) fn record_output(path: &Path) {
         .filter(|path| fs::symlink_metadata(path).is_err())
         .collect();
     if made.is_empty() {
-        // The child replaces an existing file.
         made.push(&path);
     }
     let mut text = String::new();
@@ -139,8 +115,6 @@ pub(crate) fn record_output(path: &Path) {
         .and_then(|mut file| file.write_all(text.as_bytes()));
 }
 
-/// Removes each recorded path, the last one first. A folder that still
-/// holds a file that the child did not make stays.
 fn remove_recorded(record: &Path) {
     let Ok(text) = fs::read_to_string(record) else {
         return;

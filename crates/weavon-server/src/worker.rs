@@ -1,18 +1,4 @@
 //! Conversions in child processes of the `weavon` program.
-//!
-//! A child starts as `weavon __weavon-worker KIND LIMIT`. Its standard input
-//! and output are empty, so a filter, a script or a library that writes to
-//! them reaches no reader. The parent listens on a loopback port and gives
-//! the port and a one-time key in [`CHANNEL_VARIABLE`]. The child connects
-//! and sends the key. On that connection the parent writes one settings
-//! frame, then one frame for each job, and the child writes one reply frame
-//! for each job. A frame is a little-endian `u64` length and the payload.
-//! A job and its reply start with the same job number.
-//!
-//! The child watches its live heap during each job (see `weavon-cli`). Over
-//! the limit it ends with [`MEMORY_EXIT_CODE`]. Over two times the limit its
-//! allocator aborts with the message of the standard library on standard
-//! error. The parent gives the same error for both.
 
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -40,10 +26,8 @@ pub fn is_worker_start(first: &str) -> bool {
 /// parent and the key that the child sends first.
 pub const CHANNEL_VARIABLE: &str = "WEAVON_WORKER_CHANNEL";
 
-/// The time that a new child has to connect to its parent.
 const CONNECT_TIME: Duration = Duration::from_secs(10);
 
-/// The time that a connection has to send the key.
 const KEY_TIME: Duration = Duration::from_secs(1);
 
 const ACCEPT_POLL: Duration = Duration::from_millis(1);
@@ -63,20 +47,18 @@ pub(crate) trait Job {
     fn run(&mut self, payload: &[u8]) -> Reply;
 }
 
-/// The reply of a job.
 pub(crate) struct Reply {
     pub(crate) payload: Vec<u8>,
-    /// The job passed its deadline or caught a panic, so the child does not
-    /// serve another job.
     pub(crate) last: bool,
 }
 
-/// Serves the jobs of a child of `kind` on standard input and standard
-/// output until the end of the input.
+/// Serves the jobs of a child of `kind` on the channel that
+/// [`CHANNEL_VARIABLE`] names, until the parent closes the channel.
 ///
 /// # Errors
 ///
-/// An unknown kind, a bad frame, or a read or write error of the streams.
+/// An unknown kind, no channel, a bad frame, or a read or write error of the
+/// channel.
 pub fn serve_child(kind: &str, guard: &dyn Guard) -> io::Result<()> {
     serve(
         &mut |settings| -> io::Result<Box<dyn Job>> {
@@ -106,7 +88,6 @@ fn serve(new_job: &mut NewJob<'_>, guard: &dyn Guard) -> io::Result<()> {
         let reply = job.run(fields.0);
         let Some(peak) = guard.finish() else {
             loop {
-                // The watcher ends the process.
                 std::thread::park();
             }
         };
@@ -125,11 +106,8 @@ fn serve(new_job: &mut NewJob<'_>, guard: &dyn Guard) -> io::Result<()> {
     Ok(())
 }
 
-/// The largest settings frame. The settings hold the Lua filters of a
-/// server, each of at most 64 KiB.
 const MAX_SETTINGS: u64 = 64 << 20;
 
-/// Connects a child to the channel that [`CHANNEL_VARIABLE`] names.
 fn connect() -> io::Result<TcpStream> {
     let value = std::env::var(CHANNEL_VARIABLE).map_err(|_| invalid("no channel variable"))?;
     let (port, key) = value
@@ -144,15 +122,11 @@ fn connect() -> io::Result<TcpStream> {
     Ok(channel)
 }
 
-/// Returns a key that only this process knows: two SipHash values with the
-/// random keys of a new [`RandomState`].
 fn new_key() -> String {
     let state = RandomState::new();
     format!("{:016x}{:016x}", state.hash_one(1_u8), state.hash_one(2_u8))
 }
 
-/// Accepts the connection of `process` that sends `key`, and refuses each
-/// other connection.
 fn accept(
     listener: &TcpListener,
     key: &str,
@@ -191,8 +165,7 @@ fn accept(
 /// Where a server runs the conversion of a request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Isolation {
-    /// In the server process, with the limits of `Limits` only. The library
-    /// and its tests use this mode.
+    /// In the server process, with the limits of `Limits` only.
     #[default]
     InProcess,
     /// In child processes of this program, the `weavon` program, each with
@@ -221,8 +194,6 @@ impl Outcome {
 const STDERR_TAIL: usize = 4096;
 
 const STOP_POLL: Duration = Duration::from_millis(50);
-/// The time that a child that closed its channel gets to exit, so that its
-/// exit code tells why it stopped.
 const EXIT_TIME: Duration = Duration::from_secs(1);
 const EXIT_POLL: Duration = Duration::from_millis(5);
 
@@ -231,7 +202,6 @@ pub(crate) struct Child {
     channel: Option<BufWriter<TcpStream>>,
     replies: Option<Receiver<io::Result<Option<Vec<u8>>>>>,
     tail: Option<JoinHandle<Vec<u8>>>,
-    /// The number of the last job.
     job: u64,
     /// The memory limit of the child in bytes.
     limit: u64,
@@ -274,7 +244,6 @@ impl Child {
         let channel = accept(&listener, &key, &mut child.process)?;
         drop(listener);
         let mut reader = BufReader::new(channel.try_clone()?);
-        // The child cannot hold a larger reply.
         let max_reply = limit.ceiling();
         let (sender, replies) = mpsc::channel();
         thread::Builder::new()
@@ -304,8 +273,6 @@ impl Child {
         channel.flush()
     }
 
-    /// Runs the job with the payload `job`, in parts, so that a caller
-    /// does not copy a large part into one buffer.
     pub(crate) fn run(
         &mut self,
         job: &[&[u8]],
@@ -320,8 +287,6 @@ impl Child {
         let number = self.job.to_le_bytes();
         let mut parts = vec![number.as_slice()];
         parts.extend_from_slice(job);
-        // A child that stopped early closed its channel, so a write error
-        // tells nothing that its exit does not tell.
         let _ = self.write(&parts);
         let Some(replies) = &self.replies else {
             return Outcome::Failed("the conversion process has no channel".to_owned());
@@ -365,8 +330,6 @@ impl Child {
         }
     }
 
-    /// Closes the channel, waits up to `grace` for the child to exit, and
-    /// kills it when it still runs.
     fn end(&mut self, grace: Duration) -> (io::Result<ExitStatus>, Vec<u8>) {
         drop(self.channel.take());
         let until = Instant::now() + grace;
@@ -407,8 +370,6 @@ pub(crate) fn run_once(
     }
 }
 
-/// Splits a reply frame into the job number, the peak, the last flag and
-/// the payload.
 fn split_reply(mut frame: Vec<u8>) -> Option<(u64, u64, bool, Vec<u8>)> {
     let mut fields = Decoder(&frame);
     let number = fields.u64().ok()?;
@@ -462,14 +423,12 @@ fn read_tail(mut stream: impl Read) -> Vec<u8> {
     tail
 }
 
-/// Writes one frame with the payload `parts`.
 pub(crate) fn write_frame(output: &mut dyn Write, parts: &[&[u8]]) -> io::Result<()> {
     let length: usize = parts.iter().map(|part| part.len()).sum();
     output.write_all(&(length as u64).to_le_bytes())?;
     parts.iter().try_for_each(|part| output.write_all(part))
 }
 
-/// Reads one frame of at most `max` bytes, or `None` at the end of `input`.
 pub(crate) fn read_frame(input: &mut dyn BufRead, max: u64) -> io::Result<Option<Vec<u8>>> {
     if input.fill_buf()?.is_empty() {
         return Ok(None);
@@ -609,8 +568,6 @@ mod tests {
         }
     }
 
-    /// The name of the test that is the child of
-    /// `a_child_that_closes_its_channel_before_its_exit_gets_time_to_exit`.
     const SLOW_EXIT_CHILD: &str = "a_slow_exit_child_closes_its_channel";
 
     #[test]

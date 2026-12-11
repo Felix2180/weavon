@@ -1,12 +1,5 @@
 //! The memory limit of the `weavon` program, with the counting allocator and
 //! the watcher thread.
-//!
-//! The allocator counts the live heap of the process. A conversion for a
-//! different party runs in a child process with one allocating thread, and
-//! the watcher stops the process with [`MEMORY_EXIT_CODE`] when the live heap
-//! passes the limit. The allocator refuses an allocation above two times
-//! the limit, so an allocation that is faster than the watcher aborts the
-//! process. The parent gives the same error for the abort.
 
 pub mod child;
 pub(crate) mod rts;
@@ -47,8 +40,7 @@ pub fn live_bytes() -> usize {
 pub enum OnStop {
     /// Nothing. The exit code tells the parent.
     Exit,
-    /// Writes these bytes to standard error. They are ready before the
-    /// conversion starts, so the watcher does not allocate.
+    /// Writes these bytes to standard error.
     Report(Box<[u8]>),
 }
 
@@ -154,9 +146,6 @@ fn watch(state: &State, on_stop: &OnStop) {
 
 static PROCESS_WATCHER: OnceLock<Watcher> = OnceLock::new();
 
-/// Bounds a native conversion by `--max-memory`. Returns the exit code of
-/// the child process that ran the conversion, or `None` when this process
-/// runs it.
 pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Option<i32>> {
     let Some(limit) = limit else {
         return Ok(None);
@@ -164,8 +153,6 @@ pub(crate) fn limit_conversion(limit: Option<MemoryLimit>) -> weavon::Result<Opt
     let mut report = limit.message(LimitOptions::Memory);
     report.push('\n');
     match child::limit(limit, report.clone()) {
-        // The settings files took the live heap above the ceiling before
-        // the watch started.
         Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
             let _ = io::stderr().write_all(report.as_bytes());
             Ok(Some(MEMORY_EXIT_CODE))
@@ -219,7 +206,6 @@ pub(crate) fn serve_child(arguments: &[String]) -> i32 {
         .and_then(|watcher| weavon_server::worker::serve_child(kind, &watcher));
     match served {
         Ok(()) => 0,
-        // A frame that the ceiling refuses is a memory stop also.
         Err(error) if error.kind() == io::ErrorKind::OutOfMemory => MEMORY_EXIT_CODE,
         Err(error) => {
             let _ = writeln!(io::stderr(), "weavon: worker: {error}");

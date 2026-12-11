@@ -46,8 +46,6 @@ impl McpServer {
                 "The server runs {MAX_CHILDREN} tool calls at one time. Send the call again when one ends."
             ))));
         };
-        // The arguments are seldom longer than their message, so the copy
-        // does not grow its buffer while the message is in memory.
         let params = params.map_or_else(
             || "null".to_owned(),
             |params| {
@@ -106,8 +104,6 @@ impl ChildJob {
         settings.0
     }
 
-    /// Returns the start of a job: the time left and the length of the
-    /// parameters, which follow it.
     fn job_head(time_left: Duration, params: &str) -> Vec<u8> {
         let mut head = Encoder::default();
         head.u64(u64::try_from(time_left.as_millis()).unwrap_or(u64::MAX));
@@ -115,7 +111,6 @@ impl ChildJob {
         head.0
     }
 
-    /// Decodes a reply. The text of a result keeps the buffer of the reply.
     fn reply(mut payload: Vec<u8>) -> io::Result<Result<String, Fail>> {
         let mut reply = Decoder(&payload);
         if !reply.flag()? {
@@ -150,7 +145,6 @@ impl crate::worker::Job for ChildJob {
                 reply.str(&message);
             }
         }
-        // Each tool call has a child of its own.
         worker::Reply {
             payload: reply.0,
             last: true,

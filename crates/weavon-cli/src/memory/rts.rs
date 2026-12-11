@@ -1,11 +1,7 @@
 //! The run time system options of Pandoc in compat mode, which come from
 //! `+RTS ... -RTS` on the command line and from the `GHCRTS` variable.
 //!
-//! Pandoc reads these options before its own options. Weavon reads them
-//! from the same places and checks each option with the rules of the
-//! oracle in [`effect`]. `-M<size>` sets the memory limit of the
-//! conversion, and each other option has no effect. Native mode does not
-//! read them.
+//! Pandoc reads these options before its own options.
 
 use std::io::Write;
 
@@ -29,7 +25,6 @@ const SIGNED_MAX: u64 = i64::MAX as u64;
 struct Options {
     args: Vec<String>,
     max_heap: Option<u64>,
-    /// The messages of options that do not stop the program.
     warnings: String,
     /// `--info` stops the program with exit 0 after the options.
     info: bool,
@@ -41,30 +36,21 @@ enum Effect {
     None,
     /// `-M`: the heap limit in bytes.
     MaxHeap(u64),
-    /// `-A`: the allocation area in bytes.
     AllocationArea(f64),
-    /// `--info`.
     Info,
-    /// A message, and the program goes on.
     Warning(String),
     /// The oracle reads the other options of the same source, then stops
-    /// with exit 1 and the usage text of its run time system. Weavon writes
-    /// the message without the usage text.
+    /// with exit 1 and the usage text of its run time system.
     Error(String),
     /// The oracle stops at once with exit 1.
     Stop(String),
 }
 
-/// Returns `true` when no run time system option can apply before the
-/// command line: in native mode, and in compat mode without `GHCRTS`. An
-/// error in `GHCRTS` comes before `--version`.
+/// An error in `GHCRTS` comes before `--version`.
 pub(crate) fn no_options(mode: weavon::CompatMode) -> bool {
     mode.is_native() || std::env::var_os("GHCRTS").is_none()
 }
 
-/// Reads the run time system options of `args`, the program name and its
-/// arguments, in compat mode. Removes them from `args` and bounds the
-/// conversion by `-M`. Returns the exit code when the program must stop.
 pub(crate) fn apply(program: &str, args: &mut Vec<String>) -> Option<i32> {
     let variable = std::env::var(crate::native::COMPAT_VARIABLE).ok();
     let rest = args.get(1..).unwrap_or_default();
@@ -322,7 +308,6 @@ fn effect(program: &str, option: &str) -> Effect {
     }
 }
 
-/// Returns what the oracle does with `--name`, a long option.
 fn long_effect(program: &str, option: &str, name: &str) -> Effect {
     match name {
         "info" => Effect::Info,
@@ -372,9 +357,6 @@ fn sized(text: &str, min: u64, max: u64) -> Option<f64> {
     in_range.then_some(bytes)
 }
 
-/// Reads the size of `-M<size>` with [`sized`]. Returns the bytes, rounded
-/// down to a page of [`MIN_HEAP`] bytes, or `None` for a size under
-/// [`MIN_HEAP`]. A size above `u64::MAX` gives `u64::MAX`.
 fn heap_size(text: &str) -> Option<u64> {
     // The cast gives `u64::MAX` for a larger number.
     let bytes = sized(text, MIN_HEAP, u64::MAX)? as u64;
@@ -398,7 +380,6 @@ fn c_integer(text: &str) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
-/// Returns `true` when `strtod` reads a number at the start of `text`.
 fn starts_with_number(text: &str) -> bool {
     let text = text.trim_start();
     let body = text.strip_prefix(['+', '-']).unwrap_or(text);

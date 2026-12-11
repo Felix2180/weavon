@@ -6763,22 +6763,10 @@
       "reason": "the size of a word in the -M units of the GHC run time system"
     },
     {
-      "path": "crates/weavon-cli/tests/mcp_limits.rs",
-      "text": "    // The frame of 1 MiB of escaped control characters and its conversion",
-      "class": "not-a-fact",
-      "reason": "test input size"
-    },
-    {
       "path": "crates/weavon-cli/tests/server_memory.rs",
       "text": "/// memory stop. The PDF writer takes more than the timeout of one second.",
       "class": "not-a-fact",
       "reason": "the --timeout value that the test passes"
-    },
-    {
-      "path": "crates/weavon-server/src/worker.rs",
-      "text": "/// server, each of at most 64 KiB.",
-      "class": "not-a-fact",
-      "reason": "stack size constant of the threads of a worker"
     },
     {
       "path": "crates/weavon-server/tests/loopback/connections.rs",

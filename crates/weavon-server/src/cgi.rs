@@ -32,7 +32,6 @@ pub fn run_cgi(isolation: &Isolation) -> io::Result<()> {
     let response = if timeout == 0 {
         Response::empty(503)
     } else {
-        // The body read waits for the client, so it runs under the deadline too.
         let program = match isolation {
             Isolation::InProcess => None,
             Isolation::Children(program) => Some(program.clone()),

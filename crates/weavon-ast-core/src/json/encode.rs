@@ -26,8 +26,6 @@ pub fn write_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-/// Appends the escaped text straight to `out`, so that a long string has no
-/// second copy.
 #[cold]
 #[inline(never)]
 fn write_escaped_str_slow(out: &mut String, text: &str) {
@@ -36,7 +34,6 @@ fn write_escaped_str_slow(out: &mut String, text: &str) {
     let mut start = 0;
     let mut next = super::swar::find_special(bytes, 0);
     while let Some(index) = next {
-        // A special byte is ASCII, so each cut is at a character boundary.
         out.push_str(text.get(start..index).unwrap_or_default());
         let byte = bytes[index];
         match byte {

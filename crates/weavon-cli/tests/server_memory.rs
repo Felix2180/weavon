@@ -20,7 +20,6 @@ use weavon_server::{CompatMode, ServerConfig, bind_server};
 
 const MEMORY_ERROR: &str = "The conversion needs more than 32 MiB of memory.";
 
-/// The server process and its log.
 struct Server(Child, BufReader<ChildStderr>);
 
 impl Drop for Server {
@@ -173,7 +172,6 @@ fn base64(bytes: &[u8]) -> String {
     text
 }
 
-/// A Lua string literal with each byte as a decimal escape.
 fn lua_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("\\{byte}")).collect()
 }
@@ -189,8 +187,6 @@ fn text_that_a_filter_writes_to_standard_output_does_not_reach_a_client() {
     let server = bind_server(&config).expect("the server starts");
     let address = server.local_addr().to_string();
 
-    // A whole reply frame of a worker: a length, then a peak of 0, a status,
-    // a header count, and a body.
     let mut reply = Vec::new();
     for value in [0_u64, 200, 0] {
         reply.extend_from_slice(&value.to_le_bytes());
@@ -237,7 +233,6 @@ fn text_that_a_filter_writes_to_standard_output_does_not_reach_a_client() {
     }
 }
 
-/// The process identifiers of the workers of `server`, in order.
 #[cfg(unix)]
 fn workers(server: &Server) -> Vec<u32> {
     let output = Command::new("pgrep")
@@ -252,8 +247,6 @@ fn workers(server: &Server) -> Vec<u32> {
     pids
 }
 
-/// Waits until the server has 4 workers that are not all of `before`, and
-/// returns them.
 #[cfg(unix)]
 fn replaced_workers(server: &Server, before: &[u32]) -> Vec<u32> {
     let started = std::time::Instant::now();
@@ -267,7 +260,6 @@ fn replaced_workers(server: &Server, before: &[u32]) -> Vec<u32> {
     after
 }
 
-/// The resident memory of the process `pid` in MiB.
 #[cfg(unix)]
 fn resident_mib(pid: u32) -> u64 {
     let output = Command::new("ps")

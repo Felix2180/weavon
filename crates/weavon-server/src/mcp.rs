@@ -282,9 +282,6 @@ impl McpServer {
         self.respond(rpc::parse(bytes), bytes.len()).0
     }
 
-    /// Handles a parsed message of `message_len` bytes like
-    /// [`McpServer::handle`]. The flag is `true` when an `initialize`
-    /// request succeeded.
     fn respond(
         &self,
         parsed: Result<JsonTape<'_>, String>,
@@ -340,7 +337,6 @@ impl McpServer {
         context
     }
 
-    /// Runs a tool call of a message of `message_len` bytes.
     fn tools_call(
         &self,
         call: Call<'_>,
