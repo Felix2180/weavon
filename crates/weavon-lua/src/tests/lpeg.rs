@@ -525,3 +525,143 @@ pattern nil nil nil nil nil nil 2 nil nil nil 2 nil nil nil nil nil
         assert!(stdout.contains(&format!("{mode}\n{LINES}")), "{stdout}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs only as the child of the test below, which the rust-tests check of scripts/gate.py runs"]
+fn child_evaluates_deep_substitutions_on_a_small_stack() {
+    const SCRIPT: &str = r#"
+        lpeg.setmaxstack(1000000)
+        local substitution = lpeg.P{ 'S', S = lpeg.Cs('(' * lpeg.V'S' * ')' + 'a') }
+        local format = lpeg.P{ 'S', S = (('(' * lpeg.V'S' * ')') + lpeg.C'a') / '%1' }
+        local results = {}
+        for _, depth in ipairs {150, 100000} do
+          local subject = ('('):rep(depth) .. 'a' .. (')'):rep(depth)
+          for _, p in ipairs {substitution, format} do
+            local ok, value = pcall(lpeg.match, p, subject)
+            results[#results + 1] = ok and (value == subject and 'kept' or value)
+              or (tostring(value):match('subcapture nesting too deep') or value)
+          end
+        end
+        return table.concat(results, ' ')
+        "#;
+    if !super::host::in_child() {
+        return;
+    }
+    let stack = super::stack_or_rust_min_stack(2 << 20, 8 << 20);
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        let result = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || eval(&state(mode), SCRIPT))
+            .unwrap()
+            .join()
+            .unwrap();
+        println!("{mode:?} {result}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn deep_substitutions_give_a_lua_error_on_a_small_stack() {
+    let output = super::host::run_child_test(
+        "tests::lpeg::child_evaluates_deep_substitutions_on_a_small_stack",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for mode in ["Full", "Restricted", "Sandboxed"] {
+        assert!(
+            stdout.contains(&format!(
+                "{mode} kept a subcapture nesting too deep subcapture nesting too deep\n"
+            )),
+            "{stdout}"
+        );
+    }
+}
+
+/// Pandoc 3.14 gives a result for string and substitution captures at the depth
+/// of this test. LPeg refuses other captures that nest deeper than MAXRECLEVEL.
+#[test]
+fn deep_string_and_substitution_captures_give_the_result_of_pandoc() {
+    const SCRIPT: &str = r#"
+        lpeg.setmaxstack(1000000)
+        local substitution = lpeg.P{ 'S', S = lpeg.Cs('(' * lpeg.V'S' * ')' + 'a') }
+        local format = lpeg.P{ 'S', S = (('(' * lpeg.V'S' * ')') + lpeg.C'a') / '%1' }
+        local nested = lpeg.P{ 'S', S = lpeg.C('(' * lpeg.V'S' * ')' + 'a') }
+        local subject = ('('):rep(10000) .. 'a' .. (')'):rep(10000)
+        local results = {}
+        for _, p in ipairs {substitution, format} do
+          local ok, value = pcall(lpeg.match, p, subject)
+          results[#results + 1] = ok and #value or value
+        end
+        local _, message = pcall(lpeg.match, nested, ('('):rep(250) .. 'a' .. (')'):rep(250))
+        results[#results + 1] = message:match('subcapture nesting too deep') or message
+        return table.concat(results, ' ')
+        "#;
+    for mode in [Mode::Full, Mode::Restricted, Mode::Sandboxed] {
+        let result = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || eval(&state(mode), SCRIPT))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(result, "20001 1 subcapture nesting too deep", "{mode:?}");
+    }
+}
+
+#[test]
+fn the_compilation_of_a_long_sequence_counts_its_work() {
+    let limits = RuntimeLimits {
+        max_instructions: Some(2_000_000_000),
+        max_memory: Some(128 << 20),
+    };
+    let runtime = LuaRuntime::with_limits(Mode::Restricted, limits).unwrap();
+    let lua = runtime.lua();
+    let compile: mlua::Function = lua
+        .load(
+            "local p = lpeg.P'x' for _ = 1, 5000 do p = p * 'y' end \
+             return function() return lpeg.match(p, 'x') end",
+        )
+        .eval()
+        .unwrap();
+    let steps = || {
+        lua.app_data_ref::<std::rc::Rc<crate::runtime::VmControl>>()
+            .unwrap()
+            .steps_charged()
+    };
+    let before = steps();
+    compile.call::<()>(()).unwrap();
+    let charged = steps() - before;
+    assert!(
+        charged >= 1_000_000,
+        "the compilation charged {charged} steps"
+    );
+}
+
+#[test]
+#[ignore = "a time measurement"]
+fn a_match_time_capture_drops_its_values_in_linear_time() {
+    let runtime = state(Mode::Full);
+    let seconds = |size: usize| -> f64 {
+        eval(
+            &runtime,
+            &format!(
+                "local inner = lpeg.Cmt(lpeg.P'x', function(_, i) return i, 1 end) \
+                 local outer = lpeg.Cmt(inner^0, function() return true end) \
+                 local subject, best = ('x'):rep({size}), math.huge \
+                 for _ = 1, 5 do \
+                   local start = os.clock() lpeg.match(outer, subject) \
+                   best = math.min(best, os.clock() - start) \
+                 end \
+                 return best"
+            ),
+        )
+        .parse()
+        .unwrap()
+    };
+    let small = seconds(3000);
+    let large = seconds(30000);
+    assert!(
+        large < 30.0 * small.max(0.0001),
+        "{small} s for 3000 values, {large} s for 30000"
+    );
+}

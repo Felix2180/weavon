@@ -3,7 +3,7 @@ use weavon_core::Error;
 
 use crate::{INSTRUCTION_LIMIT_MESSAGE, LuaRuntime, Mode, RuntimeLimits};
 
-const SOURCES: [(&str, &str); 5] = [
+const SOURCES: [(&str, &str); 7] = [
     (
         "lbaselib.c",
         include_str!(concat!(env!("OUT_DIR"), "/lbaselib_inst.c")),
@@ -24,9 +24,17 @@ const SOURCES: [(&str, &str); 5] = [
         "lutf8lib.c",
         include_str!(concat!(env!("OUT_DIR"), "/lutf8lib_inst.c")),
     ),
+    (
+        "lpcap.c",
+        include_str!(concat!(env!("OUT_DIR"), "/lpeg/lpcap.c")),
+    ),
+    (
+        "lptree.c",
+        include_str!(concat!(env!("OUT_DIR"), "/lpeg/lptree.c")),
+    ),
 ];
 
-const BOUNDED: [(&str, &str, &str); 14] = [
+const BOUNDED: &[(&str, &str, &str)] = &[
     // The names of the conversion specifiers.
     (
         "loslib.c",
@@ -79,6 +87,99 @@ const BOUNDED: [(&str, &str, &str); 14] = [
         "utf8_decode",
         "for (; c & 0x40; c <<= 1) {  /* while it needs continuation bytes... */",
     ),
+    // Each step calls pushcapture, which polls.
+    (
+        "lpcap.c",
+        "pushnestedvalues",
+        "while (capinside(head, cs->cap))",
+    ),
+    ("lpcap.c", "foldcap", "while (capinside(head, cs->cap)) {"),
+    ("lpcap.c", "getcaptures", "do {  /* collect their values */"),
+    // One step for each value that pushcapture pushed.
+    (
+        "lpcap.c",
+        "tablecap",
+        "for (i = k; i > 0; i--)  /* store all values into table */",
+    ),
+    // At most MAXLOP captures.
+    (
+        "lpcap.c",
+        "capvisible",
+        "while (i-- > 0 && cap-- > cs->ocap) {",
+    ),
+    // Each capture one time, before the match removes it.
+    ("lpcap.c", "finddyncap", "for (; cap < last; cap++) {"),
+    // The function charges the steps of the loop with weavon_lpeg_polls.
+    ("lpcap.c", "findopen", "for (;;) {"),
+    (
+        "lpcap.c",
+        "nextcap",
+        "for (;;) {  /* look for corresponding close */",
+    ),
+    (
+        "lpcap.c",
+        "nextcap",
+        "for (next = cap + 1; capinside(cap, next); next++)",
+    ),
+    (
+        "lpcap.c",
+        "findback",
+        "while (cap-- > cs->ocap) {  /* repeat until end of list */",
+    ),
+    (
+        "lpcap.c",
+        "stringcap",
+        "for (i = 0; i < len; i++) {  /* traverse format string */",
+    ),
+    ("lpcap.c", "substcap", "while (capinside(head, cs->cap)) {"),
+    // Each step calls nextcap, which charges, except at most MAXSTRCAPS steps.
+    (
+        "lpcap.c",
+        "getstrcaps",
+        "while (capinside(head, cs->cap)) {",
+    ),
+    // newtree charged the nodes that the loop fills.
+    (
+        "lptree.c",
+        "fillseq",
+        "for (i = 0; i < n - 1; i++) {  /* initial n-1 copies of Seq tag; Seq ... */",
+    ),
+    ("lptree.c", "lp_star", "while (n--)  /* repeat 'n' times */"),
+    (
+        "lptree.c",
+        "lp_star",
+        "for (; n > 1; n--) {  /* repeat (n - 1) times */",
+    ),
+    (
+        "lptree.c",
+        "lp_constcapture",
+        "for (i = 1; i <= n - 1; i++) {",
+    ),
+    // newcharset stops at CHARSETSIZE, lp_utfr at the ASCII range, and createcat at UCHAR_MAX.
+    (
+        "lptree.c",
+        "newcharset",
+        "for (i = 0; i < info.size; i++) {",
+    ),
+    ("lptree.c", "lp_utfr", "for (f = (int)from; f <= to; f++)"),
+    ("lptree.c", "createcat", "for (c = 0; c <= UCHAR_MAX; c++)"),
+    // A grammar has at most MAXRULES rules.
+    (
+        "lptree.c",
+        "buildgrammar",
+        "for (i = 0; i < n; i++) {  /* add each rule into new tree */",
+    ),
+    (
+        "lptree.c",
+        "verifyerror",
+        "for (i = npassed - 1; i >= 0; i--) {  /* search for a repetition */",
+    ),
+    ("lptree.c", "verifyerror", "for (j = i - 1; j >= 0; j--) {"),
+    (
+        "lptree.c",
+        "verifygrammar_walk",
+        "for (rule = sib1(grammar); rule->tag == TRule; rule = sib2(rule)) {",
+    ),
 ];
 
 fn function_name(line: &str) -> Option<&str> {
@@ -115,7 +216,7 @@ fn each_loop_of_a_library_function_polls_the_limits() {
             let end = (index + 3).min(lines.len());
             if lines[index..end]
                 .iter()
-                .any(|line| line.contains("WEAVON_POLL"))
+                .any(|line| line.contains("WEAVON_POLL") || line.contains("weavon_charge"))
             {
                 continue;
             }
@@ -206,6 +307,54 @@ fn a_long_loop_of_a_library_function_stops_at_the_instruction_limit() {
             "tonumber",
             Mode::Restricted,
             "local s = ('1'):rep(MB) for _ = 1, 20 do tonumber(s, 2) end",
+        ),
+        (
+            "lpeg.S",
+            Mode::Restricted,
+            "local s = ('x'):rep(MB) for _ = 1, 20 do lpeg.S(s) end",
+        ),
+        (
+            "lpeg.R",
+            Mode::Restricted,
+            "local r = {} for i = 1, 30000 do r[i] = '\\0\\255' end \
+             for _ = 1, 20 do lpeg.R(table.unpack(r)) end",
+        ),
+        (
+            "lpeg.P",
+            Mode::Restricted,
+            "local s = ('x'):rep(MB) for _ = 1, 50 do lpeg.P(s) end",
+        ),
+        (
+            "lpeg repetition",
+            Mode::Restricted,
+            "local p = lpeg.P(('x'):rep(1000)) for _ = 1, 50 do local _ = p^1000 end",
+        ),
+        (
+            "lpeg sequence",
+            Mode::Restricted,
+            "local p = lpeg.P'x' for _ = 1, 8000 do p = p * 'y' end",
+        ),
+        (
+            "lpeg constant captures",
+            Mode::Restricted,
+            "local p = lpeg.P(true) for i = 1, 5000 do p = p * lpeg.Cc(i) end",
+        ),
+        (
+            "lpeg back reference",
+            Mode::Restricted,
+            "local p = lpeg.Cg(lpeg.Cc(1), 'n') * (lpeg.Cb'n' * 'y')^0 \
+             lpeg.match(p, ('y'):rep(20000))",
+        ),
+        (
+            "lpeg named group",
+            Mode::Restricted,
+            "local p = lpeg.Cg(lpeg.Cg(lpeg.C'x'^0, 'inner'), 'n') * (lpeg.Cb'n' * 'y')^0 \
+             lpeg.match(p, ('x'):rep(1 << 18) .. ('y'):rep(100))",
+        ),
+        (
+            "lpeg string capture",
+            Mode::Restricted,
+            "local p = lpeg.C'a' / ('x'):rep(MB) for _ = 1, 50 do lpeg.match(p, 'a') end",
         ),
     ];
     let limits = RuntimeLimits {
