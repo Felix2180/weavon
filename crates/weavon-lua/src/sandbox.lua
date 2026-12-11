@@ -110,17 +110,15 @@ local function close(file)
 end
 
 -- Writes the bytes of a file that the garbage collector found. Lua runs
--- no hook during a finalizer, so the limits cannot stop this function. It
--- reads only raw fields of the expected types and calls no metamethod,
--- because a script can change each field of the file table.
+-- no hook during a finalizer, so the work on the text is in `concat`,
+-- whose loop polls the limits. The function reads only raw fields of the
+-- expected types and calls no metamethod, because a script can change
+-- each field of the file table.
 local function collect(file)
   local path, data, tail = file_paths[file], rawget(file, 'data'), rawget(file, 'tail')
   if type(path) ~= 'string' or type(data) ~= 'string' or type(tail) ~= 'table'
       or getmetatable(tail) ~= nil then
     return false
-  end
-  for index = 1, #tail do
-    if type(rawget(tail, index)) ~= 'string' then return false end
   end
   local ok = op('write', path, data .. concat(tail))
   return ok == true

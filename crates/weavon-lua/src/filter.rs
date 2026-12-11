@@ -411,6 +411,9 @@ fn run_scoped_op(
     os: &RefCell<Os>,
     arguments: Variadic<Value>,
 ) -> mlua::Result<MultiValue> {
+    if let (ScopedOp::Warn | ScopedOp::Print, Some(Value::String(text))) = (op, arguments.first()) {
+        crate::vfs::charge_bytes(lua, text.as_bytes().len())?;
+    }
     if matches!(op, ScopedOp::Warn) {
         if let Some(Value::String(message)) = arguments.first()
             && let Ok(mut context) = context.try_borrow_mut()

@@ -68,6 +68,13 @@ fn integer(arguments: &[Value], index: usize) -> Option<i64> {
     }
 }
 
+/// Charges a host read or write of `bytes` bytes: one step for each 64
+/// bytes, as `string.sub` charges a copy.
+pub(crate) fn charge_bytes(lua: &Lua, bytes: usize) -> mlua::Result<()> {
+    crate::runtime::charge_host_work(lua, (bytes / 64) as u64)
+        .map_err(|error| mlua::Error::runtime(error.text()))
+}
+
 /// Runs one operation of the Lua code of sandboxed mode.
 pub(crate) fn call(
     lua: &Lua,
@@ -86,7 +93,10 @@ pub(crate) fn call(
                 Err(error) => return failure(lua, "", &error),
             };
             match read(host, &path, max_read) {
-                Ok(bytes) => success([Value::String(lua.create_string(bytes)?)]),
+                Ok(bytes) => {
+                    charge_bytes(lua, bytes.len())?;
+                    success([Value::String(lua.create_string(bytes)?)])
+                }
                 Err(error) => failure(lua, &path, &error),
             }
         }
@@ -96,7 +106,10 @@ pub(crate) fn call(
                 Err(error) => return failure(lua, "", &error),
             };
             let contents = match arguments.get(1) {
-                Some(Value::String(value)) => value.as_bytes().to_vec(),
+                Some(Value::String(value)) => {
+                    charge_bytes(lua, value.as_bytes().len())?;
+                    value.as_bytes().to_vec()
+                }
                 _ => Vec::new(),
             };
             match write(host, &path, &contents) {
@@ -165,6 +178,7 @@ pub(crate) fn call(
                 StandardStream::Error
             };
             if let Some(Value::String(bytes)) = arguments.first() {
+                charge_bytes(lua, bytes.as_bytes().len())?;
                 host.write_standard_stream(stream, &bytes.as_bytes());
             }
             success([Value::Boolean(true)])

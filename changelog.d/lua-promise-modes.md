@@ -13,6 +13,9 @@
   libraries counts against the instruction limit of the script and stops
   at its deadline. Examples are `string.pack`, `table.unpack` and
   `utf8.codes`.
+- With `--sandbox`, and in `weavon server`, the text that a Lua script
+  reads or writes through the host counts against the instruction limit
+  of the script. This includes `print`, `warn` and the finalizer of a file.
 
 ### Fixed
 
