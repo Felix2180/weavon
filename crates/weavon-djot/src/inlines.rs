@@ -134,6 +134,21 @@ struct Scan<'a> {
     limit: usize,
 }
 
+/// The character at the scan position and its neighbours. Each `*_at` method
+/// of `Scan` reads one construct that starts at `pos` and returns the position
+/// after it, or `None` when the construct does not start there.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    pos: usize,
+    /// The source from `pos`.
+    text: &'a str,
+    c: char,
+    /// The source after `c`.
+    after: &'a str,
+    prev: Option<char>,
+    next: Option<char>,
+}
+
 fn pos_get(map: &[(usize, usize)], key: usize) -> Option<usize> {
     let idx = map.binary_search_by_key(&key, |&(k, _)| k).ok()?;
     Some(map[idx].1)
@@ -246,360 +261,440 @@ impl Scan<'_> {
             let text = weavon_core::shared::str_from(self.source, pos);
             let Some(c) = text.chars().next() else { break };
             let after = weavon_core::shared::str_from(text, c.len_utf8());
-            let prev = weavon_core::shared::str_to(self.source, pos)
-                .chars()
-                .next_back();
-            let next = after.chars().next();
-            if c == '\\' && next.is_some_and(|c| matches!(c, ' ' | '\t' | '\n')) {
-                let rest = after.trim_start_matches([' ', '\t']);
-                if let Some(rest) = rest.strip_prefix('\n') {
-                    self.emit(Inline::LineBreak, self.cursor);
-                    pos = self.source.len() - rest.len();
-                    continue;
-                }
-            }
-            if c == '\\'
-                && let Some(escaped) = next
-            {
-                let node = match escaped {
-                    ' ' => Some(Inline::Str(weavon_core::shared::text_from("\u{a0}"))),
-                    c if c.is_ascii_punctuation() => {
-                        Some(Inline::Str(weavon_core::shared::text_owned(c.to_string())))
-                    }
-                    _ => None,
-                };
-                if let Some(node) = node {
-                    self.emit(node, self.cursor);
-                    pos += 1 + escaped.len_utf8();
-                    continue;
-                }
-            }
-            let dollars = if text.starts_with("$$`") {
-                2
-            } else if text.starts_with("$`") {
-                1
-            } else {
-                0
+            let at = At {
+                pos,
+                text,
+                c,
+                after,
+                prev: weavon_core::shared::str_to(self.source, pos)
+                    .chars()
+                    .next_back(),
+                next: after.chars().next(),
             };
-            if c == '`' || dollars > 0 {
-                let start = pos + dollars;
-                let width = weavon_core::shared::str_from(self.source, start)
-                    .bytes()
-                    .take_while(|b| *b == b'`')
-                    .count();
-                let close = pos_get(&self.ticks, start);
-                let end = close.unwrap_or(self.source.len());
-                let payload = weavon_core::shared::str_range(self.source, start + width, end);
-                let payload = if payload.starts_with(' ')
-                    && payload.ends_with(' ')
-                    && payload.len() >= 2
-                    && (payload.trim_matches(' ').starts_with('`')
-                        || payload.trim_matches(' ').ends_with('`'))
-                {
-                    weavon_core::shared::str_range(payload, 1, payload.len() - 1)
-                } else {
-                    payload
-                };
-                pos = close.map_or(end, |end| end + width);
-                let node = if dollars > 0 {
-                    Inline::Math(
-                        if dollars == 1 {
-                            MathType::InlineMath
-                        } else {
-                            MathType::DisplayMath
-                        },
-                        weavon_core::shared::text_from(payload),
-                    )
-                } else if let Some(raw) =
-                    weavon_core::shared::str_from(self.source, pos).strip_prefix("{=")
-                    && let Some((format, remainder)) =
-                        bounded_suffix(raw, '}', |c| c.is_whitespace() || c == '{')
-                    && !format.is_empty()
-                {
-                    pos = self.source.len() - remainder.len();
-                    Inline::raw_inline(
-                        Format(weavon_core::shared::text_from(format)),
-                        weavon_core::shared::text_from(payload),
-                    )
-                } else {
-                    Inline::code(Attr::default(), weavon_core::shared::text_from(payload))
-                };
-                self.emit(node, self.cursor);
-                continue;
-            }
-            if c == '[' || text.starts_with("![") {
-                let image = c == '!';
-                let width = if image { 2 } else { 1 };
-                self.push(
-                    if image { 17 } else { 16 },
-                    pos,
-                    weavon_core::shared::str_to(text, width),
-                )?;
-                pos += width;
-                continue;
-            }
-            if c == ']'
-                && let Some(index) = self.tops[16].max(self.tops[17])
-            {
-                let opening = self.open[index];
-                let label_start = opening.start + if opening.slot == 17 { 2 } else { 1 };
-                let label = weavon_core::shared::str_range(self.source, label_start, pos);
-                if label.starts_with('^')
-                    && !weavon_core::shared::str_from(label, 1)
-                        .contains(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
-                {
-                    self.pop(index);
-                    self.emit(
-                        Inline::raw_inline(
-                            Format(weavon_core::shared::text_from(NOTE)),
-                            weavon_core::shared::text_from(weavon_core::shared::str_from(label, 1)),
-                        ),
-                        opening.start,
-                    );
-                } else if let Some((url, end)) = pos_get(&self.parens, pos + 1)
-                    .filter(|_| after.starts_with('('))
-                    .map(|end| {
-                        (
-                            destination(weavon_core::shared::str_range(self.source, pos + 2, end)),
-                            end,
-                        )
-                    })
-                {
-                    if let Some((_, children)) = self.pop(index) {
-                        self.link(opening, children, url, None);
-                        pos = end + 1;
-                        continue;
-                    }
-                } else if let Some((key, rest)) = after
-                    .strip_prefix('[')
-                    .and_then(|text| bounded_suffix(text, ']', |c| matches!(c, '[' | '\n')))
-                {
-                    if let Some((_, children)) = self.pop(index) {
-                        let key = if key.is_empty() {
-                            stringify(&children)
-                        } else {
-                            weavon_core::shared::text_from(key)
-                        };
-                        self.link(opening, children, String::new(), Some(key.into_string()));
-                        pos = self.source.len() - rest.len();
-                        continue;
-                    }
-                } else if after.starts_with('{')
-                    && attrs::parse(after).is_some()
-                    && let Some((_, children)) = self.pop(index)
-                {
-                    self.emit(Inline::span(Attr::default(), children), opening.start);
-                } else {
-                    while self.open.len() > index {
-                        if let Some(item) = self.open.pop() {
-                            self.tops[item.slot] = item.previous;
-                        }
-                    }
-                    self.literal("]");
-                }
-                pos += 1;
-                continue;
-            }
-            if c == '{' {
-                if let Some((attr, rest)) = attrs::parse(text) {
-                    self.apply_attribute(attr);
-                    pos = self.source.len() - rest.len();
-                    continue;
-                }
-                if let Some(marker) = next.and_then(marker_slot) {
-                    let literal = match next {
-                        Some('\'') => "’",
-                        Some('"') => "“",
-                        _ => weavon_core::shared::str_to(text, 2),
-                    };
-                    self.push(explicit_slot(marker), pos, literal)?;
-                    pos += 2;
-                    continue;
-                }
-            }
-            if let Some(marker) = marker_slot(c) {
-                let explicit_end = next == Some('}');
-                let close = prev.is_some_and(|c| !c.is_whitespace())
-                    && !(c == '\'' && next.is_some_and(char::is_alphanumeric));
-                let opening = if explicit_end {
-                    self.tops[explicit_slot(marker)].or(self.tops[marker])
-                } else if close {
-                    self.tops[marker].filter(|&i| self.open[i].start + 1 < pos)
-                } else {
-                    None
-                };
-                if let Some(index) = opening
-                    && let Some((opening, children)) = self.pop(index)
-                {
-                    self.emit(delimited(c, children), opening.start);
-                    pos += if explicit_end { 2 } else { 1 };
-                    continue;
-                }
-                let opens = next.is_some_and(|c| !c.is_whitespace())
-                    && !(matches!(c, '\'' | '"') && prev.is_some_and(char::is_alphanumeric))
-                    && !(c == '\''
-                        && matches!(prev, Some('`' | ')' | ']'))
-                        && next.is_some_and(char::is_alphanumeric));
-                if opens && !matches!(c, '+' | '=' | '-') {
-                    self.push(
-                        marker,
-                        pos,
-                        if c == '\'' {
-                            "’"
-                        } else if c == '"' {
-                            "“"
-                        } else {
-                            weavon_core::shared::str_to(text, 1)
-                        },
-                    )?;
-                    pos += 1;
-                    continue;
-                }
-            }
-            if c == '<'
-                && let Some((link, rest)) =
-                    bounded_suffix(after, '>', |c| c.is_whitespace() || c == '<')
-            {
-                let class = if link.split_once(':').is_some_and(|(scheme, _)| {
-                    !scheme.is_empty()
-                        && scheme
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-                }) {
-                    Some("uri")
-                } else if link
-                    .split_once('@')
-                    .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
-                {
-                    Some("email")
-                } else {
-                    None
-                };
-                if let Some(class) = class {
-                    let target = if class == "email" {
-                        weavon_data::concat2("mailto:", link)
-                    } else {
-                        link.into()
-                    };
-                    self.emit(
-                        Inline::link(
-                            Attr::new("", vec![weavon_core::shared::text_from(class)], vec![]),
-                            vec![Inline::Str(weavon_core::shared::text_from(link))],
-                            Target::new(target, ""),
-                        ),
-                        self.cursor,
-                    );
-                    pos = self.source.len() - rest.len();
-                    continue;
-                }
-            }
-            if c == ':'
-                && let Some((name, rest)) = bounded_suffix(after, ':', |c| {
-                    !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+')
-                })
-                && !name.is_empty()
-            {
-                pos = self.source.len() - rest.len();
-                let mut rest = rest;
-                let mut attr = Attr::default();
-                while let Some((next, tail)) = attrs::parse(rest) {
-                    attrs::merge(&mut attr, next);
-                    rest = tail;
-                }
-                let payload = if let Some(emoji) = emoji_from_alias(name) {
-                    attrs::merge(
-                        &mut attr,
-                        Attr::new(
-                            "",
-                            vec![weavon_core::shared::text_from("emoji")],
-                            vec![(
-                                weavon_core::shared::text_from("data-emoji"),
-                                weavon_core::shared::text_from(name),
-                            )],
-                        ),
-                    );
-                    emoji
-                } else {
-                    attr.classes.push(weavon_core::shared::text_from("symbol"));
-                    name
-                };
-                self.emit(
-                    Inline::span(
-                        attr,
-                        vec![Inline::Str(weavon_core::shared::text_from(payload))],
-                    ),
-                    self.cursor,
-                );
-                self.finish(pos);
-                pos = self.source.len() - rest.len();
-                continue;
-            }
-            match c {
-                ' ' | '\t' => {
-                    if let Some(last) = self.nodes.last_mut()
-                        && matches!(last.node, Inline::Space)
-                    {
-                        last.end = usize::MAX;
-                    } else {
-                        self.emit(Inline::Space, self.cursor);
-                    }
-                    pos += text
-                        .bytes()
-                        .take_while(|b| matches!(b, b' ' | b'\t'))
-                        .count();
-                    continue;
-                }
-                '\n' => {
-                    if self.positions.is_none() || !prev.is_some_and(|c| matches!(c, ' ' | '\t')) {
-                        while self
-                            .nodes
-                            .last()
-                            .is_some_and(|last| matches!(last.node, Inline::Space))
-                        {
-                            self.nodes.pop();
-                        }
-                    }
-                    self.emit(Inline::SoftBreak, self.cursor);
-                }
-                '\'' => self.literal("’"),
-                '"' => self.literal("”"),
-                '.' if text.starts_with("...") => {
-                    self.literal("…");
-                    pos += 3;
-                    continue;
-                }
-                '-' if text.starts_with("--") => {
-                    let count = text.bytes().take_while(|b| *b == b'-').count();
-                    let (em, en) = if count % 3 == 0 {
-                        (count / 3, 0)
-                    } else if count % 2 == 0 {
-                        (0, count / 2)
-                    } else if count % 3 == 2 {
-                        ((count - 2) / 3, 1)
-                    } else {
-                        ((count - 4) / 3, 2)
-                    };
-                    self.literal(weavon_data::concat2(&"—".repeat(em), &"–".repeat(en)));
-                    pos += count;
-                    continue;
-                }
-                _ => {
-                    let width = if !special(c) {
-                        after
-                            .find(special)
-                            .map_or(text.len(), |offset| c.len_utf8() + offset)
-                    } else {
-                        c.len_utf8()
-                    };
-                    self.literal(weavon_core::shared::str_to(text, width));
-                    pos += width;
-                    continue;
-                }
-            }
-            pos += c.len_utf8();
+            pos = if let Some(next) = self.line_break_or_escape_at(at) {
+                next
+            } else if let Some(next) = self.verbatim_at(at) {
+                next
+            } else if let Some(next) = self.open_bracket_at(at)? {
+                next
+            } else if let Some(next) = self.close_bracket_at(at) {
+                next
+            } else if let Some(next) = self.brace_at(at)? {
+                next
+            } else if let Some(next) = self.delimiter_at(at)? {
+                next
+            } else if let Some(next) = self.autolink_at(at) {
+                next
+            } else if let Some(next) = self.symbol_at(at) {
+                next
+            } else {
+                self.plain_char_at(at)
+            };
         }
         self.finish(pos);
         Ok(())
+    }
+
+    fn line_break_or_escape_at(&mut self, at: At<'_>) -> Option<usize> {
+        let At {
+            pos,
+            c,
+            after,
+            next,
+            ..
+        } = at;
+        if c == '\\' && next.is_some_and(|c| matches!(c, ' ' | '\t' | '\n')) {
+            let rest = after.trim_start_matches([' ', '\t']);
+            if let Some(rest) = rest.strip_prefix('\n') {
+                self.emit(Inline::LineBreak, self.cursor);
+                return Some(self.source.len() - rest.len());
+            }
+        }
+        if c == '\\'
+            && let Some(escaped) = next
+        {
+            let node = match escaped {
+                ' ' => Some(Inline::Str(weavon_core::shared::text_from("\u{a0}"))),
+                c if c.is_ascii_punctuation() => {
+                    Some(Inline::Str(weavon_core::shared::text_owned(c.to_string())))
+                }
+                _ => None,
+            };
+            if let Some(node) = node {
+                self.emit(node, self.cursor);
+                return Some(pos + 1 + escaped.len_utf8());
+            }
+        }
+        None
+    }
+
+    fn verbatim_at(&mut self, at: At<'_>) -> Option<usize> {
+        let At {
+            mut pos, text, c, ..
+        } = at;
+        let dollars = if text.starts_with("$$`") {
+            2
+        } else if text.starts_with("$`") {
+            1
+        } else {
+            0
+        };
+        if c != '`' && dollars == 0 {
+            return None;
+        }
+        let start = pos + dollars;
+        let width = weavon_core::shared::str_from(self.source, start)
+            .bytes()
+            .take_while(|b| *b == b'`')
+            .count();
+        let close = pos_get(&self.ticks, start);
+        let end = close.unwrap_or(self.source.len());
+        let payload = weavon_core::shared::str_range(self.source, start + width, end);
+        let payload = if payload.starts_with(' ')
+            && payload.ends_with(' ')
+            && payload.len() >= 2
+            && (payload.trim_matches(' ').starts_with('`')
+                || payload.trim_matches(' ').ends_with('`'))
+        {
+            weavon_core::shared::str_range(payload, 1, payload.len() - 1)
+        } else {
+            payload
+        };
+        pos = close.map_or(end, |end| end + width);
+        let node = if dollars > 0 {
+            Inline::Math(
+                if dollars == 1 {
+                    MathType::InlineMath
+                } else {
+                    MathType::DisplayMath
+                },
+                weavon_core::shared::text_from(payload),
+            )
+        } else if let Some(raw) = weavon_core::shared::str_from(self.source, pos).strip_prefix("{=")
+            && let Some((format, remainder)) =
+                bounded_suffix(raw, '}', |c| c.is_whitespace() || c == '{')
+            && !format.is_empty()
+        {
+            pos = self.source.len() - remainder.len();
+            Inline::raw_inline(
+                Format(weavon_core::shared::text_from(format)),
+                weavon_core::shared::text_from(payload),
+            )
+        } else {
+            Inline::code(Attr::default(), weavon_core::shared::text_from(payload))
+        };
+        self.emit(node, self.cursor);
+        Some(pos)
+    }
+
+    fn open_bracket_at(&mut self, at: At<'_>) -> Result<Option<usize>> {
+        let At { pos, text, c, .. } = at;
+        if c != '[' && !text.starts_with("![") {
+            return Ok(None);
+        }
+        let image = c == '!';
+        let width = if image { 2 } else { 1 };
+        self.push(
+            if image { 17 } else { 16 },
+            pos,
+            weavon_core::shared::str_to(text, width),
+        )?;
+        Ok(Some(pos + width))
+    }
+
+    fn close_bracket_at(&mut self, at: At<'_>) -> Option<usize> {
+        let At { pos, c, after, .. } = at;
+        if c != ']' {
+            return None;
+        }
+        let index = self.tops[16].max(self.tops[17])?;
+        let opening = self.open[index];
+        let label_start = opening.start + if opening.slot == 17 { 2 } else { 1 };
+        let label = weavon_core::shared::str_range(self.source, label_start, pos);
+        if label.starts_with('^')
+            && !weavon_core::shared::str_from(label, 1)
+                .contains(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
+        {
+            self.pop(index);
+            self.emit(
+                Inline::raw_inline(
+                    Format(weavon_core::shared::text_from(NOTE)),
+                    weavon_core::shared::text_from(weavon_core::shared::str_from(label, 1)),
+                ),
+                opening.start,
+            );
+        } else if let Some((url, end)) = pos_get(&self.parens, pos + 1)
+            .filter(|_| after.starts_with('('))
+            .map(|end| {
+                (
+                    destination(weavon_core::shared::str_range(self.source, pos + 2, end)),
+                    end,
+                )
+            })
+        {
+            if let Some((_, children)) = self.pop(index) {
+                self.link(opening, children, url, None);
+                return Some(end + 1);
+            }
+        } else if let Some((key, rest)) = after
+            .strip_prefix('[')
+            .and_then(|text| bounded_suffix(text, ']', |c| matches!(c, '[' | '\n')))
+        {
+            if let Some((_, children)) = self.pop(index) {
+                let key = if key.is_empty() {
+                    stringify(&children)
+                } else {
+                    weavon_core::shared::text_from(key)
+                };
+                self.link(opening, children, String::new(), Some(key.into_string()));
+                return Some(self.source.len() - rest.len());
+            }
+        } else if after.starts_with('{')
+            && attrs::parse(after).is_some()
+            && let Some((_, children)) = self.pop(index)
+        {
+            self.emit(Inline::span(Attr::default(), children), opening.start);
+        } else {
+            while self.open.len() > index {
+                if let Some(item) = self.open.pop() {
+                    self.tops[item.slot] = item.previous;
+                }
+            }
+            self.literal("]");
+        }
+        Some(pos + 1)
+    }
+
+    fn brace_at(&mut self, at: At<'_>) -> Result<Option<usize>> {
+        let At {
+            pos, text, c, next, ..
+        } = at;
+        if c != '{' {
+            return Ok(None);
+        }
+        if let Some((attr, rest)) = attrs::parse(text) {
+            self.apply_attribute(attr);
+            return Ok(Some(self.source.len() - rest.len()));
+        }
+        if let Some(marker) = next.and_then(marker_slot) {
+            let literal = match next {
+                Some('\'') => "’",
+                Some('"') => "“",
+                _ => weavon_core::shared::str_to(text, 2),
+            };
+            self.push(explicit_slot(marker), pos, literal)?;
+            return Ok(Some(pos + 2));
+        }
+        Ok(None)
+    }
+
+    fn delimiter_at(&mut self, at: At<'_>) -> Result<Option<usize>> {
+        let At {
+            pos,
+            text,
+            c,
+            prev,
+            next,
+            ..
+        } = at;
+        let Some(marker) = marker_slot(c) else {
+            return Ok(None);
+        };
+        let explicit_end = next == Some('}');
+        let close = prev.is_some_and(|c| !c.is_whitespace())
+            && !(c == '\'' && next.is_some_and(char::is_alphanumeric));
+        let opening = if explicit_end {
+            self.tops[explicit_slot(marker)].or(self.tops[marker])
+        } else if close {
+            self.tops[marker].filter(|&i| self.open[i].start + 1 < pos)
+        } else {
+            None
+        };
+        if let Some(index) = opening
+            && let Some((opening, children)) = self.pop(index)
+        {
+            self.emit(delimited(c, children), opening.start);
+            return Ok(Some(pos + if explicit_end { 2 } else { 1 }));
+        }
+        let opens = next.is_some_and(|c| !c.is_whitespace())
+            && !(matches!(c, '\'' | '"') && prev.is_some_and(char::is_alphanumeric))
+            && !(c == '\''
+                && matches!(prev, Some('`' | ')' | ']'))
+                && next.is_some_and(char::is_alphanumeric));
+        if opens && !matches!(c, '+' | '=' | '-') {
+            self.push(
+                marker,
+                pos,
+                if c == '\'' {
+                    "’"
+                } else if c == '"' {
+                    "“"
+                } else {
+                    weavon_core::shared::str_to(text, 1)
+                },
+            )?;
+            return Ok(Some(pos + 1));
+        }
+        Ok(None)
+    }
+
+    fn autolink_at(&mut self, at: At<'_>) -> Option<usize> {
+        let At { c, after, .. } = at;
+        if c != '<' {
+            return None;
+        }
+        let (link, rest) = bounded_suffix(after, '>', |c| c.is_whitespace() || c == '<')?;
+        let class = if link.split_once(':').is_some_and(|(scheme, _)| {
+            !scheme.is_empty()
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        }) {
+            "uri"
+        } else if link
+            .split_once('@')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+        {
+            "email"
+        } else {
+            return None;
+        };
+        let target = if class == "email" {
+            weavon_data::concat2("mailto:", link)
+        } else {
+            link.into()
+        };
+        self.emit(
+            Inline::link(
+                Attr::new("", vec![weavon_core::shared::text_from(class)], vec![]),
+                vec![Inline::Str(weavon_core::shared::text_from(link))],
+                Target::new(target, ""),
+            ),
+            self.cursor,
+        );
+        Some(self.source.len() - rest.len())
+    }
+
+    fn symbol_at(&mut self, at: At<'_>) -> Option<usize> {
+        let At { c, after, .. } = at;
+        if c != ':' {
+            return None;
+        }
+        let (name, rest) = bounded_suffix(after, ':', |c| {
+            !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+')
+        })?;
+        if name.is_empty() {
+            return None;
+        }
+        let pos = self.source.len() - rest.len();
+        let mut rest = rest;
+        let mut attr = Attr::default();
+        while let Some((next, tail)) = attrs::parse(rest) {
+            attrs::merge(&mut attr, next);
+            rest = tail;
+        }
+        let payload = if let Some(emoji) = emoji_from_alias(name) {
+            attrs::merge(
+                &mut attr,
+                Attr::new(
+                    "",
+                    vec![weavon_core::shared::text_from("emoji")],
+                    vec![(
+                        weavon_core::shared::text_from("data-emoji"),
+                        weavon_core::shared::text_from(name),
+                    )],
+                ),
+            );
+            emoji
+        } else {
+            attr.classes.push(weavon_core::shared::text_from("symbol"));
+            name
+        };
+        self.emit(
+            Inline::span(
+                attr,
+                vec![Inline::Str(weavon_core::shared::text_from(payload))],
+            ),
+            self.cursor,
+        );
+        self.finish(pos);
+        Some(self.source.len() - rest.len())
+    }
+
+    fn plain_char_at(&mut self, at: At<'_>) -> usize {
+        let At {
+            pos,
+            text,
+            c,
+            after,
+            prev,
+            ..
+        } = at;
+        match c {
+            ' ' | '\t' => {
+                if let Some(last) = self.nodes.last_mut()
+                    && matches!(last.node, Inline::Space)
+                {
+                    last.end = usize::MAX;
+                } else {
+                    self.emit(Inline::Space, self.cursor);
+                }
+                pos + text
+                    .bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count()
+            }
+            '\n' => {
+                if self.positions.is_none() || !prev.is_some_and(|c| matches!(c, ' ' | '\t')) {
+                    while self
+                        .nodes
+                        .last()
+                        .is_some_and(|last| matches!(last.node, Inline::Space))
+                    {
+                        self.nodes.pop();
+                    }
+                }
+                self.emit(Inline::SoftBreak, self.cursor);
+                pos + c.len_utf8()
+            }
+            '\'' => {
+                self.literal("’");
+                pos + c.len_utf8()
+            }
+            '"' => {
+                self.literal("”");
+                pos + c.len_utf8()
+            }
+            '.' if text.starts_with("...") => {
+                self.literal("…");
+                pos + 3
+            }
+            '-' if text.starts_with("--") => {
+                let count = text.bytes().take_while(|b| *b == b'-').count();
+                let (em, en) = if count % 3 == 0 {
+                    (count / 3, 0)
+                } else if count % 2 == 0 {
+                    (0, count / 2)
+                } else if count % 3 == 2 {
+                    ((count - 2) / 3, 1)
+                } else {
+                    ((count - 4) / 3, 2)
+                };
+                self.literal(weavon_data::concat2(&"—".repeat(em), &"–".repeat(en)));
+                pos + count
+            }
+            _ => {
+                let width = if !special(c) {
+                    after
+                        .find(special)
+                        .map_or(text.len(), |offset| c.len_utf8() + offset)
+                } else {
+                    c.len_utf8()
+                };
+                self.literal(weavon_core::shared::str_to(text, width));
+                pos + width
+            }
+        }
     }
 
     fn apply_attribute(&mut self, attr: Attr) {
