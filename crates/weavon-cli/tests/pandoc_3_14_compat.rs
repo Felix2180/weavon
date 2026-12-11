@@ -831,7 +831,6 @@ fn an_rst_item_or_note_keeps_the_blank_line_of_its_first_block() {
     }
 }
 
-/// A JSON document with the blocks `blocks`.
 fn json_doc(blocks: &str) -> String {
     format!(r#"{{"pandoc-api-version":[1,23,1],"meta":{{}},"blocks":[{blocks}]}}"#)
 }

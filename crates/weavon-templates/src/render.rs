@@ -169,9 +169,7 @@ impl Node {
         seen
     }
 
-    /// Whether the node puts a value of `name` through a pipe: a pipe of a
-    /// variable, or a pipe of a partial that uses the value. In a loop over
-    /// `name`, `it` is the value too.
+    /// In a loop over `name`, `it` is the value too.
     pub(crate) fn pipes_value(&self, name: &str) -> bool {
         let mut visited = Vec::new();
         let mut pending = vec![(self, false, false)];

@@ -336,8 +336,6 @@ fn joins_with_blank(prev: Option<&Block>, block: &Block) -> bool {
     prev.is_none_or(ends_with_blank) || leads_with_blank(block)
 }
 
-/// Whether the layout of the block starts with a blank line. A block quote
-/// keeps the blank line of its first block inside its indent.
 pub(super) fn leads_with_blank(block: &Block) -> bool {
     match block {
         Block::BulletList(_)
@@ -349,6 +347,7 @@ pub(super) fn leads_with_blank(block: &Block) -> bool {
         Block::CodeBlock(b) => code_language(&b.0).is_some(),
         Block::RawBlock(b) => !is_rst(&b.0),
         Block::Figure(b) => figure_image(&b.2).is_none(),
+        Block::BlockQuote(_) => false,
         _ => false,
     }
 }
@@ -361,8 +360,6 @@ pub(super) fn ends_with_blank(block: &Block) -> bool {
     }
 }
 
-/// The image of a figure that holds only an image. Such a figure is a
-/// figure directive; any other figure is a container.
 fn figure_image(blocks: &[Block]) -> Option<&(Attr, Vec<Inline>, Target)> {
     if let [Block::Plain(ils) | Block::Para(ils)] = blocks
         && let [Inline::Image(b)] = ils.as_slice()
