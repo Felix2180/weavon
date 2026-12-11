@@ -9,11 +9,11 @@
 //! `A. x` and `IIIII. x` stay as they are.
 //!
 //! Asciidoctor reads some of those as lists all the same, and native mode
-//! escapes them too. Its ordered list line starts with one to five dots, a
-//! number of any length with `.`, one letter with `.`, or the letters
-//! `IVXivx` with `)`, and a blank follows. Its bullet list line starts with
-//! `-` and a blank, which Pandoc does not escape either. The writer already
-//! escapes a `*` bullet as `++*++`.
+//! escapes them too. Its ordered list line starts with dots, a number of any
+//! length with `.`, one letter with `.`, or the letters `IVXivx` in any case
+//! and number with `)`, and a blank follows. Its bullet list line starts with
+//! `-` or `•` and a blank, which Pandoc does not escape either. The writer
+//! already escapes a `*` bullet as `++*++`.
 
 use weavon_ast::Inline;
 
@@ -41,7 +41,8 @@ const LETTER_VALUES: [u32; 7] = [1, 5, 10, 50, 100, 500, 1000];
 /// Whether a paragraph with these inlines can start with a marker. It saves
 /// rendering the paragraph twice. A paragraph that starts with a `Str` whose
 /// first letters and digits cannot begin a marker, as in `The`, cannot. More
-/// text after them never makes them a marker.
+/// text after them never makes them a marker. Asciidoctor reads any run of
+/// `IVXivx` as a roman numeral.
 pub(super) fn may_start_ordered(inlines: &[Inline]) -> bool {
     let Some(Inline::Str(text)) = inlines.first() else {
         return true;
@@ -51,13 +52,15 @@ pub(super) fn may_start_ordered(inlines: &[Inline]) -> bool {
         .map_or(text.as_str(), |end| &text[..end]);
     let bytes = run.as_bytes();
     let has = |test: fn(&u8) -> bool| bytes.iter().any(test);
-    let hopeless = bytes.len() > 8 && !bytes.iter().all(u8::is_ascii_digit)
-        || has(u8::is_ascii_digit) && has(u8::is_ascii_alphabetic)
-        || has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase)
-        || bytes.len() > 1
-            && bytes
-                .iter()
-                .any(|ch| ch.is_ascii_alphabetic() && !b"ivxlcdmIVXLCDM".contains(ch));
+    let asciidoctor_roman = bytes.iter().all(|ch| b"IVXivx".contains(ch));
+    let hopeless = !asciidoctor_roman
+        && (bytes.len() > 8 && !bytes.iter().all(u8::is_ascii_digit)
+            || has(u8::is_ascii_digit) && has(u8::is_ascii_alphabetic)
+            || has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase)
+            || bytes.len() > 1
+                && bytes
+                    .iter()
+                    .any(|ch| ch.is_ascii_alphabetic() && !b"ivxlcdmIVXLCDM".contains(ch)));
     !hopeless
 }
 
@@ -92,16 +95,18 @@ pub(super) fn starts_ordered(text: &str) -> bool {
 }
 
 /// Whether Asciidoctor reads the first line of `text`, the rendered paragraph,
-/// as an ordered list item or a `-` bullet list item.
+/// as an ordered list item or a `-` or `•` bullet list item.
 pub(super) fn asciidoctor_list(text: &str) -> bool {
     let line = text.split('\n').next().unwrap_or_default();
     let line = line.trim_start_matches([' ', '\t']);
     let bytes = line.as_bytes();
     let dots = bytes.iter().take_while(|ch| **ch == b'.').count();
     let marker = if dots > 0 {
-        (dots <= 5).then_some(dots)
+        Some(dots)
     } else if bytes.first() == Some(&b'-') {
         Some(1)
+    } else if line.starts_with('\u{2022}') {
+        Some('\u{2022}'.len_utf8())
     } else {
         let run = bytes
             .iter()
@@ -166,7 +171,18 @@ mod tests {
         for text in ["The", "x2", "ab", "cab.", "1234567a9", "Mix"] {
             assert!(!starts(text), "{text:?}");
         }
-        for text in ["1.", "iv", "A", "(a)", "MCM", "", "123456789", "\u{2610}"] {
+        for text in [
+            "1.",
+            "iv",
+            "A",
+            "(a)",
+            "MCM",
+            "",
+            "123456789",
+            "\u{2610}",
+            "Iv",
+            "xxxxxxxxx",
+        ] {
             assert!(starts(text), "{text:?}");
         }
         assert!(may_start_ordered(&[Inline::Space]));
@@ -236,6 +252,9 @@ mod tests {
             "xvi) x",
             ". x",
             "..... x",
+            "...... x",
+            "Iv) x",
+            "\u{2022} x",
             "  1. x",
             "1. x\n2. y",
             "- x",
@@ -244,8 +263,21 @@ mod tests {
             assert!(asciidoctor_list(text), "{text:?}");
         }
         for text in [
-            "1.x", "1.", "ab. x", "iv. x", "(a) x", "A) x", "1) x", "...... x", ".x", "x\n1. y",
-            "", "-", "-x", "-- x", "x\n- y",
+            "1.x",
+            "1.",
+            "ab. x",
+            "iv. x",
+            "(a) x",
+            "A) x",
+            "1) x",
+            "\u{2022}\u{2022} x",
+            ".x",
+            "x\n1. y",
+            "",
+            "-",
+            "-x",
+            "-- x",
+            "x\n- y",
         ] {
             assert!(!asciidoctor_list(text), "{text:?}");
         }
