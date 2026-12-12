@@ -12,17 +12,21 @@ use crate::Format;
 
 impl<'a, 'd> State<'a, 'd> {
     pub(super) fn inlines(&mut self, xs: &'d [Inline]) -> Result<Doc> {
+        Ok(self.inlines_and_tag_next(xs)?.0)
+    }
+
+    fn inlines_and_tag_next(&mut self, xs: &'d [Inline]) -> Result<(Doc, bool)> {
         let mut out = Doc::default();
         let mut index = 0;
-        let mut after_star = false;
+        let mut tag_next = false;
         while let Some(x) = xs.get(index) {
             let start = index;
             index += 1;
             if self.format == Format::Muse {
-                let star_before = if is_empty_str(x) {
-                    after_star
+                let tag_before = if is_empty_str(x) {
+                    tag_next
                 } else {
-                    std::mem::take(&mut after_star)
+                    std::mem::take(&mut tag_next)
                 };
                 if start == 0 && !self.in_inline && matches!(x, Inline::Space | Inline::SoftBreak) {
                     out += literal("<verbatim></verbatim>");
@@ -36,18 +40,31 @@ impl<'a, 'd> State<'a, 'd> {
                         body += self.inlines(part)?;
                     }
                     self.in_inline = prev_inline;
-                    let previous = xs[..start].iter().rev().find(|x| !is_empty_str(x));
                     let next = xs[end..].iter().find(|x| !is_empty_str(x));
-                    let tag = star_before || muse_emph_tag(previous, next) || muse_loose(&parts);
+                    let tag = tag_before || muse_emph_tag(next) || muse_loose(&parts);
                     let (open, close) = match (!matches!(x, Inline::Strong(_)), tag) {
                         (true, true) => ("<em>", "</em>"),
                         (true, false) => ("*", "*"),
                         (false, true) => ("<strong>", "</strong>"),
                         (false, false) => ("**", "**"),
                     };
-                    after_star = !tag;
+                    tag_next = !tag;
                     out += literal(open) + body + literal(close);
                     continue;
+                }
+                if let Inline::Underline(ys) = x {
+                    let prev_inline = std::mem::replace(&mut self.in_inline, true);
+                    let inner = self.inlines_and_tag_next(ys);
+                    self.in_inline = prev_inline;
+                    let (body, tag) = inner?;
+                    tag_next = tag;
+                    out += literal("_") + body + literal("_");
+                    continue;
+                }
+                if let Inline::Str(text) = x
+                    && !text.is_empty()
+                {
+                    tag_next = text.ends_with(char::is_alphanumeric) && !muse_verbatim(text);
                 }
                 if matches!(x, Inline::Str(text) if text.strip_prefix('>').is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)))
                     && (start == 0
@@ -66,7 +83,7 @@ impl<'a, 'd> State<'a, 'd> {
             }
             out += self.inline(x)?;
         }
-        Ok(out)
+        Ok((out, tag_next))
     }
 
     pub(super) fn inline(&mut self, x: &'d Inline) -> Result<Doc> {
@@ -543,12 +560,9 @@ impl<'a, 'd> State<'a, 'd> {
     }
 }
 
-fn muse_emph_tag(previous: Option<&Inline>, next: Option<&Inline>) -> bool {
-    matches!(previous, Some(Inline::Str(text)) if text.ends_with(char::is_alphanumeric)
-        && !muse_verbatim(text))
-        || matches!(previous, Some(Inline::Underline(xs)) if !xs.is_empty())
-        || matches!(next, Some(Inline::Str(text)) if text.starts_with(char::is_alphanumeric)
-            || muse_verbatim(text))
+fn muse_emph_tag(next: Option<&Inline>) -> bool {
+    matches!(next, Some(Inline::Str(text)) if text.starts_with(char::is_alphanumeric)
+        || muse_verbatim(text))
 }
 
 fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
