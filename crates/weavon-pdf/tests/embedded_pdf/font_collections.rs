@@ -209,6 +209,47 @@ fn a_css_font_family_selects_the_face_of_that_family() {
     );
 }
 
+#[test]
+fn an_inline_code_rule_selects_a_font_family_face() {
+    use weavon_data::fonts::{arimo_bold, cousine_regular};
+    // The main font is Cousine, the mono face. The author's `code` rule asks
+    // for Arimo, so the code span takes the Arimo face instead.
+    let ttc = font_collection(2, &[cousine_regular(), arimo_bold()]);
+    let mut context = context_with_files(&[("/fonts/pair.ttc", ttc)]);
+    let css = "code { font-family: \"Arimo\"; }";
+    // The page number would draw text in the main font, so turn it off and
+    // leave the code span as the only text of the page.
+    let options = EmbeddedPdfOptions {
+        page_numbers: false,
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(
+        &doc(
+            &[
+                ("mainfont", meta_text("/fonts/pair.ttc")),
+                ("pdf-font", meta_text("/fonts/pair.ttc#1")),
+                ("pdf-css", meta_text(css)),
+            ],
+            vec![Block::Para(vec![Inline::Code(Box::new((
+                Attr::default(),
+                "code".into(),
+            )))])],
+        ),
+        &options,
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    let file = String::from_utf8_lossy(&pdf);
+    assert!(file.contains("+Arimo-Bold /"), "the author family:\n{file}");
+    assert!(
+        !file.contains("+Cousine-Regular"),
+        "not the mono face:\n{file}"
+    );
+    assert_eq!(extracted_text(&pdf), "code");
+}
+
 static TEST_SERIF: &[u8] =
     include_bytes!("../../../../conformance/fixtures/fonts/weavon-test-serif.otf");
 
