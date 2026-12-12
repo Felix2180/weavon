@@ -27,7 +27,7 @@ pub(super) fn write(
     while let Some((blocks, parent)) = pending.pop() {
         for block in blocks {
             if let Some((level, id, title, content)) = section(block) {
-                let title = render.inlines(title);
+                let title = render.deep_header_or_inlines(level, title);
                 let base = if (1..=4).contains(&level) {
                     super::check_layout(&title, context.limits.max_input_size)?;
                     node_name(&title.render(None))
@@ -304,6 +304,17 @@ impl Renderer<'_> {
         self.document_blocks(blocks).0
     }
 
+    /// Writes the inlines of a header. Pandoc writes a header below level 4
+    /// that is empty or holds only code and line breaks as an example, like
+    /// such a paragraph.
+    fn deep_header_or_inlines(&mut self, level: i64, items: &[Inline]) -> Doc {
+        if !(1..=4).contains(&level) && is_example(items) {
+            example(items.iter())
+        } else {
+            self.inlines(items)
+        }
+    }
+
     fn nested_blocks(&mut self, blocks: &[Block]) -> Doc {
         self.nested_blocks_and_line(blocks).0
     }
@@ -339,8 +350,8 @@ impl Renderer<'_> {
                 })) + cr()
             }
             Block::Header(b) => {
-                let (_, _, items) = &**b;
-                self.inlines(items) + cr()
+                let (level, _, items) = &**b;
+                self.deep_header_or_inlines(*level, items) + cr()
             }
             Block::CodeBlock(b) => {
                 let (_, code) = &**b;
