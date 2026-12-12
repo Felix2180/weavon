@@ -371,23 +371,36 @@ impl<'a> WikiList<'a> {
         }
     }
 
+    /// Tells whether MediaWiki list markup cannot hold this list, so it is
+    /// written as an HTML list. Wiki markup holds an item that is empty, a
+    /// single paragraph, or a nested list or definition list after at most
+    /// one paragraph, when each nested list can use wiki markup too.
     fn needs_html(self) -> bool {
-        self.ordered.is_some_and(|attr| {
-            attr.start != 1
-                || attr.style != weavon_ast::ListNumberStyle::DefaultStyle
-                    && attr.style != weavon_ast::ListNumberStyle::Decimal
-                || list_has_table_or_code(self.items)
-        }) || self.items.iter().any(|item| {
-            item.iter()
-                .filter(|block| Self::from_block(block).is_some())
-                .count()
-                > 1
-                || item
-                    .iter()
-                    .filter(|block| matches!(block, Block::Para(_)))
-                    .count()
-                    > 1
-        })
+        let mut pending = vec![self];
+        while let Some(list) = pending.pop() {
+            if list.ordered.is_some_and(|attr| {
+                attr.start != 1
+                    || attr.style != weavon_ast::ListNumberStyle::DefaultStyle
+                        && attr.style != weavon_ast::ListNumberStyle::Decimal
+                    || list_has_table_or_code(list.items)
+            }) {
+                return true;
+            }
+            for item in list.items {
+                match item.as_slice() {
+                    [] | [Block::Plain(_) | Block::Para(_)] => {}
+                    [Block::Plain(_) | Block::Para(_), last] | [last] => match last {
+                        Block::DefinitionList(_) => {}
+                        block => match Self::from_block(block) {
+                            Some(nested) => pending.push(nested),
+                            None => return true,
+                        },
+                    },
+                    _ => return true,
+                }
+            }
+        }
+        false
     }
 }
 fn doku_wrap_item(blocks: &[Block]) -> bool {
