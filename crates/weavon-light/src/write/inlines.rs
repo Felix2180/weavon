@@ -74,15 +74,19 @@ impl<'a, 'd> State<'a, 'd> {
                 {
                     out += literal("<verbatim></verbatim>");
                 }
-                if let Inline::Code(b) = x
-                    && matches!(xs.get(index), Some(Inline::Code(_)))
-                {
+                if let Inline::Code(b) = x {
                     let mut text = b.1.to_string();
                     while let Some(Inline::Code(next)) = xs.get(index) {
                         text.push_str(&next.1);
                         index += 1;
                     }
-                    out += literal(muse_code(&text));
+                    // Like emphasis, code next to a word takes a tag.
+                    let next = xs[index..].iter().find(|x| !is_empty_str(x));
+                    out += literal(if tag_before || muse_emph_tag(next) {
+                        weavon_data::concat3("<code>", &text, "</code>")
+                    } else {
+                        muse_code(&text)
+                    });
                     continue;
                 }
                 if matches!(x, Inline::Space | Inline::SoftBreak)
