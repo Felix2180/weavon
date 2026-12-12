@@ -52,6 +52,24 @@ impl<'a, 'd> State<'a, 'd> {
                     out += literal(open) + body + literal(close);
                     continue;
                 }
+                if let Inline::Math(kind, tex) = x {
+                    let doc = self.math(*kind, tex)?;
+                    let rendered = self.render_unwrapped(&doc)?;
+                    // Math written as one emphasis follows the emphasis rules.
+                    if let Some(inner) = muse_single_emphasis(&rendered) {
+                        let next = xs[index..].iter().find(|x| !is_empty_str(x));
+                        let tag = tag_before || muse_emph_tag(next);
+                        tag_next = !tag;
+                        out += literal(if tag {
+                            weavon_data::concat3("<em>", inner, "</em>")
+                        } else {
+                            rendered
+                        });
+                        continue;
+                    }
+                    out += doc;
+                    continue;
+                }
                 if let Inline::Underline(ys) = x {
                     let prev_inline = std::mem::replace(&mut self.in_inline, true);
                     let inner = self.inlines_and_tag_next(ys);
@@ -586,6 +604,12 @@ fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
         end = i + 1;
     }
     (parts, end)
+}
+
+/// Returns the text inside `*…*` when the rendered math is one emphasis.
+fn muse_single_emphasis(rendered: &str) -> Option<&str> {
+    let inner = rendered.strip_prefix('*')?.strip_suffix('*')?;
+    (!inner.is_empty() && !inner.contains(['*', '<', '\n'])).then_some(inner)
 }
 
 fn is_empty_str(x: &Inline) -> bool {
