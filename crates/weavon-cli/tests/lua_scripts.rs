@@ -1012,8 +1012,13 @@ fn a_sandboxed_filter_uses_the_clock_and_the_streams_of_the_host() {
         folder.0.join("host.lua"),
         "function Pandoc(doc)\n\
            local first, n = os.clock(), 0\n\
-           for i = 1, 200000 do n = n + i end\n\
-           print('clock', os.clock() > first)\n\
+           local later = first\n\
+           for _ = 1, 100 do\n\
+             for i = 1, 200000 do n = n + i end\n\
+             later = os.clock()\n\
+             if later > first then break end\n\
+           end\n\
+           print('clock', later > first)\n\
            io.stderr:write('e\\27[31m\\n')\n\
            return doc\n\
          end\n",
