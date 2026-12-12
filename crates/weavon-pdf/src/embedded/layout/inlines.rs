@@ -671,7 +671,8 @@ impl<'d> Layout<'d, '_> {
             }
             Inline::Code(b) => {
                 let (attr, text) = &**b;
-                if self.is_hidden_attr("code", attr) {
+                let rule = self.resolve_element_box_rule("code", attr);
+                if rule.display == Some(Display::None) {
                     return Ok(());
                 }
                 inner.mono = true;
@@ -679,7 +680,6 @@ impl<'d> Layout<'d, '_> {
                 inner.scale *= 0.92;
                 // The engine style above is the default; an author rule on
                 // `code` (element, class or inline style) wins.
-                let rule = self.resolve_element_box_rule("code", attr);
                 if let Some(color) = rule.color {
                     inner.color = color;
                 }
