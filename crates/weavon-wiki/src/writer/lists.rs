@@ -11,14 +11,14 @@ impl Writer<'_> {
         depth: usize,
     ) -> Result<String> {
         self.depth(depth)?;
+        // A definition takes wiki markup in the same shapes as a list item.
         let html = self.wiki == Wiki::Media
             && terms.iter().any(|(_, definitions)| {
-                definitions.iter().any(|body| {
-                    body.iter()
-                        .filter(|block| WikiList::from_block(block).is_none())
-                        .nth(1)
-                        .is_some()
-                })
+                WikiList {
+                    ordered: None,
+                    items: definitions,
+                }
+                .needs_html()
             });
         let indent = self.doku_list_indent();
         let mut out = if html {
