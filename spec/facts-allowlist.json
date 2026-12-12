@@ -2588,7 +2588,7 @@
     },
     {
       "path": "crates/weavon-pdf/src/embedded.rs",
-      "text": "/// each PNG image, 64 MiB of image data for each document and 256",
+      "text": "/// each PNG image, 64 MiB of image data for each document, 4096",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },

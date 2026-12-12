@@ -505,18 +505,28 @@ impl<'d> Layout<'d, '_> {
         }
         let mut images = std::mem::take(&mut self.images).into_images();
         for image in &mut images {
-            if let Some(Form::Svg { scene, source }) = &image.form {
+            if let Some(Form::Svg {
+                data,
+                limits,
+                source,
+            }) = &image.form
+            {
                 self.ctx.check_deadline()?;
                 let mut ops = String::new();
                 let budget = self.output_limit.saturating_sub(total_bytes);
-                let (width, height, gstates) = match emit_pdf_with_gstates_bounded(
-                    scene,
-                    &mut ops,
-                    Some(&mut SvgText(&mut self.ts.fonts)),
-                    budget,
-                ) {
-                    Ok(gstates) => (scene.width, scene.height, gstates),
-                    Err(_) => {
+                let emitted = parse_svg(data, limits).ok().and_then(|(scene, _)| {
+                    emit_pdf_with_gstates_bounded(
+                        &scene,
+                        &mut ops,
+                        Some(&mut SvgText(&mut self.ts.fonts)),
+                        budget,
+                    )
+                    .ok()
+                    .map(|gstates| (scene.width, scene.height, gstates))
+                });
+                let (width, height, gstates) = match emitted {
+                    Some(emitted) => emitted,
+                    None => {
                         total_bytes += budget.min(MAX_PDF_OPS_BYTES);
                         self.ctx.emit_diagnostic(
                             Diagnostic::warning(
