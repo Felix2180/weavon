@@ -304,6 +304,22 @@ impl Renderer<'_> {
         self.document_blocks(blocks).0
     }
 
+    fn nested_blocks(&mut self, blocks: &[Block]) -> Doc {
+        self.nested_blocks_and_line(blocks).0
+    }
+
+    /// Renders the blocks inside a quotation, float or div. The empty line
+    /// after a last block that ends with an `@end` line (or a rule) is kept,
+    /// as Pandoc keeps it before the closing line.
+    fn nested_blocks_and_line(&mut self, blocks: &[Block]) -> (Doc, bool) {
+        let (body, line) = self.document_blocks(blocks);
+        if line {
+            (body, line)
+        } else {
+            (chomp(body) + cr(), line)
+        }
+    }
+
     fn block(&mut self, block: &Block) -> (Doc, bool) {
         let body = match block {
             Block::Plain(items) => self.inlines(items) + cr(),
@@ -347,15 +363,13 @@ impl Renderer<'_> {
             Block::BlockQuote(blocks) => {
                 text("@quotation")
                     + cr()
-                    + chomp(self.blocks(blocks))
-                    + cr()
+                    + self.nested_blocks(blocks)
                     + text("@end quotation")
                     + cr()
             }
             Block::Div(b) => {
                 let (_, blocks) = &**b;
-                let (body, line) = self.document_blocks(blocks);
-                return (chomp(body) + cr(), line);
+                return self.nested_blocks_and_line(blocks);
             }
             Block::HorizontalRule => {
                 return (
@@ -418,8 +432,7 @@ impl Renderer<'_> {
                 };
                 text(float)
                     + cr()
-                    + chomp(self.blocks(blocks))
-                    + cr()
+                    + self.nested_blocks(blocks)
                     + caption
                     + text("@end float")
                     + cr()
