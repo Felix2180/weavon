@@ -27,7 +27,7 @@ impl<'a, 'd> State<'a, 'd> {
                 if start == 0 && !self.in_inline && matches!(x, Inline::Space | Inline::SoftBreak) {
                     out += literal("<verbatim></verbatim>");
                 }
-                if let Inline::Emph(_) | Inline::Strong(_) = x {
+                if let Inline::Emph(_) | Inline::SmallCaps(_) | Inline::Strong(_) = x {
                     let (parts, end) = muse_emphasis_run(xs, start);
                     index = end;
                     let prev_inline = std::mem::replace(&mut self.in_inline, true);
@@ -39,7 +39,7 @@ impl<'a, 'd> State<'a, 'd> {
                     let previous = xs[..start].iter().rev().find(|x| !is_empty_str(x));
                     let next = xs[end..].iter().find(|x| !is_empty_str(x));
                     let tag = star_before || muse_emph_tag(previous, next) || muse_loose(&parts);
-                    let (open, close) = match (matches!(x, Inline::Emph(_)), tag) {
+                    let (open, close) = match (!matches!(x, Inline::Strong(_)), tag) {
                         (true, true) => ("<em>", "</em>"),
                         (true, false) => ("*", "*"),
                         (false, true) => ("<strong>", "</strong>"),
@@ -154,14 +154,9 @@ impl<'a, 'd> State<'a, 'd> {
                     _ => ("", ""),
                 },
             )?,
-            Inline::SmallCaps(xs) => self.enclose(
-                xs,
-                if f == Muse {
-                    ("<sc>", "</sc>")
-                } else {
-                    ("", "")
-                },
-            )?,
+            Inline::SmallCaps(xs) => {
+                self.enclose(xs, if f == Muse { ("*", "*") } else { ("", "") })?
+            }
             Inline::Quoted(kind, xs) => {
                 let quotes = match (f, kind) {
                     (Muse | T2t | Haddock, QuoteType::SingleQuote) => ("‘", "’"),
@@ -556,12 +551,14 @@ fn muse_emph_tag(previous: Option<&Inline>, next: Option<&Inline>) -> bool {
 }
 
 fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
-    let emph = matches!(xs.get(start), Some(Inline::Emph(_)));
+    let emph = !matches!(xs.get(start), Some(Inline::Strong(_)));
     let mut parts = Vec::new();
     let mut end = start;
     for (i, x) in xs.iter().enumerate().skip(start) {
         match x {
-            Inline::Emph(items) if emph => parts.push(items.as_slice()),
+            Inline::Emph(items) | Inline::SmallCaps(items) if emph => {
+                parts.push(items.as_slice());
+            }
             Inline::Strong(items) if !emph => parts.push(items.as_slice()),
             x if is_empty_str(x) => continue,
             _ => break,
