@@ -546,6 +546,7 @@ impl<'a, 'd> State<'a, 'd> {
 fn muse_emph_tag(previous: Option<&Inline>, next: Option<&Inline>) -> bool {
     matches!(previous, Some(Inline::Str(text)) if text.ends_with(char::is_alphanumeric)
         && !muse_verbatim(text))
+        || matches!(previous, Some(Inline::Underline(xs)) if !xs.is_empty())
         || matches!(next, Some(Inline::Str(text)) if text.starts_with(char::is_alphanumeric)
             || muse_verbatim(text))
 }
