@@ -1164,3 +1164,35 @@ fn inline_code_takes_its_css_color_and_background() {
     assert!(body.contains("1 0 0 rg"), "code text color:\n{body}");
     assert!(body.contains("0 1 0 rg"), "code background:\n{body}");
 }
+
+#[test]
+fn inline_code_takes_its_class_rule_and_clears_the_pill() {
+    // The class rule sets the color and clears the pill; the inline style
+    // selects a proportional family, so the mono face must not be used.
+    let attr = Attr::new(
+        "",
+        vec!["hl".into()],
+        vec![("style".into(), "font-family: serif".into())],
+    );
+    let blocks = vec![Block::Para(vec![Inline::Code(Box::new((
+        attr,
+        "code".into(),
+    )))])];
+    let css = "code.hl { color: #ff0000; background: none; }";
+    let document = doc(&[("pdf-css", meta_text(css))], blocks);
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(body.contains("1 0 0 rg"), "code text color:\n{body}");
+    assert!(
+        !body.contains("0.92 0.93 0.95 rg"),
+        "the engine pill must be cleared:\n{body}"
+    );
+    let file = String::from_utf8_lossy(&pdf);
+    assert!(
+        !file.contains("+Cousine"),
+        "the inline style must drop the mono face:\n{file}"
+    );
+    assert_eq!(extracted_text(&pdf), "code");
+}
