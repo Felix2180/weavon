@@ -1,0 +1,113 @@
+//! Checks which list items make the MediaWiki writer write an HTML list.
+
+use weavon_ast::{Attr, Block, Format, Inline, Meta, Pandoc};
+use weavon_core::{Context, Output, WriterOptions};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn write(blocks: Vec<Block>) -> TestResult<String> {
+    let doc = Pandoc {
+        meta: Meta::default(),
+        blocks,
+    };
+    let writer = weavon_wiki::writer("mediawiki").ok_or("Missing writer.")?;
+    let Output::Text(mut text) =
+        writer.write(&doc, &WriterOptions::default(), &mut Context::pure())?
+    else {
+        return Err("Expected text output.".into());
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(text.to_string())
+}
+
+fn plain(text: &str) -> Block {
+    Block::Plain(vec![Inline::Str(text.into())])
+}
+
+fn para(text: &str) -> Block {
+    Block::Para(vec![Inline::Str(text.into())])
+}
+
+fn code(text: &str) -> Block {
+    Block::CodeBlock(Box::new((Attr::default(), text.into())))
+}
+
+fn div(blocks: Vec<Block>) -> Block {
+    Block::Div(Box::new((Attr::default(), blocks)))
+}
+
+#[test]
+fn mediawiki_writer_writes_an_html_list_for_items_wiki_lists_cannot_hold_like_pandoc() -> TestResult
+{
+    let bullets = |items: Vec<Vec<Block>>| Block::BulletList(items);
+    let cases = [
+        (
+            vec![bullets(vec![vec![code("x")]])],
+            "<ul>\n<li><pre>x</pre></li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![div(vec![])]])],
+            "<ul>\n<li><div>\n</div></li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![div(vec![plain("a")])], vec![plain("b")]])],
+            "<ul>\n<li><div>\na\n</div></li>\n<li>b</li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![Block::raw_block(
+                Format("html".into()),
+                "x".into(),
+            )]])],
+            "<ul>\n<li>x</li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![plain("a"), plain("b")]])],
+            "<ul>\n<li>a\nb</li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![plain("a"), code("x")]])],
+            "<ul>\n<li>a\n<pre>x</pre></li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![code("x"), para("a")]])],
+            "<ul>\n<li><pre>x</pre>\n<p>a</p></li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![plain("a")], vec![code("x")]])],
+            "<ul>\n<li>a</li>\n<li><pre>x</pre></li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![
+                plain("a"),
+                bullets(vec![vec![plain("b"), plain("c")]]),
+            ]])],
+            "<ul>\n<li>a\n<ul>\n<li>b\nc</li></ul></li></ul>\n",
+        ),
+        (
+            vec![bullets(vec![vec![
+                plain("a"),
+                bullets(vec![vec![code("x")]]),
+            ]])],
+            "<ul>\n<li>a\n<ul>\n<li><pre>x</pre></li></ul></li></ul>\n",
+        ),
+        (vec![bullets(vec![vec![plain("a")]])], "* a\n"),
+        (
+            vec![bullets(vec![vec![para("a")], vec![para("b")]])],
+            "* a\n* b\n",
+        ),
+        (
+            vec![bullets(vec![vec![
+                plain("a"),
+                bullets(vec![vec![plain("b")]]),
+            ]])],
+            "* a\n** b\n",
+        ),
+        (vec![bullets(vec![vec![]])], "*\n"),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write(blocks)?, expected);
+    }
+    Ok(())
+}
