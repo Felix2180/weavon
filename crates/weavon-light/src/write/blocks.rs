@@ -962,7 +962,7 @@ fn textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
 fn muse_blank_before(block: &Block) -> bool {
     matches!(
         block,
-        Block::BlockQuote(_) | Block::HorizontalRule | Block::RawBlock(_)
+        Block::BlockQuote(_) | Block::HorizontalRule | Block::RawBlock(_) | Block::Header(_)
     )
 }
 
