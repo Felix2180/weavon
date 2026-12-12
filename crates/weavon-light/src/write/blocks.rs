@@ -342,7 +342,13 @@ impl<'a, 'd> State<'a, 'd> {
             ),
             Format::Muse => {
                 let default = weavon_core::shared::auto_identifier(xs, self.options.extensions);
-                let mut title = weavon_data::concat3(&("*".repeat(markers)), " ", &title);
+                // Muse reads header marks only at the start of a line, so inside
+                // a list item or definition the title is written as plain text.
+                let mut title = if self.list.is_empty() {
+                    weavon_data::concat3(&("*".repeat(markers)), " ", &title)
+                } else {
+                    title
+                };
                 if !id.is_empty() && *id != default {
                     title.insert_str(0, &weavon_data::concat3("#", id, "\n"));
                 }
