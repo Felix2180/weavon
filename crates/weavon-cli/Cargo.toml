@@ -16,6 +16,7 @@ exclude = ["tests/", "tools/"]
 [[bin]]
 name = "weavon"
 path = "src/main.rs"
+doc = false
 
 # `cargo binstall --git https://github.com/weavon/weavon weavon-cli` downloads the archive of the GitHub Release.
 # The names match `.github/workflows/release.yml`. The URL has an explicit
