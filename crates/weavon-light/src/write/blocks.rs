@@ -153,13 +153,18 @@ impl<'a, 'd> State<'a, 'd> {
             }
             Block::RawBlock(b) => {
                 let (format, text) = &**b;
-                if f == Muse && format.as_str() != "muse" {
+                if f == Muse {
+                    let end = if text.is_empty() || text.ends_with('\n') {
+                        "</literal>"
+                    } else {
+                        "\n</literal>"
+                    };
                     literal(weavon_data::concat5(
                         "<literal style=\"",
                         format.as_str(),
                         "\">\n",
-                        text.trim_end_matches('\n'),
-                        "\n</literal>",
+                        text,
+                        end,
                     ))
                 } else if format.as_str() == "html" && f == Textile
                     || Format::get(format.as_str()) == Some(f)
@@ -955,11 +960,10 @@ fn textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
 /// Tells whether Pandoc puts an empty line before this Muse block even at the
 /// start of a list item or a quote.
 fn muse_blank_before(block: &Block) -> bool {
-    match block {
-        Block::BlockQuote(_) | Block::HorizontalRule => true,
-        Block::RawBlock(b) => Format::get(b.0.as_str()) != Some(Format::Muse),
-        _ => false,
-    }
+    matches!(
+        block,
+        Block::BlockQuote(_) | Block::HorizontalRule | Block::RawBlock(_)
+    )
 }
 
 fn ends_plain(mut block: &Block) -> bool {
