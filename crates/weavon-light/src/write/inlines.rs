@@ -274,7 +274,7 @@ impl<'a, 'd> State<'a, 'd> {
                 let (_, xs) = &**b;
                 self.enclose(xs, ("+", "+"))?
             }
-            Inline::Span(b) if f == Muse && !b.0.is_empty() => {
+            Inline::Span(b) if f == Muse => {
                 let (attr, xs) = &**b;
                 let mut span = Doc::default();
                 if !attr.id.is_empty() {
