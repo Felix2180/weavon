@@ -616,7 +616,7 @@ fn a_program_with_no_access_control_list_stops_trust() {
     work.write("p/bin/filter.exe", "not run\n");
     let program = work.path("p").join("bin").join("filter.exe");
     let script = format!(
-        "$a=Get-Acl -LiteralPath '{0}';$a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL');Set-Acl -LiteralPath '{0}' -AclObject $a",
+        "$ErrorActionPreference='Stop';$a=[IO.File]::GetAccessControl('{0}');$a.SetSecurityDescriptorSddlForm('D:PNO_ACCESS_CONTROL','Access');[IO.File]::SetAccessControl('{0}',$a)",
         program.display()
     );
     let set = std::process::Command::new("powershell")
