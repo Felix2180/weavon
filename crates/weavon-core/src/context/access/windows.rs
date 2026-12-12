@@ -1,7 +1,7 @@
 use super::{EntryAccess, PathKind, WindowsAccount, WindowsEntry, WindowsGrant};
 
 #[cfg(windows)]
-pub(super) use os::{accounts, entry_access};
+pub(crate) use os::{accounts, entry_access};
 
 #[cfg(windows)]
 #[expect(
@@ -186,7 +186,7 @@ mod os {
         result
     }
 
-    pub(super) fn entry_access(paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
+    pub(crate) fn entry_access(paths: &[&str]) -> io::Result<Vec<EntryAccess>> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -200,7 +200,7 @@ mod os {
         Ok(entries)
     }
 
-    pub(super) fn accounts() -> io::Result<Accounts> {
+    pub(crate) fn accounts() -> io::Result<Accounts> {
         let user = with_session(|session| Ok(session.user.clone()))?;
         Ok(Accounts::Windows(WindowsAccounts {
             user: Text::from(user),
