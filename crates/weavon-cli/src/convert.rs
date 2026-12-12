@@ -2653,8 +2653,9 @@ mod json_passthrough_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Reads real files and gives each canonical path a `/.` prefix, as
-    /// `std::fs::canonicalize` gives each one a `\\?\` prefix on Windows.
+    /// Reads real files. Each canonical path has a prefix that
+    /// `weavon::canonicalize_real_path` does not give: the `\\?\` of
+    /// `std::fs::canonicalize` on Windows, and an added `/.` on other systems.
     struct PrefixedCanonicalHost(std::path::PathBuf);
 
     impl weavon::Host for PrefixedCanonicalHost {
@@ -2666,7 +2667,8 @@ mod json_passthrough_tests {
         }
         fn canonical_path(&mut self, path: &str) -> std::io::Result<Text> {
             let real = std::fs::canonicalize(self.0.join(path))?;
-            Ok(Text::from(format!("/.{}", real.display()).as_str()))
+            let prefix = if cfg!(windows) { "" } else { "/." };
+            Ok(Text::from(format!("{prefix}{}", real.display()).as_str()))
         }
     }
 
