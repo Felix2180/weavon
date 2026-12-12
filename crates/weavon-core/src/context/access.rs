@@ -559,10 +559,9 @@ enum AclId {
 
 /// Reads the value of the Linux extended attribute
 /// `system.posix_acl_access`: the version 2 as a 32-bit word, then one
-/// entry of 8 bytes for each rule: a 16-bit tag, 16-bit permissions and a
-/// 32-bit ID, little-endian. Returns each named user and group with the
-/// write permission that the mask keeps, or `None` for a value of another
-/// form.
+/// entry for each rule: a 16-bit tag, 16-bit permissions and a 32-bit ID,
+/// little-endian. Returns each named user and group with the write
+/// permission that the mask keeps, or `None` for a value of another form.
 #[cfg_attr(
     not(target_os = "linux"),
     allow(dead_code, reason = "tested on each system")
@@ -652,8 +651,8 @@ fn local_name_service(nsswitch: &str) -> bool {
 /// Reads the value of the Linux extended attribute `system.nfs4_acl`. The
 /// value is big-endian XDR. It holds the number of entries, then for each
 /// entry its type, its flags, its access mask and its principal as text,
-/// with each text padded to 4 bytes. Returns
-/// the principal of each allow entry with a right to change the entry.
+/// with each text padded to a whole XDR word. Returns the principal of
+/// each allow entry with a right to change the entry.
 /// `OWNER@` is the owner, which the owner row checks, and `GROUP@` is the
 /// group `group_name` of the entry. Returns `None` for a value of another
 /// form.
