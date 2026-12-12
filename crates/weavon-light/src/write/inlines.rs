@@ -74,6 +74,17 @@ impl<'a, 'd> State<'a, 'd> {
                 {
                     out += literal("<verbatim></verbatim>");
                 }
+                if let Inline::Code(b) = x
+                    && matches!(xs.get(index), Some(Inline::Code(_)))
+                {
+                    let mut text = b.1.to_string();
+                    while let Some(Inline::Code(next)) = xs.get(index) {
+                        text.push_str(&next.1);
+                        index += 1;
+                    }
+                    out += literal(muse_code(&text));
+                    continue;
+                }
                 if matches!(x, Inline::Space | Inline::SoftBreak)
                     && matches!(xs.get(index), Some(Inline::Note(_)))
                 {
@@ -190,17 +201,7 @@ impl<'a, 'd> State<'a, 'd> {
                         weavon_data::concat3("|", vim_help(s).unwrap_or(""), "|")
                     }
                     Textile => weavon_data::concat3("@", s, "@"),
-                    Muse => {
-                        if s.is_empty()
-                            || s.contains('=')
-                            || s.starts_with(char::is_whitespace)
-                            || s.ends_with(char::is_whitespace)
-                        {
-                            weavon_data::concat3("<code>", s, "</code>")
-                        } else {
-                            weavon_data::concat3("=", s, "=")
-                        }
-                    }
+                    Muse => muse_code(s),
                     T2t => weavon_data::concat3("``", s, "``"),
                     Haddock if attr.has_class("identifier") => weavon_data::concat3("'", s, "'"),
                     Haddock if attr.has_class("module") => weavon_data::concat3("\"", s, "\""),
@@ -605,6 +606,20 @@ fn muse_loose(parts: &[&[Inline]]) -> bool {
     };
     loose(nodes().next(), |text| text.chars().next())
         || loose(nodes().next_back(), |text| text.chars().next_back())
+}
+
+/// Writes Muse code as `=…=`, or as a `<code>` tag when the text cannot sit
+/// between `=` marks.
+fn muse_code(s: &str) -> String {
+    if s.is_empty()
+        || s.contains('=')
+        || s.starts_with(char::is_whitespace)
+        || s.ends_with(char::is_whitespace)
+    {
+        weavon_data::concat3("<code>", s, "</code>")
+    } else {
+        weavon_data::concat3("=", s, "=")
+    }
 }
 
 fn muse_verbatim(text: &str) -> bool {
