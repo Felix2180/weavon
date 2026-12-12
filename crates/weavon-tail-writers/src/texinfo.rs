@@ -335,7 +335,9 @@ impl Renderer<'_> {
                     "\n@end verbatim"
                 };
                 return (
-                    literal(weavon_data::concat3("@verbatim\n", code, end)) + blankline(),
+                    blankline()
+                        + literal(weavon_data::concat3("@verbatim\n", code, end))
+                        + blankline(),
                     true,
                 );
             }
