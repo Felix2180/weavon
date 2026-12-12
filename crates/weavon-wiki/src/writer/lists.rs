@@ -277,9 +277,6 @@ impl Writer<'_> {
                 weavon_ast::ListNumberStyle::UpperRoman => Some("upper-roman"),
                 weavon_ast::ListNumberStyle::LowerAlpha => Some("lower-alpha"),
                 weavon_ast::ListNumberStyle::UpperAlpha => Some("upper-alpha"),
-                weavon_ast::ListNumberStyle::DefaultStyle if list_has_table_or_code(items) => {
-                    Some("decimal")
-                }
                 _ => None,
             };
             if let Some(style) = style {
