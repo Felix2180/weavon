@@ -1196,3 +1196,45 @@ fn inline_code_takes_its_class_rule_and_clears_the_pill() {
     );
     assert_eq!(extracted_text(&pdf), "code");
 }
+
+#[test]
+fn inline_code_takes_its_css_size_weight_style_padding_and_border() {
+    let blocks = vec![Block::Para(vec![Inline::Code(Box::new((
+        Attr::default(),
+        "code".into(),
+    )))])];
+    let css = "code { font-size: 20pt; font-weight: bold; font-style: italic; \
+               padding: 2pt 5pt; border: 1pt solid #0000ff; }";
+    let document = doc(&[("pdf-css", meta_text(css))], blocks);
+    let mut context = Context::pure();
+    // The page number would add a second text run and its own style.
+    let options = EmbeddedPdfOptions {
+        page_numbers: false,
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(&document, &options, &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(body.contains(" 20 Tf"), "the author size:\n{body}");
+    assert!(body.contains("2 Tr"), "the author weight:\n{body}");
+    assert!(body.contains("1 0 0.21 1"), "the author style:\n{body}");
+    assert!(body.contains("0 0 1 RG"), "the border color:\n{body}");
+    assert!(body.contains("re S"), "the border stroke:\n{body}");
+    let pill = body
+        .lines()
+        .find(|line| line.contains("0.92 0.93 0.95 rg"))
+        .expect("the code pill");
+    let rect = pill
+        .split_once(" rg ")
+        .and_then(|(_, rest)| rest.split(" re ").next())
+        .expect("the pill rectangle");
+    let nums: Vec<f64> = rect
+        .split_whitespace()
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    assert_eq!(nums.len(), 4, "{pill}");
+    // "code" at 20 pt in the 0.6 em mono face is 48 pt wide, plus 2 x 5 pt
+    // padding. The height is 1.12 em plus 2 x 2 pt padding.
+    assert!((nums[2] - 58.0).abs() < 0.1, "padded width: {pill}");
+    assert!((nums[3] - 26.4).abs() < 0.1, "padded height: {pill}");
+}

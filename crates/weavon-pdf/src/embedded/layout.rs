@@ -119,7 +119,7 @@ use divs::{is_column_div, parse_non_negative_points};
 use headings::{heading_order, heading_plain_text, init_section_numbers};
 use line::Formula;
 pub(super) use line::{
-    Align, Checkbox, ImagePiece, Line, MathPiece, Piece, RubyPiece, RunStyle, Seg, SegBox,
+    Align, Checkbox, CodeBox, ImagePiece, Line, MathPiece, Piece, RubyPiece, RunStyle, Seg, SegBox,
     SegImage, StyleId, Typeset,
 };
 use links::{link_target, push_bounded};
@@ -884,6 +884,7 @@ mod tests {
                 underline: false,
                 strike: false,
                 bg: None,
+                code_box: None,
                 scale: 1.0,
                 rise: 0.0,
                 link: None,

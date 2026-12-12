@@ -3,6 +3,54 @@ use super::*;
 impl<'d> Layout<'d, '_> {
     // Lines.
 
+    /// Draws the background and border of a run of `width` points at `x`.
+    /// The engine pill is the default; an author `code` box replaces its
+    /// insets and adds a border.
+    fn draw_pill(
+        &mut self,
+        style: &RunStyle,
+        x: f64,
+        width: f64,
+        baseline: f64,
+        size: f64,
+        z: usize,
+    ) {
+        let Some(code) = style.code_box else {
+            if let Some(fill_color) = style.bg {
+                fill(
+                    self.bg(z),
+                    fill_color,
+                    x - 1.5,
+                    baseline - 0.28 * size,
+                    width + 3.0,
+                    size * 1.12,
+                );
+            }
+            return;
+        };
+        if style.bg.is_none() && code.border.is_none() {
+            return;
+        }
+        let (pad_x, pad_y) = (code.pad_x, code.pad_y);
+        let (bx, by) = (x - pad_x, baseline - 0.28 * size - pad_y);
+        let (bw, bh) = (width + 2.0 * pad_x, size * 1.12 + 2.0 * pad_y);
+        let out = self.bg(z);
+        if let Some(fill_color) = style.bg {
+            if code.radius > 0.0 {
+                fill_rounded_rect(out, fill_color, bx, by, bw, bh, code.radius);
+            } else {
+                fill(out, fill_color, bx, by, bw, bh);
+            }
+        }
+        if let Some((color, border_width)) = code.border {
+            if code.radius > 0.0 {
+                stroke_rounded_rect(out, color, border_width, bx, by, bw, bh, code.radius);
+            } else {
+                stroke_rect_width(out, color, border_width, bx, by, bw, bh);
+            }
+        }
+    }
+
     /// Draws one line with its top at `top`. The line does not move the
     /// flow position.
     #[expect(clippy::too_many_arguments, reason = "one line box needs each value")]
@@ -114,18 +162,8 @@ impl<'d> Layout<'d, '_> {
                 0.0
             };
             let advance = scaled_width + extra;
-            if let Some(fill_color) = style.bg
-                && matches!(seg.boxed, None | Some(SegBox::Checkbox(_)))
-            {
-                let out = self.bg(pill_z);
-                fill(
-                    out,
-                    fill_color,
-                    ld.cursor - 1.5,
-                    baseline - 0.28 * size,
-                    advance + 3.0,
-                    size * 1.12,
-                );
+            if matches!(seg.boxed, None | Some(SegBox::Checkbox(_))) {
+                self.draw_pill(&style, ld.cursor, advance, baseline, size, pill_z);
             }
             if (want_tz - ld.active_tz).abs() >= 0.005 {
                 let fg = self.fg(mark);
@@ -261,17 +299,7 @@ impl<'d> Layout<'d, '_> {
             ld.cursor += g_scaled + g_extra;
             group_total += g_scaled + g_extra;
         }
-        if let Some(fill_color) = style.bg {
-            let out = self.bg(pill_z);
-            fill(
-                out,
-                fill_color,
-                start_cursor - 1.5,
-                baseline - 0.28 * size,
-                group_total + 3.0,
-                size * 1.12,
-            );
-        }
+        self.draw_pill(style, start_cursor, group_total, baseline, size, pill_z);
         self.show_justified_text(
             mark,
             &pieces_to_show,

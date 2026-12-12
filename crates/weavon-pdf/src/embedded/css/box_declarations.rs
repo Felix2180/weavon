@@ -104,6 +104,7 @@ pub(in super::super) fn parse_box_declarations(decls: &[(String, String)], out: 
             }
             "margin-top" => out.margin_top = size(value).or(out.margin_top),
             "margin-bottom" => out.margin_bottom = size(value).or(out.margin_bottom),
+            "font-size" => out.font_size = size(value).or(out.font_size),
             "color" => out.color = parse_color(value).or(out.color),
             "font-weight" => {
                 out.bold = Some(

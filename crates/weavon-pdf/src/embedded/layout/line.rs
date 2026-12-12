@@ -1,5 +1,18 @@
 use super::*;
 
+/// The author's box around inline code: padding, border and corner radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in super::super) struct CodeBox {
+    /// The horizontal inset of the pill on each side, in points.
+    pub(in super::super) pad_x: f64,
+    /// The vertical inset added above and below the pill, in points.
+    pub(in super::super) pad_y: f64,
+    /// The border color and width, when the author set one.
+    pub(in super::super) border: Option<(Rgb, f64)>,
+    /// The corner radius of the border, in points.
+    pub(in super::super) radius: f64,
+}
+
 /// The style of a run of text. The layout interns each style once.
 #[derive(Clone, Debug, PartialEq)]
 pub(in super::super) struct RunStyle {
@@ -16,6 +29,8 @@ pub(in super::super) struct RunStyle {
     pub(in super::super) strike: bool,
     /// A fill behind the text, for code and marked text.
     pub(in super::super) bg: Option<Rgb>,
+    /// The author's padding and border around inline code.
+    pub(in super::super) code_box: Option<CodeBox>,
     /// The size factor of superscript and subscript text.
     pub(in super::super) scale: f64,
     /// The baseline shift, as a fraction of `size`.
@@ -41,7 +56,7 @@ impl RunStyle {
     }
 
     /// The bits of each field, for the intern table.
-    pub(super) fn key(&self) -> [u64; 15] {
+    pub(super) fn key(&self) -> [u64; 22] {
         let flags = u64::from(self.bold)
             | u64::from(self.italic) << 1
             | u64::from(self.mono) << 2
@@ -52,6 +67,21 @@ impl RunStyle {
             | u64::from(self.family.unwrap_or(u16::MAX as usize) as u16) << 22;
         let bg = self.bg.map_or([u64::MAX; 3], |c| c.map(f64::to_bits));
         let em = EmphasisStyle::key_words(self.emphasis);
+        let code = self.code_box.map_or([u64::MAX; 7], |b| {
+            let (width, color) = match b.border {
+                Some((color, width)) => (width.to_bits(), color.map(f64::to_bits)),
+                None => (u64::MAX, [u64::MAX; 3]),
+            };
+            [
+                b.pad_x.to_bits(),
+                b.pad_y.to_bits(),
+                b.radius.to_bits(),
+                width,
+                color[0],
+                color[1],
+                color[2],
+            ]
+        });
         [
             self.size.to_bits(),
             flags,
@@ -68,6 +98,13 @@ impl RunStyle {
             em[1],
             em[2],
             em[3],
+            code[0],
+            code[1],
+            code[2],
+            code[3],
+            code[4],
+            code[5],
+            code[6],
         ]
     }
 }
@@ -80,7 +117,7 @@ pub(in super::super) struct StyleId(pub(super) u16);
 pub(in super::super) struct Typeset {
     pub(super) fonts: Fonts,
     pub(super) styles: Vec<RunStyle>,
-    pub(super) index: Vec<([u64; 15], StyleId)>,
+    pub(super) index: Vec<([u64; 22], StyleId)>,
 }
 
 impl Typeset {

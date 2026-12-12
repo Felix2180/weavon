@@ -267,6 +267,7 @@ impl<'d> Layout<'d, '_> {
             underline: false,
             strike: false,
             bg: None,
+            code_box: None,
             scale: 1.0,
             rise: 0.0,
             link: None,
@@ -677,9 +678,25 @@ impl<'d> Layout<'d, '_> {
                 }
                 inner.mono = true;
                 inner.bg = Some(PILL);
-                inner.scale *= 0.92;
                 // The engine style above is the default; an author rule on
                 // `code` (element, class or inline style) wins.
+                if let Some(size) = rule.font_size {
+                    let parent = inner.size * inner.scale;
+                    let resolved = size.resolve(parent);
+                    if inner.size > 0.0 {
+                        inner.scale = (resolved / inner.size).max(0.01);
+                    }
+                } else {
+                    inner.scale *= 0.92;
+                }
+                if let Some(bold) = rule.bold {
+                    inner.bold = bold;
+                }
+                if let Some(italic) = rule.italic {
+                    inner.italic = italic;
+                }
+                inner.underline |= rule.underline;
+                inner.strike |= rule.strike;
                 if let Some(color) = rule.color {
                     inner.color = color;
                 }
@@ -689,6 +706,19 @@ impl<'d> Layout<'d, '_> {
                 if let Some(family) = &rule.family {
                     inner.mono = family.mono;
                     inner.family = self.ts.fonts_mut().resolve_family(&family.names);
+                }
+                let border = rule.resolved_border(CODE_BORDER);
+                if rule.pad_x.is_some()
+                    || rule.pad_y.is_some()
+                    || border.is_some()
+                    || rule.border_radius.is_some()
+                {
+                    inner.code_box = Some(CodeBox {
+                        pad_x: rule.pad_x.unwrap_or(1.5),
+                        pad_y: rule.pad_y.unwrap_or(0.0),
+                        border,
+                        radius: rule.border_radius.unwrap_or(0.0),
+                    });
                 }
                 self.words(out, text, &inner)?;
             }

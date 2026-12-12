@@ -243,7 +243,10 @@ fn an_inline_code_rule_selects_a_font_family_face() {
     assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
     let file = String::from_utf8_lossy(&pdf);
     assert!(file.contains("+Arimo-Bold /"), "the author family:\n{file}");
-    assert!(!file.contains("+Cousine-Regular"), "not the mono face:\n{file}");
+    assert!(
+        !file.contains("+Cousine-Regular"),
+        "not the mono face:\n{file}"
+    );
     assert_eq!(extracted_text(&pdf), "code");
 }
 
