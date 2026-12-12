@@ -932,10 +932,13 @@ pub(crate) struct RecordedReads {
 /// Builds dependency digests purely from the bytes actually returned by the
 /// host during conversion, avoiding a second disk read on cache miss and
 /// refusing to cache whenever any dependency was unread, failed, oversized,
-/// untrackable, or disagreed across two reads.
+/// untrackable, or disagreed across two reads. An included file that was
+/// read through its canonical path, as the include root policy reads it, is
+/// found through the canonical path that `host` gives.
 pub(crate) fn finalize_recorded_deps(
     recorded: &RecordedReads,
     included_files: &[String],
+    host: &mut dyn weavon::Host,
 ) -> Option<Vec<weavon::cache::DepDigest>> {
     if recorded.untrackable {
         return None;
@@ -947,10 +950,8 @@ pub(crate) fn finalize_recorded_deps(
         if recorded.read_digests.contains_key(file) {
             return file.clone();
         }
-        weavon::canonicalize_real_path(std::path::Path::new(file))
-            .ok()
-            .and_then(|canonical| canonical.to_str().map(str::to_owned))
-            .unwrap_or_else(|| file.clone())
+        host.canonical_path(file)
+            .map_or_else(|_| file.clone(), weavon::ast::Text::into_string)
     }));
     dep_paths.sort_cold();
     dep_paths.dedup();
@@ -2002,7 +2003,7 @@ fn read_cached_document(
     if reader_options.extensions.contains(Extension::XInclude) {
         *already_expanded_include = true;
     }
-    let deps_opt = finalize_recorded_deps(&recorded, &included_files);
+    let deps_opt = finalize_recorded_deps(&recorded, &included_files, context.host());
     let has_media_or_shadow = !context.media.is_empty() || context.office_shadow.is_some();
     let has_warning_or_error = context.log()[log_len_before..]
         .iter()
@@ -2601,7 +2602,7 @@ mod json_passthrough_tests {
 
         // Digest must come from the returned bytes ("version A\n"), NOT a second
         // disk read (which now contains "version B\n").
-        let deps = finalize_recorded_deps(&recorded, std::slice::from_ref(&dep_str))
+        let deps = finalize_recorded_deps(&recorded, std::slice::from_ref(&dep_str), ctx.host())
             .expect("consistent dep");
         assert_eq!(deps.len(), 1);
         assert_eq!(deps[0].sha256, weavon::shared::sha256_hex(b"version A\n"));
@@ -2645,7 +2646,7 @@ mod json_passthrough_tests {
             let _ = c.host().read_file("part.md").unwrap();
         });
         assert!(
-            finalize_recorded_deps(&recorded2, &["part.md".to_owned()]).is_none(),
+            finalize_recorded_deps(&recorded2, &["part.md".to_owned()], ctx2.host()).is_none(),
             "disagreeing reads must skip cache storage"
         );
 
@@ -2697,7 +2698,7 @@ mod json_passthrough_tests {
         let included = included.unwrap();
         assert_eq!(included.len(), 1);
 
-        let deps = finalize_recorded_deps(&recorded, &included)
+        let deps = finalize_recorded_deps(&recorded, &included, ctx.host())
             .expect("the include was read once with a consistent digest");
         let pc = weavon::cache::PersistentCache::open(dir.join("cache")).unwrap();
         let key = weavon::cache::CacheKeyBuilder::new("ast")
