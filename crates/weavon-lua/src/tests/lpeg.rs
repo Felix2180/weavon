@@ -191,7 +191,7 @@ fn a_pattern_nested_too_deep_gives_a_lua_error_on_a_small_stack() {
           for _, shape in ipairs(shapes) do
             local name, step, walk = shape[1], shape[2], shape[3]
             local p, walked, next_walk, message = lpeg.P'x', 0, 25, 'none'
-            for size = 1, 20000 do
+            for size = 1, 102400 do
               local ok, q = pcall(step, p)
               if not ok then message = tostring(q) break end
               p = q

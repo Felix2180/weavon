@@ -208,10 +208,10 @@ jobs:
             export RUSTFLAGS="-C link-arg=-B$gcc_ld -C link-arg=-fuse-ld=lld"
           elif [[ "$TARGET" == aarch64-apple-darwin ]]; then
             export MACOSX_DEPLOYMENT_TARGET=12.0
-            export RUSTFLAGS="-Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
           elif [[ "$TARGET" == *-pc-windows-msvc ]]; then
             export RUSTFLAGS="-C link-arg=/OPT:REF -C link-arg=/OPT:ICF=5 -C link-arg=/INCREMENTAL:NO -C link-arg=/DEBUG:NONE"
           fi
+          RUSTFLAGS="${RUSTFLAGS:-} $(python -B tools/measure/dist_build.py rustflags "$TARGET")"
           export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=${GITHUB_WORKSPACE:-$(pwd)}=w"
           cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
           "target/$TARGET/dist/weavon${EXE_EXT}" --version

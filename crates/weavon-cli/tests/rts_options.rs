@@ -9,6 +9,8 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
+mod eol;
+
 const SIZE_ERROR: &str =
     "weavon: error in RTS option -M1k: size outside allowed range (4096 - 18446744073709551615)\n";
 
@@ -60,7 +62,7 @@ fn the_lua_command_reads_the_rts_options() {
         b"",
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"1\n");
+    assert_eq!(output.stdout, eol::native("1\n").as_bytes());
     let output = compat(
         &["lua", "+RTS", "-M1k", "-RTS", "-e", "print(1)"],
         None,
@@ -74,7 +76,10 @@ fn the_lua_command_reads_the_rts_options() {
 fn a_heap_limit_under_the_allocation_area_gives_the_warning_of_the_oracle() {
     let output = compat(&["+RTS", "-M5m", "-RTS", "-t", "html"], None, b"# Hi\n");
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"<h1 id=\"hi\">Hi</h1>\n");
+    assert_eq!(
+        output.stdout,
+        eol::native("<h1 id=\"hi\">Hi</h1>\n").as_bytes()
+    );
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "weavon: maximum heap size (-M) is smaller than minimum alloc area size (-A)\n"

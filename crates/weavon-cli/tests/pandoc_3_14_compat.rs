@@ -9,6 +9,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+mod eol;
+
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 
 struct Work(PathBuf);
@@ -724,7 +726,7 @@ fn metadata_text_never_takes_the_place_of_the_body_in_a_template() {
             |_| {},
         );
         assert_eq!(run.code, 0, "{template} {format}: {}", run.stderr);
-        assert_eq!(run.stdout, expected, "{template} {format}");
+        assert_eq!(run.stdout, eol::native(&expected), "{template} {format}");
     }
 }
 
@@ -765,7 +767,7 @@ fn an_rst_body_in_a_template_ends_as_its_last_part_ends() {
             |_| {},
         );
         assert_eq!(run.code, 0, "{input:?}: {}", run.stderr);
-        assert_eq!(run.stdout, expected, "{input:?}");
+        assert_eq!(run.stdout, eol::native(expected), "{input:?}");
     }
 }
 
@@ -800,7 +802,11 @@ fn a_titled_rst_document_has_two_blank_lines_before_a_block_quote() {
             |_| {},
         );
         assert_eq!(run.code, 0, "{input:?}: {}", run.stderr);
-        assert_eq!(run.stdout, format!("=\nT\n=\n\n\n{quote}"), "{input:?}");
+        assert_eq!(
+            run.stdout,
+            eol::native(&format!("=\nT\n=\n\n\n{quote}")),
+            "{input:?}"
+        );
     }
 }
 
@@ -827,7 +833,7 @@ fn an_rst_item_or_note_keeps_the_blank_line_of_its_first_block() {
     ] {
         let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
         assert_eq!(run.code, 0, "{input}: {}", run.stderr);
-        assert_eq!(run.stdout, expected, "{input}");
+        assert_eq!(run.stdout, eol::native(expected), "{input}");
     }
 }
 
@@ -872,7 +878,7 @@ fn an_rst_block_quote_after_an_indented_block_starts_with_an_empty_comment() {
     ] {
         let run = run_stdin(&work, &["-f", format, "-t", "rst"], &input, |_| {});
         assert_eq!(run.code, 0, "{input}: {}", run.stderr);
-        assert_eq!(run.stdout, expected, "{input}");
+        assert_eq!(run.stdout, eol::native(expected), "{input}");
     }
 }
 
@@ -908,7 +914,7 @@ fn a_figure_without_an_image_starts_with_a_blank_line_in_rst() {
         let input = json_doc(&blocks);
         let run = run_stdin(&work, &argv, &input, |_| {});
         assert_eq!(run.code, 0, "{blocks}: {}", run.stderr);
-        assert_eq!(run.stdout, expected, "{blocks}");
+        assert_eq!(run.stdout, eol::native(expected), "{blocks}");
     }
 }
 
@@ -922,11 +928,13 @@ fn an_rst_container_header_breaks_at_the_space_before_its_classes() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "+-----------------+\n\
-         | .. container::  |\n\
-         |                 |\n\
-         |    v            |\n\
-         +-----------------+\n"
+        eol::native(
+            "+-----------------+\n\
+             | .. container::  |\n\
+             |                 |\n\
+             |    v            |\n\
+             +-----------------+\n"
+        )
     );
     let run = run_stdin(
         &work,
@@ -937,7 +945,7 @@ fn an_rst_container_header_breaks_at_the_space_before_its_classes() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        ".. container::\naveryveryverylongclassname b\n\n   v\n"
+        eol::native(".. container::\naveryveryverylongclassname b\n\n   v\n")
     );
 }
 
@@ -972,6 +980,6 @@ fn rst_blocks_join_with_a_blank_line_when_one_of_them_has_one() {
     ] {
         let run = run_stdin(&work, &["-f", "native", "-t", "rst"], input, |_| {});
         assert_eq!(run.code, 0, "{input}: {}", run.stderr);
-        assert_eq!(run.stdout, expected, "{input}");
+        assert_eq!(run.stdout, eol::native(expected), "{input}");
     }
 }

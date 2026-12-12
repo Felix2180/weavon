@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workflow_audit  # noqa: E402
 
 sys.path.append(str(ROOT / "tools/measure"))
+import dist_build  # noqa: E402
 import licence_scan  # noqa: E402
 PYTHON = sys.executable
 
@@ -1454,40 +1455,9 @@ def check_musl_binary(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(test)}")
 
 
-def _host_triple() -> str | None:
-    if shutil.which("rustc") is None:
-        return None
-    proc = subprocess.run(["rustc", "-vV"], capture_output=True, text=True)
-    if proc.returncode != 0:
-        return None
-    for line in proc.stdout.splitlines():
-        if line.startswith("host: "):
-            return line.split("host: ", 1)[1].strip()
-    return None
-
-
 def check_dist_smoke(ctx: GateContext) -> Result:
-    env: dict[str, str] = {"WEAVON_ZOPFLI": "1"}
-    rustflags = os.environ.get("RUSTFLAGS", "")
-    host = _host_triple()
-    if host and "-unknown-linux-" in host:
-        env["WEAVON_DIST_LINK"] = "1"
-        sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
-        gcc_ld = Path(sysroot) / "lib/rustlib" / host / "bin/gcc-ld"
-        if (gcc_ld / "ld.lld").is_file():
-            rustflags = f"{rustflags} -C link-arg=-B{gcc_ld} -C link-arg=-fuse-ld=lld".strip()
-    cargo_home = os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo")
-    rustflags = (
-        f"{rustflags} --remap-path-prefix={cargo_home}/registry/src/= "
-        f"--remap-path-prefix={ctx.root}=w"
-    ).strip()
-    env["RUSTFLAGS"] = rustflags
-
-    code, _ = run_cmd(
-        ["cargo", "build", "--locked", "--profile", "dist", "-p", "weavon-cli", "--bin", "weavon"],
-        ctx,
-        env=env,
-    )
+    env = dist_build.build_env(ctx.root, dist_build.host_triple() or "", os.environ)
+    code, _ = run_cmd(dist_build.cargo_command(None), ctx, env=env)
     if code != 0:
         return failed(f"dist build failed (exit {code})")
 
@@ -1531,7 +1501,7 @@ def release_binary(ctx: GateContext) -> Path:
 
 def check_binary_size(ctx: GateContext) -> Result:
     binary = release_binary(ctx)
-    target = ctx.target or _host_triple()
+    target = ctx.target or dist_build.host_triple()
     if not binary.is_file():
         return failed(f"binary not found for size gate: {binary}")
     argv = [PYTHON, "-B", "tools/measure/size_ledger.py", str(binary)]
@@ -1787,7 +1757,7 @@ def check_vim_plugin(ctx: GateContext) -> Result:
 
 
 def _target(ctx: GateContext) -> str:
-    return ctx.target or _host_triple() or ""
+    return ctx.target or dist_build.host_triple() or ""
 
 
 def _exported_symbols(ctx: GateContext, library: Path, target: str) -> tuple[str | None, str]:
