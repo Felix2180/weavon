@@ -335,12 +335,35 @@ impl Writer<'_> {
                         depth + 1,
                     )?);
                 }
+                Block::HorizontalRule => {
+                    end_with_blank_line(&mut out);
+                    out.push_str(self.block(block, depth)?.trim_matches('\n'));
+                }
                 _ => out.push_str(&ensure_newline(
                     self.block(block, depth)?.trim_end_matches('\n').into(),
                 )),
             }
+            // Pandoc leaves an empty line after a nested list, a table or a
+            // rule inside an HTML list item or definition.
+            if matches!(
+                block,
+                Block::BulletList(_)
+                    | Block::OrderedList(_)
+                    | Block::Table(_)
+                    | Block::HorizontalRule
+            ) {
+                end_with_blank_line(&mut out);
+            }
         }
         Ok(out)
+    }
+}
+
+/// Ends `out` with an empty line, so an empty `out` gets two line ends.
+fn end_with_blank_line(out: &mut String) {
+    let ends = out.len() - out.trim_end_matches('\n').len();
+    for _ in ends.min(2)..2 {
+        out.push('\n');
     }
 }
 
