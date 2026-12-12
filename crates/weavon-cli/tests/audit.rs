@@ -555,23 +555,19 @@ fn loss_report_file_takes_its_form_from_the_name() {
     assert!(human.contains("Loss report markdown -> plain"));
 }
 
-/// The PDF engine cannot typeset `\frac{a`. The formula is in the text two
-/// times, with a formula that the engine typesets between them.
-const BROKEN_MATH: &str = "Twice $\\frac{a$ and $\\frac{a$, once $x^2$.\n";
+// The braces must balance for Markdown to parse the formula. The denominator is missing.
+const BROKEN_MATH: &str = "Twice $\\frac{}$ and $\\frac{}$, once $x^2$.\n";
 
 #[test]
 fn audit_pins_each_math_fallback_of_the_pdf_engine_to_its_formula() {
     let work = Work::new("math-fallback");
     work.write("doc.md", BROKEN_MATH);
     let (report, _) = audit_json(&work, &["doc.md", "--to", "pdf"]);
-    let fallbacks: Vec<&Value> = report["events"]
+    let facts: Vec<_> = report["events"]
         .as_array()
         .expect("events")
         .iter()
         .filter(|event| event["code"] == "W_PDF_MATH_FALLBACK")
-        .collect();
-    let facts: Vec<(&str, &str, &str, &str, u64, u64, u64, u64, &str)> = fallbacks
-        .iter()
         .map(|event| {
             let location = &event["location"];
             let n = |key: &str| location[key].as_u64().unwrap_or(0);
@@ -591,8 +587,8 @@ fn audit_pins_each_math_fallback_of_the_pdf_engine_to_its_formula() {
     assert_eq!(
         facts,
         [
-            ("math", r"\frac{a", "/0/2", "Math", 1, 7, 1, 16, "exact"),
-            ("math", r"\frac{a", "/0/6", "Math", 1, 21, 1, 30, "exact"),
+            ("math", r"\frac{}", "/0/2", "Math", 1, 7, 1, 16, "exact"),
+            ("math", r"\frac{}", "/0/6", "Math", 1, 21, 1, 30, "exact"),
         ]
     );
 
@@ -631,8 +627,8 @@ fn audit_pins_each_math_fallback_of_the_pdf_engine_to_its_formula() {
     assert_eq!(
         results,
         [
-            ("math", r"\frac{a", "/0/2", 1, 7),
-            ("math", r"\frac{a", "/0/6", 1, 21),
+            ("math", r"\frac{}", "/0/2", 1, 7),
+            ("math", r"\frac{}", "/0/6", 1, 21),
         ]
     );
 }
