@@ -1,4 +1,4 @@
 ### Fixed
 
-- The ANSI writer writes deeply nested quotes faster. Before, each quote
-  walked the whole quote inside it again to drop its trailing blank line.
+- The ANSI writer writes deeply nested quotes in time linear in the depth,
+  also when a div stands between two levels.

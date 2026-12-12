@@ -6,6 +6,9 @@ use weavon_core::{Context, Output, WriterOptions};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// Wraps a block in one level of nesting.
+type Level = fn(Block) -> Block;
+
 fn write(blocks: Vec<Block>) -> TestResult<String> {
     let doc = Pandoc {
         meta: Meta::default(),
@@ -34,7 +37,7 @@ fn div(blocks: Vec<Block>) -> Block {
 
 #[test]
 fn nested_quotes_write_in_time_linear_in_the_depth() {
-    let timed = |depth: usize, level: fn(Block) -> Block| {
+    let timed = |depth: usize, level: Level| {
         let nested = (0..depth).fold(para("x"), |block, _| level(block));
         let started = std::time::Instant::now();
         let text = write(vec![nested]).unwrap();
@@ -42,7 +45,7 @@ fn nested_quotes_write_in_time_linear_in_the_depth() {
         assert!(text.starts_with(&format!("{}x\n", "│ ".repeat(depth))));
         elapsed
     };
-    let levels: [(&str, fn(Block) -> Block); 2] = [
+    let levels: [(&str, Level); 2] = [
         ("quote", |block| quote(vec![block])),
         ("quote with a div", |block| quote(vec![div(vec![block])])),
     ];

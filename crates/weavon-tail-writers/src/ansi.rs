@@ -260,14 +260,19 @@ impl Renderer<'_> {
         hcat(blocks.iter().map(|block| self.block(block)))
     }
 
-    /// Writes a quote without its trailing blank line.
-    fn quote(&mut self, blocks: &[Block]) -> Doc {
-        // A last quote is chomped already, so `chomp` need not walk into it again.
-        let body = match blocks.split_last() {
-            Some((Block::BlockQuote(inner), rest)) => self.blocks(rest) + self.quote(inner),
-            _ => chomp(self.blocks(blocks)),
+    /// Writes `blocks` without their trailing blank lines. A last quote or
+    /// div is written without them directly, so the time stays linear in
+    /// the depth of nested quotes, where `chomp` would walk each level again.
+    fn chomped(&mut self, blocks: &[Block]) -> Doc {
+        let Some((last, rest)) = blocks.split_last() else {
+            return Doc::default();
         };
-        prefixed("│ ", body)
+        self.blocks(rest)
+            + match last {
+                Block::BlockQuote(inner) => prefixed("│ ", self.chomped(inner)),
+                Block::Div(b) => self.chomped(&b.1),
+                other => chomp(self.block(other)),
+            }
     }
 
     fn block(&mut self, block: &Block) -> Doc {
@@ -298,7 +303,7 @@ impl Renderer<'_> {
                 let (attr, code) = &**b;
                 self.code_block(attr, code)
             }
-            Block::BlockQuote(blocks) => self.quote(blocks) + blankline(),
+            Block::BlockQuote(blocks) => prefixed("│ ", self.chomped(blocks)) + blankline(),
             Block::HorizontalRule => text("────────────────────") + blankline(),
             Block::BulletList(items) => self.list(None, items),
             Block::OrderedList(b) => {
