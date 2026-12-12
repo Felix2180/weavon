@@ -1,6 +1,8 @@
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, MathType};
 use weavon_core::{Extension, shared};
-use weavon_layout::{Doc, Parts, blankline, cr, empty, hcat, literal, nest, nowrap, vcat};
+use weavon_layout::{
+    Doc, Parts, blankline, cr, empty, hcat, literal, nest, nowrap, remove_final_newline, vcat,
+};
 
 use super::ordered::{asciidoctor_list, may_start_ordered, starts_ordered};
 use super::{Dialect, Renderer};
@@ -16,6 +18,14 @@ pub(super) enum Place {
     /// A paragraph on the marker line of a list item or in a simple table
     /// cell, where Asciidoctor reads no list.
     Inline,
+}
+
+/// The block that a caption belongs to. Pandoc writes the spaces of a figure
+/// caption as they are and lays a table caption out like a paragraph.
+#[derive(Clone, Copy)]
+pub(super) enum Captioned {
+    Figure,
+    Table,
 }
 
 /// Number of enclosing lists of each kind.
@@ -90,7 +100,8 @@ impl Renderer<'_> {
             Block::LineBlock(lines) => {
                 let mut verse = literal("[verse]\n--");
                 for line in lines {
-                    verse = verse + literal("\n") + nowrap(self.inlines(line, false, table > 0));
+                    let line = remove_final_newline(self.inlines(line, false, table > 0));
+                    verse = verse + literal("\n") + nowrap(line);
                 }
                 verse + literal("\n--")
             }
@@ -199,7 +210,7 @@ impl Renderer<'_> {
                     && let [Inline::Image(b)] = inlines.as_slice()
                 {
                     let (image_attr, label, target) = &**b;
-                    let caption = self.caption(caption, table);
+                    let caption = self.caption(caption, table, Captioned::Figure);
                     let image = self.image(image_attr, label, target, true, false, false);
                     let id = if attr.id.is_empty() {
                         empty()
@@ -215,30 +226,63 @@ impl Renderer<'_> {
         }
     }
 
-    pub(super) fn caption(&self, caption: &Caption, table: usize) -> Doc {
-        let mut lines = caption
+    /// Writes a caption as a block title. Native mode writes one line without
+    /// hard breaks, because Asciidoctor reads only the first line as the title.
+    pub(super) fn caption(&self, caption: &Caption, table: usize, of: Captioned) -> Doc {
+        let mut paragraphs = caption
             .long
             .iter()
             .filter_map(|block| match block {
-                Block::Plain(inlines) | Block::Para(inlines) => {
-                    Some(self.inlines(inlines, false, table > 0).render(None))
-                }
+                Block::Plain(inlines) | Block::Para(inlines) => Some(inlines.as_slice()),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        if lines.is_empty()
+        if paragraphs.is_empty()
             && let Some(short) = &caption.short
         {
-            lines.push(self.inlines(short, false, table > 0).render(None));
+            paragraphs.push(short);
         }
-        if lines.is_empty() {
-            empty()
-        } else {
-            literal(weavon_data::concat2(
-                ".",
-                &(lines.join(" ").replace('\n', " ")),
-            ))
+        if paragraphs.is_empty() {
+            return empty();
         }
+        let inlines = joined(&paragraphs);
+        let in_table = table > 0;
+        if self.options.native_features {
+            let inlines = inlines
+                .into_iter()
+                .map(|inline| match inline {
+                    Inline::LineBreak => Inline::Space,
+                    other => other,
+                })
+                .collect::<Vec<_>>();
+            let title = self.inlines(&inlines, false, in_table).render(None);
+            return if title.is_empty() {
+                empty()
+            } else {
+                literal(weavon_data::concat2(".", &title.replace('\n', " ")))
+            };
+        }
+        match of {
+            Captioned::Table if inlines.is_empty() => empty(),
+            Captioned::Table => literal(".") + self.inlines(&inlines, false, in_table),
+            Captioned::Figure => nowrap(literal(".") + self.spaced_as_they_are(&inlines, in_table)),
+        }
+    }
+
+    /// Writes each space and soft break as one space that the layout keeps.
+    fn spaced_as_they_are(&self, inlines: &[Inline], in_table: bool) -> Doc {
+        let mut out = empty();
+        let mut start = 0;
+        for (index, inline) in inlines.iter().enumerate() {
+            let gap = match inline {
+                Inline::Space | Inline::SoftBreak => literal(" "),
+                Inline::LineBreak => literal(" +") + cr(),
+                _ => continue,
+            };
+            out = out + self.inlines(&inlines[start..index], false, in_table) + gap;
+            start = index + 1;
+        }
+        out + self.inlines(&inlines[start..], false, in_table)
     }
 
     fn division(&mut self, attr: &Attr, blocks: &[Block], list: ListDepth, table: usize) -> Doc {
@@ -466,4 +510,23 @@ fn anchor(id: &str) -> Doc {
     } else {
         literal(weavon_data::concat3("[[", id, "]]"))
     }
+}
+
+/// Joins the paragraphs of a caption with a hard break, as Pandoc does.
+/// One space or soft break on each side of the hard break goes.
+fn joined(paragraphs: &[&[Inline]]) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for (index, mut paragraph) in paragraphs.iter().copied().enumerate() {
+        if index > 0 {
+            if matches!(out.last(), Some(Inline::Space | Inline::SoftBreak)) {
+                out.pop();
+            }
+            out.push(Inline::LineBreak);
+            if let [Inline::Space | Inline::SoftBreak, rest @ ..] = paragraph {
+                paragraph = rest;
+            }
+        }
+        out.extend_from_slice(paragraph);
+    }
+    out
 }
