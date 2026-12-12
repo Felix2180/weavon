@@ -308,6 +308,19 @@ impl Writer<'_> {
                         "</p>\n",
                     );
                 }
+                Block::LineBlock(lines) => {
+                    let mut rendered = Vec::with_capacity(lines.len());
+                    for (index, line) in lines.iter().enumerate() {
+                        let trim_end = index + 1 == lines.len();
+                        rendered.push(self.inlines_with_edges(line, depth + 1, true, trim_end)?);
+                    }
+                    weavon_data::push3(
+                        &mut out,
+                        "<p>",
+                        &rendered.join(self.line_break()),
+                        "</p>\n",
+                    );
+                }
                 Block::BlockQuote(children) => {
                     weavon_data::push3(
                         &mut out,
