@@ -92,6 +92,23 @@ impl<'a, 'd> State<'a, 'd> {
                 {
                     out += literal("<verbatim></verbatim>");
                 }
+                // A line that starts like a rule, or like a list marker inside
+                // a list item or definition, is escaped as Pandoc does.
+                if let Inline::Str(text) = x
+                    && !self.muse_line_block
+                    && xs[..start]
+                        .iter()
+                        .rev()
+                        .find(|x| !is_empty_str(x))
+                        .map_or(!self.in_inline, |x| matches!(x, Inline::LineBreak))
+                    && xs[index..]
+                        .iter()
+                        .find(|x| !is_empty_str(x))
+                        .is_none_or(|x| matches!(x, Inline::Space | Inline::LineBreak))
+                    && (muse_rule(text) || !self.list.is_empty() && muse_list_marker(text))
+                {
+                    out += literal("<verbatim></verbatim>");
+                }
                 if let Inline::Code(b) = x {
                     let mut text = b.1.to_string();
                     while let Some(Inline::Code(next)) = xs.get(index) {
@@ -610,6 +627,26 @@ fn muse_emphasis_run(xs: &[Inline], start: usize) -> (Vec<&[Inline]>, usize) {
 fn muse_single_emphasis(rendered: &str) -> Option<&str> {
     let inner = rendered.strip_prefix('*')?.strip_suffix('*')?;
     (!inner.is_empty() && !inner.contains(['*', '<', '\n'])).then_some(inner)
+}
+
+/// Tells whether a word reads as a Muse rule: four or more dashes.
+fn muse_rule(text: &str) -> bool {
+    text.len() >= 4 && text.bytes().all(|b| b == b'-')
+}
+
+/// Tells whether a word reads as a Muse list marker: a dash, or digits,
+/// lowercase letters or one uppercase letter before a period.
+fn muse_list_marker(text: &str) -> bool {
+    if text == "-" {
+        return true;
+    }
+    let Some(label) = text.strip_suffix('.') else {
+        return false;
+    };
+    !label.is_empty()
+        && (label.bytes().all(|b| b.is_ascii_digit())
+            || label.bytes().all(|b| b.is_ascii_lowercase())
+            || label.len() == 1 && label.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
 fn is_empty_str(x: &Inline) -> bool {

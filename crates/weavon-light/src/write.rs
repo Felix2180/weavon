@@ -170,6 +170,9 @@ struct State<'a, 'd> {
     textile_definition: bool,
     in_inline: bool,
     muse_single_line: bool,
+    /// Whether Muse inlines are written in a line block, whose `>` mark
+    /// already keeps a line from reading as a list marker or a rule.
+    muse_line_block: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -200,6 +203,7 @@ impl<'a, 'd> State<'a, 'd> {
             textile_definition: false,
             in_inline: false,
             muse_single_line: false,
+            muse_line_block: false,
         }
     }
 
