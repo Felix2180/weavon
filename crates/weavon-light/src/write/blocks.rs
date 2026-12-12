@@ -417,7 +417,12 @@ impl<'a, 'd> State<'a, 'd> {
                 } else {
                     ("```", "```")
                 };
-                let newline = if code.ends_with('\n') { "" } else { "\n" };
+                let newline =
+                    if code.ends_with('\n') || code.is_empty() && self.format == Format::Muse {
+                        ""
+                    } else {
+                        "\n"
+                    };
                 weavon_data::concat5(open, "\n", code, newline, close)
             }
             Format::Haddock => code

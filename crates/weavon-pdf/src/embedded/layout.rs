@@ -29,7 +29,7 @@ use weavon_core::shared::{
     sha256_hex, str_from, str_range, str_to, stringify, stringify_blocks, stringify_meta,
     text_owned,
 };
-use weavon_core::{CaptionPosition, Context, Diagnostic};
+use weavon_core::{ByteSpan, CaptionPosition, Context, Diagnostic};
 
 use crate::{PdfResult as Result, pdf_err};
 use weavon_font::{
@@ -43,7 +43,7 @@ use weavon_highlight::{
 use weavon_math::layout::DisplayList;
 use weavon_vector::{
     Fill as VecFill, MAX_PDF_OPS_BYTES, Paint, PdfTextEmitter, Stroke as VecStroke, TextAnchor,
-    TextChunk, TextItem, emit_pdf_with_gstates_bounded, sample_gradient_stops,
+    TextChunk, TextItem, emit_pdf_with_gstates_bounded, parse_svg, sample_gradient_stops,
 };
 
 use super::cjk::{self, EmphasisPosition, EmphasisStyle, TextAutospace, TextSpacingTrim};
@@ -643,6 +643,9 @@ struct Layout<'d, 'c> {
     /// heading without an id takes its table of contents anchor from this
     /// index, so the contents and the page agree.
     heading_index: HashMap<usize, usize>,
+    /// The recorded source span of each math node, by the address of the
+    /// node. The warning of a formula that does not lay out points at it.
+    math_spans: HashMap<usize, ByteSpan>,
     /// Sequential counter for figures (used to synthesize LOF anchors when `attr.id` is empty).
     figure_counter: usize,
     /// Sequential counter for tables (used to synthesize LOT anchors when `attr.id` is empty).

@@ -434,7 +434,12 @@ impl<'a, 'd> State<'a, 'd> {
                 let url = url.strip_prefix('/').unwrap_or(url);
                 layout::nowrap(literal("[") + label + literal(weavon_data::concat3(" ", url, "]")))
             }
-            Format::Haddock if auto && !url.starts_with("mailto:") => {
+            Format::Haddock
+                if plain == *url
+                    && url
+                        .split_once(':')
+                        .is_some_and(|(scheme, _)| weavon_core::shared::is_uri_scheme(scheme)) =>
+            {
                 literal(weavon_data::concat3("<", url, ">"))
             }
             Format::Haddock => {

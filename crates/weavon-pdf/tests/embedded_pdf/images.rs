@@ -366,6 +366,123 @@ fn shares_one_object_for_identical_images() {
 }
 
 #[test]
+fn embeds_more_than_256_distinct_images() {
+    let files: Vec<(String, Vec<u8>)> = (0..300)
+        .map(|index| {
+            let red = (index % 256) as u8;
+            let green = (index / 256) as u8;
+            (
+                format!("pixel-{index}.png"),
+                png(1, 1, 8, 2, &[0, red, green, 0], &[]),
+            )
+        })
+        .collect();
+    let media: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    let mut context = media_context(&media);
+    let blocks: Vec<Block> = files
+        .iter()
+        .map(|(name, _)| Block::Para(vec![image(name, "", &[])]))
+        .collect();
+    let pdf = render_with(&doc(&[], blocks), &mut context);
+    assert_eq!(image_objects(&pdf).len(), 300);
+    assert!(fallback_codes(&context).is_empty());
+}
+
+/// A formula in the form that MathJax writes: glyph outlines in `<defs>`,
+/// one `<use>` for each glyph, and a rule.
+fn formula_svg(index: usize) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="60" height="20" style="vertical-align: -5px" viewBox="0 -750 3000 1000"><defs><path id="x" d="M50 0Q100 400 250 450T450 0T250 -20Z"/><path id="n" d="M200 0V600L80 540V500L150 520V0Z"/></defs><g fill="currentColor" transform="scale(1,-1)"><use xlink:href="#x"/><use xlink:href="#n" x="600"/><rect width="{}" height="60" x="1200" y="220"/></g></svg>"##,
+        600 + index
+    )
+}
+
+/// Renders `broken` sources that fail, then one image for each of `files`,
+/// eight images in each paragraph. Returns the content stream of each form
+/// XObject and each diagnostic.
+fn render_after_broken_images(
+    broken: usize,
+    files: Vec<(String, Vec<u8>)>,
+) -> (Vec<String>, Vec<String>) {
+    let files: Vec<(String, Vec<u8>)> = (0..broken)
+        .map(|index| (format!("broken-{index}.png"), b"not an image".to_vec()))
+        .chain(files)
+        .collect();
+    let media: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    let mut context = media_context(&media);
+    let blocks: Vec<Block> = files
+        .chunks(8)
+        .map(|chunk| {
+            Block::Para(
+                chunk
+                    .iter()
+                    .map(|(name, _)| image(name, "formula", &[]))
+                    .collect(),
+            )
+        })
+        .collect();
+    let pdf = render_with(&doc(&[], blocks), &mut context);
+    let forms = raw_streams(&pdf)
+        .into_iter()
+        .filter(|stream| stream.dict.contains("/Subtype /Form"))
+        .map(|stream| String::from_utf8_lossy(&inflate(&pdf[stream.data])).into_owned())
+        .collect();
+    let messages = context
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect();
+    (forms, messages)
+}
+
+#[test]
+fn loads_4096_formula_svgs_after_broken_images() {
+    let formulas = (0..=4096)
+        .map(|index| {
+            (
+                format!("formula-{index}.svg"),
+                formula_svg(index).into_bytes(),
+            )
+        })
+        .collect();
+    let (forms, messages) = render_after_broken_images(1000, formulas);
+    assert_eq!(forms.len(), 4096);
+    assert!(
+        forms.iter().all(|ops| ops.matches("h\nf\n").count() == 3),
+        "two glyphs and a rule in each formula: {}",
+        forms[0]
+    );
+    assert_eq!(
+        messages.len(),
+        1001,
+        "1000 broken images and the 4097th formula"
+    );
+    assert!(
+        messages[1000].contains("more than 4096 images"),
+        "{}",
+        messages[1000]
+    );
+}
+
+#[test]
+fn a_repeated_image_does_not_count_as_a_failed_source() {
+    let files = vec![
+        ("a.svg".to_owned(), formula_svg(0).into_bytes()),
+        ("copy-of-a.svg".to_owned(), formula_svg(0).into_bytes()),
+        ("b.svg".to_owned(), formula_svg(1).into_bytes()),
+    ];
+    let (forms, messages) = render_after_broken_images(1023, files);
+    assert_eq!(forms.len(), 2);
+    assert_eq!(messages.len(), 1023, "{:?}", messages.last());
+}
+
+#[test]
 fn sizes_images_from_attributes_and_the_page() {
     let mut context = media_context(&[("photo.jpg", RGB_JPEG)]);
     let document = doc(

@@ -233,8 +233,18 @@ impl Store {
         let temporary = format!("{file}.{suffix}.tmp");
         owner_only::write_file(&temporary, record.to_text().as_bytes(), host).map_err(failed)?;
         if let Err(refusal) = rule::check(&temporary, host) {
+            let canonical = host
+                .canonical_path(&temporary)
+                .ok()
+                .map(|path| path.as_str().to_owned());
             let _ = host.remove_file(&temporary);
-            return Err(unsafe_record(&file, &temporary, &self.dir, &refusal));
+            return Err(unsafe_record(
+                &file,
+                &temporary,
+                canonical.as_deref(),
+                &self.dir,
+                &refusal,
+            ));
         }
         if let Err(error) = host.rename(&temporary, &file) {
             let _ = host.remove_file(&temporary);
@@ -293,9 +303,22 @@ fn record_name(config: &str) -> String {
     format!("{}{EXTENSION}", sha256_hex(config.as_bytes()))
 }
 
-fn unsafe_record(file: &str, written: &str, dir: &str, refusal: &rule::Refusal) -> String {
+fn same_entry(a: &str, b: &str) -> bool {
+    let style = super::PathStyle::HOST;
+    style.is_inside(a, b) && style.is_inside(b, a)
+}
+
+fn unsafe_record(
+    file: &str,
+    written: &str,
+    canonical: Option<&str>,
+    dir: &str,
+    refusal: &rule::Refusal,
+) -> String {
+    let is_written = same_entry(&refusal.entry, written)
+        || canonical.is_some_and(|path| same_entry(&refusal.entry, path));
     match &refusal.cause {
-        rule::Cause::Acl(account) if refusal.entry == written => {
+        rule::Cause::Acl(account) if is_written => {
             let example = if cfg!(target_os = "macos") {
                 format!(", for example with 'chmod -N {dir}',")
             } else if cfg!(target_os = "linux") {
@@ -359,5 +382,52 @@ mod owner_only {
     #[cfg(not(unix))]
     pub(super) fn write_file(path: &str, bytes: &[u8], host: &mut dyn Host) -> std::io::Result<()> {
         host.write_file(path, bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_record_matches_the_canonical_written_file_and_not_its_folder() {
+        let dir = if cfg!(windows) {
+            r"C:\state\weavon\trust"
+        } else {
+            "/var/folders/state/weavon/trust"
+        };
+        let file = if cfg!(windows) {
+            r"C:\state\weavon\trust\rec.trust"
+        } else {
+            "/var/folders/state/weavon/trust/rec.trust"
+        };
+        let written = format!("{file}.1234.tmp");
+        let canonical = if cfg!(windows) {
+            r"\\?\C:\real\weavon\trust\rec.trust.1234.tmp"
+        } else {
+            "/private/var/folders/state/weavon/trust/rec.trust.1234.tmp"
+        };
+        let acl_on_file = rule::Refusal {
+            entry: if cfg!(windows) {
+                r"C:\real\weavon\trust\rec.trust.1234.tmp".to_owned()
+            } else {
+                canonical.to_owned()
+            },
+            cause: rule::Cause::Acl("group everyone".to_owned()),
+        };
+        let message = unsafe_record(file, &written, Some(canonical), dir, &acl_on_file);
+        assert!(
+            message.contains("gives each new file an entry of its access control list"),
+            "{message}"
+        );
+        let acl_on_folder = rule::Refusal {
+            entry: dir.to_owned(),
+            cause: rule::Cause::Acl("group everyone".to_owned()),
+        };
+        let folder_message = unsafe_record(file, &written, Some(canonical), dir, &acl_on_folder);
+        assert!(
+            !folder_message.contains("gives each new file"),
+            "{folder_message}"
+        );
     }
 }

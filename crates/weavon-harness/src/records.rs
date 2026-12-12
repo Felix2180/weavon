@@ -198,6 +198,10 @@ pub(crate) fn stale_units(root: &Path) -> Result<Vec<String>, String> {
                 "{} (the stored fingerprint is not the fingerprint of the case)",
                 unit.id
             )),
+            Some(stdin) if !stored.is_record_of(unit, &stdin) => stale.push(format!(
+                "{} (the stored stdout keeps bytes or a digest against the oracle_data of the case)",
+                unit.id
+            )),
             Some(_) => {}
         }
     }

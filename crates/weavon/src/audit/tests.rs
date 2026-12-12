@@ -86,6 +86,38 @@ fn a_raw_latex_block_is_dropped_by_html_with_its_exact_range() {
 }
 
 #[test]
+fn a_math_fallback_is_a_math_loss_and_a_math_alphabet_fallback_is_not() {
+    let category =
+        |code| fold_diagnostic(&Diagnostic::warning(code, "x"), &SourceMap::default()).category;
+    assert_eq!(category("W_PDF_MATH_FALLBACK"), LossCategory::Math);
+    assert_ne!(category("W_PDF_MATH_ALPHABET_FALLBACK"), LossCategory::Math);
+}
+
+#[test]
+fn a_writer_event_at_the_range_of_a_formula_gets_the_node_and_its_tex() {
+    let text = "Twice $\\xlongequal{abc}$ and $\\xlongequal{abc}$.\n";
+    let mut context = native(&[]);
+    let doc = read(text, &mut context);
+    let second = NodePath::from_indices([0, 6]);
+    let span = context
+        .span_table()
+        .get(&second)
+        .and_then(|span| context.source_map().map_reader_span(span))
+        .expect("the reader records the span of the second formula");
+    let diagnostic = Diagnostic::warning("W_PDF_MATH_FALLBACK", "x").with_span(span);
+    let mut events = fold_conversion_messages(&[], &[diagnostic], context.source_map());
+    attach_nodes(&mut events, &doc, &context);
+    let [event] = events.as_slice() else {
+        panic!("one event: {events:?}");
+    };
+    assert_eq!(event.category, LossCategory::Math);
+    assert_eq!(event.subject.as_deref(), Some(r"\xlongequal{abc}"));
+    assert_eq!(event.node_path, Some(second));
+    assert_eq!(event.node_kind, Some(NodeKind::Math));
+    assert_eq!(range(event), (1, 30, 1, 48, true));
+}
+
+#[test]
 fn raw_html_is_dropped_by_latex_and_plain_but_kept_by_gfm() {
     let text = "A <b>bold</b> word.\n";
     let latex = audit(text, "latex");

@@ -268,6 +268,15 @@ impl SourceMap {
         };
         Some(ByteSpan::new(file, local_start, local_end))
     }
+
+    /// Maps a [`SourceSpan`] of the text that the reader parsed to a span of
+    /// a file. A map from [`SourceMap::from_sources`] maps the span through
+    /// the joined sources. Another map that is not empty takes the span as
+    /// a span of the first file. An empty map gives `None`.
+    pub fn map_reader_span(&self, span: SourceSpan) -> Option<ByteSpan> {
+        self.map_concat_range(span.start, span.end)
+            .or_else(|| (!self.is_empty()).then(|| ByteSpan::new(FileId(0), span.start, span.end)))
+    }
 }
 
 #[cfg(test)]
@@ -410,6 +419,35 @@ mod tests {
         assert_eq!(map.file_name(FileId(2)), Some("c.md"));
         assert_eq!(map.file_content(FileId(3)), Some("d"));
         assert_eq!(SourceMap::new().map_concat_offset(0), None);
+    }
+
+    #[test]
+    fn maps_a_reader_span_to_a_file_span() {
+        let sources = Sources(vec![
+            Source {
+                name: "a.md".into(),
+                text: "aa\n".into(),
+            },
+            Source {
+                name: "b.md".into(),
+                text: "bbb\n".into(),
+            },
+        ]);
+        let joined = SourceMap::from_sources(&sources);
+        assert_eq!(
+            joined.map_reader_span(SourceSpan::new(5, 7)),
+            Some(ByteSpan::new(FileId(1), 1, 3))
+        );
+        let mut single = SourceMap::new();
+        single.add_file("doc.md", "$x$ and $y$");
+        assert_eq!(
+            single.map_reader_span(SourceSpan::new(8, 11)),
+            Some(ByteSpan::new(FileId(0), 8, 11))
+        );
+        assert_eq!(
+            SourceMap::new().map_reader_span(SourceSpan::new(0, 1)),
+            None
+        );
     }
 
     #[test]

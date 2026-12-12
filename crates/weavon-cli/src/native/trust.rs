@@ -16,9 +16,12 @@ use weavon::config::{ProjectFile, ResolvedConfig, ScriptKind};
 use weavon::shared::sha256_hex;
 use weavon::{Host, StartRefusal};
 
+mod path;
 mod rule;
 mod store;
 
+pub use path::PathStyle;
+use path::Root;
 pub use store::{Entry, Lookup, Record, RecordState, Store};
 
 const MAX_SCRIPT_BYTES: usize = 64 << 20;
@@ -41,235 +44,6 @@ impl Sha256 {
         (text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             .then(|| Sha256(text.to_owned()))
     }
-}
-
-#[derive(Debug)]
-enum Root {
-    Relative,
-    /// A Windows path from the top of the current drive, such as `\a\b`.
-    CurrentDrive,
-    /// A Windows path from the current folder of a drive, such as `C:a\b`.
-    DriveRelative(String),
-    Absolute(String),
-}
-
-impl Root {
-    fn text(&self) -> &str {
-        match self {
-            Root::Relative => "",
-            Root::CurrentDrive => r"\",
-            Root::DriveRelative(drive) | Root::Absolute(drive) => drive,
-        }
-    }
-}
-
-/// The rules of the paths of one operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathStyle {
-    windows: bool,
-    fold_case: bool,
-}
-
-impl PathStyle {
-    /// Linux and the other Unix systems: `/` and letter case.
-    pub const POSIX: PathStyle = PathStyle {
-        windows: false,
-        fold_case: false,
-    };
-    /// macOS: `/`, and a usual volume ignores letter case.
-    pub const MACOS: PathStyle = PathStyle {
-        windows: false,
-        fold_case: true,
-    };
-    /// Windows: `\` and `/`, drive letters, and no letter case.
-    pub const WINDOWS: PathStyle = PathStyle {
-        windows: true,
-        fold_case: true,
-    };
-    /// The style of this system.
-    pub const HOST: PathStyle = if cfg!(windows) {
-        PathStyle::WINDOWS
-    } else if cfg!(target_os = "macos") {
-        PathStyle::MACOS
-    } else {
-        PathStyle::POSIX
-    };
-
-    fn is_separator(self, c: char) -> bool {
-        c == '/' || (self.windows && c == '\\')
-    }
-
-    fn separator(self) -> char {
-        if self.windows { '\\' } else { '/' }
-    }
-
-    /// Returns the path without the Windows prefix `\\?\`, for a message:
-    /// `\\?\C:\p` gives `C:\p`, and `\\?\UNC\server\share` gives
-    /// `\\server\share`.
-    pub fn plain(self, path: &str) -> String {
-        if !self.windows {
-            return path.to_owned();
-        }
-        if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{rest}");
-        }
-        path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
-    }
-
-    fn split(self, path: &str) -> (Root, Vec<String>) {
-        let path = self.plain(path);
-        let (root, rest) = if self.windows {
-            let bytes = path.as_bytes();
-            if path.starts_with(r"\\") || path.starts_with("//") {
-                let mut parts = path[2..].splitn(3, |c: char| self.is_separator(c));
-                let server = parts.next().unwrap_or_default();
-                let share = parts.next().unwrap_or_default();
-                (
-                    Root::Absolute(format!(r"\\{server}\{share}")),
-                    parts.next().unwrap_or_default().to_owned(),
-                )
-            } else if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-                let drive = path[..2].to_owned();
-                if path[2..].starts_with(['\\', '/']) {
-                    (Root::Absolute(drive), path[2..].to_owned())
-                } else {
-                    (Root::DriveRelative(drive), path[2..].to_owned())
-                }
-            } else if path.starts_with(['\\', '/']) {
-                (Root::CurrentDrive, path.clone())
-            } else {
-                (Root::Relative, path.clone())
-            }
-        } else if path.starts_with('/') {
-            (Root::Absolute("/".to_owned()), path.clone())
-        } else {
-            (Root::Relative, path.clone())
-        };
-        let parts = rest
-            .split(|c: char| self.is_separator(c))
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect();
-        (root, parts)
-    }
-
-    /// Returns the absolute form of `path` from the folder `cwd`, with each
-    /// `.` and `..` part resolved by text.
-    pub fn absolute(self, path: &str, cwd: &str) -> String {
-        let (root, parts) = self.split(path);
-        let (root, mut out) = match root {
-            Root::Relative => self.split(cwd),
-            Root::CurrentDrive => (self.split(cwd).0, Vec::new()),
-            Root::DriveRelative(drive) => {
-                let (cwd_root, cwd_parts) = self.split(cwd);
-                if cwd_root.text().eq_ignore_ascii_case(&drive) {
-                    (cwd_root, cwd_parts)
-                } else {
-                    let parts = self.split(&drive_folder(&drive)).1;
-                    (Root::Absolute(drive), parts)
-                }
-            }
-            Root::Absolute(_) => (root, Vec::new()),
-        };
-        for part in parts {
-            match part.as_str() {
-                "." => {}
-                ".." => {
-                    out.pop();
-                }
-                _ => out.push(part),
-            }
-        }
-        let separator = self.separator().to_string();
-        let mut text = root.text().to_owned();
-        if !text.ends_with(['/', '\\']) {
-            text.push_str(&separator);
-        }
-        text.push_str(&out.join(&separator));
-        text
-    }
-
-    /// Returns `path` from the folder `cwd` with each `.` and `..` part
-    /// kept, as the system gets it. On Unix, the system resolves a `..`
-    /// after the link before it, so `link/..` is the parent of the target of
-    /// `link`.
-    fn joined(self, path: &str, cwd: &str) -> String {
-        match self.split(path).0 {
-            Root::Absolute(_) => path.to_owned(),
-            Root::Relative => {
-                let cwd = cwd.trim_end_matches(|c: char| self.is_separator(c));
-                format!("{cwd}{}{path}", self.separator())
-            }
-            Root::CurrentDrive => format!("{}{path}", self.split(cwd).0.text()),
-            Root::DriveRelative(drive) => {
-                let cwd_root = self.split(cwd).0;
-                if cwd_root.text().eq_ignore_ascii_case(&drive) {
-                    let cwd = cwd.trim_end_matches(|c: char| self.is_separator(c));
-                    format!("{cwd}{}{}", self.separator(), &path[drive.len()..])
-                } else {
-                    path.to_owned()
-                }
-            }
-        }
-    }
-
-    /// Returns `true` when the absolute path `path` is the folder `root` or
-    /// is inside it.
-    pub fn is_inside(self, path: &str, root: &str) -> bool {
-        let same = |a: &str, b: &str| {
-            if self.fold_case {
-                a.eq_ignore_ascii_case(b)
-            } else {
-                a == b
-            }
-        };
-        let (Root::Absolute(path_root), path_parts) = self.split(path) else {
-            return false;
-        };
-        let (Root::Absolute(root_root), root_parts) = self.split(root) else {
-            return false;
-        };
-        same(&path_root, &root_root)
-            && path_parts.len() >= root_parts.len()
-            && root_parts.iter().zip(&path_parts).all(|(a, b)| same(a, b))
-    }
-
-    fn parent(self, path: &str) -> (&str, &str) {
-        match path.rfind(|c: char| self.is_separator(c)) {
-            Some(0) => (&path[..1], &path[1..]),
-            Some(at) => (&path[..at], &path[at + 1..]),
-            None => (".", path),
-        }
-    }
-
-    /// Returns `path` from the folder `cwd` when it is inside it, else the
-    /// plain absolute path.
-    pub fn shown(self, path: &str, cwd: &str) -> String {
-        let absolute = self.absolute(path, cwd);
-        let parts = self.split(&absolute).1;
-        let cwd_parts = self.split(cwd).1;
-        if self.is_inside(&absolute, cwd) && parts.len() > cwd_parts.len() {
-            return parts[cwd_parts.len()..].join(&self.separator().to_string());
-        }
-        self.plain(&absolute)
-    }
-}
-
-/// Returns the current folder of `drive`, which Windows keeps for each
-/// drive, for example `D:\work` for `D:`.
-#[cfg(windows)]
-fn drive_folder(drive: &str) -> String {
-    std::path::absolute(drive)
-        .ok()
-        .and_then(|folder| folder.to_str().map(str::to_owned))
-        .unwrap_or_else(|| format!("{drive}\\"))
-}
-
-/// Another system has no current folder for a drive, so a drive-relative
-/// path starts at the root of the drive.
-#[cfg(not(windows))]
-fn drive_folder(drive: &str) -> String {
-    format!("{drive}\\")
 }
 
 /// The data folders where the converter looks for a script: the user data
@@ -702,11 +476,10 @@ pub fn check(
         .working_directory()
         .map(|cwd| cwd.as_str().to_owned())
         .unwrap_or_default();
-    let shown = |path: &str| style.shown(path, &cwd);
     if record.config.sha256 != Sha256::of(&file.bytes) {
         return Err(Refusal::Changed(format!(
             "{} changed after 'weavon trust'",
-            shown(&file.path)
+            style.shown_on(&file.path, &cwd, host)
         )));
     }
     let project = style.parent(&canonical).0.to_owned();
@@ -735,13 +508,13 @@ pub fn check(
             Some(_) => {
                 return Err(Refusal::Changed(format!(
                     "{} changed after 'weavon trust'",
-                    shown(&script.file)
+                    style.shown_on(&script.file, &cwd, host)
                 )));
             }
             None => {
                 return Err(Refusal::Changed(format!(
                     "{} is not a script that 'weavon trust' recorded",
-                    shown(&script.file)
+                    style.shown_on(&script.file, &cwd, host)
                 )));
             }
         }
@@ -1064,6 +837,55 @@ mod tests {
         assert_eq!(PathStyle::POSIX.shown("/q/u.lua", "/p"), "/q/u.lua");
         assert_eq!(PathStyle::POSIX.parent("/u.lua"), ("/", "u.lua"));
         assert_eq!(PathStyle::POSIX.parent("u.lua"), (".", "u.lua"));
+    }
+
+    struct AliasHost(BTreeMap<String, String>);
+
+    impl Host for AliasHost {
+        fn canonical_path(&mut self, path: &str) -> std::io::Result<weavon::ast::Text> {
+            self.0
+                .get(path)
+                .map(|target| target.as_str().into())
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+    }
+
+    #[test]
+    fn shown_on_resolves_folder_aliases_without_following_a_final_link() {
+        let mut host = AliasHost(BTreeMap::from([
+            (
+                "/var/folders/p/bin".to_owned(),
+                "/private/var/folders/p/bin".to_owned(),
+            ),
+            (
+                "/var/folders/p/bin/python".to_owned(),
+                "/usr/bin/python3".to_owned(),
+            ),
+            (
+                r"C:\Users\RUNNER~1\p".to_owned(),
+                r"\\?\C:\Users\runneradmin\p".to_owned(),
+            ),
+        ]));
+        assert_eq!(
+            PathStyle::MACOS.shown_on(
+                "/var/folders/p/bin/python",
+                "/private/var/folders/p",
+                &mut host
+            ),
+            "bin/python"
+        );
+        assert_eq!(
+            PathStyle::WINDOWS.shown_on(
+                r"\\?\C:\Users\runneradmin\p\weavon.yaml",
+                r"C:\Users\RUNNER~1\p",
+                &mut host
+            ),
+            "weavon.yaml"
+        );
+        assert_eq!(
+            PathStyle::MACOS.shown_on("/opt/tools/python", "/private/var/folders/p", &mut host),
+            "/opt/tools/python"
+        );
     }
 
     #[cfg(unix)]

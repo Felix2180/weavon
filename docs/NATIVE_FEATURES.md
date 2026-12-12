@@ -568,6 +568,8 @@ weavon audit paper.md --to docx --format sarif --fail-on degraded > loss.sarif
 
 Options are `-t` (`--to`, required), `-f` (`--from`), `--format` (`human`, `json`, `sarif`), `--fail-on` (`dropped`, `degraded`, `any`, `never`), `--track-changes` (`accept`, `reject`, `all`), and `--sandbox`.
 
+For PDF output with the embedded engine, each formula that the engine cannot typeset gives one `W_PDF_MATH_FALLBACK` event in the `math` category. The `subject` of the event is the full TeX of the formula. When the reader records source spans, the `location` is the exact source range of that occurrence, so two copies of one formula give two events with different ranges.
+
 ### `weavon redact`
 
 `weavon redact` removes personally identifiable information, API secrets, custom terms, regular expressions, document metadata, and embedded image metadata (EXIF, PNG text chunks, GIF comments).

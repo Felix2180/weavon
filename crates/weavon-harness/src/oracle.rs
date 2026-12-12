@@ -49,7 +49,7 @@ fn oracle_version(session: &Session) -> Result<(Program, String), String> {
         &BTreeMap::new(),
         &session.work_dir(0),
     )?;
-    let stdout = String::from_utf8_lossy(&outcome.stdout_bytes()).into_owned();
+    let stdout = String::from_utf8_lossy(&outcome.stdout_bytes().unwrap_or_default()).into_owned();
     let binary = oracle.binary.display().to_string();
     // Weavon prints a line `Weavon VERSION (compatible with Pandoc ...)`. Other
     // lines of Pandoc can hold a path that contains the name.
@@ -114,7 +114,7 @@ fn data_file(session: &Session, oracle: &Program, name: &str) -> Result<Vec<u8>,
             outcome.exit
         ));
     }
-    Ok(outcome.stdout_bytes())
+    Ok(outcome.stdout_bytes().unwrap_or_default())
 }
 
 fn oracle_data_names(session: &Session) -> BTreeSet<&str> {
@@ -250,7 +250,7 @@ pub(super) fn record(mut session: Session) -> Result<bool, String> {
             match oracle.run_unit(unit, stdin, &session.work_dir(worker), &session.config.root) {
                 Ok(mut outcome) => {
                     outcome.key = unit.fingerprint(stdin);
-                    RecordUpdate::Recorded(outcome)
+                    RecordUpdate::Recorded(outcome.stored_for(unit))
                 }
                 Err(error) => RecordUpdate::OracleError(error),
             }
@@ -382,7 +382,7 @@ pub(super) fn verify_oracle(session: Session) -> Result<bool, String> {
         let stored = session
             .stdin(unit)
             .and_then(|stdin| session.current_for_oracle(unit, &stdin, &version));
-        let problem = match (stored, outcome) {
+        let problem = match (stored, outcome.map(|outcome| outcome.stored_for(unit))) {
             (Some(stored), Ok(outcome)) if stored.same_result(&outcome) => {
                 cache
                     .verified

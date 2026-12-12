@@ -113,10 +113,14 @@ impl Renderer<'_> {
             Inline::Str(value) => {
                 let escaped = escape(value, in_link, in_table);
                 let words = escaped.split(' ').enumerate().flat_map(|(index, word)| {
-                    (index > 0)
-                        .then(space)
-                        .into_iter()
-                        .chain(std::iter::once(text(word)))
+                    // Asciidoctor reads a line with `::`, `:::`, `::::` or `;;`
+                    // and a blank after it as a description list item.
+                    let word = if native && (word.ends_with("::") || word.ends_with(";;")) {
+                        text(weavon_data::concat2(word, "{empty}"))
+                    } else {
+                        text(word)
+                    };
+                    (index > 0).then(space).into_iter().chain([word])
                 });
                 hcat(words)
             }

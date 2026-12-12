@@ -363,6 +363,9 @@ struct LossCapture {
     /// embedded engine).
     writer: String,
     events: Vec<weavon::audit::LossEvent>,
+    /// The document that the embedded PDF engine wrote. Its warnings point
+    /// at the source of a node (see [`weavon::audit::attach_nodes`]).
+    doc: Option<Pandoc>,
 }
 
 /// Runs the conversion on the thread of the caller, with the hooks.
@@ -571,6 +574,7 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
         source,
         target,
         mut events,
+        doc,
         ..
     } = loss;
     events.extend(weavon::audit::fold_conversion_messages(
@@ -578,6 +582,9 @@ fn loss_report_of(loss: LossCapture, context: &Context) -> weavon::audit::LossRe
         context.diagnostics(),
         context.source_map(),
     ));
+    if let Some(doc) = &doc {
+        weavon::audit::attach_nodes(&mut events, doc, context);
+    }
     weavon::audit::LossReport::new(source, target, events)
 }
 
@@ -925,10 +932,13 @@ pub(crate) struct RecordedReads {
 /// Builds dependency digests purely from the bytes actually returned by the
 /// host during conversion, avoiding a second disk read on cache miss and
 /// refusing to cache whenever any dependency was unread, failed, oversized,
-/// untrackable, or disagreed across two reads.
+/// untrackable, or disagreed across two reads. An included file that was
+/// read through its canonical path, as the include root policy reads it, is
+/// found through the canonical path that `host` gives.
 pub(crate) fn finalize_recorded_deps(
     recorded: &RecordedReads,
     included_files: &[String],
+    host: &mut dyn weavon::Host,
 ) -> Option<Vec<weavon::cache::DepDigest>> {
     if recorded.untrackable {
         return None;
@@ -940,10 +950,8 @@ pub(crate) fn finalize_recorded_deps(
         if recorded.read_digests.contains_key(file) {
             return file.clone();
         }
-        weavon::canonicalize_real_path(std::path::Path::new(file))
-            .ok()
-            .and_then(|canonical| canonical.to_str().map(str::to_owned))
-            .unwrap_or_else(|| file.clone())
+        host.canonical_path(file)
+            .map_or_else(|_| file.clone(), weavon::ast::Text::into_string)
     }));
     dep_paths.sort_cold();
     dep_paths.dedup();
@@ -1754,7 +1762,7 @@ fn convert_with_cache(
     if let Some(slot) = capture {
         *slot = Some(doc.clone());
     }
-    if let Some(loss) = loss {
+    if let Some(loss) = loss.as_deref_mut() {
         // When no step changed the document, the writer replays the source
         // package, so the comments, changes and drawings of the package stay.
         let replayed = writer_options.reference_doc.is_none()
@@ -1806,13 +1814,17 @@ fn convert_with_cache(
     };
     if embedded_pdf {
         apply_embedded_pdf_css(settings, &mut writer_options, context)?;
-        return write_embedded_pdf_output(
+        let converted = write_embedded_pdf_output(
             &doc,
             &writer_options,
             settings,
             &mut template_messages,
             context,
         );
+        if let Some(loss) = loss {
+            loss.doc = Some(doc);
+        }
+        return converted;
     }
     if let Some(plan) = pdf_plan {
         return write_external_pdf_output(
@@ -1991,7 +2003,7 @@ fn read_cached_document(
     if reader_options.extensions.contains(Extension::XInclude) {
         *already_expanded_include = true;
     }
-    let deps_opt = finalize_recorded_deps(&recorded, &included_files);
+    let deps_opt = finalize_recorded_deps(&recorded, &included_files, context.host());
     let has_media_or_shadow = !context.media.is_empty() || context.office_shadow.is_some();
     let has_warning_or_error = context.log()[log_len_before..]
         .iter()
@@ -2363,6 +2375,7 @@ mod json_passthrough_tests {
 
     use super::*;
     use weavon::PureHost;
+    use weavon::ast::{Attr, Text};
 
     fn run_json_to_json(
         files: &[(&str, &[u8])],
@@ -2589,7 +2602,7 @@ mod json_passthrough_tests {
 
         // Digest must come from the returned bytes ("version A\n"), NOT a second
         // disk read (which now contains "version B\n").
-        let deps = finalize_recorded_deps(&recorded, std::slice::from_ref(&dep_str))
+        let deps = finalize_recorded_deps(&recorded, std::slice::from_ref(&dep_str), ctx.host())
             .expect("consistent dep");
         assert_eq!(deps.len(), 1);
         assert_eq!(deps[0].sha256, weavon::shared::sha256_hex(b"version A\n"));
@@ -2633,9 +2646,73 @@ mod json_passthrough_tests {
             let _ = c.host().read_file("part.md").unwrap();
         });
         assert!(
-            finalize_recorded_deps(&recorded2, &["part.md".to_owned()]).is_none(),
+            finalize_recorded_deps(&recorded2, &["part.md".to_owned()], ctx2.host()).is_none(),
             "disagreeing reads must skip cache storage"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reads real files. Each canonical path has a prefix that
+    /// `weavon::canonicalize_real_path` does not give: the `\\?\` of
+    /// `std::fs::canonicalize` on Windows, and an added `/.` on other systems.
+    struct PrefixedCanonicalHost(std::path::PathBuf);
+
+    impl weavon::Host for PrefixedCanonicalHost {
+        fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+        fn working_directory(&mut self) -> std::io::Result<Text> {
+            Ok(Text::from(self.0.to_string_lossy().as_ref()))
+        }
+        fn canonical_path(&mut self, path: &str) -> std::io::Result<Text> {
+            let real = std::fs::canonicalize(self.0.join(path))?;
+            let prefix = if cfg!(windows) { "" } else { "/." };
+            Ok(Text::from(format!("{prefix}{}", real.display()).as_str()))
+        }
+    }
+
+    #[test]
+    fn an_include_read_through_its_canonical_path_is_cached_and_invalidated() {
+        let dir = std::env::temp_dir().join(format!("weavon-include-dep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("inc.md"), "first\n").unwrap();
+        let mut doc = Pandoc {
+            blocks: vec![Block::Div(Box::new((
+                Attr {
+                    id: Text::new(""),
+                    classes: vec![weavon::include::INCLUDE_CLASS.into()],
+                    attributes: vec![("file".into(), "inc.md".into())],
+                },
+                Vec::new(),
+            )))],
+            ..Pandoc::default()
+        };
+        let options = weavon::include::IncludeOptions {
+            source_file: Some(dir.join("main.md").to_string_lossy().into_owned()),
+            ..weavon::include::IncludeOptions::default()
+        };
+        let mut ctx = Context::new(Box::new(PrefixedCanonicalHost(dir.clone())));
+        let (included, recorded) = record_host_reads(&mut ctx, |c| {
+            weavon::include::expand_includes(&mut doc, &options, c)
+        });
+        let included = included.unwrap();
+        assert_eq!(included.len(), 1);
+
+        let deps = finalize_recorded_deps(&recorded, &included, ctx.host())
+            .expect("the include was read once with a consistent digest");
+        let pc = weavon::cache::PersistentCache::open(dir.join("cache")).unwrap();
+        let key = weavon::cache::CacheKeyBuilder::new("ast")
+            .field_str("test", "include-dep")
+            .finish();
+        pc.put_ast_borrowed(&key, &doc, &included, &deps).unwrap();
+        assert!(
+            pc.get_ast(&key).is_some(),
+            "an unchanged include gives a warm hit"
+        );
+        std::fs::write(dir.join("inc.md"), "second\n").unwrap();
+        assert!(pc.get_ast(&key).is_none(), "a changed include gives a miss");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

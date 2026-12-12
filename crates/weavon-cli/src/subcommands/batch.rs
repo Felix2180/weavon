@@ -2241,9 +2241,11 @@ fn assemble_book(
                             weavon::Severity::Warning | weavon::Severity::Error
                         )
                     });
-                if let Some(ch_deps) =
-                    crate::convert::finalize_recorded_deps(&recorded, &included_files)
-                {
+                if let Some(ch_deps) = crate::convert::finalize_recorded_deps(
+                    &recorded,
+                    &included_files,
+                    context.host(),
+                ) {
                     if !has_media_or_shadow && !has_warning_or_error {
                         let _ = pc.put_ast_borrowed(key, &ch_doc, &included_files, &ch_deps);
                     }

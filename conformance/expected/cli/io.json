@@ -148,7 +148,10 @@
     "guess-output-docx#cmd": {
       "key": "bcf655236cb00294",
       "exit": 0,
-      "stdout": "",
+      "stdout": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
       "stderr": "",
       "file_changes": {
         "out.docx": {

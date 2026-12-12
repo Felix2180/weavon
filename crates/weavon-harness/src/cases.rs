@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compare::{Archive, ZIP_MAGIC, read_archive};
 use crate::files::{CaptureFiles, FileChanges, FileState};
 
 /// One case file: defaults and a list of cases.
@@ -98,10 +99,18 @@ pub struct Unit {
     pub reader_error: bool,
     /// The data files of the oracle that Weavon gets with `--data-dir`.
     /// They are not part of the input, so they do not change the fingerprint.
+    /// A read unit has none, because the document tree uses no data file.
     pub(crate) oracle_data: Vec<String>,
 }
 
 impl Unit {
+    /// A unit with data files of the oracle writes parts of them to stdout,
+    /// and their licence does not permit them in the repository. Its stored
+    /// result keeps only a digest of stdout.
+    pub(crate) fn keeps_stdout_digest(&self) -> bool {
+        !self.oracle_data.is_empty()
+    }
+
     /// Returns a value that changes when the command line, the standard input
     /// or the files of the unit change. A stored result with a different
     /// value is out of date.
@@ -329,6 +338,10 @@ fn expand_case(
         covers.dedup();
         let local_id = format!("{}#{unit}", case.id);
         let fixtures = read_fixtures(&args, fixtures_dir);
+        let oracle_data = match kind {
+            UnitKind::Read => Vec::new(),
+            _ => case.oracle_data.clone(),
+        };
         Unit {
             id: format!("{file_key}/{local_id}"),
             file_key: file_key.to_owned(),
@@ -343,7 +356,7 @@ fn expand_case(
             to: to.map(base_format),
             covers,
             reader_error,
-            oracle_data: case.oracle_data.clone(),
+            oracle_data,
         }
     };
 
@@ -440,7 +453,7 @@ impl Fnv {
 /// Output bytes: text when the bytes are valid UTF-8, hexadecimal digits when they are not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum Captured {
+pub(crate) enum Captured {
     Text(String),
     Hex { hex: String },
 }
@@ -469,6 +482,62 @@ impl Captured {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Stdout {
+    Bytes(Captured),
+    Digest(OutputDigest),
+}
+
+impl Default for Stdout {
+    fn default() -> Self {
+        Stdout::Bytes(Captured::default())
+    }
+}
+
+impl Stdout {
+    pub(crate) fn bytes(&self) -> Option<Vec<u8>> {
+        match self {
+            Stdout::Bytes(captured) => Some(captured.bytes()),
+            Stdout::Digest(_) => None,
+        }
+    }
+
+    pub(crate) fn digest(&self) -> OutputDigest {
+        match self {
+            Stdout::Bytes(captured) => OutputDigest::of(&captured.bytes()),
+            Stdout::Digest(digest) => digest.clone(),
+        }
+    }
+}
+
+/// What a stored result keeps of an output in place of its bytes. The digest
+/// of the same bytes is the same on each run, so a comparison of digests is
+/// a comparison of bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OutputDigest {
+    /// The SHA-256 of the bytes, in lowercase hexadecimal.
+    pub(crate) sha256: String,
+    pub(crate) bytes: usize,
+    /// The entries of the archive, when the bytes are a valid ZIP archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) zip: Option<Archive>,
+}
+
+impl OutputDigest {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        OutputDigest {
+            sha256: weavon_core::shared::sha256_hex(bytes),
+            bytes: bytes.len(),
+            zip: bytes
+                .starts_with(ZIP_MAGIC)
+                .then(|| read_archive(bytes))
+                .flatten(),
+        }
+    }
+}
+
 /// The result of one program run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
@@ -478,7 +547,7 @@ pub struct Outcome {
     /// The exit code.
     pub exit: i32,
     #[serde(default)]
-    stdout: Captured,
+    stdout: Stdout,
     #[serde(default)]
     stderr: Captured,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -491,14 +560,35 @@ impl Outcome {
         Outcome {
             key: String::new(),
             exit,
-            stdout: Captured::new(stdout),
+            stdout: Stdout::Bytes(Captured::new(stdout)),
             stderr: Captured::new(stderr),
             file_changes: None,
         }
     }
 
-    /// Returns the standard output as bytes.
-    pub fn stdout_bytes(&self) -> Vec<u8> {
+    /// Returns the outcome in the form that the stored result of `unit` keeps.
+    pub(crate) fn stored_for(mut self, unit: &Unit) -> Outcome {
+        if unit.keeps_stdout_digest() {
+            self.stdout = Stdout::Digest(self.stdout.digest());
+        }
+        self
+    }
+
+    /// Returns `true` when this stored result belongs to the current input
+    /// of `unit` and has the form that `unit` keeps. A result in the other
+    /// form is out of date, so `record` writes it again.
+    pub(crate) fn is_record_of(&self, unit: &Unit, stdin: &[u8]) -> bool {
+        self.key == unit.fingerprint(stdin)
+            && matches!(self.stdout, Stdout::Digest(_)) == unit.keeps_stdout_digest()
+    }
+
+    pub(crate) fn stdout(&self) -> &Stdout {
+        &self.stdout
+    }
+
+    /// Returns the standard output as bytes, or `None` when the stored
+    /// result keeps only a digest.
+    pub fn stdout_bytes(&self) -> Option<Vec<u8>> {
         self.stdout.bytes()
     }
 
@@ -531,7 +621,13 @@ impl Outcome {
         hash.field(oracle.as_bytes());
         hash.field(self.key.as_bytes());
         hash.field(&self.exit.to_le_bytes());
-        hash.field(&self.stdout_bytes());
+        match &self.stdout {
+            Stdout::Bytes(captured) => hash.field(&captured.bytes()),
+            Stdout::Digest(digest) => {
+                hash.field(b"\0stdout-digest");
+                hash.field(digest.sha256.as_bytes());
+            }
+        }
         hash.field(&self.stderr_bytes());
         if let Some(files) = &self.file_changes {
             hash.field(b"\0file-changes");
@@ -867,10 +963,10 @@ cmd = ["--version"]
         let dir = temp_dir("expected");
         let mut binary = Outcome::new(0, vec![0x50, 0x4b, 0xff, 0x00], vec![0xfe, b'w']);
         binary.key = "k1".into();
-        assert_eq!(binary.stdout_bytes(), [0x50, 0x4b, 0xff, 0x00]);
+        assert_eq!(binary.stdout_bytes().unwrap(), [0x50, 0x4b, 0xff, 0x00]);
         assert_eq!(binary.stderr_bytes(), [0xfe, b'w']);
         let text = Outcome::new(3, b"ok\n".to_vec(), b"warn\n".to_vec());
-        assert_eq!(text.stdout_bytes(), b"ok\n");
+        assert_eq!(text.stdout_bytes().unwrap(), b"ok\n");
         assert_eq!(text.stderr_bytes(), b"warn\n");
 
         let mut expected = ExpectedFile {

@@ -51,9 +51,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .working_directory()
         .map(|cwd| cwd.as_str().to_owned())
         .unwrap_or_default();
-    let shown = |path: &str| weavon::terminal_text(&PathStyle::HOST.shown(path, &cwd)).into_owned();
     if list {
-        return show_records(&store, &shown, &mut host);
+        return show_records(&store, &cwd, &mut host);
     }
     let path = match file {
         Some(path) => path,
@@ -69,12 +68,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         let removed = store
             .remove(&key, &mut host)
             .map_err(|message| crate::opt_err_fmt(format_args!("weavon trust: {message}")))?;
+        let display = shown(&key, &cwd, &mut host);
         return if removed {
-            write(&format!("Removed the trust of {}.\n", shown(&key)))
+            write(&format!("Removed the trust of {display}.\n"))
         } else {
             Err(crate::opt_err_fmt(format_args!(
-                "weavon trust: {} has no trust record.",
-                shown(&key)
+                "weavon trust: {display} has no trust record."
             )))
         };
     }
@@ -85,9 +84,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             "weavon trust stopped the search for Lua files at a limit. A script cannot load a Lua file that the record does not hold.",
         );
     }
-    let mut text = format!("Trusted {}\n", shown(&recorded.record.config.path));
+    let mut text = format!(
+        "Trusted {}\n",
+        shown(&recorded.record.config.path, &cwd, &mut host)
+    );
     for script in &recorded.scripts {
-        text.push_str(&format!("Script: {}\n", shown(script)));
+        text.push_str(&format!("Script: {}\n", shown(script, &cwd, &mut host)));
     }
     let scripts: Vec<&str> = recorded
         .record
@@ -97,7 +99,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .collect();
     for entry in &recorded.record.lua {
         if !scripts.contains(&entry.path.as_str()) {
-            text.push_str(&format!("Lua file: {}\n", shown(&entry.path)));
+            text.push_str(&format!(
+                "Lua file: {}\n",
+                shown(&entry.path, &cwd, &mut host)
+            ));
         }
     }
     if recorded.keys.is_empty() {
@@ -111,7 +116,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     write(&text)
 }
 
-fn show_records(store: &Store, shown: &dyn Fn(&str) -> String, host: &mut dyn Host) -> Result<i32> {
+fn shown(path: &str, cwd: &str, host: &mut dyn Host) -> String {
+    weavon::terminal_text(&PathStyle::HOST.shown_on(path, cwd, host)).into_owned()
+}
+
+fn show_records(store: &Store, cwd: &str, host: &mut dyn Host) -> Result<i32> {
     let mut text = String::new();
     for found in store.all(host) {
         let record = match found {
@@ -126,7 +135,10 @@ fn show_records(store: &Store, shown: &dyn Fn(&str) -> String, host: &mut dyn Ho
             RecordState::Changed => "  (changed)",
             RecordState::Same => "",
         };
-        text.push_str(&format!("{}{state}\n", shown(&record.config.path)));
+        text.push_str(&format!(
+            "{}{state}\n",
+            shown(&record.config.path, cwd, host)
+        ));
     }
     if text.is_empty() {
         text.push_str("No file is trusted.\n");

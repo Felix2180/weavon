@@ -3,6 +3,7 @@ use weavon_core::LogMessage;
 use weavon_layout::{Doc, blankline, chomp, cr, empty, hcat, hsep, literal, vcat, vsep};
 
 use super::Renderer;
+use super::blocks::{Captioned, Place};
 
 impl Renderer<'_> {
     pub(super) fn table(
@@ -96,7 +97,7 @@ impl Renderer<'_> {
         let marker = if level == 0 { '|' } else { '!' };
         let fence = weavon_data::concat2((marker).encode_utf8(&mut [0; 4]), "===");
         let mut output = vec![
-            self.caption(&table.caption, level),
+            self.caption(&table.caption, level, Captioned::Table),
             literal(weavon_data::concat3("[", &attributes, "]")),
             literal(&fence),
         ];
@@ -189,7 +190,12 @@ impl Renderer<'_> {
                 (
                     cell.align,
                     complex,
-                    chomp(self.blocks(&cell.content, list, level + 1)),
+                    chomp(match cell.content.as_slice() {
+                        [Block::Plain(inlines) | Block::Para(inlines)] => {
+                            self.paragraph_block(inlines, Place::Inline, list, level + 1)
+                        }
+                        blocks => self.blocks(blocks, list, level + 1),
+                    }),
                 )
             } else {
                 (Alignment::AlignDefault, false, empty())

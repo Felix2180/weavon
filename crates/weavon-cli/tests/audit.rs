@@ -555,6 +555,84 @@ fn loss_report_file_takes_its_form_from_the_name() {
     assert!(human.contains("Loss report markdown -> plain"));
 }
 
+// The braces must balance for Markdown to parse the formula. The denominator is missing.
+const BROKEN_MATH: &str = "Twice $\\frac{}$ and $\\frac{}$, once $x^2$.\n";
+
+#[test]
+fn audit_pins_each_math_fallback_of_the_pdf_engine_to_its_formula() {
+    let work = Work::new("math-fallback");
+    work.write("doc.md", BROKEN_MATH);
+    let (report, _) = audit_json(&work, &["doc.md", "--to", "pdf"]);
+    let facts: Vec<_> = report["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event["code"] == "W_PDF_MATH_FALLBACK")
+        .map(|event| {
+            let location = &event["location"];
+            let n = |key: &str| location[key].as_u64().unwrap_or(0);
+            (
+                event["category"].as_str().unwrap_or_default(),
+                event["subject"].as_str().unwrap_or_default(),
+                event["node_path"].as_str().unwrap_or_default(),
+                event["node_kind"].as_str().unwrap_or_default(),
+                n("start_line"),
+                n("start_col"),
+                n("end_line"),
+                n("end_col"),
+                location["precision"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("math", r"\frac{}", "/0/2", "Math", 1, 7, 1, 16, "exact"),
+            ("math", r"\frac{}", "/0/6", "Math", 1, 21, 1, 30, "exact"),
+        ]
+    );
+
+    let sarif = work.run(&[
+        "audit",
+        "doc.md",
+        "--to",
+        "pdf",
+        "--format",
+        "sarif",
+        "--fail-on",
+        "never",
+    ]);
+    assert!(sarif.status.success(), "{}", text(&sarif.stderr));
+    let log = json(&sarif.stdout);
+    let results: Vec<(&str, &str, &str, u64, u64)> = log["runs"][0]["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter(|result| result["ruleId"] == "W_PDF_MATH_FALLBACK")
+        .map(|result| {
+            let region = &result["locations"][0]["physicalLocation"]["region"];
+            (
+                result["properties"]["category"]
+                    .as_str()
+                    .unwrap_or_default(),
+                result["properties"]["subject"].as_str().unwrap_or_default(),
+                result["properties"]["nodePath"]
+                    .as_str()
+                    .unwrap_or_default(),
+                region["startLine"].as_u64().unwrap_or(0),
+                region["startColumn"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("math", r"\frac{}", "/0/2", 1, 7),
+            ("math", r"\frac{}", "/0/6", 1, 21),
+        ]
+    );
+}
+
 #[test]
 fn loss_report_folds_writer_warnings_once() {
     let work = Work::new("writer");

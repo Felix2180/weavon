@@ -24,7 +24,7 @@ pub(crate) use weavon_latex_reader_core::parse::{
     Body, Branch, ColdHooks, CondMark, Delimiter, Delimiters, EXPANDED_PER_INPUT_TOKEN, End,
     EnvironmentMacro, FOOTNOTE_MARK, Float, FloatKey, FloatKind, MAX_EXPANSION_DEPTH,
     MAX_OPTION_TOKENS, Macro, MacroState, NBSP, Origin, Parameter, ParameterKind, Parser,
-    Processor, R, Rounds, SectionCounter, SectionUnit, Sectioning, Signature, Stop,
+    Processor, R, RecordMark, Rounds, SectionCounter, SectionUnit, Sectioning, Signature, Stop,
     TheoremDefinition, TheoremStyle, TokenPattern, Until, after_document, code_inlines_into,
     is_stream_noop, letter_symbol, match_environments, match_groups, name_in, parameter_count,
     plain_scans, push_extracting_spaces_from, skip_option_gap, tokens_text_in, unescape,

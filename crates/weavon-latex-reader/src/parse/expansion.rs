@@ -393,7 +393,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 else {
                     return Ok(());
                 };
-                let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
+                let recorded = self.recorders.mark();
                 let call = self.take_call_origin();
                 let _token = self.bump();
                 for _ in 0..consumed {
@@ -402,9 +402,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 if let Some(tok) = carry {
                     self.pending.push(tok);
                 }
-                for (record, len) in self.recorders.iter_mut().zip(recorded) {
-                    record.truncate(len);
-                }
+                self.recorders.truncate(recorded);
                 self.push_macro(&name, depth, &definition.body, &arguments, call)?;
                 continue;
             }
@@ -414,7 +412,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             if !self.arguments_ahead(required) {
                 return Ok(());
             }
-            let recorded: Vec<usize> = self.recorders.iter().map(Text::len).collect();
+            let recorded = self.recorders.mark();
             let call = self.take_call_origin();
             let token = self.bump();
             if token.is_some_and(|tok| tok.kind() == Kind::Word) {
@@ -422,9 +420,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             let arguments =
                 self.macro_arguments(definition.parameters, definition.default, true)?;
-            for (record, len) in self.recorders.iter_mut().zip(recorded) {
-                record.truncate(len);
-            }
+            self.recorders.truncate(recorded);
             self.push_macro(&name, depth, &definition.body, &arguments, call)?;
         }
     }

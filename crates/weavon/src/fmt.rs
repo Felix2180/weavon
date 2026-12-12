@@ -18,8 +18,8 @@ use weavon_ast::walk::{self, VisitorMut, walk_blocks_mut, walk_inlines_mut};
 use weavon_ast::{Block, Format, Inline, ListNumberStyle, Meta, Pandoc};
 use weavon_core::shared::block_kind_name;
 use weavon_core::{
-    ByteSpan, Context, Diagnostic, Error, Extension, FileId, ReaderOptions, Result, WrapOption,
-    WriterOptions, default_extensions,
+    Context, Diagnostic, Error, Extension, ReaderOptions, Result, WrapOption, WriterOptions,
+    default_extensions,
 };
 
 use tables::{
@@ -479,15 +479,7 @@ fn describe_ast_mismatch(
     let line = u32::try_from(block_index)
         .ok()
         .and_then(|idx| span_ctx.span_table().entry(&NodePath::from_indices([idx])))
-        .and_then(|entry| {
-            span_ctx
-                .source_map()
-                .map_concat_range(entry.span.start, entry.span.end)
-                .or_else(|| {
-                    (!span_ctx.source_map().is_empty())
-                        .then(|| ByteSpan::new(FileId(0), entry.span.start, entry.span.end))
-                })
-        })
+        .and_then(|entry| span_ctx.source_map().map_reader_span(entry.span))
         .and_then(|span| span_ctx.source_map().lookup_range(span))
         .map(|range| range.start.line);
     let loc = match line {

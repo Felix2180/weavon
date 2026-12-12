@@ -127,8 +127,9 @@ use stamps::build_page_stamps;
 /// An SVG image becomes a vector form XObject; an SVG feature that the
 /// engine does not draw gives `W_SVG_FEATURE_UNSUPPORTED`.
 /// The limits are 8192 pixels for each side, 32 MiB of decoded data for
-/// each PNG image, 64 MiB of image data for each document and 256
-/// different images. The `width` and `height` attributes set the image
+/// each PNG image, 64 MiB of image data for each document, 4096
+/// different images, 4096 image sources that load and 1024 image sources
+/// that fail. The `width` and `height` attributes set the image
 /// size. An image without them has its natural size at its own resolution,
 /// or at 72 dpi.
 ///

@@ -2588,7 +2588,7 @@
     },
     {
       "path": "crates/weavon-pdf/src/embedded.rs",
-      "text": "/// each PNG image, 64 MiB of image data for each document and 256",
+      "text": "/// each PNG image, 64 MiB of image data for each document, 4096",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -6563,12 +6563,6 @@
       "text": "- `weavon mcp --max-input MIB` sets the largest input document in mebibytes, for a file path and for inline input. The default value is 64. The output limit is 2 times this value, and a package can unpack to 4 times this value. A message can be 6 times this value and 1 MiB, and a larger message gets an error reply. The library gives this profile as `Limits::local_server`.",
       "class": "not-a-fact",
       "reason": "frame room of weavon mcp, a code constant (FRAME_ROOM)"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown",
-      "text": "Weavon does not bundle the GPL data files of Pandoc (`reference.docx`, `reference.odt`, `reference.pptx` and `epub.css`, see `I-DATA-01`, `I-DATA-02`, `I-DOCX-W01`, `I-EPUB-02` and `I-ODT-01`). 21 units write a file with these defaults. Their cases name the files in `oracle_data`. The harness gets each file from the oracle at run time and gives it to Weavon with `--data-dir`, so these units pass. Without the oracle, `weavon-harness run` skips these units, names the cause and fails."
     },
     {
       "path": "tools/measure/test_site_seo.py",

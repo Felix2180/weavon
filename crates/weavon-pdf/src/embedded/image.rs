@@ -20,7 +20,7 @@ use weavon_core::shared::sha256_hex;
 use weavon_core::{Context, Diagnostic, Error};
 
 use crate::{BoxError, PdfResult as Result};
-use weavon_vector::{PdfExtGState, Scene, SvgLimits, parse_svg};
+use weavon_vector::{PdfExtGState, SvgLimits, parse_svg};
 
 use super::image_decode::{self, DecodedImage, check_input_dimensions, target_dimensions};
 use super::page_import::ImportedPage;
@@ -37,13 +37,17 @@ use png::{inflate_reserve, paeth, sample, to_8_bits, unfilter};
 pub(super) const MAX_DIMENSION: u32 = 8192;
 /// The largest decoded buffer of one PNG image, in bytes.
 pub(super) const MAX_IMAGE_BYTES: usize = 32 << 20;
-/// The largest sum of the decoded bytes of all images of one document.
+/// The largest sum of the decoded bytes of all images of one document. An
+/// SVG image counts its file bytes, which the store keeps in place of the
+/// parsed image.
 pub(super) const MAX_DOCUMENT_BYTES: usize = 64 << 20;
-/// The largest number of different images in one document.
-pub(super) const MAX_IMAGES: usize = 256;
-/// The largest number of image sources that one document can try to load.
-/// A failed source counts too, so many broken images cannot repeat the work.
-pub(super) const MAX_ATTEMPTS: usize = 4 * MAX_IMAGES;
+/// The largest number of different images in one document, and of image
+/// sources that load. A source with the bytes of an earlier image loads too.
+/// A document can have one SVG image for each formula.
+pub(super) const MAX_IMAGES: usize = 4096;
+/// The largest number of image sources that fail in one document, so many
+/// broken images cannot repeat the work.
+pub(super) const MAX_FAILED_SOURCES: usize = 1024;
 /// The largest sum of the decoded bytes that one document can try to use.
 /// A PNG image that fails after its header check counts too.
 pub(super) const MAX_DECODE_WORK: usize = 4 * MAX_DOCUMENT_BYTES;
@@ -110,8 +114,13 @@ pub(super) struct Image {
 /// The content of a form XObject image.
 #[derive(Debug)]
 pub(super) enum Form {
-    /// A parsed SVG image before its content stream exists.
-    Svg { scene: Box<Scene>, source: String },
+    /// An SVG image before its content stream exists. The PDF writer parses
+    /// `data` again with `limits`, so the document keeps no parsed image.
+    Svg {
+        data: Vec<u8>,
+        limits: SvgLimits,
+        source: String,
+    },
     /// A content stream of `width` × `height` units.
     Vector {
         ops: String,
@@ -257,8 +266,12 @@ pub(super) struct ImageStore {
     /// The decoded bytes of all PNG images that passed the header check,
     /// also the images that failed after it.
     work: usize,
-    /// The number of sources that the store tried to load.
-    attempts: usize,
+    /// The number of sources that loaded.
+    loaded_sources: usize,
+    /// The number of sources that failed.
+    failed_sources: usize,
+    /// A source limit stopped the loads, and its warning exists.
+    stopped: bool,
     /// PDF/A is active: the output intent is sRGB, so a CMYK image does not
     /// show.
     pdfa: bool,
@@ -293,19 +306,23 @@ impl ImageStore {
             return Ok(self.by_url[i].1);
         }
         context.check_deadline()?;
-        if self.attempts >= MAX_ATTEMPTS {
-            if self.attempts == MAX_ATTEMPTS {
+        if self.loaded_sources >= MAX_IMAGES || self.failed_sources >= MAX_FAILED_SOURCES {
+            if !self.stopped {
+                self.stopped = true;
+                let limit = if self.failed_sources >= MAX_FAILED_SOURCES {
+                    format!("{MAX_FAILED_SOURCES} image sources that fail")
+                } else {
+                    format!("{MAX_IMAGES} images")
+                };
                 context.emit_diagnostic(Diagnostic::warning(
                     "W_PDF_IMAGE_FALLBACK",
                     format!(
-                        "The document has more than {MAX_ATTEMPTS} image sources. The PDF shows the alt text for each other image."
+                        "The document has more than {limit}. The PDF shows the alt text for each later image."
                     ),
                 ));
             }
-            self.attempts = MAX_ATTEMPTS + 1;
             return Ok(None);
         }
-        self.attempts += 1;
         let loaded = match self.fetch_and_decode(context, url) {
             Ok(index) => Some(index),
             Err(Failure(kind)) => match *kind {
@@ -359,6 +376,10 @@ impl ImageStore {
                 }
             },
         };
+        match loaded {
+            Some(_) => self.loaded_sources += 1,
+            None => self.failed_sources += 1,
+        }
         match self
             .by_url
             .binary_search_by(|(k, _)| k.as_str().cmp(key.as_str()))
@@ -445,7 +466,8 @@ impl ImageStore {
             let baseline = scene.baseline.map(|b| b * natural.1 / h);
             self.images.push(Image::form(
                 Form::Svg {
-                    scene: Box::new(scene),
+                    data: bytes,
+                    limits,
                     source: short_url(url),
                 },
                 natural,

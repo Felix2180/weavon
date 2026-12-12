@@ -295,6 +295,67 @@ fn typesets_tex_math_as_vector_formulas() {
 }
 
 #[test]
+fn each_math_fallback_points_at_the_source_of_its_own_formula() {
+    use weavon_core::{ByteSpan, FileId, NodeKind, NodePath, SourceSpan};
+
+    let source = r"$\frac{a$ $\frac{a$ $x^2$";
+    let mut context = Context::pure();
+    context.source_map_mut().add_file("doc.md", source);
+    for (index, start, end) in [(0, 0, 9), (2, 10, 19), (4, 20, 25)] {
+        context.span_table_mut().insert(
+            NodePath::from_indices([0, index]),
+            NodeKind::Math,
+            SourceSpan::new(start, end),
+        );
+    }
+    let inline = |tex| math(weavon_ast::MathType::InlineMath, tex);
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![
+            inline(r"\frac{a"),
+            Inline::Space,
+            inline(r"\frac{a"),
+            Inline::Space,
+            inline("x^2"),
+        ])],
+    );
+    write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    let spans: Vec<Option<ByteSpan>> = context
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "W_PDF_MATH_FALLBACK")
+        .map(|diagnostic| diagnostic.primary)
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            Some(ByteSpan::new(FileId(0), 0, 9)),
+            Some(ByteSpan::new(FileId(0), 10, 19)),
+        ]
+    );
+}
+
+#[test]
+fn typesets_mathop_with_an_enclosed_base() {
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![math(
+            weavon_ast::MathType::InlineMath,
+            r"\mathop{\boxed{x}}\limits^{1}",
+        )])],
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(
+        !codes(&context).contains(&"W_PDF_MATH_FALLBACK".to_owned()),
+        "{:?}",
+        codes(&context)
+    );
+    assert!(text(&pdf).contains("/S /Formula"));
+}
+
+#[test]
 fn expands_newcommand_macros_from_header_includes_in_math() {
     let header = MetaValue::MetaBlocks(vec![Block::raw_block(
         Format::new("latex"),
