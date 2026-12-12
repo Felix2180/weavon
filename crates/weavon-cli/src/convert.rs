@@ -2374,6 +2374,7 @@ mod json_passthrough_tests {
 
     use super::*;
     use weavon::PureHost;
+    use weavon::ast::{Attr, Text};
 
     fn run_json_to_json(
         files: &[(&str, &[u8])],
@@ -2647,6 +2648,68 @@ mod json_passthrough_tests {
             finalize_recorded_deps(&recorded2, &["part.md".to_owned()]).is_none(),
             "disagreeing reads must skip cache storage"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reads real files and gives each canonical path a `/.` prefix, as
+    /// `std::fs::canonicalize` gives each one a `\\?\` prefix on Windows.
+    struct PrefixedCanonicalHost(std::path::PathBuf);
+
+    impl weavon::Host for PrefixedCanonicalHost {
+        fn read_file(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+        fn working_directory(&mut self) -> std::io::Result<Text> {
+            Ok(Text::from(self.0.to_string_lossy().as_ref()))
+        }
+        fn canonical_path(&mut self, path: &str) -> std::io::Result<Text> {
+            let real = std::fs::canonicalize(self.0.join(path))?;
+            Ok(Text::from(format!("/.{}", real.display()).as_str()))
+        }
+    }
+
+    #[test]
+    fn an_include_read_through_its_canonical_path_is_cached_and_invalidated() {
+        let dir = std::env::temp_dir().join(format!("weavon-include-dep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("inc.md"), "first\n").unwrap();
+        let mut doc = Pandoc {
+            blocks: vec![Block::Div(Box::new((
+                Attr {
+                    id: Text::new(""),
+                    classes: vec![weavon::include::INCLUDE_CLASS.into()],
+                    attributes: vec![("file".into(), "inc.md".into())],
+                },
+                Vec::new(),
+            )))],
+            ..Pandoc::default()
+        };
+        let options = weavon::include::IncludeOptions {
+            source_file: Some(dir.join("main.md").to_string_lossy().into_owned()),
+            ..weavon::include::IncludeOptions::default()
+        };
+        let mut ctx = Context::new(Box::new(PrefixedCanonicalHost(dir.clone())));
+        let (included, recorded) = record_host_reads(&mut ctx, |c| {
+            weavon::include::expand_includes(&mut doc, &options, c)
+        });
+        let included = included.unwrap();
+        assert_eq!(included.len(), 1);
+
+        let deps = finalize_recorded_deps(&recorded, &included)
+            .expect("the include was read once with a consistent digest");
+        let pc = weavon::cache::PersistentCache::open(dir.join("cache")).unwrap();
+        let key = weavon::cache::CacheKeyBuilder::new("ast")
+            .field_str("test", "include-dep")
+            .finish();
+        pc.put_ast_borrowed(&key, &doc, &included, &deps).unwrap();
+        assert!(
+            pc.get_ast(&key).is_some(),
+            "an unchanged include gives a warm hit"
+        );
+        std::fs::write(dir.join("inc.md"), "second\n").unwrap();
+        assert!(pc.get_ast(&key).is_none(), "a changed include gives a miss");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
