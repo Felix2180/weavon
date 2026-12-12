@@ -45,6 +45,11 @@ impl<'a, 'd> State<'a, 'd> {
                     && matches!(block, Block::RawBlock(b) if matches!(b.0.as_str(), "tex" | "latex"));
                 continue;
             }
+            let next = if self.format == Format::Muse && muse_blank_before(block) {
+                layout::blankline() + next
+            } else {
+                next
+            };
             let extra_blank = usize::from(std::mem::take(&mut skipped_tex));
             let plain = if matches!(self.format, Format::Vimdoc | Format::Muse) {
                 previous.is_some_and(ends_plain)
@@ -514,6 +519,11 @@ impl<'a, 'd> State<'a, 'd> {
                         literal(prefix.as_str()) + literal(trimmed)
                     } else {
                         self.charge_generated(prefix.len())?;
+                        let body = if self.format == Muse && muse_blank_before(block) {
+                            layout::blankline() + body
+                        } else {
+                            body
+                        };
                         layout::hang(prefix.len(), literal(prefix.as_str()), body)
                     };
                 } else {
@@ -940,6 +950,16 @@ fn complex_list(items: &[Vec<Block>]) -> bool {
 fn textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
     use weavon_ast::ListNumberStyle as Style;
     matches!(attr.style, Style::DefaultStyle | Style::Decimal)
+}
+
+/// Tells whether Pandoc puts an empty line before this Muse block even at the
+/// start of a list item or a quote.
+fn muse_blank_before(block: &Block) -> bool {
+    match block {
+        Block::BlockQuote(_) | Block::HorizontalRule => true,
+        Block::RawBlock(b) => Format::get(b.0.as_str()) != Some(Format::Muse),
+        _ => false,
+    }
 }
 
 fn ends_plain(mut block: &Block) -> bool {
