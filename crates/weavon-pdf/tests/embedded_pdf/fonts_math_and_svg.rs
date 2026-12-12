@@ -291,7 +291,33 @@ fn typesets_tex_math_as_vector_formulas() {
     let pdf = write_embedded_pdf(&broken, &EmbeddedPdfOptions::default(), &mut context).unwrap();
     check_structure(&pdf);
     assert_eq!(codes(&context), ["W_PDF_MATH_FALLBACK"]);
+    let diagnostic = context
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "W_PDF_MATH_FALLBACK")
+        .expect("a math fallback");
+    assert_eq!(diagnostic.subject.as_deref(), Some(r"\frac{a"));
     assert!(text(&pdf).contains("/F3 "), "the fallback text is italic");
+}
+
+#[test]
+fn typesets_mathop_with_an_enclosed_base() {
+    let document = doc(
+        &[],
+        vec![Block::Para(vec![math(
+            weavon_ast::MathType::InlineMath,
+            r"\mathop{\boxed{x}}\limits^{1}",
+        )])],
+    );
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    assert!(
+        !codes(&context).contains(&"W_PDF_MATH_FALLBACK".to_owned()),
+        "{:?}",
+        codes(&context)
+    );
+    assert!(text(&pdf).contains("/S /Formula"));
 }
 
 #[test]

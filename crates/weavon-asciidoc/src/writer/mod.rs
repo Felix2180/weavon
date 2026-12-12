@@ -1,6 +1,7 @@
 mod blocks;
 mod inlines;
 mod marks;
+mod ordered;
 mod tables;
 
 use crate::CrateResult as Result;

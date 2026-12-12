@@ -649,7 +649,8 @@ fn extend_cell(sources: &mut [CellSource], stop: usize) {
 
 fn cell_content_end(scan: &Scan<'_>, start: usize, end: usize) -> usize {
     let mut at = start;
-    while at < end {
+    while let Some(mark) = scan.next_mark(at).filter(|&mark| mark < end) {
+        at = mark;
         if scan.tags.get(&at).is_some_and(|tag| {
             !tag.close
                 && (is_code_block_tag(tag.name) || tag.name.eq_ignore_ascii_case("blockquote"))

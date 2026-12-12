@@ -18,11 +18,14 @@ fn read(format: &str, input: &str) -> Pandoc {
     let Some(Reader::Text(reader)) = weavon_wiki::reader(format) else {
         panic!("missing wiki reader");
     };
+    // The CLI reads with a nesting limit of 16 384, far above the default.
+    let mut context = Context::pure();
+    context.limits.max_nesting_depth = 4_096;
     reader
         .read(
             &Sources::from_text(input),
             &ReaderOptions::default(),
-            &mut Context::pure(),
+            &mut context,
         )
         .unwrap()
 }
@@ -34,23 +37,30 @@ fn elapsed(format: &str, input: &str) -> Duration {
 }
 
 fn assert_scales(format: &str, unit: &str, repeats: usize) {
-    let small = unit.repeat(repeats);
-    let large = unit.repeat(4 * repeats);
+    assert_linear(
+        format,
+        unit,
+        &unit.repeat(repeats),
+        &unit.repeat(4 * repeats),
+    );
+}
+
+fn assert_linear(format: &str, label: &str, small: &str, large: &str) {
     assert!(
-        !read(format, &large).blocks.is_empty(),
-        "{format} {unit:?}: no blocks"
+        !read(format, large).blocks.is_empty(),
+        "{format} {label:?}: no blocks"
     );
     if std::env::var_os("WEAVON_TIMING").is_some() {
         let _guard = TIMING_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut reference = Duration::MAX;
         let mut test = Duration::MAX;
         for _ in 0..3 {
-            reference = reference.min(elapsed(format, &small));
-            test = test.min(elapsed(format, &large));
+            reference = reference.min(elapsed(format, small));
+            test = test.min(elapsed(format, large));
         }
         assert!(
             test < reference * 9 + Duration::from_millis(150),
-            "{format} {unit:?}: {reference:?} and {test:?}"
+            "{format} {label:?}: {reference:?} and {test:?}"
         );
     }
 }
@@ -83,4 +93,23 @@ fn additional_readers_scan_unmatched_delimiters_once() {
     ] {
         assert_scales(format, unit, 2_000);
     }
+}
+
+#[test]
+fn nested_table_cells_scale_with_input_size() {
+    let nested = |depth: usize, words: usize| {
+        format!(
+            "{}{}{}",
+            "{|\n|\n".repeat(depth),
+            "x ".repeat(words),
+            "\n|}".repeat(depth)
+        )
+    };
+    let (small, large) = (nested(250, 5_000), nested(1_000, 20_000));
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || assert_linear("mediawiki", "nested tables", &small, &large))
+        .unwrap()
+        .join()
+        .unwrap();
 }

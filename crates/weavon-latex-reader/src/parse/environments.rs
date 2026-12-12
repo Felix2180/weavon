@@ -12,7 +12,7 @@ struct Snapshot {
     pub(super) pending: Vec<Tok>,
     pub(super) pending_origins: Vec<(usize, Origin)>,
     pub(super) last_origin: Option<Origin>,
-    pub(super) recorders: Vec<usize>,
+    pub(super) recorders: RecordMark,
     pub(super) quote_kinds: usize,
     pub(super) sections: SectionCounter,
     /// The source span key of the `\begin`; `None` for a token of a
@@ -210,7 +210,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             pending: self.pending.clone(),
             pending_origins: self.pending_origins.clone(),
             last_origin: self.last_origin,
-            recorders: self.recorders.iter().map(Text::len).collect(),
+            recorders: self.recorders.mark(),
             quote_kinds: self.quote_kinds.len(),
             sections: self.sections,
             source_position: self
@@ -227,10 +227,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         self.last_origin = snapshot.last_origin;
         self.expansion_call = None;
         self.profile_valid = 0;
-        self.recorders.truncate(snapshot.recorders.len());
-        for (record, len) in self.recorders.iter_mut().zip(snapshot.recorders) {
-            record.truncate(len);
-        }
+        self.recorders.truncate(snapshot.recorders);
         self.quote_kinds.truncate(snapshot.quote_kinds);
         self.sections = snapshot.sections;
     }

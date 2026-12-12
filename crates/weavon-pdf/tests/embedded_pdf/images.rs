@@ -366,6 +366,34 @@ fn shares_one_object_for_identical_images() {
 }
 
 #[test]
+fn embeds_more_than_256_distinct_images() {
+    // A formula-heavy document uses one image per formula; the old limit of
+    // 256 dropped every image after the 256th.
+    let files: Vec<(String, Vec<u8>)> = (0..300)
+        .map(|index| {
+            let red = (index % 256) as u8;
+            let green = (index / 256) as u8;
+            (
+                format!("pixel-{index}.png"),
+                png(1, 1, 8, 2, &[0, red, green, 0], &[]),
+            )
+        })
+        .collect();
+    let media: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    let mut context = media_context(&media);
+    let blocks: Vec<Block> = files
+        .iter()
+        .map(|(name, _)| Block::Para(vec![image(name, "", &[])]))
+        .collect();
+    let pdf = render_with(&doc(&[], blocks), &mut context);
+    assert_eq!(image_objects(&pdf).len(), 300);
+    assert!(fallback_codes(&context).is_empty());
+}
+
+#[test]
 fn sizes_images_from_attributes_and_the_page() {
     let mut context = media_context(&[("photo.jpg", RGB_JPEG)]);
     let document = doc(
