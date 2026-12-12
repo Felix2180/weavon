@@ -4,6 +4,9 @@
 Measures the exact stripped binary size (with Apple Silicon 16 KiB ad-hoc
 codesign when on macOS ARM64), Mach-O segment/section sizes via `size -m`,
 and optional per-crate symbol totals from a linker map (`-Wl,-map,FILE`).
+
+`--probe STEP` builds the dist binary without and with one size step of
+`dist_build.SIZE_STEPS` and prints the bytes that the step saves.
 """
 
 from __future__ import annotations
@@ -18,6 +21,11 @@ import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "tools/measure"), str(ROOT / "tools")]
+import dist_build  # noqa: E402
+import paths as repo_paths  # noqa: E402
 
 # Stripped dist release binary sizes (bytes) and +3% regression gates.
 TARGET_BASELINES: dict[str, int] = {
@@ -129,9 +137,39 @@ def classify_symbol(sym: str) -> str:
     return "other"
 
 
+def probe(step: str, target: str | None, as_json: bool) -> int:
+    """Builds the dist binary without and with `step`. Exit 1 when the step saves no byte."""
+    triple = target or dist_build.host_triple() or ""
+    if step not in {s.name for s in dist_build.steps_for(triple)}:
+        print(f"error: the size step {step} does not apply to {triple or 'an unknown host'}", file=sys.stderr)
+        return 2
+    binary = repo_paths.cargo_target_dir(root=ROOT) / (target or "") / "dist" / "weavon"
+    sizes: dict[str, int] = {}
+    for variant, without in (("without", step), ("with", None)):
+        env = {**os.environ, **dist_build.build_env(ROOT, triple, os.environ, without=without)}
+        if subprocess.run(dist_build.cargo_command(target), cwd=ROOT, env=env).returncode != 0:
+            print(f"error: the dist build {variant} {step} failed", file=sys.stderr)
+            return 2
+        sizes[variant] = stripped_codesigned_size(binary)
+    saved = sizes["without"] - sizes["with"]
+    if as_json:
+        print(json.dumps({"probe": step, "target": triple, "without_bytes": sizes["without"],
+                          "with_bytes": sizes["with"], "saved_bytes": saved}, indent=2, sort_keys=True))
+    else:
+        print(f"probe {step} on {triple}: {sizes['without']:,} B without, {sizes['with']:,} B with, "
+              f"{saved:,} B saved ({saved / sizes['without']:.2%})")
+    return 0 if saved > 0 else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="Path to the built weavon binary")
+    parser.add_argument("binary", type=Path, nargs="?", help="Path to the built weavon binary")
+    parser.add_argument(
+        "--probe",
+        metavar="STEP",
+        choices=[step.name for step in dist_build.SIZE_STEPS],
+        help="Build the dist binary for --target (default the host) without and with the size step STEP and print the bytes it saves",
+    )
     parser.add_argument("--map", type=Path, help="Optional ld64 -Wl,-map file")
     parser.add_argument("--gate", type=int, help="Fail if stripped size exceeds BYTES")
     parser.add_argument(
@@ -142,6 +180,10 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--tsv", type=Path, help="Write per-crate TSV ledger when --map is given")
     args = parser.parse_args()
+    if args.probe:
+        return probe(args.probe, args.target, args.json)
+    if args.binary is None:
+        parser.error("the binary is required without --probe")
 
     gate_bytes = args.gate if args.gate is not None else (TARGET_GATES[args.target] if args.target else None)
 

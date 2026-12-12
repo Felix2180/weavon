@@ -98,6 +98,8 @@ jobs:
           rustup show
           rustup target add "$TARGET"
       # The workspace `[profile.dist]` sets the size and speed levels of each crate.
+      # tools/measure/dist_build.py prints the size flags of each target, the
+      # same flags as the dist build that the CI size gate measures.
       # For macOS 12+ on arm64 and macOS 13+ on x86_64 the linker writes chained
       # fixups, so dyld starts the program faster.
       # For Linux musl targets, `musl-gcc` compiles the bundled Lua 5.4.8 and
@@ -130,9 +132,7 @@ jobs:
             # that musl-gcc.specs injects on non-PIE aarch64 static links.
             export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,-z,max-page-size=16384 $lld_flags"
           fi
-          if [[ "$TARGET" == aarch64-* ]]; then
-            RUSTFLAGS="${RUSTFLAGS:-} -Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
-          fi
+          RUSTFLAGS="${RUSTFLAGS:-} $(python -B tools/measure/dist_build.py rustflags "$TARGET")"
           if [[ "$TARGET" == *-pc-windows-msvc ]]; then
             RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=5 -C link-arg=/INCREMENTAL:NO -C link-arg=/DEBUG:NONE"
           fi
