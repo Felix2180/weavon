@@ -677,6 +677,19 @@ impl<'d> Layout<'d, '_> {
                 inner.mono = true;
                 inner.bg = Some(PILL);
                 inner.scale *= 0.92;
+                // The engine style above is the default; an author rule on
+                // `code` (element, class or inline style) wins.
+                let rule = self.resolve_element_box_rule("code", attr);
+                if let Some(color) = rule.color {
+                    inner.color = color;
+                }
+                if let Some(fill) = rule.fill {
+                    inner.bg = fill;
+                }
+                if let Some(family) = &rule.family {
+                    inner.mono = family.mono;
+                    inner.family = self.ts.fonts_mut().resolve_family(&family.names);
+                }
                 self.words(out, text, &inner)?;
             }
             Inline::Math(kind, text) => {

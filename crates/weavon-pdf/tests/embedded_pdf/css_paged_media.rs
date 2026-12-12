@@ -1148,3 +1148,19 @@ fn css_deeply_nested_flex_and_margin_box_bounds_and_flex_basis_auto_width() {
     );
     assert!(extracted_text(&pdf).contains("DeepLeafText"));
 }
+
+#[test]
+fn inline_code_takes_its_css_color_and_background() {
+    let blocks = vec![Block::Para(vec![
+        Inline::Str("before ".into()),
+        Inline::Code(Box::new((Attr::default(), "code".into()))),
+    ])];
+    let css = "code { color: #ff0000; background: #00ff00; }";
+    let document = doc(&[("pdf-css", meta_text(css))], blocks);
+    let mut context = Context::pure();
+    let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    check_structure(&pdf);
+    let body = text(&pdf);
+    assert!(body.contains("1 0 0 rg"), "code text color:\n{body}");
+    assert!(body.contains("0 1 0 rg"), "code background:\n{body}");
+}
