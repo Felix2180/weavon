@@ -180,11 +180,13 @@ impl<'a, 'd> State<'a, 'd> {
             Block::LineBlock(lines) => {
                 if f == Muse {
                     let prev = std::mem::replace(&mut self.muse_single_line, true);
+                    let prev_line_block = std::mem::replace(&mut self.muse_line_block, true);
                     let mut docs = Vec::new();
                     for xs in lines {
                         docs.push(literal("> ") + layout::nowrap(self.inlines(xs)?));
                     }
                     self.muse_single_line = prev;
+                    self.muse_line_block = prev_line_block;
                     layout::vcat(docs)
                 } else if matches!(f, Textile | T2t) {
                     let sep = if f == T2t { "\\\\\n" } else { "\n" };
@@ -465,6 +467,10 @@ impl<'a, 'd> State<'a, 'd> {
         let mut index = 0;
         let mut textile_spacing = textile_note_spacing(last_block, false);
         while let Some(&note) = self.notes.get(index) {
+            // Like a definition, a Muse note body is nested.
+            if self.format == Format::Muse {
+                self.list.push("");
+            }
             let text = if note.compact {
                 let mut doc = Doc::default();
                 for block in note.blocks {
@@ -474,6 +480,9 @@ impl<'a, 'd> State<'a, 'd> {
             } else {
                 self.blocks(note.blocks)?
             };
+            if self.format == Format::Muse {
+                self.list.pop();
+            }
             let n = index + 1;
             let entry = match self.format {
                 Format::Textile => literal(weavon_data::wrap_u64("fn", (n) as u64, ". ")) + text,
