@@ -76,6 +76,44 @@ impl<'a, 'c> Parser<'a, 'c> {
         nesting == 0 && tokens.next().is_some_and(|tok| tok.kind() == Kind::Close)
     }
 
+    /// True when the next token is a group word such as `\begingroup` and
+    /// its group does not close. Pandoc ignores such a group word.
+    pub fn unclosed_group_word_ahead(&self) -> bool {
+        self.group_word_unclosed_in_input() && self.group_close_in_expansion().is_none()
+    }
+
+    /// True when the next token is a group word and no token of the input
+    /// or of a pending expansion closes its group.
+    pub fn group_word_unclosed_in_input(&self) -> bool {
+        if !self.peek_raw().is_some_and(Tok::is_group_word) {
+            return false;
+        }
+        if self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
+            let ends = self.group_ends.get_or_init(|| match_groups(&self.tokens));
+            return !ends.contains_key(&self.raw_position());
+        }
+        let indexed = !plain_scans();
+        let scanned = if indexed {
+            self.pending.len()
+        } else {
+            usize::MAX
+        };
+        let mut nesting = 0usize;
+        for tok in self.scan().take(scanned) {
+            match self.group_kind(tok) {
+                Kind::Open => nesting += 1,
+                Kind::Close if nesting == 1 => return false,
+                Kind::Close => nesting = nesting.saturating_sub(1),
+                _ => {}
+            }
+        }
+        !indexed
+            || !self
+                .group_depths
+                .get_or_init(|| GroupDepths::new(&self.tokens, |tok| self.group_kind(tok)))
+                .closes(self.raw_position(), nesting)
+    }
+
     #[inline]
     pub fn peek_kind(&mut self) -> R<Option<Kind>> {
         self.expand()?;
@@ -145,11 +183,13 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// The tokens of a `{...}` group without its braces, or of one token.
-    /// One letter of a run of letters is one token, as in TeX.
+    /// One letter of a run of letters is one token, as in TeX. Only a `{`
+    /// and a `}` count as braces here. A group word such as `\begingroup`
+    /// is one token.
     pub fn argument_tokens(&mut self) -> Option<Vec<Tok>> {
         self.skip_spaces();
         let next = *self.peek_raw()?;
-        match next.kind() {
+        match next.literal_kind() {
             Kind::Open => {
                 self.bump();
                 Some(self.tokens_until_close())
@@ -177,6 +217,32 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
+    /// The tokens of an argument of a definition. Pandoc reads the argument
+    /// after blank lines, and stops when the input ends before the argument
+    /// or inside its braces.
+    pub fn definition_argument(&mut self) -> R<Vec<Tok>> {
+        self.require_text_argument()?;
+        self.closed_argument()
+    }
+
+    /// The tokens of an argument, or none at the end of the input. Pandoc
+    /// stops when the input ends inside the braces of the argument.
+    pub fn closed_argument(&mut self) -> R<Vec<Tok>> {
+        self.skip_spaces();
+        if !self
+            .peek_raw()
+            .is_some_and(|tok| tok.literal_kind() == Kind::Open)
+        {
+            return Ok(self.argument_tokens().unwrap_or_default());
+        }
+        self.bump();
+        let (tokens, closed) = self.tokens_until_close_or_end();
+        if !closed {
+            self.ends_inside("unexpected end of input")?;
+        }
+        Ok(tokens)
+    }
+
     /// The tokens up to the `}` that closes the current group, which it consumes.
     pub fn tokens_until_close(&mut self) -> Vec<Tok> {
         self.tokens_until_close_or_end().0
@@ -187,7 +253,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut nesting = 0usize;
         let mut out = Vec::new();
         while let Some(tok) = self.bump() {
-            match tok.kind() {
+            match tok.literal_kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close if nesting == 0 => return (out, true),
                 Kind::Close => nesting -= 1,
@@ -203,7 +269,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     pub fn skip_until_close_or_end(&mut self) -> bool {
         let mut nesting = 0usize;
         while let Some(tok) = self.bump() {
-            match tok.kind() {
+            match tok.literal_kind() {
                 Kind::Open => nesting += 1,
                 Kind::Close if nesting == 0 => return true,
                 Kind::Close => nesting -= 1,
@@ -211,105 +277,6 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         false
-    }
-
-    /// Skips the spaces, comments and line ends before a `[`: Pandoc
-    /// reads an optional argument after them. Consumes nothing when no `[`
-    /// follows.
-    fn skip_to_bracket(&mut self) {
-        if let Some((skip, _)) = self.bracket_gap() {
-            for _ in 0..skip {
-                self.bump();
-            }
-        }
-    }
-
-    /// The number of tokens before the `[` of an optional argument, and
-    /// true when a line end is among them.
-    pub fn bracket_gap(&self) -> Option<(usize, bool)> {
-        let first = self.peek_raw()?;
-        match first.kind() {
-            Kind::Other('[') => {
-                self.scanned.set(self.scanned.get() + 1);
-                return Some((0, false));
-            }
-            Kind::Space | Kind::Newline | Kind::Comment => {}
-            _ => {
-                self.scanned.set(self.scanned.get() + 1);
-                return None;
-            }
-        }
-        let mut tokens = self.scan().peekable();
-        let gap = skip_option_gap(&mut tokens, usize::MAX);
-        tokens
-            .next()
-            .filter(|tok| tok.kind() == Kind::Other('['))
-            .map(|_| gap)
-    }
-
-    /// The `[...]` argument of `\caption` and of a macro: Pandoc reads it
-    /// after spaces, but not after a line end.
-    pub fn bracket_tokens_on_line(&mut self) -> Option<Vec<Tok>> {
-        if self.bracket_gap().is_some_and(|(_, line_end)| line_end) {
-            return None;
-        }
-        self.bracket_tokens()
-    }
-
-    /// Skips each `[...]` argument that follows, as Pandoc does after a
-    /// footnote, a section, a table and most environments.
-    pub fn skip_options(&mut self) -> R<()> {
-        let mut rounds = Rounds::default();
-        loop {
-            self.round(&mut rounds)?;
-            if !self.skip_bracket_tokens() {
-                return Ok(());
-            }
-        }
-    }
-
-    /// Consumes a `[...]` optional argument without allocating a `Vec<Tok>`.
-    pub fn skip_bracket_tokens(&mut self) -> bool {
-        self.skip_to_bracket();
-        let Some(start) = self.peek_raw() else {
-            return false;
-        };
-        if start.kind() != Kind::Other('[') {
-            return false;
-        }
-        self.bump();
-        let mut nesting = 0usize;
-        while let Some(tok) = self.bump() {
-            match tok.kind() {
-                Kind::Open => nesting += 1,
-                Kind::Close => nesting = nesting.saturating_sub(1),
-                Kind::Other(']') if nesting == 0 => break,
-                _ => {}
-            }
-        }
-        true
-    }
-
-    /// The tokens of a `[...]` argument without its brackets.
-    pub fn bracket_tokens(&mut self) -> Option<Vec<Tok>> {
-        self.skip_to_bracket();
-        let start = self.peek_raw()?;
-        if start.kind() != Kind::Other('[') {
-            return None;
-        }
-        self.bump();
-        let mut nesting = 0usize;
-        let mut out = Vec::new();
-        while let Some(tok) = self.bump() {
-            match tok.kind() {
-                Kind::Open => nesting += 1,
-                Kind::Close => nesting = nesting.saturating_sub(1),
-                Kind::Other(']') if nesting == 0 => break,
-                _ => {}
-            }
-            out.push(tok);
-        }
-        Some(out)
     }
 
     /// The source text of a required argument, without macro expansion.
@@ -327,9 +294,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             && self.skips.is_empty()
             && self.recorders.is_empty()
             && let Some([open, inner, close]) = self.tokens.get(self.position..self.position + 3)
-            && open.kind() == Kind::Open
-            && !matches!(inner.kind(), Kind::Open | Kind::Close)
-            && close.kind() == Kind::Close
+            && open.literal_kind() == Kind::Open
+            && !matches!(inner.literal_kind(), Kind::Open | Kind::Close)
+            && close.literal_kind() == Kind::Close
         {
             let inner_bumps = inner.bump_count();
             self.position += 3;
@@ -341,7 +308,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(&next) = self.peek_raw() else {
             return;
         };
-        match next.kind() {
+        match next.literal_kind() {
             Kind::Open => {
                 self.bump();
                 self.skip_until_close_or_end();
@@ -400,6 +367,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 match tok.tag() {
                     KindTag::Word => break,
+                    _ if tok.is_group_word() => break,
                     KindTag::Symbol if check_symbols => break,
                     KindTag::Open => nesting += 1,
                     KindTag::Close if nesting == 0 => {
@@ -432,7 +400,10 @@ impl<'a, 'c> Parser<'a, 'c> {
         mut keep: impl FnMut(&Tok) -> bool,
     ) -> R<Text> {
         self.skip_spaces();
-        if !self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
+        if !self
+            .peek_raw()
+            .is_some_and(|tok| tok.literal_kind() == Kind::Open)
+        {
             return Ok(self.argument_source_text());
         }
         self.bump();
@@ -441,7 +412,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut rounds = Rounds::default();
         while let Some(kind) = self.peek_kind()? {
             self.round(&mut rounds)?;
-            match kind {
+            match self.peek_raw().map_or(kind, Tok::literal_kind) {
                 Kind::Open => nesting += 1,
                 Kind::Close if nesting == 0 => {
                     self.bump();
@@ -539,37 +510,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    pub fn bracket_inlines(&mut self) -> R<Option<Vec<Inline>>> {
-        self.bracket_inlines_inner(true)
-    }
-
-    pub fn bracket_inlines_untrimmed(&mut self) -> R<Option<Vec<Inline>>> {
-        self.bracket_inlines_inner(false)
-    }
-
-    fn bracket_inlines_inner(&mut self, trim: bool) -> R<Option<Vec<Inline>>> {
-        self.skip_to_bracket();
-        if !self
-            .peek_raw()
-            .is_some_and(|tok| tok.kind() == Kind::Other('['))
-        {
-            return Ok(None);
-        }
-        self.bump();
-        let inlines = self.nested(|parser| parser.inlines(Until::Bracket))?;
-        if self
-            .peek_raw()
-            .is_some_and(|tok| tok.kind() == Kind::Other(']'))
-        {
-            self.bump();
-        }
-        Ok(Some(if trim {
-            self.finish_inlines_trimmed(inlines)
-        } else {
-            self.finish_inlines(inlines)
-        }))
-    }
-
     /// Skips spaces and one `{...}` group after them, as Pandoc does after
     /// `\noindent` and `\maketitle`.
     pub fn skip_group(&mut self) {
@@ -594,8 +534,25 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    /// The error of Pandoc for a construct that the input ends inside.
+    /// The error of Pandoc for a construct that the input ends inside. In a
+    /// package file, the error names the end of that file. Native mode
+    /// closes the construct there, as LaTeX does.
     pub fn ends_inside(&self, message: &str) -> R<()> {
+        if self.native_features {
+            return Ok(());
+        }
+        if let Some(end) = &self.package_end {
+            if self.copies > self.cell_copies {
+                return Ok(());
+            }
+            return Err(Stop::Unexpected(
+                format!(
+                    "Error at \"{}\" (line {}, column {}):\n{message}",
+                    end.source, end.line, end.column
+                )
+                .into(),
+            ));
+        }
         let lines = self.line_offsets().len() - usize::from(self.input.ends_with('\n'));
         let line = u32::try_from(lines + 1).unwrap_or(u32::MAX);
         self.stop_at(line, 2, message)
@@ -665,11 +622,15 @@ impl<'a, 'c> Parser<'a, 'c> {
         } else {
             format!("Symbol \"{}\"", self.tok_first_text(tok))
         };
-        let (line, column) = self.tok_position(tok);
-        let source = if self.source_name.is_empty() {
+        let SourcePos {
+            source,
+            line,
+            column,
+        } = self.tok_source_pos(tok);
+        let source = if source.is_empty() {
             String::new()
         } else {
-            format!("\"{}\" ", self.source_name)
+            format!("\"{source}\" ")
         };
         let message = format!(
             "unexpected Tok {source}(line {line}, column {column}) {shown}\nexpecting end of input"
@@ -685,9 +646,21 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     /// A parse error at `tok`, with the source line and a caret, as Pandoc
-    /// prints it.
+    /// prints it. An error in an included file has no source line.
     pub fn error_at(&self, tok: &Tok, message: &str) -> Stop {
-        let (line, column) = self.tok_position(tok);
+        self.error_at_origin(self.tok_origin(tok), message)
+    }
+
+    /// `error_at` for the token of `origin`.
+    pub fn error_at_origin(&self, origin: Origin, message: &str) -> Stop {
+        let (line, column) = self.resolve_origin(origin);
+        if let Origin::Token(included) = origin
+            && let Some((name, ..)) = self.pool.included_position(included.span)
+        {
+            return Stop::Unexpected(
+                format!("Error at \"{name}\" (line {line}, column {column}):\n{message}").into(),
+            );
+        }
         self.error_at_position(line, column, message)
     }
 
@@ -761,15 +734,16 @@ impl<'a, 'c> Parser<'a, 'c> {
             && !plain_scans()
             && let Some(&next) = self.tokens.get(self.position + skip)
         {
-            match next.tag() {
+            match next.literal_tag() {
                 KindTag::Open => {
                     let b0 = name.as_bytes().first().copied().unwrap_or(0);
                     if !matches!(
                         b0,
-                        b'd' | b'g' | b'e' | b'x' | b'l' | b'n' | b'r' | b'p' | b'D'
+                        b'd' | b'g' | b'e' | b'x' | b'l' | b'n' | b'r' | b'p' | b'D' | b'i'
                     ) || !matches!(
                         name,
-                        "def"
+                        "includegraphics"
+                            | "def"
                             | "gdef"
                             | "edef"
                             | "xdef"
@@ -856,31 +830,6 @@ pub fn tokens_text_in(tokens: &[Tok], input: &str, pool: &TextPool) -> Text {
         out.push_str(tok.text(input, pool));
     }
     out
-}
-
-pub fn unescape(text: &str) -> Text {
-    if !text.contains('\\') {
-        return weavon_ast::Text::new(text);
-    }
-    let mut out = Text::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-pub fn unescape_owned(text: Text) -> Text {
-    if !text.contains('\\') {
-        return text;
-    }
-    unescape(&text)
 }
 
 pub fn skip_option_gap<'t>(

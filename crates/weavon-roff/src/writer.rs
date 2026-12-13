@@ -154,107 +154,9 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
     ) -> Result<Lead> {
         match block {
             Block::Para(text) | Block::Plain(text) => {
-                if lead == Lead::CslEntry && matches!(block, Block::Para(_)) {
-                    let text = if let [Inline::Span(label_b), Inline::Span(body_b), ..] =
-                        text.as_slice()
-                        && label_b.0.has_class("csl-left-margin")
-                        && body_b.0.has_class("csl-right-inline")
-                    {
-                        let label = &label_b.1;
-                        let trailing_space =
-                            matches!(label.last(), Some(Inline::Space | Inline::SoftBreak));
-                        let label =
-                            self.render_inlines(label, inline::Font::ROMAN, level, false)?;
-                        let separator = if trailing_space { " " } else { "" };
-                        line(
-                            out,
-                            &weavon_data::concat4(".IP \"", &label, separator, "\" 5"),
-                        );
-                        self.paragraph(&text[1..], level)?
-                    } else {
-                        line(out, ".CSLP");
-                        self.paragraph(text, level)?
-                    };
-                    line(out, &text);
-                    return Ok(Lead::CslEntry);
-                }
-                if matches!(block, Block::Para(_)) && lead != Lead::Bare {
-                    match (self.format, lead) {
-                        (Format::Man, Lead::After) => {}
-                        (Format::Ms, _) if self.first_para => line(out, ".LP"),
-                        _ => line(out, ".PP"),
-                    }
-                    self.first_para = false;
-                }
-                let text = self.paragraph(text, level)?;
-                line(out, &text);
+                return self.para(block, text, out, lead, level);
             }
-            Block::Header(b) => {
-                let (n, attr, text) = &**b;
-                let font = if self.format == Format::Ms {
-                    inline::Font::BOLD
-                } else {
-                    inline::Font::ROMAN
-                };
-                if self.format == Format::Man {
-                    let text_layout = self.render_inlines_mode(
-                        text,
-                        font,
-                        level,
-                        false,
-                        false,
-                        true,
-                        inline::LineBreakMode::Normal,
-                    )?;
-                    let request = if *n == 1 { ".SH" } else { ".SS" };
-                    line(out, &weavon_data::concat3(request, " ", &text_layout));
-                } else {
-                    let text_layout = self.render_inlines_mode(
-                        text,
-                        font,
-                        level,
-                        false,
-                        false,
-                        false,
-                        inline::LineBreakMode::Drop,
-                    )?;
-                    let request = if self.options.number_sections
-                        && !attr.classes.iter().any(|c| c == "unnumbered")
-                    {
-                        ".NH"
-                    } else {
-                        ".SH"
-                    };
-                    line(
-                        out,
-                        &weavon_data::concat3(request, " ", &weavon_data::i64_str(*n)),
-                    );
-                    line(out, &text_layout);
-                    if self.pdf {
-                        line(
-                            out,
-                            &weavon_data::concat5(
-                                ".pdfhref O ",
-                                &weavon_data::i64_str(*n),
-                                " \"",
-                                &self.escape(&stringify(text)),
-                                "\"",
-                            ),
-                        );
-                        line(
-                            out,
-                            &weavon_data::concat4(
-                                ".pdfhref M \"",
-                                &self.options.identifier_prefix,
-                                &self.escape(&attr.id),
-                                "\"",
-                            ),
-                        );
-                    }
-                }
-                self.first_para = true;
-                return Ok(Lead::After);
-            }
+            Block::Header(b) => return self.header(b, out, level),
             Block::CodeBlock(b) => {
                 let (attr, code) = &**b;
                 self.code_block(attr, code, out);
@@ -309,68 +211,7 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
                 }
                 self.first_para = true;
             }
-            Block::DefinitionList(items) => {
-                for (term, definitions) in items {
-                    let ms = self.format == Format::Ms;
-                    let font = if ms {
-                        inline::Font::BOLD
-                    } else {
-                        inline::Font::ROMAN
-                    };
-                    let term = if ms {
-                        self.render_inlines_mode(
-                            term,
-                            font,
-                            level + 1,
-                            false,
-                            false,
-                            true,
-                            inline::LineBreakMode::Space,
-                        )?
-                    } else {
-                        self.render_inlines_mode(
-                            term,
-                            font,
-                            level + 1,
-                            false,
-                            true,
-                            true,
-                            inline::LineBreakMode::Normal,
-                        )?
-                    };
-                    if ms {
-                        line(
-                            out,
-                            &weavon_data::concat3(".IP \"\\f[B]", &term, "\\f[R]\" 3"),
-                        );
-                        for definition in definitions {
-                            if let Some((first, rest)) = definition.split_first() {
-                                self.block(first, out, Lead::Bare, level + 1)?;
-                                line(out, ".RS 3");
-                                self.blocks(rest, out, Lead::Normal, level + 1)?;
-                                line(out, ".RE");
-                            }
-                        }
-                    } else {
-                        line(out, ".TP");
-                        line(out, &term);
-                        let mut blocks = definitions.iter().flatten();
-                        if let Some(first) = blocks.next() {
-                            self.block(first, out, Lead::Bare, level + 1)?;
-                        }
-                        let mut rest = blocks.peekable();
-                        if rest.peek().is_some() {
-                            line(out, ".RS");
-                            let mut lead = Lead::Normal;
-                            for block in rest {
-                                lead = self.block(block, out, lead, level + 1)?;
-                            }
-                            line(out, ".RE");
-                        }
-                    }
-                }
-                self.first_para = true;
-            }
+            Block::DefinitionList(items) => self.definition_list(items, out, level)?,
             Block::HorizontalRule => {
                 if self.format == Format::Man {
                     line(out, ".PP\n   *   *   *   *   *");
@@ -466,6 +307,190 @@ impl<'a, 'doc> Renderer<'a, 'doc> {
             }
         }
         Ok(Lead::Normal)
+    }
+
+    fn para(
+        &mut self,
+        block: &'doc Block,
+        text: &'doc [Inline],
+        out: &mut String,
+        lead: Lead,
+        level: usize,
+    ) -> Result<Lead> {
+        if lead == Lead::CslEntry && matches!(block, Block::Para(_)) {
+            let text = if let [Inline::Span(label_b), Inline::Span(body_b), ..] = text
+                && label_b.0.has_class("csl-left-margin")
+                && body_b.0.has_class("csl-right-inline")
+            {
+                let label = &label_b.1;
+                let trailing_space =
+                    matches!(label.last(), Some(Inline::Space | Inline::SoftBreak));
+                let label = self.render_inlines(label, inline::Font::ROMAN, level, false)?;
+                let separator = if trailing_space { " " } else { "" };
+                line(
+                    out,
+                    &weavon_data::concat4(".IP \"", &label, separator, "\" 5"),
+                );
+                self.paragraph(&text[1..], level)?
+            } else {
+                line(out, ".CSLP");
+                self.paragraph(text, level)?
+            };
+            line(out, &text);
+            return Ok(Lead::CslEntry);
+        }
+        if matches!(block, Block::Para(_)) && lead != Lead::Bare {
+            match (self.format, lead) {
+                (Format::Man, Lead::After) => {}
+                (Format::Ms, _) if self.first_para => line(out, ".LP"),
+                _ => line(out, ".PP"),
+            }
+            self.first_para = false;
+        }
+        let text = self.paragraph(text, level)?;
+        line(out, &text);
+        Ok(Lead::Normal)
+    }
+
+    fn header(
+        &mut self,
+        heading: &'doc (i64, Attr, Vec<Inline>),
+        out: &mut String,
+        level: usize,
+    ) -> Result<Lead> {
+        let (n, attr, text) = heading;
+        let font = if self.format == Format::Ms {
+            inline::Font::BOLD
+        } else {
+            inline::Font::ROMAN
+        };
+        if self.format == Format::Man {
+            let text_layout = self.render_inlines_mode(
+                text,
+                font,
+                level,
+                false,
+                false,
+                true,
+                inline::LineBreakMode::Normal,
+            )?;
+            let request = if *n == 1 { ".SH" } else { ".SS" };
+            line(out, &weavon_data::concat3(request, " ", &text_layout));
+        } else {
+            let text_layout = self.render_inlines_mode(
+                text,
+                font,
+                level,
+                false,
+                false,
+                false,
+                inline::LineBreakMode::Drop,
+            )?;
+            let request = if self.options.number_sections
+                && !attr.classes.iter().any(|c| c == "unnumbered")
+            {
+                ".NH"
+            } else {
+                ".SH"
+            };
+            line(
+                out,
+                &weavon_data::concat3(request, " ", &weavon_data::i64_str(*n)),
+            );
+            line(out, &text_layout);
+            if self.pdf {
+                line(
+                    out,
+                    &weavon_data::concat5(
+                        ".pdfhref O ",
+                        &weavon_data::i64_str(*n),
+                        " \"",
+                        &self.escape(&stringify(text)),
+                        "\"",
+                    ),
+                );
+                line(
+                    out,
+                    &weavon_data::concat4(
+                        ".pdfhref M \"",
+                        &self.options.identifier_prefix,
+                        &self.escape(&attr.id),
+                        "\"",
+                    ),
+                );
+            }
+        }
+        self.first_para = true;
+        Ok(Lead::After)
+    }
+
+    fn definition_list(
+        &mut self,
+        items: &'doc [(Vec<Inline>, Vec<Vec<Block>>)],
+        out: &mut String,
+        level: usize,
+    ) -> Result<()> {
+        for (term, definitions) in items {
+            let ms = self.format == Format::Ms;
+            let font = if ms {
+                inline::Font::BOLD
+            } else {
+                inline::Font::ROMAN
+            };
+            let term = if ms {
+                self.render_inlines_mode(
+                    term,
+                    font,
+                    level + 1,
+                    false,
+                    false,
+                    true,
+                    inline::LineBreakMode::Space,
+                )?
+            } else {
+                self.render_inlines_mode(
+                    term,
+                    font,
+                    level + 1,
+                    false,
+                    true,
+                    true,
+                    inline::LineBreakMode::Normal,
+                )?
+            };
+            if ms {
+                line(
+                    out,
+                    &weavon_data::concat3(".IP \"\\f[B]", &term, "\\f[R]\" 3"),
+                );
+                for definition in definitions {
+                    if let Some((first, rest)) = definition.split_first() {
+                        self.block(first, out, Lead::Bare, level + 1)?;
+                        line(out, ".RS 3");
+                        self.blocks(rest, out, Lead::Normal, level + 1)?;
+                        line(out, ".RE");
+                    }
+                }
+            } else {
+                line(out, ".TP");
+                line(out, &term);
+                let mut blocks = definitions.iter().flatten();
+                if let Some(first) = blocks.next() {
+                    self.block(first, out, Lead::Bare, level + 1)?;
+                }
+                let mut rest = blocks.peekable();
+                if rest.peek().is_some() {
+                    line(out, ".RS");
+                    let mut lead = Lead::Normal;
+                    for block in rest {
+                        lead = self.block(block, out, lead, level + 1)?;
+                    }
+                    line(out, ".RE");
+                }
+            }
+        }
+        self.first_para = true;
+        Ok(())
     }
 
     fn list_item(

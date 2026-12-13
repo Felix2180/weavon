@@ -7,12 +7,12 @@ Weavon fits into the tools you already use. Each section below takes one step, a
 Add one step to a workflow. It installs `weavon` on Linux, macOS and Windows runners and puts it on the PATH for the steps that follow.
 
 ```yaml
-- uses: weavon/weavon@v0.3.0
+- uses: weavon/weavon@v0.3.1
   with:
     as-pandoc: true
 ```
 
-With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.3.0` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.
+With `as-pandoc: true`, the step also puts a `pandoc` command on the PATH that runs Weavon. Your existing Pandoc, Quarto and Make steps then use Weavon with no other change. The `version` input picks a release, for example `v0.3.1` or `latest`. The step sets two outputs, `version` with the installed version and `path` with the full path of the program.
 
 ## Homebrew
 
@@ -76,7 +76,7 @@ Add the Weavon hooks to `.pre-commit-config.yaml`. The hooks run the `weavon` pr
 ```yaml
 repos:
   - repo: https://github.com/weavon/weavon
-    rev: v0.3.0
+    rev: v0.3.1
     hooks:
       - id: weavon-lint
       - id: weavon-fmt
@@ -125,7 +125,7 @@ export QUARTO_PANDOC="$HOME/.local/bin/pandoc"
 export RSTUDIO_PANDOC="$HOME/.local/bin"
 ```
 
-On Linux and macOS, `install.sh --as-pandoc` makes the link for you. On Windows, run `weavon setup --as-pandoc` after `install.ps1`.
+On Linux and macOS, `install.sh --as-pandoc` makes the link for you. On Windows, run `weavon setup pandoc` after `install.ps1`.
 
 ## Python and pypandoc
 
@@ -139,7 +139,7 @@ pypandoc.convert_file("report.md", "docx", outputfile="report.docx")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`weavon.compat` provides `convert_text`, `convert_file`, `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`, and writes output that matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A PDF comes from the built-in engine, so it needs no TeX. In `extra_args`, `weavon.compat` accepts `-s` or `--standalone` (for HTML and binary outputs such as DOCX), `--toc` (or `--table-of-contents`), `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`, templates, or custom Lua filters raise `CompatError` (a `RuntimeError` subclass). Run the `weavon` CLI for full Pandoc CLI flags, or use `weavon.parse`, `weavon.walk`, and `weavon.render` for in-process Python AST filters. The [Python README](../bindings/python/README.md) shows how to install the package.
+`weavon.compat` provides `convert_text`, `convert_file`, `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`, and writes output that matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A PDF comes from the built-in engine, so it needs no TeX. In `extra_args`, `weavon.compat` accepts `-s` or `--standalone` (for HTML and binary outputs such as DOCX), `--toc` (or `--table-of-contents`), `--mathml`, `--mathjax`, `--katex`, `--math-svg`, `--reference-doc=FILE` for DOCX, ODT, or PPTX, and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`, templates, or custom Lua filters raise `CompatError` (a `RuntimeError` subclass). Run the `weavon` CLI for full Pandoc CLI flags, or use `weavon.parse`, `weavon.walk`, and `weavon.render` for in-process Python AST filters. The [Python README](../bindings/python/README.md) shows how to install the package.
 
 The prebuilt Linux wheels are `manylinux_2_28` wheels (needing glibc 2.28 or newer, such as Ubuntu 20.04, Debian 10, or RHEL 8 and newer), alongside a source distribution (`sdist`) for older or non-glibc systems. You can also build the C library from source as the Python README shows.
 
@@ -166,7 +166,7 @@ The default WebAssembly npm build covers Markdown (including CommonMark and GFM)
 
 ## Terminal document viewers
 
-Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in <!-- fact:cold_start_ms -->8.66 ms<!-- /fact --> (<!-- fact:cold_start_rss_mib -->2.3 MiB<!-- /fact --> peak RSS) and converts a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> DOCX file to Pandoc JSON in <!-- fact:wall.docx-json.weavon_ms -->25.36 ms<!-- /fact --> (<!-- fact:wall.docx-json.weavon_rss_mib -->14.5 MiB<!-- /fact --> peak RSS) or <!-- fact:wall_input_text -->1 MB<!-- /fact --> of CommonMark to JSON in <!-- fact:wall.cm-json.weavon_ms -->32.50 ms<!-- /fact --> (<!-- fact:wall.cm-json.weavon_rss_mib -->24.8 MiB<!-- /fact --> peak RSS).
+Terminal viewers such as `clview` need fast startup and predictable memory so opening a Markdown, Word DOCX, HTML, or LaTeX file feels instant in a pager. In the <!-- fact:measured_version_v -->v0.3.0<!-- /fact --> measurements on Apple Silicon ARM64, the stripped `weavon` binary starts in <!-- fact:cold_start_ms -->8.66 ms<!-- /fact --> (<!-- fact:cold_start_rss_mib -->2.3 MiB<!-- /fact --> peak RSS) and converts a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> DOCX file to Pandoc JSON in <!-- fact:wall.docx-json.weavon_ms -->25.36 ms<!-- /fact --> (<!-- fact:wall.docx-json.weavon_rss_mib -->14.5 MiB<!-- /fact --> peak RSS) or <!-- fact:wall_input_text -->1 MB<!-- /fact --> of CommonMark to JSON in <!-- fact:wall.cm-json.weavon_ms -->32.50 ms<!-- /fact --> (<!-- fact:wall.cm-json.weavon_rss_mib -->24.8 MiB<!-- /fact --> peak RSS).
 
 Pick the output representation that fits your terminal renderer.
 
@@ -232,8 +232,8 @@ export function exportPdf(weavonBin, inputPath, outputPath, cjkFontPath) {
 The Homebrew formula and the Scoop manifest live in `packaging`. After a release, write the version and the checksums of that release into both files.
 
 ```sh
-gh release download v0.3.0 --pattern SHA256SUMS.txt
-python3 packaging/update_manifests.py v0.3.0 SHA256SUMS.txt
+gh release download v0.3.1 --pattern SHA256SUMS.txt
+python3 packaging/update_manifests.py v0.3.1 SHA256SUMS.txt
 ```
 
 Then copy `packaging/homebrew/weavon.rb` to the `weavon/homebrew-tap` repository and `packaging/scoop/weavon.json` to the `weavon/scoop-bucket` repository. The container image needs no step, because the Container image workflow builds and pushes it for each tag.

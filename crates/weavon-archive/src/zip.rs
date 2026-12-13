@@ -121,12 +121,6 @@ pub enum ArchiveError {
     NotEnoughBytes,
     /// Input is not a valid ZIP archive (`Did not find end of central directory signature`).
     NoCentralDirectory,
-    /// The archive is cut off. It starts with a ZIP local file header and has
-    /// no end-of-central-directory record (`not enough bytes` in Pandoc).
-    Truncated,
-    /// Input is an OLE compound file, not a ZIP archive (`Did not find end of
-    /// central directory signature` in Pandoc).
-    CompoundFile(CompoundFile),
     /// Archive contained more entries than `max_entries`.
     TooManyEntries {
         /// Entry count in the archive.
@@ -164,9 +158,6 @@ pub enum ArchiveError {
         /// Error detail.
         detail: Text,
     },
-    /// The archive breaks a rule of the layout that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads. Only
-    /// [`Archive::open_in_mode`] in compat mode returns it.
-    Malformed(Malformed),
     /// Error while writing a ZIP archive.
     Write {
         /// Error detail.
@@ -220,10 +211,8 @@ impl fmt::Display for ArchiveError {
             ArchiveError::InputTooLarge { size, limit } => {
                 write!(f, "archive size {size} exceeds limit of {limit} bytes")
             }
-            ArchiveError::NotEnoughBytes | ArchiveError::Truncated => {
-                f.write_str("not enough bytes")
-            }
-            ArchiveError::NoCentralDirectory | ArchiveError::CompoundFile(_) => {
+            ArchiveError::NotEnoughBytes => f.write_str("not enough bytes"),
+            ArchiveError::NoCentralDirectory => {
                 f.write_str("Did not find end of central directory signature")
             }
             ArchiveError::TooManyEntries { count, limit } => {
@@ -251,7 +240,6 @@ impl fmt::Display for ArchiveError {
             ArchiveError::Corrupt { name, detail } => {
                 write!(f, "corrupt archive entry '{name}': {detail}")
             }
-            ArchiveError::Malformed(fault) => fault.fmt(f),
             ArchiveError::Write { detail } => write!(f, "failed to write archive: {detail}"),
         }
     }
@@ -259,7 +247,57 @@ impl fmt::Display for ArchiveError {
 
 impl std::error::Error for ArchiveError {}
 
-impl ArchiveError {
+/// Errors returned by [`Archive::open_in_mode`]. They name some causes that
+/// [`ArchiveError`] does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ArchiveOpenError {
+    /// An error that [`Archive::open`] also gives.
+    Archive(ArchiveError),
+    /// The archive is cut off. It starts with a ZIP local file header and has
+    /// no end-of-central-directory record (`not enough bytes` in Pandoc).
+    Truncated,
+    /// Input is an OLE compound file, not a ZIP archive (`Did not find end of
+    /// central directory signature` in Pandoc).
+    CompoundFile(CompoundFile),
+    /// The archive breaks a rule of the layout that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads. Only
+    /// compat mode returns it.
+    Malformed(Malformed),
+}
+
+impl fmt::Display for ArchiveOpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ArchiveOpenError::Archive(error) => error.fmt(f),
+            ArchiveOpenError::Truncated => ArchiveError::NotEnoughBytes.fmt(f),
+            ArchiveOpenError::CompoundFile(_) => ArchiveError::NoCentralDirectory.fmt(f),
+            ArchiveOpenError::Malformed(fault) => fault.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ArchiveOpenError {}
+
+impl From<ArchiveError> for ArchiveOpenError {
+    fn from(error: ArchiveError) -> Self {
+        ArchiveOpenError::Archive(error)
+    }
+}
+
+/// Each cause that [`ArchiveError`] does not name becomes the variant with
+/// the same message. A [`Malformed`] fault becomes [`ArchiveError::Corrupt`].
+impl From<ArchiveOpenError> for ArchiveError {
+    fn from(error: ArchiveOpenError) -> Self {
+        match error {
+            ArchiveOpenError::Archive(error) => error,
+            ArchiveOpenError::Truncated => ArchiveError::NotEnoughBytes,
+            ArchiveOpenError::CompoundFile(_) => ArchiveError::NoCentralDirectory,
+            ArchiveOpenError::Malformed(fault) => corrupt("", fault.to_string()),
+        }
+    }
+}
+
+impl ArchiveOpenError {
     /// Returns the native-mode refusal that names why a `format` file (for
     /// example `DOCX`) is not a readable archive and says what the user can
     /// do. Returns `None` in compat mode and for an error with no named
@@ -269,14 +307,14 @@ impl ArchiveError {
             return None;
         }
         let message = match self {
-            ArchiveError::Truncated => format!(
+            ArchiveOpenError::Truncated => format!(
                 "The {format} file is cut off. Its ZIP archive has no end-of-central-directory record, so the archive is incomplete and invalid. Get a complete copy of the file and convert it again."
             ),
-            ArchiveError::CompoundFile(CompoundFile::Encrypted) => format!(
+            ArchiveOpenError::CompoundFile(CompoundFile::Encrypted) => format!(
                 "The {format} file is encrypted with a password. It is an encrypted OLE compound file, not a ZIP archive, so Weavon cannot read it. Open it in {} and save it with no password.",
                 office_program(format)
             ),
-            ArchiveError::CompoundFile(CompoundFile::Binary) => format!(
+            ArchiveOpenError::CompoundFile(CompoundFile::Binary) => format!(
                 "The {format} file is a legacy binary Office file (an OLE compound file), not a ZIP archive. Open it in {} and save it in the {format} format.",
                 office_program(format)
             ),
@@ -287,8 +325,9 @@ impl ArchiveError {
 
     /// Returns the error for a reference document `name` whose archive does
     /// not open. The message starts with `Could not parse reference-doc
-    /// "NAME": `, as in Pandoc. In native mode the [`ArchiveError::native_refusal`]
-    /// of a `format` file follows, when the error has a named cause.
+    /// "NAME": `, as in Pandoc. In native mode the
+    /// [`ArchiveOpenError::native_refusal`] of a `format` file follows, when
+    /// the error has a named cause.
     pub fn reference_doc_error(&self, format: &str, name: &str, mode: CompatMode) -> Error {
         let cause = match self.native_refusal(format, mode) {
             Some(Error::Parse(refusal)) => refusal.to_string(),
@@ -740,7 +779,9 @@ mod tests {
         };
         assert!(matches!(
             compat(&bomb, small_input),
-            Err(ArchiveError::InputTooLarge { .. })
+            Err(ArchiveOpenError::Archive(
+                ArchiveError::InputTooLarge { .. }
+            ))
         ));
 
         // The open finds the end of a deflate stream before its data
@@ -752,7 +793,9 @@ mod tests {
         }]);
         assert!(matches!(
             compat(&descriptor, small_entry),
-            Err(ArchiveError::EntryTooLarge { .. })
+            Err(ArchiveOpenError::Archive(
+                ArchiveError::EntryTooLarge { .. }
+            ))
         ));
         let text = build_raw(&[Raw {
             flags: FLAG_DESCRIPTOR,
@@ -779,7 +822,10 @@ mod tests {
         };
         assert!(matches!(
             compat(&ten, nine),
-            Err(ArchiveError::TooManyEntries { limit: 9, .. })
+            Err(ArchiveOpenError::Archive(ArchiveError::TooManyEntries {
+                limit: 9,
+                ..
+            }))
         ));
         let small_total = ArchiveLimits {
             max_total: 9,
@@ -1167,10 +1213,7 @@ mod tests {
         long_name[central + 28..central + 30].copy_from_slice(&u16::MAX.to_le_bytes());
         no_directory(&long_name);
 
-        assert_eq!(
-            Archive::open(&bytes[..eocd], ArchiveLimits::default()).err(),
-            Some(ArchiveError::Truncated)
-        );
+        assert_eq!(native(&bytes[..eocd]), Some(ArchiveOpenError::Truncated));
     }
 
     #[test]
@@ -1179,8 +1222,8 @@ mod tests {
         for cut in [1, EOCD_LEN, 64, bytes.len() - 4] {
             let input = &bytes[..bytes.len() - cut];
             assert_eq!(
-                Archive::open(input, ArchiveLimits::default()).err(),
-                Some(ArchiveError::Truncated),
+                native(input),
+                Some(ArchiveOpenError::Truncated),
                 "cut {cut}"
             );
         }
@@ -1193,8 +1236,56 @@ mod tests {
         let mut compound = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
         compound.resize(1024, 0);
         assert_eq!(
-            Archive::open(&compound, ArchiveLimits::default()).err(),
-            Some(ArchiveError::CompoundFile(CompoundFile::Binary))
+            native(&compound),
+            Some(ArchiveOpenError::CompoundFile(CompoundFile::Binary))
+        );
+    }
+
+    fn native(bytes: &[u8]) -> Option<ArchiveOpenError> {
+        Archive::open_in_mode(bytes, ArchiveLimits::default(), CompatMode::Native).err()
+    }
+
+    #[test]
+    fn open_gives_each_cause_that_archive_error_does_not_name_with_its_message() {
+        let bytes = make_zip(&[("a.txt", b"one", true)]);
+        let cut = &bytes[..bytes.len() - EOCD_LEN];
+        let mut compound = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec();
+        compound.resize(1024, 0);
+        for (input, error) in [
+            (cut, ArchiveError::NotEnoughBytes),
+            (&compound[..], ArchiveError::NoCentralDirectory),
+        ] {
+            let opened = Archive::open(input, ArchiveLimits::default()).err();
+            assert_eq!(opened.as_ref(), Some(&error));
+            assert_eq!(
+                native(input).map(|cause| cause.to_string()),
+                Some(error.to_string())
+            );
+        }
+        let malformed = ArchiveError::from(ArchiveOpenError::Malformed(Malformed::Zip64));
+        assert_eq!(
+            malformed.to_string(),
+            "corrupt archive: Can't read ZIP64 archive."
+        );
+    }
+
+    #[test]
+    fn compat_mode_gives_an_unknown_central_method_with_the_message_of_the_oracle() {
+        let mut bytes = make_zip(&[("a.txt", b"one", false)]);
+        let central = bytes
+            .windows(4)
+            .position(|window| window == b"PK\x01\x02")
+            .expect("a central entry");
+        bytes[central + 10..central + 12].copy_from_slice(&99u16.to_le_bytes());
+        let opened =
+            Archive::open_in_mode(&bytes, ArchiveLimits::default(), CompatMode::Pandoc3_14).err();
+        assert_eq!(
+            opened,
+            Some(ArchiveOpenError::Malformed(Malformed::UnknownMethod(99)))
+        );
+        assert_eq!(
+            opened.map(|error| error.to_string()).as_deref(),
+            Some("Unknown compression method 99")
         );
     }
 
@@ -1206,8 +1297,8 @@ mod tests {
         for data in [zero_fields, bogus_fields] {
             let bytes = make_zip(&[("word/document.xml", &data, true)]);
             assert_eq!(
-                Archive::open(&bytes[..bytes.len() - EOCD_LEN], ArchiveLimits::default()).err(),
-                Some(ArchiveError::Truncated),
+                native(&bytes[..bytes.len() - EOCD_LEN]),
+                Some(ArchiveOpenError::Truncated),
                 "{data:?}"
             );
         }
@@ -1215,7 +1306,7 @@ mod tests {
 
     #[test]
     fn a_native_refusal_exists_only_in_native_mode_and_for_a_named_cause() {
-        let encrypted = ArchiveError::CompoundFile(CompoundFile::Encrypted);
+        let encrypted = ArchiveOpenError::CompoundFile(CompoundFile::Encrypted);
         assert_eq!(
             encrypted.native_refusal("DOCX", CompatMode::Pandoc3_14),
             None
@@ -1230,9 +1321,10 @@ mod tests {
             encrypted.to_string(),
             "Did not find end of central directory signature"
         );
-        assert_eq!(ArchiveError::Truncated.to_string(), "not enough bytes");
+        assert_eq!(ArchiveOpenError::Truncated.to_string(), "not enough bytes");
         assert_eq!(
-            ArchiveError::NoCentralDirectory.native_refusal("DOCX", CompatMode::Native),
+            ArchiveOpenError::from(ArchiveError::NoCentralDirectory)
+                .native_refusal("DOCX", CompatMode::Native),
             None
         );
     }

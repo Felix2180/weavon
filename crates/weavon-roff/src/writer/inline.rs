@@ -1,6 +1,8 @@
 use crate::CrateResult as Result;
 use std::borrow::Cow;
-use weavon_ast::{Inline, MathType, QuoteType, Target};
+use std::iter::Peekable;
+use std::slice::Iter;
+use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target, Text};
 use weavon_core::shared::stringify;
 use weavon_core::{LogMessage, WrapOption};
 use weavon_layout::{Doc, after_break, cr, literal, space};
@@ -11,10 +13,10 @@ use super::{Format, Lead, Renderer, protect, render_parts};
 pub(super) struct Font(u8);
 
 impl Font {
-    pub const ROMAN: Self = Self(0);
-    pub const BOLD: Self = Self(1);
-    pub const ITALIC: Self = Self(2);
-    pub const CODE: Self = Self(4);
+    pub(super) const ROMAN: Self = Self(0);
+    pub(super) const BOLD: Self = Self(1);
+    pub(super) const ITALIC: Self = Self(2);
+    pub(super) const CODE: Self = Self(4);
 
     fn with(self, style: Self) -> Self {
         Self(self.0 | style.0)
@@ -312,198 +314,16 @@ impl<'doc> Renderer<'_, 'doc> {
                     self.inlines(value, font, level + 1, wrap, out)?;
                     out.push(literal(close));
                 }
-                Inline::Math(kind, tex) => {
-                    if self.format == Format::Ms {
-                        match weavon_math::to_eqn(*kind, tex, self.limit) {
-                            Ok(eq) if *kind == MathType::DisplayMath => {
-                                out.extend([
-                                    cr(),
-                                    literal(weavon_data::concat3(".EQ\n", &eq, "\n.EN")),
-                                    cr(),
-                                ]);
-                                after_display = true;
-                            }
-                            Ok(eq) => {
-                                self.inline_math = true;
-                                out.push(literal(weavon_data::concat3("@", &eq, "@")));
-                            }
-                            Err(err) => {
-                                self.ctx.report(LogMessage::CouldNotConvertTexMath(
-                                    tex.clone(),
-                                    err.detail(tex).into(),
-                                ));
-                                if *kind == MathType::DisplayMath {
-                                    let tex = self
-                                        .escape(&weavon_data::concat3("$$", tex, "$$"))
-                                        .into_owned();
-                                    out.extend([
-                                        cr(),
-                                        literal(weavon_data::concat3(".RS 3\n", &tex, "\n.RE")),
-                                    ]);
-                                } else {
-                                    out.push(literal(
-                                        self.escape(&weavon_data::concat3("$", tex, "$")),
-                                    ));
-                                }
-                            }
-                        }
-                    } else {
-                        let eq = match weavon_math::to_inlines(*kind, tex, self.limit) {
-                            Ok(eq) => simple_math(self, &eq, font),
-                            Err(err) => {
-                                self.ctx.report(LogMessage::CouldNotConvertTexMath(
-                                    tex.clone(),
-                                    err.detail(tex).into(),
-                                ));
-                                let delimiter = if *kind == MathType::DisplayMath {
-                                    "$$"
-                                } else {
-                                    "$"
-                                };
-                                self.escape(&weavon_data::concat3(delimiter, tex, delimiter))
-                                    .into_owned()
-                            }
-                        };
-                        if *kind == MathType::DisplayMath {
-                            let start = if eq.starts_with('.') {
-                                ".RS\n\\&"
-                            } else {
-                                ".RS\n"
-                            };
-                            out.extend([cr(), literal(weavon_data::concat3(start, &eq, "\n.RE"))]);
-                            after_display = true;
-                        } else {
-                            if eq.starts_with('.') {
-                                out.push(after_break("\\&"));
-                            }
-                            out.push(literal(eq));
-                        }
-                    }
-                }
+                Inline::Math(kind, tex) => after_display = self.math(*kind, tex, font, out)?,
                 Inline::RawInline(b) => {
                     let (format, value) = &**b;
                     if format == self.format.name() {
                         out.push(literal(value));
                     }
                 }
-                Inline::Link(b) => {
-                    let (_, label, Target { url, .. }) = &**b;
-                    if self.format == Format::Man && super::uri::is_uri(url) {
-                        let (start, end, target) = man_link(url);
-                        let mut request = weavon_data::concat3("\\c\n", &start, "\n");
-                        if stringify(label) != target && !label.is_empty() {
-                            request.push_str(&self.render_inlines(
-                                label,
-                                font,
-                                level + 1,
-                                false,
-                            )?);
-                            request.push('\n');
-                        }
-                        request.push_str(end);
-                        request.push_str(" \\c");
-                        out.extend([literal(request), cr()]);
-                        after_link = true;
-                    } else if self.pdf {
-                        let (kind, target) = url
-                            .strip_prefix('#')
-                            .map_or(("W", url.as_str()), |id| ("L", id));
-                        let target = target.replace('@', "%40");
-                        let label = self.render_inlines(label, font, level + 1, false)?;
-                        out.extend([
-                            literal(weavon_data::concat_slices(&[
-                                "\\c\n.pdfhref ",
-                                kind,
-                                " -D \"",
-                                &target,
-                                "\" -A \"\\c\" \\\n -- \"",
-                                &label,
-                                "\"",
-                            ])),
-                            cr(),
-                        ]);
-                        after_link = true;
-                    } else {
-                        self.inlines(label, font, level + 1, wrap, out)?;
-                    }
-                }
-                Inline::Image(b) => {
-                    let (attr, label, Target { url: src, .. }) = &**b;
-                    let mut text = self.render_inlines(label, font, level + 1, false)?;
-                    if self.format == Format::Man {
-                        if text.is_empty() {
-                            text = "image".into();
-                        }
-                        let image = if super::uri::is_uri(src) {
-                            let (start, end, _) = man_link(src);
-                            weavon_data::concat_slices(&[
-                                "[IMAGE: \\c\n",
-                                &start,
-                                "\n",
-                                &text,
-                                "\n",
-                                end,
-                                " \\c\n]",
-                            ])
-                        } else {
-                            weavon_data::concat3("[IMAGE: ", &text, "]")
-                        };
-                        out.push(literal(image));
-                    } else {
-                        let width = attr
-                            .get("width")
-                            .and_then(|width| image_points(width, self.options.dpi))
-                            .map_or_else(String::new, |pts| format!(" \"{pts:.0}p\""));
-                        out.extend([
-                            cr(),
-                            literal(weavon_data::concat_slices(&[
-                                "[IMAGE: ",
-                                &text,
-                                "] \\\" \"",
-                                &self.escape(src),
-                                "\"",
-                                &width,
-                            ])),
-                            cr(),
-                        ]);
-                        if iter
-                            .peek()
-                            .is_some_and(|item| matches!(item, Inline::SoftBreak | Inline::Space))
-                        {
-                            iter.next();
-                        }
-                    }
-                }
-                Inline::Note(blocks) => {
-                    if self.format == Format::Man {
-                        self.notes.push(blocks);
-                        out.push(literal(weavon_data::wrap_u64(
-                            "[",
-                            (self.notes.len()) as u64,
-                            "]",
-                        )));
-                    } else {
-                        out.push(literal("\\**"));
-                        if let Some(Inline::Str(val)) = iter.peek()
-                            && val.chars().all(|ch| {
-                                matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')
-                            })
-                        {
-                            out.push(literal(self.escape(val)));
-                            iter.next();
-                        }
-                        let mut note = String::new();
-                        self.blocks(blocks, &mut note, Lead::Bare, level + 1)?;
-                        super::line(&mut note, ".FE");
-                        out.extend([cr(), literal(weavon_data::concat2(".FS\n", &note)), cr()]);
-                        if iter
-                            .peek()
-                            .is_some_and(|item| matches!(item, Inline::SoftBreak | Inline::Space))
-                        {
-                            iter.next();
-                        }
-                    }
-                }
+                Inline::Link(b) => after_link = self.link(b, font, level, wrap, out)?,
+                Inline::Image(b) => self.image(b, font, level, &mut iter, out)?,
+                Inline::Note(blocks) => self.note(blocks, level, &mut iter, out)?,
             }
             if suffix
                 && !matches!(inline, Inline::Space | Inline::SoftBreak | Inline::Str(_))
@@ -516,6 +336,213 @@ impl<'doc> Renderer<'_, 'doc> {
         }
         if after_link && self.format == Format::Ms {
             out.push(literal("\\&"));
+        }
+        Ok(())
+    }
+
+    fn math(&mut self, kind: MathType, tex: &Text, font: Font, out: &mut Vec<Doc>) -> Result<bool> {
+        if self.format == Format::Ms {
+            match weavon_math::to_eqn(kind, tex, self.limit) {
+                Ok(eq) if kind == MathType::DisplayMath => {
+                    out.extend([
+                        cr(),
+                        literal(weavon_data::concat3(".EQ\n", &eq, "\n.EN")),
+                        cr(),
+                    ]);
+                    return Ok(true);
+                }
+                Ok(eq) => {
+                    self.inline_math = true;
+                    out.push(literal(weavon_data::concat3("@", &eq, "@")));
+                }
+                Err(err) => {
+                    self.ctx.report(LogMessage::CouldNotConvertTexMath(
+                        tex.clone(),
+                        err.detail(tex).into(),
+                    ));
+                    if kind == MathType::DisplayMath {
+                        let tex = self
+                            .escape(&weavon_data::concat3("$$", tex, "$$"))
+                            .into_owned();
+                        out.extend([
+                            cr(),
+                            literal(weavon_data::concat3(".RS 3\n", &tex, "\n.RE")),
+                        ]);
+                    } else {
+                        out.push(literal(self.escape(&weavon_data::concat3("$", tex, "$"))));
+                    }
+                }
+            }
+        } else {
+            let eq = match weavon_math::to_inlines(kind, tex, self.limit) {
+                Ok(eq) => simple_math(self, &eq, font),
+                Err(err) => {
+                    self.ctx.report(LogMessage::CouldNotConvertTexMath(
+                        tex.clone(),
+                        err.detail(tex).into(),
+                    ));
+                    let delimiter = if kind == MathType::DisplayMath {
+                        "$$"
+                    } else {
+                        "$"
+                    };
+                    self.escape(&weavon_data::concat3(delimiter, tex, delimiter))
+                        .into_owned()
+                }
+            };
+            if kind == MathType::DisplayMath {
+                let start = if eq.starts_with('.') {
+                    ".RS\n\\&"
+                } else {
+                    ".RS\n"
+                };
+                out.extend([cr(), literal(weavon_data::concat3(start, &eq, "\n.RE"))]);
+                return Ok(true);
+            } else {
+                if eq.starts_with('.') {
+                    out.push(after_break("\\&"));
+                }
+                out.push(literal(eq));
+            }
+        }
+        Ok(false)
+    }
+
+    fn link(
+        &mut self,
+        link: &'doc (Attr, Vec<Inline>, Target),
+        font: Font,
+        level: usize,
+        wrap: bool,
+        out: &mut Vec<Doc>,
+    ) -> Result<bool> {
+        let (_, label, Target { url, .. }) = link;
+        if self.format == Format::Man && super::uri::is_uri(url) {
+            let (start, end, target) = man_link(url);
+            let mut request = weavon_data::concat3("\\c\n", &start, "\n");
+            if stringify(label) != target && !label.is_empty() {
+                request.push_str(&self.render_inlines(label, font, level + 1, false)?);
+                request.push('\n');
+            }
+            request.push_str(end);
+            request.push_str(" \\c");
+            out.extend([literal(request), cr()]);
+            return Ok(true);
+        } else if self.pdf {
+            let (kind, target) = url
+                .strip_prefix('#')
+                .map_or(("W", url.as_str()), |id| ("L", id));
+            let target = target.replace('@', "%40");
+            let label = self.render_inlines(label, font, level + 1, false)?;
+            out.extend([
+                literal(weavon_data::concat_slices(&[
+                    "\\c\n.pdfhref ",
+                    kind,
+                    " -D \"",
+                    &target,
+                    "\" -A \"\\c\" \\\n -- \"",
+                    &label,
+                    "\"",
+                ])),
+                cr(),
+            ]);
+            return Ok(true);
+        } else {
+            self.inlines(label, font, level + 1, wrap, out)?;
+        }
+        Ok(false)
+    }
+
+    fn image(
+        &mut self,
+        image: &'doc (Attr, Vec<Inline>, Target),
+        font: Font,
+        level: usize,
+        iter: &mut Peekable<Iter<'doc, Inline>>,
+        out: &mut Vec<Doc>,
+    ) -> Result<()> {
+        let (attr, label, Target { url: src, .. }) = image;
+        let mut text = self.render_inlines(label, font, level + 1, false)?;
+        if self.format == Format::Man {
+            if text.is_empty() {
+                text = "image".into();
+            }
+            let image = if super::uri::is_uri(src) {
+                let (start, end, _) = man_link(src);
+                weavon_data::concat_slices(&[
+                    "[IMAGE: \\c\n",
+                    &start,
+                    "\n",
+                    &text,
+                    "\n",
+                    end,
+                    " \\c\n]",
+                ])
+            } else {
+                weavon_data::concat3("[IMAGE: ", &text, "]")
+            };
+            out.push(literal(image));
+        } else {
+            let width = attr
+                .get("width")
+                .and_then(|width| image_points(width, self.options.dpi))
+                .map_or_else(String::new, |pts| format!(" \"{pts:.0}p\""));
+            out.extend([
+                cr(),
+                literal(weavon_data::concat_slices(&[
+                    "[IMAGE: ",
+                    &text,
+                    "] \\\" \"",
+                    &self.escape(src),
+                    "\"",
+                    &width,
+                ])),
+                cr(),
+            ]);
+            if iter
+                .peek()
+                .is_some_and(|item| matches!(item, Inline::SoftBreak | Inline::Space))
+            {
+                iter.next();
+            }
+        }
+        Ok(())
+    }
+
+    fn note(
+        &mut self,
+        blocks: &'doc [Block],
+        level: usize,
+        iter: &mut Peekable<Iter<'doc, Inline>>,
+        out: &mut Vec<Doc>,
+    ) -> Result<()> {
+        if self.format == Format::Man {
+            self.notes.push(blocks);
+            out.push(literal(weavon_data::wrap_u64(
+                "[",
+                (self.notes.len()) as u64,
+                "]",
+            )));
+        } else {
+            out.push(literal("\\**"));
+            if let Some(Inline::Str(val)) = iter.peek()
+                && val
+                    .chars()
+                    .all(|ch| matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']'))
+            {
+                out.push(literal(self.escape(val)));
+                iter.next();
+            }
+            let mut note = String::new();
+            self.blocks(blocks, &mut note, Lead::Bare, level + 1)?;
+            super::line(&mut note, ".FE");
+            out.extend([cr(), literal(weavon_data::concat2(".FS\n", &note)), cr()]);
+            if iter
+                .peek()
+                .is_some_and(|item| matches!(item, Inline::SoftBreak | Inline::Space))
+            {
+                iter.next();
+            }
         }
         Ok(())
     }

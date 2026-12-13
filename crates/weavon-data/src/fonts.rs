@@ -15,6 +15,9 @@ use std::sync::OnceLock;
 
 use crate::blob::inflate_zlib;
 
+mod office;
+pub use office::{OFFICE_FONTS, OFFICE_GROUP, OfficeFont, office_font};
+
 static FONTS_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts-bundle.zlib"));
 
 struct FontBundle {
@@ -629,6 +632,9 @@ pub struct FontPackSpec {
     pub license: &'static str,
     /// What the pack covers.
     pub description: &'static str,
+    /// The path of the font file in the archive at `url`, or `None` when
+    /// `url` is the font file. `sha256` is the digest of the font file.
+    pub member: Option<&'static str>,
 }
 
 /// The font packs for scripts that the core fonts do not cover, in the
@@ -646,6 +652,7 @@ pub const FONT_PACKS: &[FontPackSpec] = &[
         sha256: "f5e81d6a6b865d9b88c54d2d3c16bcaa3b239dfcefaf2a62976ac9dc7574bab7",
         license: "Apache-2.0",
         description: "Kosugi Regular: Japanese kana and JIS kanji",
+        member: None,
     },
     FontPackSpec {
         id: "chinese",
@@ -654,6 +661,7 @@ pub const FONT_PACKS: &[FontPackSpec] = &[
         sha256: "e6345f3d92c7a9b7044c31a87d9b61f50220b08c0f1dcc2736e94c2aa587ce03",
         license: "OFL-1.1",
         description: "Chocolate Classical Sans Regular: Simplified and Traditional Chinese (GB 2312 and Big5 ideographs)",
+        member: None,
     },
     FontPackSpec {
         id: "korean",
@@ -662,6 +670,7 @@ pub const FONT_PACKS: &[FontPackSpec] = &[
         sha256: "76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31",
         license: "OFL-1.1",
         description: "Nanum Gothic Regular: Korean Hangul (all 11,172 syllables)",
+        member: None,
     },
     FontPackSpec {
         id: "arabic",
@@ -670,6 +679,7 @@ pub const FONT_PACKS: &[FontPackSpec] = &[
         sha256: "5f8a99466db9566c5248677741870b3d15c678d9c6e53bf803bc908063f0848b",
         license: "Apache-2.0",
         description: "Droid Naskh Regular: Arabic script",
+        member: None,
     },
     FontPackSpec {
         id: "math",
@@ -678,6 +688,7 @@ pub const FONT_PACKS: &[FontPackSpec] = &[
         sha256: "3a5f3f26f40d5698b3c62dd085d48d6663696a3f80825aab8b553d5097518e8c",
         license: "OFL-1.1",
         description: "STIX Two Math: OpenType MATH font with CFF outlines",
+        member: None,
     },
 ];
 

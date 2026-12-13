@@ -1,5 +1,5 @@
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberStyle, MathType};
-use weavon_core::{Extension, shared};
+use weavon_core::{Extension, FormatId, shared};
 use weavon_layout::{
     Doc, Parts, blankline, cr, empty, hcat, literal, nest, nowrap, remove_final_newline, vcat,
 };
@@ -129,7 +129,7 @@ impl Renderer<'_> {
                 ])
             }
             Block::HorizontalRule => literal("'''''"),
-            Block::RawBlock(b) if b.0.0.eq_ignore_ascii_case("asciidoc") => {
+            Block::RawBlock(b) if b.0.0.eq_ignore_ascii_case(FormatId::Asciidoc.as_str()) => {
                 let (_, value) = &**b;
                 literal(value)
             }

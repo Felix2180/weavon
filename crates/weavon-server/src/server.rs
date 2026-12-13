@@ -12,7 +12,7 @@ use weavon_core::{CancelToken, CompatMode, Error, Result};
 
 use crate::channel::{self, Receiver, RecvTimeoutError, Sender as SyncSender, TrySendError};
 
-use crate::http::{Deadline, Request, Response};
+use crate::http::{self, Cors, Deadline, Refusal, Request, Response};
 use crate::metrics::{ActiveJobs, ServerMetrics};
 use crate::pool::Pool;
 use crate::routes::{self, Scope};
@@ -118,7 +118,7 @@ pub fn bind_server_with_limits(
     let listener = listen(config)?;
     let addr = listener.local_addr()?;
     let timeout = Duration::from_secs(config.timeout_secs);
-    let service = Service::new(limits, timeout, config)?;
+    let service = Service::new(limits, timeout, config, addr.ip().is_loopback())?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     let result = Arc::new(Mutex::new(None));
@@ -149,7 +149,8 @@ pub fn run_server(config: &ServerConfig) -> Result<()> {
 fn run(config: &ServerConfig) -> io::Result<()> {
     let listener = listen(config)?;
     let timeout = Duration::from_secs(config.timeout_secs);
-    let service = Service::new(ServerLimits::default(), timeout, config)?;
+    let loopback = listener.local_addr()?.ip().is_loopback();
+    let service = Service::new(ServerLimits::default(), timeout, config, loopback)?;
     {
         let mut stderr = io::stderr().lock();
         let address = listener.local_addr()?;
@@ -174,6 +175,9 @@ struct Shared {
     limits: ServerLimits,
     compat: CompatMode,
     allow_inline_lua: bool,
+    cors_allow_origins: Vec<String>,
+    /// Set when the server listens on a loopback address.
+    loopback: bool,
     metrics: ServerMetrics,
     jobs: ActiveJobs,
     /// Set when the server stops: an idle persistent connection closes.
@@ -186,11 +190,18 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(limits: ServerLimits, config: &ServerConfig, pool: Option<Arc<Pool>>) -> Self {
+    fn new(
+        limits: ServerLimits,
+        config: &ServerConfig,
+        pool: Option<Arc<Pool>>,
+        loopback: bool,
+    ) -> Self {
         Self {
             limits,
             compat: config.compat,
             allow_inline_lua: config.compat.is_native() && config.allow_inline_lua_filters,
+            cors_allow_origins: config.cors_allow_origins.clone(),
+            loopback,
             metrics: ServerMetrics::default(),
             jobs: ActiveJobs::default(),
             stopping: AtomicBool::new(false),
@@ -198,6 +209,23 @@ impl Shared {
             keep_alive: AtomicUsize::new(0),
             pool,
         }
+    }
+
+    fn cors(&self, request: &Request) -> Cors<'_> {
+        crate::http::cors(request, self.compat, &self.cors_allow_origins)
+    }
+
+    /// Returns the reason to refuse `request` before its body. Compat mode
+    /// refuses no request.
+    fn refusal(&self, request: &Request) -> Option<Refusal> {
+        if !self.compat.is_native() {
+            return None;
+        }
+        crate::http::refusal(request, &self.cors_allow_origins, self.loopback)
+    }
+
+    fn timeout_status(&self) -> u16 {
+        http::timeout_status(self.compat.is_native())
     }
 
     fn ready(&self) -> bool {
@@ -243,7 +271,13 @@ struct Service {
 }
 
 impl Service {
-    fn new(limits: ServerLimits, timeout: Duration, config: &ServerConfig) -> io::Result<Self> {
+    fn new(
+        limits: ServerLimits,
+        timeout: Duration,
+        config: &ServerConfig,
+        loopback: bool,
+    ) -> io::Result<Self> {
+        config.validate_cors_origins()?;
         let limits = v1::lua_limits(limits, config)?;
         let pool = match &config.isolation {
             Isolation::InProcess => None,
@@ -255,8 +289,9 @@ impl Service {
                 Some(Arc::new(pool))
             }
         };
-        let shared = Arc::new(Shared::new(limits, config, pool.clone()));
+        let shared = Arc::new(Shared::new(limits, config, pool.clone(), loopback));
         let is_native = config.compat.is_native();
+        let timed_out = http::timeout_status(is_native);
         let (conversions, preparation) = match pool {
             None => {
                 let preparation = Preparation::start(timeout)?;
@@ -266,7 +301,7 @@ impl Service {
                     CONVERSION_WORKERS,
                     8 << 20,
                     move |job| {
-                        run_conversion(job, |request, deadline, cancel| {
+                        run_conversion(job, timed_out, |request, deadline, cancel| {
                             let scope = Scope {
                                 limits,
                                 deadline,
@@ -286,7 +321,7 @@ impl Service {
                     256 << 10,
                     move |job: ConversionJob| {
                         if job.deadline.remaining().is_zero() || job.cancel.is_cancelled() {
-                            let _ = job.response.send(Response::empty(504));
+                            let _ = job.response.send(Response::empty(timed_out));
                             return;
                         }
                         pool.run(&job.request, job.deadline, &job.cancel, |response| {
@@ -525,9 +560,10 @@ impl Service {
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             if now >= entry.idle_deadline {
                                 made_progress = true;
+                                let status = self.shared.timeout_status();
                                 self.shared.metrics.timeout();
-                                self.shared.metrics.respond(504);
-                                reject_timeout(&entry.stream);
+                                self.shared.metrics.respond(status);
+                                reject_timeout(&entry.stream, status);
                             } else {
                                 pending.push_back(entry);
                             }
@@ -794,7 +830,7 @@ mod tests {
     #[test]
     fn conversion_panic_returns_500_and_the_worker_accepts_the_next_job() {
         let pool = Workers::start("test-conversion", 1, 256 << 10, |job| {
-            run_conversion(job, |request, _, _| {
+            run_conversion(job, 504, |request, _, _| {
                 assert_ne!(request.target, "/panic");
                 Response::empty(200)
             });
@@ -824,7 +860,7 @@ mod tests {
     fn a_conversion_that_checks_its_deadline_frees_the_worker() {
         let (entered, started) = channel::bounded(1);
         let pool = Workers::start("test-conversion", 1, 256 << 10, move |job| {
-            run_conversion(job, |request, deadline, _| {
+            run_conversion(job, 504, |request, deadline, _| {
                 if request.target == "/slow" {
                     let mut context = weavon_core::Context::pure();
                     context.set_deadline(deadline.instant());
@@ -903,7 +939,7 @@ mod tests {
     fn a_request_timeout_cancels_the_job_token() {
         let (observed, cancelled) = channel::bounded(1);
         let pool = Workers::start("test-conversion", 1, 256 << 10, move |job| {
-            run_conversion(job, |_, _, cancel| {
+            run_conversion(job, 503, |_, _, cancel| {
                 let wait = std::time::Instant::now();
                 while !cancel.is_cancelled() && wait.elapsed() < Duration::from_secs(5) {
                     thread::park_timeout(Duration::from_millis(1));
@@ -913,7 +949,12 @@ mod tests {
             });
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
+        let shared = Shared::new(
+            ServerLimits::default(),
+            &ServerConfig::default(),
+            None,
+            false,
+        );
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
@@ -929,7 +970,7 @@ mod tests {
         serve_connection(connection, &shared, pool.sender().unwrap());
         let mut response = String::new();
         client.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 504 "), "{response}");
+        assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
         assert!(cancelled.recv_timeout(Duration::from_secs(2)).unwrap());
         if std::env::var_os("WEAVON_TIMING").is_some() {
             assert!(started.elapsed() < Duration::from_secs(3));
@@ -939,7 +980,12 @@ mod tests {
 
     #[test]
     fn keep_alive_places_are_limited_and_come_back() {
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
+        let shared = Shared::new(
+            ServerLimits::default(),
+            &ServerConfig::default(),
+            None,
+            false,
+        );
         let places: Vec<_> = (0..MAX_KEEP_ALIVE)
             .map(|_| shared.reserve_keep_alive())
             .collect();
@@ -960,10 +1006,15 @@ mod tests {
     #[test]
     fn a_connection_past_its_lifetime_closes_after_the_response() {
         let pool = Workers::start("test-conversion", 1, 1 << 20, |job: ConversionJob| {
-            run_conversion(job, |_, _, _| Response::empty(200));
+            run_conversion(job, 504, |_, _, _| Response::empty(200));
         })
         .unwrap();
-        let shared = Shared::new(ServerLimits::default(), &ServerConfig::default(), None);
+        let shared = Shared::new(
+            ServerLimits::default(),
+            &ServerConfig::default(),
+            None,
+            false,
+        );
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client
@@ -1030,6 +1081,7 @@ mod tests {
             ServerLimits::default(),
             &ServerConfig::default().with_compat(CompatMode::Native),
             None,
+            false,
         );
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1100,8 +1152,13 @@ mod tests {
     #[test]
     fn slow_partial_client_when_queue_is_full_does_not_stall_accept_or_healthz() {
         let config = ServerConfig::default().with_compat(CompatMode::Native);
-        let service =
-            Service::new(ServerLimits::default(), Duration::from_secs(2), &config).unwrap();
+        let service = Service::new(
+            ServerLimits::default(),
+            Duration::from_secs(2),
+            &config,
+            false,
+        )
+        .unwrap();
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();

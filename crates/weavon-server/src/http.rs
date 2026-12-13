@@ -4,6 +4,8 @@ use std::net::{Ipv6Addr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use weavon_core::CompatMode;
+
 pub(crate) const LUA_FILTER_HEADER: &str = "x-weavon-lua-filter";
 const LUA_HEADER_BYTES: usize =
     crate::MAX_LUA_FILTER_BYTES.div_ceil(3) * 4 + LUA_FILTER_HEADER.len() + 4;
@@ -22,7 +24,7 @@ pub(crate) struct Deadline {
 }
 
 impl Deadline {
-    pub fn new(timeout: Duration) -> Self {
+    pub(crate) fn new(timeout: Duration) -> Self {
         Self {
             started: Instant::now(),
             timeout,
@@ -31,7 +33,7 @@ impl Deadline {
 
     /// Creates a deadline that expires at `end` without taking a second clock
     /// reading. Returns `None` if `end` is already at or before `now`.
-    pub fn until_from(now: Instant, end: Instant) -> Option<Self> {
+    pub(crate) fn until_from(now: Instant, end: Instant) -> Option<Self> {
         let timeout = end.checked_duration_since(now)?;
         (!timeout.is_zero()).then_some(Self {
             started: now,
@@ -39,15 +41,15 @@ impl Deadline {
         })
     }
 
-    pub fn remaining(self) -> Duration {
+    pub(crate) fn remaining(self) -> Duration {
         self.timeout.saturating_sub(self.started.elapsed())
     }
 
-    pub fn timeout(self) -> Duration {
+    pub(crate) fn timeout(self) -> Duration {
         self.timeout
     }
 
-    pub fn instant(self) -> Option<Instant> {
+    pub(crate) fn instant(self) -> Option<Instant> {
         self.started.checked_add(self.timeout)
     }
 
@@ -74,7 +76,7 @@ pub(crate) struct Request {
 
 impl Request {
     #[cfg(test)]
-    pub fn test_get(target: &str) -> Self {
+    pub(crate) fn test_get(target: &str) -> Self {
         Self {
             method: "GET".into(),
             target: target.into(),
@@ -85,11 +87,11 @@ impl Request {
         }
     }
 
-    pub fn header<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+    pub(crate) fn header<'a>(&'a self, name: &'a str) -> Option<&'a str> {
         self.headers(name).next()
     }
 
-    pub fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+    pub(crate) fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
         self.headers
             .iter()
             .filter_map(move |(key, value)| (key == name).then_some(value.as_str()))
@@ -122,7 +124,7 @@ impl Response {
         }
     }
 
-    pub fn empty(status: u16) -> Self {
+    pub(crate) fn empty(status: u16) -> Self {
         Self {
             status,
             headers: Vec::new(),
@@ -130,7 +132,11 @@ impl Response {
         }
     }
 
-    pub fn with_body(status: u16, content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn with_body(
+        status: u16,
+        content_type: &'static str,
+        body: impl Into<Vec<u8>>,
+    ) -> Self {
         Self {
             status,
             headers: vec![("Content-Type".into(), content_type.into())],
@@ -140,14 +146,14 @@ impl Response {
 
     /// Returns the status line and the header fields, with the empty line
     /// after them, for a response after which the server closes the connection.
-    pub fn head(&self) -> String {
+    pub(crate) fn head(&self) -> String {
         self.head_for(false)
     }
 
     /// Returns the status line and the header fields, with the empty line
     /// after them. With `keep_alive`, the head has no `Connection: close`:
     /// an `HTTP/1.1` connection stays open by default.
-    pub fn head_for(&self, keep_alive: bool) -> String {
+    pub(crate) fn head_for(&self, keep_alive: bool) -> String {
         let connection = if keep_alive {
             ""
         } else {
@@ -175,10 +181,142 @@ impl Response {
         head
     }
 
-    pub fn allow_origin(&mut self) {
-        self.headers
-            .push(("Access-Control-Allow-Origin".into(), "*".into()));
+    /// Adds the CORS headers of `cors`.
+    pub(crate) fn cors(&mut self, cors: Cors<'_>) {
+        match cors.origin {
+            Some(AllowedOrigin::Wildcard) => {
+                self.headers
+                    .push(("Access-Control-Allow-Origin".into(), "*".into()));
+            }
+            Some(AllowedOrigin::Exact(origin)) => {
+                self.headers.push((
+                    "Access-Control-Allow-Origin".into(),
+                    origin.to_owned().into(),
+                ));
+            }
+            None => {}
+        }
+        if cors.vary {
+            self.headers.push(("Vary".into(), "Origin".into()));
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AllowedOrigin<'a> {
+    Wildcard,
+    Exact(&'a str),
+}
+
+/// The CORS headers of one response.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Cors<'a> {
+    /// The value of `Access-Control-Allow-Origin`, when the request origin
+    /// is allowed.
+    pub origin: Option<AllowedOrigin<'a>>,
+    /// Set when the response depends on the `Origin` header, so that a
+    /// cache keeps one response for each origin.
+    pub vary: bool,
+}
+
+/// Returns the CORS headers of the response to `request`. A native server
+/// with an exact origin in `allowlist` gives `Vary: Origin` on each
+/// response, also when the request origin is not allowed.
+pub(crate) fn cors<'a>(request: &Request, compat: CompatMode, allowlist: &'a [String]) -> Cors<'a> {
+    Cors {
+        origin: allowed_origin(request, compat, allowlist),
+        vary: compat.is_native() && allowlist.iter().any(|allowed| allowed != "*"),
+    }
+}
+
+/// Why a native server refuses a request before it reads the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The `Host` of a request to a loopback server names another host.
+    /// A DNS rebinding page sends such a request.
+    Host,
+    /// A browser page of an origin that `allowlist` does not hold sent the
+    /// request.
+    Origin,
+}
+
+/// Returns the reason to refuse `request` on a native server. `loopback`
+/// is set when the server listens on a loopback address. A `*` in
+/// `allowlist` permits each `Host`. A preflight request goes to the router.
+pub(crate) fn refusal(request: &Request, allowlist: &[String], loopback: bool) -> Option<Refusal> {
+    let wildcard = allowlist.iter().any(|allowed| allowed == "*");
+    if loopback
+        && !wildcard
+        && request
+            .headers("host")
+            .any(|host| !crate::sse::is_loopback_authority(host))
+    {
+        return Some(Refusal::Host);
+    }
+    (request.method != "OPTIONS"
+        && request.header("origin").is_some()
+        && allowed_origin(request, CompatMode::Native, allowlist).is_none())
+    .then_some(Refusal::Origin)
+}
+
+pub(crate) fn is_valid_cors_origin(origin: &str) -> bool {
+    if origin == "*" {
+        return true;
+    }
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let (host_ok, port) = match rest.strip_prefix('[') {
+        Some(inner) => match inner.split_once(']') {
+            Some((host, port)) => (host.parse::<Ipv6Addr>().is_ok(), port),
+            None => return false,
+        },
+        None => {
+            let (host, port) = rest.split_at(rest.find(':').unwrap_or(rest.len()));
+            let ok = !host.is_empty()
+                && !host.starts_with('.')
+                && !host.ends_with('.')
+                && !host.contains("..")
+                && host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'));
+            (ok, port)
+        }
+    };
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|digits| {
+            (1..=5).contains(&digits.len())
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+                && digits.parse::<u16>().is_ok_and(|value| value > 0)
+        });
+    host_ok && port_ok
+}
+
+fn allowed_origin<'a>(
+    request: &Request,
+    compat: CompatMode,
+    allowlist: &'a [String],
+) -> Option<AllowedOrigin<'a>> {
+    if !compat.is_native() {
+        return request.header("origin").map(|_| AllowedOrigin::Wildcard);
+    }
+    let mut origins = request.headers("origin");
+    let origin = origins.next()?;
+    if origins.next().is_some() {
+        return None;
+    }
+    if let Some(allowed) = allowlist.iter().find(|allowed| {
+        allowed.as_str() == origin && *allowed != "*" && is_valid_cors_origin(allowed)
+    }) {
+        return Some(AllowedOrigin::Exact(allowed.as_str()));
+    }
+    allowlist
+        .iter()
+        .any(|allowed| allowed == "*")
+        .then_some(AllowedOrigin::Wildcard)
 }
 
 struct Socket<'a> {
@@ -228,14 +366,20 @@ pub(crate) enum ReadError {
     Closed,
 }
 
+/// Returns the status of a request that runs past its time limit.
+/// pandoc-server answers `503`, and the native interface answers `504`.
+pub(crate) fn timeout_status(native: bool) -> u16 {
+    if native { 504 } else { 503 }
+}
+
 impl ReadError {
-    pub fn status(&self) -> Option<u16> {
+    pub(crate) fn status(&self, native: bool) -> Option<u16> {
         Some(match self {
             Self::BadRequest | Self::LuaHeaderLimit => 400,
             Self::HeaderLimit => 431,
             Self::BodyLimit => 413,
             Self::Expectation => 417,
-            Self::Timeout => 504,
+            Self::Timeout => timeout_status(native),
             Self::Closed => return None,
         })
     }
@@ -255,16 +399,16 @@ type ReadResult<T> = Result<T, ReadError>;
 pub(crate) struct RequestReader<'a>(BufReader<Socket<'a>>);
 
 impl<'a> RequestReader<'a> {
-    pub fn new(stream: &'a TcpStream, deadline: Deadline) -> Self {
+    pub(crate) fn new(stream: &'a TcpStream, deadline: Deadline) -> Self {
         Self(BufReader::new(Socket { stream, deadline }))
     }
 
-    pub fn head(&mut self, allow_inline_lua: bool) -> ReadResult<Request> {
+    pub(crate) fn head(&mut self, allow_inline_lua: bool) -> ReadResult<Request> {
         read_head(&mut self.0, allow_inline_lua)
     }
 
     /// Sets the deadline of the next request on the connection.
-    pub fn set_deadline(&mut self, deadline: Deadline) {
+    pub(crate) fn set_deadline(&mut self, deadline: Deadline) {
         self.0.get_mut().deadline = deadline;
     }
 
@@ -272,7 +416,7 @@ impl<'a> RequestReader<'a> {
     /// `false` when the client closes the connection, the wait ends, or
     /// `stop` is set. Bytes of a pipelined request that the reader holds
     /// already count.
-    pub fn wait_for_request(&mut self, idle: Duration, stop: &AtomicBool) -> bool {
+    pub(crate) fn wait_for_request(&mut self, idle: Duration, stop: &AtomicBool) -> bool {
         let started = Instant::now();
         loop {
             if !self.0.buffer().is_empty() {
@@ -297,7 +441,7 @@ impl<'a> RequestReader<'a> {
         }
     }
 
-    pub fn body(&mut self, request: &Request, limit: usize) -> ReadResult<Vec<u8>> {
+    pub(crate) fn body(&mut self, request: &Request, limit: usize) -> ReadResult<Vec<u8>> {
         let framing = framing(request, limit)?;
         let mut expect = request.headers("expect");
         if let Some(value) = expect.next() {
@@ -801,5 +945,109 @@ mod tests {
             RequestReader::new(&stream, Deadline::new(Duration::from_millis(200))).head(false);
         assert_eq!(request.err(), Some(ReadError::Timeout));
         drop(client);
+    }
+
+    #[test]
+    fn cors_origin_validation_accepts_schemes_and_wildcard_and_rejects_bad_forms() {
+        for good in [
+            "*",
+            "https://app.example",
+            "http://localhost:3000",
+            "http://127.0.0.1:8080",
+            "http://[::1]:3000",
+        ] {
+            assert!(is_valid_cors_origin(good), "{good}");
+        }
+        for bad in [
+            "",
+            "null",
+            "https://app.example/",
+            "https://app.example/path",
+            "https://user@app.example",
+            "https://app.example?a=1",
+            "https://app.example#frag",
+            "https://app.example:0",
+            "https://app.example:70000",
+            "https://app.example\r\nX-Injected: 1",
+            "ftp://app.example",
+            "http://",
+            "http://.example",
+            "http://example.",
+            "http://a..b",
+        ] {
+            assert!(!is_valid_cors_origin(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cors_policy_omits_native_wildcard_by_default_and_preserves_compat_wildcard() {
+        let with_origins = |origins: &[&str]| Request {
+            method: "GET".into(),
+            target: "/version".into(),
+            headers: origins
+                .iter()
+                .map(|origin| ("origin".into(), (*origin).into()))
+                .collect(),
+            body: Vec::new(),
+            keep_alive: false,
+            http_1_1: true,
+        };
+        let single = with_origins(&["https://app.example"]);
+        let duplicate = with_origins(&["https://app.example", "https://other.example"]);
+        let none = with_origins(&[]);
+
+        assert_eq!(
+            allowed_origin(&single, CompatMode::Pandoc3_14, &[]),
+            Some(AllowedOrigin::Wildcard)
+        );
+        assert_eq!(allowed_origin(&none, CompatMode::Pandoc3_14, &[]), None);
+
+        assert_eq!(allowed_origin(&single, CompatMode::Native, &[]), None);
+        let allowlist = vec!["https://app.example".to_owned()];
+        assert_eq!(
+            allowed_origin(&single, CompatMode::Native, &allowlist),
+            Some(AllowedOrigin::Exact("https://app.example"))
+        );
+        assert_eq!(
+            allowed_origin(&duplicate, CompatMode::Native, &allowlist),
+            None
+        );
+        assert_eq!(
+            allowed_origin(
+                &with_origins(&["https://other.example"]),
+                CompatMode::Native,
+                &allowlist,
+            ),
+            None
+        );
+        let wildcard = vec!["*".to_owned()];
+        assert_eq!(
+            allowed_origin(&single, CompatMode::Native, &wildcard),
+            Some(AllowedOrigin::Wildcard)
+        );
+
+        let mut exact = Response::empty(200);
+        exact.cors(Cors {
+            origin: Some(AllowedOrigin::Exact("https://app.example")),
+            vary: true,
+        });
+        let exact_head = exact.head();
+        assert!(
+            exact_head.contains("Access-Control-Allow-Origin: https://app.example\r\n"),
+            "{exact_head}"
+        );
+        assert!(exact_head.contains("Vary: Origin\r\n"), "{exact_head}");
+
+        let mut star = Response::empty(200);
+        star.cors(Cors {
+            origin: Some(AllowedOrigin::Wildcard),
+            vary: false,
+        });
+        let star_head = star.head();
+        assert!(
+            star_head.contains("Access-Control-Allow-Origin: *\r\n"),
+            "{star_head}"
+        );
+        assert!(!star_head.contains("Vary: Origin\r\n"), "{star_head}");
     }
 }

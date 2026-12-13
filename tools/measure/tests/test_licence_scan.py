@@ -1,3 +1,4 @@
+import hashlib
 import os
 import subprocess
 import sys
@@ -186,3 +187,105 @@ class IndexLocation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def run_tool(cwd, *args):
+    return subprocess.run([sys.executable, "-I", str(TOOL), *args], cwd=cwd, capture_output=True, text=True)
+
+
+class Repo(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.repo = Path(self.dir.name)
+        git(self.repo, "init", "-q")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, name, text):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        git(self.repo, "add", name)
+
+
+class PackScan(Repo):
+    def setUp(self):
+        super().setUp()
+        for name in (licence_scan.PACK_SOURCE, licence_scan.PACK_TABLE):
+            self.write(name, (ROOT / name).read_text(encoding="utf-8"))
+        self.table = (self.repo / licence_scan.PACK_TABLE).read_text(encoding="utf-8")
+
+    def edit_table(self, old, new):
+        self.assertIn(old, self.table)
+        self.write(licence_scan.PACK_TABLE, self.table.replace(old, new, 1))
+
+    def test_the_packs_of_the_repository_pass(self):
+        result = run_tool(self.repo, "packs")
+        self.assertEqual((result.returncode, result.stdout), (0, "licence_scan packs: 5 packs, 0 problems to fix\n"))
+
+    def test_an_openrail_weight_fails(self):
+        row = "| `math` | font | STIX Two Math | OFL-1.1 |\n"
+        self.edit_table(row, row + "| `layout` | weights | Layout model | OpenRAIL-M |\n")
+        result = run_tool(self.repo, "packs")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the weights pack layout has the licence OpenRAIL-M, which is not on the pack list", result.stdout)
+
+    def test_a_row_of_an_unknown_kind_fails(self):
+        row = "| `math` | font | STIX Two Math | OFL-1.1 |\n"
+        self.edit_table(row, row + "| `layout` | model | Layout model | OpenRAIL-M |\n")
+        result = run_tool(self.repo, "packs")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the row | `layout` | model | Layout model | OpenRAIL-M | is not", result.stdout)
+
+    def test_a_pack_with_no_row_fails(self):
+        self.edit_table("| `math` | font | STIX Two Math | OFL-1.1 |\n", "")
+        result = run_tool(self.repo, "packs")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the pack math has no row", result.stdout)
+
+    def test_a_licence_that_differs_from_the_code_fails(self):
+        self.edit_table("| `japanese` | font | Kosugi Regular | Apache-2.0 |", "| `japanese` | font | Kosugi Regular | MIT |")
+        result = run_tool(self.repo, "packs")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("the pack japanese has the licence Apache-2.0, the table MIT", result.stdout)
+
+    def test_a_table_with_no_pack_section_is_a_tool_error(self):
+        self.write(licence_scan.PACK_TABLE, "# Licences\n")
+        self.assertEqual(run_tool(self.repo, "packs").returncode, 2)
+
+
+MUPDF_HEADER = """// Copyright (C) 2004-2026 Artifex Software, Inc.
+//
+// This file is part of MuPDF.
+"""
+
+
+class CleanSpecScan(Repo):
+    def test_a_file_with_the_header_of_mupdf_fails(self):
+        self.write("src/buffer.c", MUPDF_HEADER + "int f(void) { return 0; }\n")
+        result = run_tool(self.repo, "clean-spec")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("src/buffer.c\tthe licence header of MuPDF, Ghostscript or PyMuPDF", result.stdout)
+
+    def test_a_file_with_a_gpl_spdx_line_fails(self):
+        self.write("tools/x.py", "'''\nLicense:\n\n    SPDX-License-Identifier: GPL-3.0-only\n'''\n")
+        result = run_tool(self.repo, "clean-spec")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("tools/x.py\tthe licence header of a copyleft project", result.stdout)
+
+    def test_permissive_files_docs_and_text_after_the_header_pass(self):
+        self.write("src/a.rs", "// SPDX-License-Identifier: MIT OR Apache-2.0\nfn a() {}\n")
+        self.write("docs/PRIOR_ART.md", "MuPDF and PyMuPDF (AGPL-3.0): GNU Affero General Public License.\n")
+        self.write("data/samples.txt", "x\n" * licence_scan.HEADER_BYTES + "SPDX-License-Identifier: GPL-2.0-only\n")
+        result = run_tool(self.repo, "clean-spec")
+        self.assertEqual((result.returncode, result.stdout), (0, "licence_scan clean-spec: 3 files, 0 files to fix\n"))
+
+    def test_an_allow_row_allows_only_the_reviewed_content(self):
+        text = MUPDF_HEADER + "int f(void) { return 0; }\n"
+        self.write("src/buffer.c", text)
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        self.write(licence_scan.ALLOW_FILE, f"path\tpart\tsha256\treason\nsrc/buffer.c\tclean-spec\t{digest}\treviewed\n")
+        self.assertEqual(run_tool(self.repo, "clean-spec").returncode, 0)
+        self.write("src/buffer.c", text + "int g(void) { return 1; }\n")
+        self.assertEqual(run_tool(self.repo, "clean-spec").returncode, 1)

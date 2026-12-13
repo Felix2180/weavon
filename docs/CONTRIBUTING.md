@@ -23,7 +23,7 @@ There is no blanket ban on any model. We have a preference for certain models ov
 Our preferred models by family are listed below.
 
 - **Claude.** Claude Fable 5.2, Claude Opus 5.5.
-- **GPT.** GPT 6.2 Astra, GPT 6.2 Sol.
+- **GPT.** GPT 6.3 Astra, GPT 6.2 Sol.
 - **Gemini.** Gemini 4 Neon.
 
 ## Pull request workflow
@@ -55,15 +55,19 @@ For workspace-wide verification, run `scripts/gate.sh` from the repository root.
 - `scripts/gate.sh` runs the `local` profile, which has each check of CI that can run on your machine.
 - `scripts/gate.sh --list` shows each check, its profiles, and the operating systems where it runs.
 
-Each check reports `PASS`, `FAIL`, or `SKIP` with the reason. A skip is a failure in CI, in the `ci`, `release`, `publish` and `security` profiles, and with `--require-tools`.
+Each check reports `PASS`, `FAIL`, or `SKIP` with the reason. A skip is a failure in CI, in the `ci`, `release`, `publish`, `security` and `semver` profiles, and with `--require-tools`.
 
-The pinned versions of `cargo-deny` and `cargo-audit` are `PINNED_TOOLS` in `scripts/gate.py`. To update a pin, change it there and in the `tool:` input of each `taiki-e/install-action` step. The workflow audit fails until both agree.
+The pinned versions of `cargo-deny`, `cargo-audit` and `cargo-semver-checks` are `PINNED_TOOLS` in `scripts/gate.py`. Each `taiki-e/install-action` step installs only the pinned tools that the gate calls of its job use. To update a pin, change it in `PINNED_TOOLS` and in each `tool:` input that names the tool. The workflow audit fails until both agree.
+
+The `cargo-semver-checks` check compares the public API of `weavon`, `weavon-ast`, `weavon-core` and `weavon-c` with their 0.3.0 release on crates.io. A breaking change fails the check. The `semver` job of `ci.yml` runs it beside the `check` job, and the `release` and `publish` profiles run it before a release.
 
 A test does not assert on a wall-clock time, because a loaded machine makes it fail on correct code. Assert on a deterministic measure, for example a step count, and put a real time limit inside `if std::env::var_os("WEAVON_TIMING").is_some() { ... }`. The `wallclock-tests` check finds a time limit outside that block. `scripts/gate.sh --profile timing` runs `tools/timing_tests.py`. It sets `WEAVON_TIMING`, runs each guarded test one at a time, and runs a failed test 2 more times. A guarded test that does not run is a failure. The workflow `timing.yml` runs this profile on each push to `main` and once each day. It is not a required check.
 
 `scripts/gate.sh --profile dashboard` checks `site/data/latest.json` with `tools/site/check_dashboard.py`. It also runs `tools/roundtrip/run.py` with `target/release/weavon`, or with `$WEAVON_BIN` when it is set. The check fails when a round-trip score is lower, or more conversions fail, than in `benchmarks/roundtrip/baseline.json`. The workflow `dashboard.yml` runs this profile each night. It is not a required check. The repository has fewer than 100 DOCX, ODT, and EPUB files, so `tools/roundtrip/corpus.py` adds synthetic documents to get 100 inputs for each format. The baseline and the output of `run.py` give the scores of the repository inputs and of the synthetic inputs apart. After a change that raises a score, write the new baseline with `python3 tools/roundtrip/run.py --weavon target/release/weavon --out benchmarks/roundtrip/baseline.json`.
 
-The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts only after the `check` job passes on the same commit, and a new push to a pull request cancels the older run of that pull request. Each commit of `main` gets its own run, so each merged commit has a macOS result.
+On Linux with Nix, `scripts/gate.sh --check nix-sandbox-tests` runs `nix-build tools/nix`. That build takes Rust and the test tools from a pinned Nixpkgs, takes the crates from `Cargo.lock`, and runs `cargo test --workspace` in the Nix build sandbox, which has no `/usr/bin`. The workflow `nix.yml` runs this check only when a maintainer starts it. It is not a required check.
+
+The macOS runners are the slowest part of CI. The macOS job of `ci.yml` starts only after the `check` job passes on the same commit, and a new push to a pull request cancels the older run of that pull request. Each commit of `main` gets its own run, so each merged commit has a macOS result. A pull request that changes only files in `docs/`, `site/` or `changelog.d/` does not run the Rust checks of the `platform` profile, because no Rust check reads these files. The `check` job still runs them on Linux. When no hosted runner takes a CI job, the workflow `ci-retry.yml` re-runs the failed jobs, at most 2 times. It does not re-run a job that failed for another reason or that a person or a newer push cancelled.
 
 ## Engineering standards
 
@@ -94,6 +98,7 @@ The harness and measurement tools read these optional environment variables.
 | Variable | Content |
 | --- | --- |
 | `WEAVON_ORACLE_PANDOC` | The pinned <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> binary used as the black-box test oracle |
+| `WEAVON_HARNESS_PATH` | The `PATH` that the conformance harness gives Weavon and the oracle on Unix. The default is `/usr/bin:/bin:/usr/sbin:/sbin`. Set it where those folders do not exist, for example in a Nix build sandbox, to the folders of `perl` and of the tools that the cases call. |
 | `WEAVON_PANDOC_SRC` | A local Pandoc source tree. `tools/pandoc-testsuite/` discovers and runs command, golden, and reader cases from `test/`, `crates/weavon-data/tests/check_csl.py` replays citation commands from `test/command/*.md` under `--upstream` and `--upstream-locales`, `crates/weavon-html/tools/classes.py` and `tools/measure/suites/defaults.py` read `MANUAL.txt` for candidate names, and ignored crate parity tests run fixtures from `test/` and `data/default.csl` against Weavon and the oracle. None of them copies Pandoc text into tracked files. |
 | `WEAVON_CORPUS` | Directory for the downloaded real-document corpus |
 | `WEAVON_ENV` | Directory for runs, indexes, the data pack, the cache, and temporary files. The default is the `env` folder next to the main clone, the same folder for each linked worktree. A tool that finds no such folder prints a line that names this variable. |
@@ -104,7 +109,7 @@ The harness and measurement tools read these optional environment variables.
 
 Set `GHCRTS="-M3g"` to cap the oracle heap. When Pandoc exits with `Heap exhausted` (exit code 251), the oracle hit its own limit and the result is not a Weavon failure. On macOS, run heavy or adversarial inputs through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`. On a machine with limited memory, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`.
 
-Two native commands help you test a build in real pipelines. `weavon init` writes a starter `weavon.yaml` with `web`, `pdf`, and `llm` profiles for testing native mode. `weavon setup --as-pandoc` creates a `pandoc` link to `weavon` so scripts that call `pandoc` run Weavon in compat mode, and `weavon setup --unlink` removes that link only when it points to `weavon`. The conformance harness finds the oracle solely through `WEAVON_ORACLE_PANDOC` or `--oracle`, so a `pandoc` link on `PATH` never replaces the oracle.
+Two native commands help you test a build in real pipelines. `weavon init` writes a starter `weavon.yaml` with `web`, `pdf`, and `llm` profiles for testing native mode. `weavon setup pandoc` creates a `pandoc` link to `weavon` so scripts that call `pandoc` run Weavon in compat mode, and `weavon setup pandoc --undo` removes that link and puts back a `pandoc` that the link replaced. The conformance harness finds the oracle solely through `WEAVON_ORACLE_PANDOC` or `--oracle`, so a `pandoc` link on `PATH` never replaces the oracle.
 
 ## Reuse of open source
 
@@ -172,10 +177,30 @@ Only maintainers make a release. A tag `vX.Y.Z` on `main` starts three workflows
    - `bindings/node/package.json` and `bindings/node/native/Cargo.toml`
    - `plugins/vscode/package.json`
 2. Set the same version in the files that no job checks. These are `CITATION.cff`, the `WEAVON_VERSION` default in `Dockerfile`, and the `version` default in `action.yml`.
+   Do not change `packaging/` or the release badge in `README.md`. They name the previous release until the new release exists.
 3. Run `python3 tools/changelog/join.py --release X.Y.Z`. The tool writes the fragments of `changelog.d/` and the `[Unreleased]` lines of `CHANGELOG.md` as the section of the new version, and deletes the fragments. Then add the link reference for the version.
-4. Run `python3 -B tools/site/build_site.py` to refresh the generated site files, then run `python3 -B tools/site/build_site.py --check` to confirm every manifest, document, and site page agrees with the new version and facts.
-5. Run `scripts/gate.sh`, then push the tag.
-6. When the GitHub Release exists, run `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt` with the checksum file of the release. The script updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`. Update `packaging/winget/` and `packaging/homebrew-core/weavon.rb` by hand, because the script does not change them.
+4. Run `python3 -B tools/site/build_site.py --update-facts` to update the fact spans of the documents, then run `python3 -B tools/site/build_site.py` to refresh the generated site files. Then run `python3 -B tools/site/build_site.py --check` to confirm every manifest, document, and site page agrees with the new version and facts.
+   The benchmark numbers, their labels, and the benchmark data file in `site/data/` keep the version that the result files measured. That is the `weavon.version` of the result files, so it stays the previous release until step 6.
+5. Run `scripts/gate.sh`. Then write the release notes in a file outside the repository, for example `../notes-vX.Y.Z.md`. The notes follow the text rules of [`changelog.d/README.md`](../changelog.d/README.md). Make an annotated tag with the notes as its message, check it, and push it. The GitHub Release gets its text from the tag message, and the release gate fails on a lightweight tag, which is a tag that `git tag` makes without `-a`.
+
+   ```sh
+   python3 -B scripts/gate.py --check release-notes --tag vX.Y.Z --notes-file ../notes-vX.Y.Z.md
+   git tag -a vX.Y.Z -F ../notes-vX.Y.Z.md
+   python3 -B scripts/gate.py --check release-notes --tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+6. When the GitHub Release exists, install its Linux packages on clean Debian stable, Ubuntu LTS and Fedora VMs. On each VM, download the `.deb` or `.rpm` file for the CPU of the VM and `packaging/linux/install-check.sh`, then run `sudo sh install-check.sh PACKAGE X.Y.Z`. The CI job `linux-packages` runs the same script in clean containers on the CI runner, not on clean VMs.
+7. When the GitHub Release exists, put these changes in one commit:
+   - the new result files of the `Benchmarks` workflow in `benchmarks/results/`
+   - the output of `python3 packaging/update_manifests.py vX.Y.Z SHA256SUMS.txt`, run with the checksum file of the release, which updates `packaging/homebrew/weavon.rb` and `packaging/scoop/weavon.json`
+   - `packaging/winget/` and `packaging/homebrew-core/weavon.rb`, updated by hand
+   - the release badge in `README.md`, set to the new tag
+   - the output of `build_site.py --update-facts` and `build_site.py`, run again after you add the result files
+
+   When the measured version changes, `build_site.py` writes the data file of the new version and deletes the old one. Move the entry of the old file in `tools/repo-hygiene-baseline.json` to the new file name, and add `"moved_from"` with the old file name. The `weakened-checks` rule then compares the new entry with the count of the old one.
+
+   The facts check compares the package-manager manifests and the release badge with the `release_assets` of the result files. That release and the measured version must each be the version in `Cargo.toml` or the release before it.
 
 ## Commits
 

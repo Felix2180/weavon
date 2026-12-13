@@ -1,7 +1,6 @@
 //! `weavon lint`: document checks (ADR 34 item 9).
 
 use std::collections::{BTreeSet, HashSet};
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use weavon::ast::SortCold as _;
 
@@ -10,8 +9,8 @@ use weavon::lint::{
     render_lint_sarif,
 };
 use weavon::{
-    ByteSpan, Context, Diagnostic, DiagnosticFormat, FileId, Host as _, Result, Severity,
-    SourceMap, WEAVON_VERSION, render_human, render_json,
+    ByteSpan, CompatMode, Context, Diagnostic, DiagnosticFormat, FileId, Host as _, Result,
+    Severity, SourceMap, WEAVON_VERSION, render_human, render_json,
 };
 
 use super::args::{Arg, Args};
@@ -22,7 +21,7 @@ use super::document::{
 const KNOWN: &str = "from diagnostics disable no-check-files fail-on config no-config help";
 
 /// Maximum sibling book chapters scanned for cross-chapter target resolution.
-const MAX_BOOK_CHAPTERS: usize = 256;
+const MAX_BOOK_CHAPTERS: usize = 4096;
 
 /// Maximum cumulative bytes read from sibling book chapters during lint.
 const MAX_SIBLING_CHAPTER_BYTES: usize = 32 << 20;
@@ -155,8 +154,8 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
 
-    let book_targets = if no_config {
-        BTreeSet::new()
+    let book = if no_config {
+        BookTargets::default()
     } else {
         collect_book_chapter_targets(config_path.as_deref(), from.as_deref(), &inputs)?
     };
@@ -164,7 +163,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut sources = SourceMap::new();
     let mut findings = Vec::new();
     for idx in 0..prepared.len() {
-        let mut known_targets = book_targets.clone();
+        let mut known_targets = match &prepared[idx] {
+            PreparedInput::Loaded { input, .. } if book.has_chapter(input) => book.targets.clone(),
+            _ => BTreeSet::new(),
+        };
         for (other_idx, item) in prepared.iter().enumerate() {
             if other_idx != idx
                 && let PreparedInput::Loaded { ids, .. } = item
@@ -212,6 +214,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             }
         }
     }
+    findings.extend(book.note);
     // Sort findings deterministically by (file, start byte / line+col, end byte, code).
     findings.sort_cold_by(|a, b| {
         let loc_a = a
@@ -227,9 +230,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
             .then_with(|| a.code.as_str().cmp(b.code.as_str()))
     });
     let text = match format {
-        DiagnosticFormat::Human => {
-            render_human(&findings, &sources, std::io::stdout().is_terminal())
-        }
+        DiagnosticFormat::Human => render_human(
+            &findings,
+            &sources,
+            crate::terminal::stdout_surface().styled(),
+        ),
         DiagnosticFormat::Json => render_json(&findings, &sources),
         DiagnosticFormat::Sarif => render_lint_sarif(&findings, &sources, WEAVON_VERSION),
     };
@@ -309,6 +314,22 @@ enum PreparedInput {
     },
 }
 
+/// The link targets of the sibling chapters of a book, which only the
+/// inputs that the book lists as chapters can use.
+#[derive(Default)]
+struct BookTargets {
+    /// The real paths of the inputs that the book lists as chapters.
+    chapters: HashSet<PathBuf>,
+    targets: BTreeSet<String>,
+    note: Option<Diagnostic>,
+}
+
+impl BookTargets {
+    fn has_chapter(&self, input: &str) -> bool {
+        std::fs::canonicalize(input).is_ok_and(|path| self.chapters.contains(&path))
+    }
+}
+
 /// Strips extensions that read external files or rewrite cross-references so
 /// sibling chapter target discovery stays bounded and side-effect free.
 fn safe_sibling_format(spec: &str) -> String {
@@ -331,21 +352,24 @@ fn safe_sibling_format(spec: &str) -> String {
 
 /// Discovers sibling book chapters declared in `weavon.yaml` (or `--config`)
 /// and collects their element identifiers for cross-chapter reference checks.
+/// The targets apply only to an input that the book lists as a chapter.
 ///
 /// Strictly confines reads to regular files inside the project root and bounds
-/// both chapter count and cumulative bytes read.
+/// both chapter count and cumulative bytes read. Each sibling chapter that a
+/// bound, a trust check, a read error or a parse error skips counts in one
+/// `I_BOOK_SCAN` diagnostic.
 fn collect_book_chapter_targets(
     explicit_config: Option<&str>,
     from: Option<&str>,
     inputs: &[String],
-) -> Result<BTreeSet<String>> {
+) -> Result<BookTargets> {
     let file_inputs: Vec<String> = inputs
         .iter()
         .filter(|path| !is_stdin(Some(path.as_str())))
         .cloned()
         .collect();
     if file_inputs.is_empty() && explicit_config.is_none() {
-        return Ok(BTreeSet::new());
+        return Ok(BookTargets::default());
     }
     let native = crate::native::NativeSettings {
         config: explicit_config.map(str::to_owned),
@@ -356,13 +380,17 @@ fn collect_book_chapter_targets(
         match crate::native::config::load(&native, false, &file_inputs, None, &mut host) {
             Ok(cfg) => cfg,
             Err(err) if explicit_config.is_some() => return Err(err),
-            Err(_) => return Ok(BTreeSet::new()),
+            Err(_) => return Ok(BookTargets::default()),
         };
-    let Some(crate::native::config::Loaded { config, .. }) = loaded_config else {
-        return Ok(BTreeSet::new());
+    let Some(crate::native::config::Loaded {
+        config: weavon::config::ExtendedConfig { base: config, .. },
+        ..
+    }) = loaded_config
+    else {
+        return Ok(BookTargets::default());
     };
     if config.chapters.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(BookTargets::default());
     }
     let project_dir = config
         .config_path
@@ -370,10 +398,10 @@ fn collect_book_chapter_targets(
         .map(crate::native::config::parent_folder)
         .unwrap_or_else(|| ".".to_owned());
     let Ok(canonical_project_root) = std::fs::canonicalize(&project_dir) else {
-        return Ok(BTreeSet::new());
+        return Ok(BookTargets::default());
     };
 
-    let mut seen_canonical: HashSet<PathBuf> = file_inputs
+    let inputs: HashSet<PathBuf> = file_inputs
         .iter()
         .filter_map(|path| std::fs::canonicalize(path).ok())
         .collect();
@@ -382,35 +410,146 @@ fn collect_book_chapter_targets(
         from: from.map(safe_sibling_format),
         ..LoadOptions::default()
     };
-    let mut targets = BTreeSet::new();
-    let mut remaining_bytes = MAX_SIBLING_CHAPTER_BYTES;
+    let (targets, unscanned, chapters) = scan_chapters(
+        &config.chapters,
+        inputs,
+        &canonical_project_root,
+        |chapter| std::fs::canonicalize(chapter).ok(),
+        |path, chapter, remaining_bytes| {
+            let mut context = sibling_context();
+            let per_file_limit = usize::try_from(context.limits.max_input_size)
+                .unwrap_or(*remaining_bytes)
+                .min(*remaining_bytes);
+            let bytes = host
+                .read_regular_file(&path.to_string_lossy(), Some(per_file_limit))
+                .ok()?;
+            *remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
+            let loaded = load_bytes(&bytes, chapter, &sibling_load, &mut context).ok()?;
+            Some(collect_document_ids(&loaded.doc))
+        },
+    );
+    let note = unscanned.first().filter(|_| !chapters.is_empty()).map(|first| {
+        Diagnostic::info(
+            "I_BOOK_SCAN",
+            match unscanned.len() {
+                1 => "1 book chapter was not scanned for link targets, so a W005 or W008 finding about a target in it can be wrong".to_owned(),
+                count => format!(
+                    "{} book chapters were not scanned for link targets, so a W005 or W008 finding about a target in them can be wrong",
+                    count
+                ),
+            },
+        )
+        .with_help(format!(
+            "the first one is {}. The scan reads regular files in the project folder, at most {} chapters and {} MiB",
+            first,
+            MAX_BOOK_CHAPTERS,
+            MAX_SIBLING_CHAPTER_BYTES >> 20
+        ))
+    });
+    Ok(BookTargets {
+        chapters,
+        targets,
+        note,
+    })
+}
 
-    for chapter in config.chapters.iter().take(MAX_BOOK_CHAPTERS) {
-        if remaining_bytes == 0 {
+/// Returns the context that parses a sibling chapter of a book. Its host
+/// reads no file and no network resource, so an include, an input or an
+/// image of a chapter from an untrusted `weavon.yaml` stays unread.
+fn sibling_context() -> Context {
+    let mut context = Context::new(Box::new(weavon::PureHost::sandboxed()));
+    context.set_compat_mode(CompatMode::Native);
+    context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
+    context.set_show_messages(false);
+    context
+}
+
+/// Reads the link targets of the sibling chapters of a book. `resolve`
+/// gives the real path of a chapter, and `scan` reads the targets of a
+/// chapter in the project folder `root` within the remaining bytes. Each
+/// entry of `chapters` takes one of the `MAX_BOOK_CHAPTERS` places, except
+/// the first entry for each file of `inputs`. A chapter that resolves to an
+/// input file or to an earlier chapter is not scanned and not returned.
+/// After the last place or the last byte, the scan resolves no other entry
+/// and counts each of them as not read. Returns the targets, the chapters
+/// that the scan did not read, and the inputs that are chapters.
+fn scan_chapters<'c>(
+    chapters: &'c [String],
+    mut inputs: HashSet<PathBuf>,
+    root: &Path,
+    mut resolve: impl FnMut(&str) -> Option<PathBuf>,
+    mut scan: impl FnMut(&Path, &str, &mut usize) -> Option<BTreeSet<String>>,
+) -> (BTreeSet<String>, Vec<&'c str>, HashSet<PathBuf>) {
+    let mut seen = HashSet::new();
+    let mut members = HashSet::new();
+    let mut targets = BTreeSet::new();
+    let mut remaining_chapters = MAX_BOOK_CHAPTERS;
+    let mut remaining_bytes = MAX_SIBLING_CHAPTER_BYTES;
+    let mut unscanned = Vec::new();
+    for (index, chapter) in chapters.iter().enumerate() {
+        if remaining_chapters == 0 || remaining_bytes == 0 {
+            unscanned.extend(chapters[index..].iter().map(String::as_str));
             break;
         }
-        let Ok(canonical) = std::fs::canonicalize(Path::new(chapter)) else {
-            continue;
-        };
-        if !canonical.starts_with(&canonical_project_root) {
+        let canonical = resolve(chapter);
+        if let Some(path) = &canonical
+            && inputs.remove(path)
+        {
+            seen.insert(path.clone());
+            members.insert(path.clone());
             continue;
         }
-        if !seen_canonical.insert(canonical.clone()) {
+        remaining_chapters -= 1;
+        if canonical
+            .as_ref()
+            .is_some_and(|path| !seen.insert(path.clone()))
+        {
             continue;
         }
-        let mut context = native_context();
-        context.set_show_messages(false);
-        let per_file_limit = usize::try_from(context.limits.max_input_size)
-            .unwrap_or(remaining_bytes)
-            .min(remaining_bytes);
-        let canonical_str = canonical.to_string_lossy();
-        let Ok(bytes) = host.read_regular_file(&canonical_str, Some(per_file_limit)) else {
-            continue;
-        };
-        remaining_bytes = remaining_bytes.saturating_sub(bytes.len());
-        if let Ok(loaded) = load_bytes(&bytes, chapter, &sibling_load, &mut context) {
-            targets.extend(collect_document_ids(&loaded.doc));
+        let ids = canonical
+            .filter(|path| path.starts_with(root))
+            .and_then(|path| scan(&path, chapter, &mut remaining_bytes));
+        match ids {
+            Some(ids) => targets.extend(ids),
+            None => unscanned.push(chapter.as_str()),
         }
     }
-    Ok(targets)
+    (targets, unscanned, members)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_help_names_each_option() {
+        let usage = super::super::Subcommand::Lint.usage();
+        for name in KNOWN.split_whitespace() {
+            assert!(
+                usage.contains(&format!("--{name}")),
+                "weavon lint --help does not name --{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_chapter_scan_resolves_no_chapter_after_its_budget() {
+        let chapters: Vec<String> = (0..3 * MAX_BOOK_CHAPTERS)
+            .map(|n| format!("ch{n}.md"))
+            .collect();
+        let mut resolved = 0;
+        let (targets, unscanned, _) = scan_chapters(
+            &chapters,
+            HashSet::new(),
+            Path::new("/book"),
+            |chapter| {
+                resolved += 1;
+                Some(Path::new("/elsewhere").join(chapter))
+            },
+            |_, _, _| None,
+        );
+        assert!(targets.is_empty());
+        assert_eq!(unscanned.len(), chapters.len());
+        assert_eq!(resolved, MAX_BOOK_CHAPTERS);
+    }
 }

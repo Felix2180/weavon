@@ -679,7 +679,7 @@ fn open_library_skips_empty_and_repeated_author_keys() {
 }
 
 #[test]
-fn arxiv_authors_need_a_tag_boundary_and_a_limit() {
+fn arxiv_authors_need_a_tag_boundary() {
     let mut authors = String::from("<author-info>x</author-info>");
     for index in 0..150 {
         authors.push_str(&format!(
@@ -688,10 +688,14 @@ fn arxiv_authors_need_a_tag_boundary_and_a_limit() {
     }
     let feed = format!("<feed><entry><title>T</title>{authors}</entry></feed>");
     let entry = parse_arxiv("arxiv:2101.00001", &feed).unwrap();
-    assert_eq!(entry.authors.len(), MAX_AUTHORS);
+    assert_eq!(entry.authors.len(), 150);
     assert_eq!(
         entry.authors[0],
         ("Family0".to_owned(), "Given0".to_owned())
+    );
+    assert_eq!(
+        entry.authors[149],
+        ("Family149".to_owned(), "Given149".to_owned())
     );
 }
 
@@ -1054,4 +1058,116 @@ fn an_error_status_and_an_offline_host_give_clean_errors() {
         assert!(error.contains("could not resolve the host"), "{error}");
         assert_eq!(context.diagnostics()[0].code, "E_CITATION_FETCH");
     }
+}
+
+fn many_authors(count: usize) -> Vec<(String, String)> {
+    (1..=count)
+        .map(|n| (format!("Author{n}"), format!("Given{n}")))
+        .collect()
+}
+
+fn reference_authors(doc: &Pandoc) -> Vec<String> {
+    let Some(MetaValue::MetaList(references)) = doc.meta.get("references") else {
+        panic!("{:?}", doc.meta);
+    };
+    let Some(MetaValue::MetaMap(reference)) = references.first() else {
+        panic!("{references:?}");
+    };
+    let Some(MetaValue::MetaList(authors)) = reference.get("author") else {
+        panic!("{reference:?}");
+    };
+    authors
+        .iter()
+        .filter_map(|author| match author {
+            MetaValue::MetaMap(name) => name
+                .get("family")
+                .map(|v| weavon_core::shared::stringify_meta(v).into_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_author_of_a_large_collaboration_is_kept() {
+    let authors = many_authors(150);
+    let names: Vec<String> = authors
+        .iter()
+        .map(|(family, given)| format!(r#"{{"family":"{family}","given":"{given}"}}"#))
+        .collect();
+    let reply = format!(
+        r#"{{"message":{{"type":"journal-article","title":["Big science"],"author":[{}]}}}}"#,
+        names.join(",")
+    );
+    let (mut context, state) = mock(false);
+    state.lock().unwrap().replies.insert(
+        "https://api.crossref.org/works/10.1000/many".to_owned(),
+        reply,
+    );
+    let mut doc = markdown("[@doi:10.1000/many]", &mut context);
+    resolve_document_citations(
+        &mut doc,
+        &options(ResolveCitationsMode::Update),
+        &mut context,
+    )
+    .unwrap();
+    let written = state.lock().unwrap().files["refs.lock.json"].clone();
+    let written = String::from_utf8(written).unwrap();
+    let lockfile = CitationLockfile::from_json(&written).unwrap();
+    assert_eq!(lockfile.entries["doi:10.1000/many"].authors, authors);
+    assert_eq!(lockfile.to_json(), written);
+    assert_eq!(reference_authors(&doc).last().unwrap(), "Author150");
+
+    let (mut context, state) = mock(false);
+    state
+        .lock()
+        .unwrap()
+        .files
+        .insert("refs.lock.json".to_owned(), written.into_bytes());
+    let mut doc = markdown("[@doi:10.1000/many]", &mut context);
+    resolve_document_citations(
+        &mut doc,
+        &options(ResolveCitationsMode::Lockfile),
+        &mut context,
+    )
+    .unwrap();
+    let families = reference_authors(&doc);
+    assert_eq!(families.len(), 150);
+    assert_eq!(families.last().unwrap(), "Author150");
+}
+
+#[test]
+fn an_open_library_record_with_too_many_authors_is_refused() {
+    let keys: Vec<String> = (1..=101)
+        .map(|n| format!(r#"{{"key":"/authors/OL{n}A"}}"#))
+        .collect();
+    let edition = format!(r#"{{"title":"Atlas","authors":[{}]}}"#, keys.join(","));
+    let (mut context, state) = mock(false);
+    let error = parse_open_library("isbn:9780134685991", &edition, &mut context).unwrap_err();
+    assert!(error.contains("more than 100 authors"), "{error}");
+    assert!(state.lock().unwrap().fetched.is_empty());
+}
+
+#[test]
+fn a_lockfile_over_the_read_limit_is_not_written() {
+    let (mut context, state) = mock(false);
+    add_replies(&state);
+    let good = CitationLockfile::default().to_json().into_bytes();
+    state
+        .lock()
+        .unwrap()
+        .files
+        .insert("refs.lock.json".to_owned(), good.clone());
+    context.limits.max_input_size = 256;
+    let mut doc = markdown("[@doi:10.1000/xyz]", &mut context);
+    let error = resolve_document_citations(
+        &mut doc,
+        &options(ResolveCitationsMode::Update),
+        &mut context,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("256 bytes"), "{error}");
+    assert_eq!(context.diagnostics()[0].code, "E_CITATION_LOCKFILE");
+    let state = state.lock().unwrap();
+    assert_eq!(state.writes, 0);
+    assert_eq!(state.files["refs.lock.json"], good);
 }

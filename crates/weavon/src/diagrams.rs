@@ -41,7 +41,7 @@ use std::collections::HashMap;
 use weavon_ast::walk::walk_blocks_mut;
 use weavon_ast::{Attr, Block, Format, Inline, Pandoc, Target};
 use weavon_core::shared::sha256_hex;
-use weavon_core::{ByteSpan, Context, Diagnostic, FileId, MediaItem, Result};
+use weavon_core::{ByteSpan, Context, Diagnostic, FileId, FormatId, MediaItem, Result};
 
 /// The version of the renderers. A change of the output changes this value,
 /// so old cache files do not match.
@@ -92,7 +92,7 @@ impl DiagramOutput {
         // writer keeps a data URI, because without `--extract-media` no code
         // writes the media files next to its output.
         const MEDIA_FILES: &str = "docx odt pptx epub epub2 epub3 pdf";
-        if writer == "llm-markdown" {
+        if writer == FormatId::LlmMarkdown {
             None
         } else if HTML_LIKE.split(' ').any(|w| w == writer) {
             Some(DiagramOutput::InlineSvg)
@@ -624,8 +624,6 @@ fn diagram_block(
 
 #[cfg(test)]
 mod pdf_media_tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
     use super::*;
 
     #[test]

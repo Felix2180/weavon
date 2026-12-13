@@ -1,11 +1,44 @@
-//! Platform linker flags and BWT-packed cold texts for the `weavon` CLI binary.
+//! Platform linker flags, and the BWT-packed cold texts and licence table of the `weavon` CLI binary.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use weavon_buildutil::bwt_compress;
 
-fn pack_cold_texts() -> io::Result<()> {
+fn pack_cold_texts(manifest: &Path, out_dir: &Path) -> io::Result<()> {
     println!("cargo:rerun-if-changed=cold_texts.txt");
+    let text = std::fs::read_to_string(manifest.join("cold_texts.txt"))?.replace("\r\n", "\n");
+    std::fs::write(out_dir.join("cli_cold.bwt"), bwt_compress(text.as_bytes())?)
+}
+
+fn pack_licenses(manifest: &Path, out_dir: &Path) -> io::Result<()> {
+    println!("cargo:rerun-if-changed=licenses.tsv");
+    let target = std::env::var("TARGET").map_err(io::Error::other)?;
+    let table = std::fs::read_to_string(manifest.join("licenses.tsv"))?.replace("\r\n", "\n");
+    let mut lines = table.lines();
+    let release_target = lines
+        .next()
+        .and_then(|line| line.strip_prefix("targets\t"))
+        .ok_or_else(|| io::Error::other("licenses.tsv does not start with the targets line"))?
+        .split(',')
+        .any(|name| name == target);
+    let mut rows = String::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [kind, name, version, licence, targets] = fields[..] else {
+            return Err(io::Error::other(format!("licenses.tsv: bad line {line:?}")));
+        };
+        if !release_target || targets.is_empty() || targets.split(',').any(|name| name == target) {
+            rows.push_str(&[kind, name, version, licence].join("\t"));
+            rows.push('\n');
+        }
+    }
+    std::fs::write(out_dir.join("licenses.bwt"), bwt_compress(rows.as_bytes())?)
+}
+
+fn main() -> io::Result<()> {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=link/elf-no-eh-frame.ld");
+    println!("cargo:rerun-if-env-changed=WEAVON_DIST_LINK");
     let manifest = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR")
             .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?,
@@ -13,15 +46,8 @@ fn pack_cold_texts() -> io::Result<()> {
     let out_dir = PathBuf::from(
         std::env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR is missing"))?,
     );
-    let text = std::fs::read_to_string(manifest.join("cold_texts.txt"))?.replace("\r\n", "\n");
-    std::fs::write(out_dir.join("cli_cold.bwt"), bwt_compress(text.as_bytes())?)
-}
-
-fn main() -> io::Result<()> {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=link/elf-no-eh-frame.ld");
-    println!("cargo:rerun-if-env-changed=WEAVON_DIST_LINK");
-    pack_cold_texts()?;
+    pack_cold_texts(&manifest, &out_dir)?;
+    pack_licenses(&manifest, &out_dir)?;
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let dist_link = std::env::var("WEAVON_DIST_LINK")
@@ -35,9 +61,7 @@ fn main() -> io::Result<()> {
             println!("cargo:rustc-link-arg-bin=weavon=-Wl,-no_function_starts");
         }
     } else if target_os == "linux" && dist_link {
-        let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-            .ok_or_else(|| io::Error::other("CARGO_MANIFEST_DIR is missing"))?;
-        let script = PathBuf::from(manifest_dir)
+        let script = manifest
             .join("link")
             .join("elf-no-eh-frame.ld")
             .canonicalize()?;

@@ -46,6 +46,16 @@ Material that Weavon cannot reuse:
   are permitted (ADR 16).
 - Each file with a copyleft licence or with no licence grant
   (`docs/DATA_FILES_LICENCES.md`, decisions D1 to D4).
+- **Document tools whose code and tables Weavon never copies.** These are
+  MuPDF and PyMuPDF (AGPL-3.0), Ghostscript (AGPL-3.0, "GPL Ghostscript"),
+  LibreOffice (MPL-2.0, with GPL-3.0 on its repository), Calibre (GPL-3.0),
+  `hwp2md` (`hephaex/hwp2md`, GPL-3.0), Ultralytics YOLO (AGPL-3.0), MinerU
+  (Apache-2.0 with extra commercial terms) and Marker (code Apache-2.0, model
+  weights under a changed OpenRAIL-M licence), with their licences on
+  2026-12-11. The gate check `clean-spec`
+  (`python3 -I tools/measure/licence_scan.py clean-spec`) fails on a file with
+  the licence header of one of these projects or with a copyleft licence
+  header. A copy without its header needs the content scan of a maintainer.
 
 One fact makes reuse harder than in most projects: the output of Weavon must
 be byte-identical to the output of Pandoc. A general-purpose library for the
@@ -96,6 +106,7 @@ the repository; the behaviour was found with the oracle.
 | mdoc `.St` standard-name expansions | Black-box Pandoc output | MIT OR Apache-2.0 | Observed (45 standard titles) | [`crates/weavon-roff/src/mdoc.rs`](../crates/weavon-roff/src/mdoc.rs) | none (no reuse) |
 | CommonMark specification examples | `commonmark-spec` 0.31.2 | CC-BY-SA-4.0 | Not in the repository: `tools/commonmark-spec/run.py` downloads the file and stores only numbers | `tools/commonmark-spec/` | none (no reuse) |
 | Open fonts with the advance widths of Office fonts and their candidates: Carlito, Caladea, Liberation, Arimo, Tinos, Cousine, Gelasio, Selawik, the compatifont CF fonts, Intos, the open-metric-fonts fonts, Inter, and Open Sans, in the versions of `tools/fonts/open_fonts.json` | Pinned URLs and SHA-256 in `tools/fonts/open_fonts.json` | OFL-1.1, Apache-2.0 (Caladea 1.002) | Not in the repository: `tools/fonts/metric_widths.py` downloads each file and stores only widths and counts | `tools/fonts/` | none (no reuse) |
+| The office font pack of `weavon setup --fonts office`: Carlito 1.104, Caladea 1.002, Liberation Sans, Serif and Mono 2.1.5, Gelasio 1.008, Selawik 1.01 | Pinned URLs and SHA-256 in `crates/weavon-data/src/fonts/office.rs` | OFL-1.1, Apache-2.0 (Caladea 1.002) | Not in the repository or the binary: `weavon setup --fonts office` downloads each file, and the embedded PDF engine embeds subsets in PDF files | `crates/weavon-data/src/fonts/office.rs` | ADR 43 |
 | Quote substitution rules of Asciidoctor (`QUOTE_SUBS` in `lib/asciidoctor.rb`, `rx.rb`): constrained and unconstrained marks, their order, the role attribute before a mark | Asciidoctor 2.0.26 (RubyGems, SHA-256 `16e3accf1fc206bbd6335848649d7fd65f31d2daa60d85af13d47a8ee4b071c1`) | MIT | Studied, not copied: the native AsciiDoc writer selects its marks by these rules, and `tools/asciidoc-grid/grid.py` runs Asciidoctor as the judge | `crates/weavon-asciidoc/src/writer/marks.rs`, `tools/asciidoc-grid/` | none (no reuse) |
 | CSL processor: types, style parser, locale parser, locale merge, evaluation, output | `citeproc` 0.14.1.1 (Hackage, SHA-256 `e5a353f975c32169979b4c9e158d3edb9e57a5f653fab8ff0505a2067e2b1b4b`) | BSD-2-Clause | Port | `crates/weavon-citeproc/` | ADR 17 |
 | BCP 47 language tag (`Lang`, `parseLang`, `renderLang`) | `unicode-collation` 0.1.3.7 `src/Text/Collate/Lang.hs` (code only; no data file) | BSD-2-Clause | Port | `crates/weavon-citeproc/` | ADR 17 |
@@ -119,7 +130,7 @@ The versions below come from [`Cargo.lock`](../Cargo.lock).
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Tests | `weavon-font` (independent outline reader for the CFF subset tests; ADR 38) |
 | `exacl`, `uuid` | 0.13.0, see `Cargo.lock` | MIT; Apache-2.0 OR MIT | Run time on macOS | `weavon-core` reads the ACL of each entry of the path of a trusted program (ADR 39) |
 | `cpu-time`, `winapi` | 1.0.0, 0.3.9 | MIT OR Apache-2.0 | Run time on Windows | `weavon-core` reads the processor time of the process with `GetProcessTimes` (ADR 18) |
-| `rustix`, `linux-raw-sys` | 1.1.6, 0.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Run time on Linux | `weavon-core` reads the extended attribute `system.posix_acl_access` of each entry of the path of a trusted program (ADR 39) |
+| `rustix`, `linux-raw-sys` | 1.1.6, 0.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Run time on Linux, and `rustix` on Unix | `weavon-core` reads the extended attribute `system.posix_acl_access` of each entry of the path of a trusted program (ADR 39). `weavon-cli` reads the size of the terminal with `termios::tcgetwinsize` (ADR 42). |
 
 ## Candidates to study
 

@@ -6119,3 +6119,39 @@ I	\texttt{ab}^2	font fixed &quot;ab&quot;^2
 D	\texttt{ab}^2	font fixed &quot;ab&quot;^2
 I	\textsf{}	font sans &quot;&quot;
 D	\textsf{}	font sans &quot;&quot;
+I	\mathop{\boxed{x}}	func
+D	\mathop{\boxed{x}}	func
+I	\mathop{\boxed{x}}\limits_{n}^{m}	{func } csub {n} csup {m}
+D	\mathop{\boxed{x}}\limits_{n}^{m}	{func } csub {n} csup {m}
+I	\mathop{\frac{a}{b}}_{n}	func_n
+D	\mathop{\frac{a}{b}}_{n}	func_n
+I	\mathop{\sqrt{x}}\limits_{n}	{func } csub {n}
+D	\mathop{\sqrt{x}}\limits_{n}	{func } csub {n}
+I	\mathop{\left(x\right)}\limits_{n}	{func } csub {n}
+D	\mathop{\left(x\right)}\limits_{n}	{func } csub {n}
+I	\mathop{a\boxed{x}b}\limits_{n}	{func ab} csub {n}
+D	\mathop{a\boxed{x}b}\limits_{n}	{func ab} csub {n}
+I	\mathop{lim\boxed{y}}_{n}	func lim_n
+D	\mathop{lim\boxed{y}}_{n}	lim from n
+I	\mathop{\mathbf{d}\boxed{x}}	func 𝐝
+D	\mathop{\mathbf{d}\boxed{x}}	func 𝐝
+I	\mathop{\text{ a}\boxed{x}}	func &quot; a&quot;
+D	\mathop{\text{ a}\boxed{x}}	func &quot; a&quot;
+I	\mathop{\,\boxed{y}}	func &quot; &quot;
+D	\mathop{\,\boxed{y}}	func &quot; &quot;
+I	\mathop{x^2\boxed{y}}	func
+D	\mathop{x^2\boxed{y}}	func
+I	\mathop{}_n	func_n
+D	\mathop{}_n	func_n
+I	\mathop{\frac{a}{b}}^{m}	func^m
+D	\mathop{\frac{a}{b}}^{m}	func^m
+I	\mathop{\boxed{x}}'	func&#39;
+D	\mathop{\boxed{x}}'	func&#39;
+I	\textit{ }_n	ital_n
+D	\textit{ }_n	ital_n
+I	\textit{ }^m	ital^m
+D	\textit{ }^m	ital^m
+I	\textit{a}_n	ital a_n
+D	\textit{a}_n	ital a_n
+I	\text{ }_n	&quot; &quot;_n
+D	\text{ }_n	&quot; &quot;_n

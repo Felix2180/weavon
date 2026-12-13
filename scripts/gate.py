@@ -19,6 +19,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -38,11 +39,14 @@ from changelog import join as changelog_join  # noqa: E402
 from tool_missing import EXIT_TOOL_MISSING  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import linux_packages  # noqa: E402
+import release_checksums  # noqa: E402
 import workflow_audit  # noqa: E402
 
 sys.path.append(str(ROOT / "tools/measure"))
 import dist_build  # noqa: E402
 import licence_scan  # noqa: E402
+import size_ledger  # noqa: E402
 PYTHON = sys.executable
 
 ORACLE_REFERENCE = re.compile(
@@ -67,6 +71,7 @@ EXPECTED_WEAVON_FEATURES = (
     "format-markup",
     "citeproc",
     "reader-pdf",
+    "next",
 )
 
 # Docs verified with `weavon fmt --check` (exact canonical bytes).
@@ -81,32 +86,6 @@ CANONICAL_FMT_DOCS = (
 AST_FMT_SKIP = {
     "CODE_OF_CONDUCT.md",
     "docs/csl/author-date-behaviour.md",
-}
-
-RELEASE_BANNED_TERMS = re.compile(
-    r"\b("
-    r"print[- ]grade|hardened|hardening|ergonomics?|fidelity|"
-    r"seamless(ly)?|revolutionary|revolutioni[sz]e|elevate[sd]?|blazing(ly)?|"
-    r"game[- ]chang(ing|er)|cutting[- ]edge|unleash|supercharge|effortless(ly)?|"
-    r"world[- ]class|best[- ]in[- ]class|next[- ]gen(eration)?|delve|turbocharge|"
-    r"lightning[- ]fast|mind[- ]blowing|groundbreaking|reimagined|"
-    r"workstream|coordinator|randoc|vertir|wave\s+(?:\d+|[a-z])"
-    r")\b",
-    re.IGNORECASE,
-)
-RELEASE_UNPROVED_CLAIMS = re.compile(
-    r"\b(zero\s+bugs|bug[- ]free|100%\s+(?:compatible|parity)|"
-    r"every\s+remaining\s+unit\s+is\s+an?\s+intentional)\b",
-    re.IGNORECASE,
-)
-RELEASE_FORBIDDEN_CHARS = {
-    "!": "exclamation mark",
-    "\u2014": "em dash",
-    "\u2013": "en dash",
-    "\u2018": "curly quote",
-    "\u2019": "curly quote",
-    "\u201c": "curly quote",
-    "\u201d": "curly quote",
 }
 
 # Scripts that must delegate to this gate.
@@ -127,14 +106,22 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
         "--profile msrv": True,
         "--profile bindings": True,
         "--profile musl": True,
+        "--profile semver": True,
+        "--profile linux-packages": True,
     },
     ".github/workflows/benchmarks.yml": {"--check bench-results": True},
+    ".github/workflows/speed-probe.yml": {"--check bench-results": True},
     ".github/workflows/timing.yml": {"--profile timing": True},
     ".github/workflows/dashboard.yml": {"--profile dashboard": True},
     ".github/workflows/font-metrics.yml": {"--profile font-metrics": True},
     ".github/workflows/recipes.yml": {"--profile recipes": True},
     ".github/workflows/ignored-tests.yml": {"--check ignored-tests-list": True, "--check ignored-tests": True},
-    ".github/workflows/release.yml": {"--profile release": True, "--profile release-build": True},
+    ".github/workflows/nix.yml": {"--check nix-sandbox-tests": True},
+    ".github/workflows/release.yml": {
+        "--profile release": True,
+        "--profile release-build": True,
+        "--profile release-assets": True,
+    },
     ".github/workflows/publish.yml": {
         "--profile publish": True,
         "--profile publish-wheel": False,
@@ -148,17 +135,26 @@ GATE_WORKFLOWS: dict[str, dict[str, bool]] = {
     ".github/workflows/validate.yml": {"--profile validate": True},
 }
 
-# The pinned versions of the Cargo tools of the gate. To update a pin, change it
-# here and in the `tool:` input of each taiki-e/install-action step; the
-# workflow-gate-audit check fails until both agree.
-PINNED_TOOLS = {"cargo-deny": "0.22.1", "cargo-audit": "0.23.0"}
+PINNED_TOOLS = {"cargo-deny": "0.22.1", "cargo-audit": "0.23.0", "cargo-semver-checks": "0.52.0"}
 # The Asciidoctor gem that ci.yml installs for the asciidoc-grid check.
 ASCIIDOCTOR_VERSION = "2.0.26"
-PINNED_TOOL_INPUT = ",".join(f"{name}@{version}" for name, version in PINNED_TOOLS.items())
+SEMVER_BASELINE = "0.3.0"
+SEMVER_CRATES = ("weavon", "weavon-ast", "weavon-core", "weavon-c")
+SEMVER_CHECKS = [
+    "cargo",
+    "semver-checks",
+    "check-release",
+    *(arg for crate in SEMVER_CRATES for arg in ("--package", crate)),
+    "--baseline-version",
+    SEMVER_BASELINE,
+    "--release-type",
+    "minor",
+]
+SEMVER_BREAKING_EXIT = 100
 
 # In these profiles, in CI (the CI environment variable) and with --require-tools,
 # a check that did not run fails the gate.
-STRICT_PROFILES = {"ci", "release", "publish", "security"}
+STRICT_PROFILES = {"ci", "release", "release-assets", "linux-packages", "publish", "security", "semver"}
 
 
 class Status(Enum):
@@ -198,10 +194,12 @@ class GateContext:
     write_notes: Path | None = None
     binary: Path | None = None
     target: str | None = None
+    features: str = "default"
     require_tools: bool = False
     require_licence_index: bool = False
     image: str | None = None
     results: Path | None = None
+    assets: Path | None = None
     log_path: Path | None = None
 
     def skip_fails(self, name: str) -> bool:
@@ -544,7 +542,7 @@ def check_workflow_gate_audit(ctx: GateContext) -> Result:
     if release_path.is_file() and "--generate-notes" in release_path.read_text(encoding="utf-8"):
         missing.append(".github/workflows/release.yml: must not fall back to unchecked --generate-notes")
     missing.extend(workflow_audit.stale_non_check_steps(ctx.root))
-    missing.extend(workflow_audit.tool_pins(ctx.root, "taiki-e/install-action@", PINNED_TOOL_INPUT))
+    missing.extend(workflow_audit.tool_pins(ctx.root, "taiki-e/install-action@", pinned_tool_input))
     wf_dir = ctx.root / ".github/workflows"
     if wf_dir.is_dir():
         for wf in sorted(wf_dir.iterdir()):
@@ -614,8 +612,8 @@ def check_msrv_build(ctx: GateContext) -> Result:
     commands = [
         # rustup does nothing when the toolchain is already installed.
         ["rustup", "toolchain", "install", msrv, "--profile", "minimal"],
-        ["cargo", f"+{msrv}", "check", "--workspace", "--all-targets", "--locked"],
-        ["cargo", f"+{msrv}", "check", "--locked", "-p", "weavon", "--no-default-features"],
+        ["cargo", f"+{msrv}", "check", "--workspace", "--all-targets", "--locked", *cargo_features(ctx.features, "weavon-cli/")],
+        ["cargo", f"+{msrv}", "check", "--locked", "-p", "weavon", "--no-default-features", *cargo_features(ctx.features)],
     ]
     for manifest in ("bindings/python/native/Cargo.toml", "bindings/node/native/Cargo.toml"):
         if (ctx.root / manifest).is_file():
@@ -627,12 +625,22 @@ def check_msrv_build(ctx: GateContext) -> Result:
     return PASSED
 
 
+def pinned_tool_input(gate_calls: list[str]) -> str:
+    names: set[str] = set()
+    for call in gate_calls:
+        args = shlex.split(call)
+        checks = [value for flag, value in zip(args, args[1:]) if flag == "--check"]
+        profile = next((value for flag, value in zip(args, args[1:]) if flag == "--profile"), "local")
+        names.update(checks or (check.name for check in checks_for_profile(profile)))
+    return ",".join(f"{name}@{version}" for name, version in PINNED_TOOLS.items() if name in names)
+
+
 def pinned_tool(ctx: GateContext, name: str) -> Result:
     """PASS when the pinned version of the tool `name` is installed, else a skip with the install command."""
     install = f"cargo install {name} --version {PINNED_TOOLS[name]} --locked"
-    if shutil.which(name) is None:
+    if (path := shutil.which(name)) is None:
         return skipped(f"{name} is not installed (run: {install})")
-    code, out = run_cmd(["cargo", name.removeprefix("cargo-"), "--version"], ctx, capture=True)
+    code, out = run_cmd([path, name.removeprefix("cargo-"), "--version"], ctx, capture=True)
     found = re.search(r"(\d+\.\d+\.\d+)", out)
     if code != 0 or not found:
         return failed(f"cannot read the version of {name}: {out.strip()[:200]!r}")
@@ -684,6 +692,18 @@ def check_cargo_audit(ctx: GateContext) -> Result:
         if code != 0:
             return failed(f"cargo audit failed for {lockfile} (exit {code})")
     return PASSED
+
+
+def check_cargo_semver_checks(ctx: GateContext) -> Result:
+    if (tool := pinned_tool(ctx, "cargo-semver-checks")).status is not Status.PASS:
+        return tool
+    code, _ = run_cmd(SEMVER_CHECKS, ctx)
+    if code == 0:
+        return PASSED
+    crates = ", ".join(SEMVER_CRATES)
+    if code == SEMVER_BREAKING_EXIT:
+        return failed(f"cargo semver-checks found breaking API changes in {crates} against their {SEMVER_BASELINE} release")
+    return failed(f"cargo semver-checks did not complete (exit {code}); its output names the build, rustdoc or crates.io error")
 
 
 def check_release_manifests(ctx: GateContext) -> Result:
@@ -770,23 +790,6 @@ def check_release_manifests(ctx: GateContext) -> Result:
     return PASSED
 
 
-def _strip_code_spans(text: str) -> list[tuple[int, str]]:
-    """Returns non-code lines as (line_number, cleaned_text) for prose checks."""
-    out: list[tuple[int, str]] = []
-    fenced = False
-    for number, line in enumerate(text.splitlines(), start=1):
-        stripped = line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
-        cleaned = re.sub(r"`[^`]*`", "", line)
-        cleaned = re.sub(r"https?://\S+", "", cleaned)
-        out.append((number, cleaned))
-    return out
-
-
 def validate_release_notes_text(text: str) -> list[str]:
     errors: list[str] = []
     body = text.strip()
@@ -795,14 +798,7 @@ def validate_release_notes_text(text: str) -> list[str]:
     content_lines = [line for line in body.splitlines() if line.strip() and not line.strip().startswith("#")]
     if not content_lines:
         errors.append("release notes must describe what the release adds, changes, or fixes")
-    for number, line in _strip_code_spans(body):
-        for char, label in RELEASE_FORBIDDEN_CHARS.items():
-            if char in line:
-                errors.append(f"line {number}: contains forbidden {label} ({char!r})")
-        if m := RELEASE_BANNED_TERMS.search(line):
-            errors.append(f"line {number}: contains banned marketing or internal term {m.group(0)!r}")
-        if m := RELEASE_UNPROVED_CLAIMS.search(line):
-            errors.append(f"line {number}: contains unproved blanket claim {m.group(0)!r}")
+    errors += changelog_join.style_errors(body)
     return errors
 
 
@@ -904,6 +900,22 @@ def check_changelog_fragments(ctx: GateContext) -> Result:
             )
     except (changelog_join.FragmentError, OSError) as error:
         return failed(str(error))
+    return PASSED
+
+
+def check_release_assets(ctx: GateContext) -> Result:
+    if ctx.assets is None or not ctx.tag:
+        return skipped("needs --assets and --tag")
+    if not ctx.assets.is_dir():
+        return failed(f"{ctx.assets} is not a folder")
+    targets = release_checksums.release_targets(ctx.root / ".github/workflows/release.yml")
+    expected = release_checksums.expected_assets(ctx.tag, targets)
+    matched, problems = release_checksums.check_release_folder(ctx.assets, expected)
+    for problem in problems:
+        note(ctx, f"FAIL release-assets: {problem}")
+    if problems:
+        return failed(f"{len(problems)} problems in {ctx.assets}, the first is {problems[0]}")
+    note(ctx, f"release-assets: each of the {matched} files matches its {release_checksums.SIDECAR} file and {release_checksums.SUMS}")
     return PASSED
 
 
@@ -1263,17 +1275,19 @@ def check_recipes(ctx: GateContext) -> Result:
 
 
 def check_install_ps1(ctx: GateContext) -> Result:
-    """install.ps1 installs and uninstalls the weavon binary from a local release (Windows)."""
+    """install.ps1 installs and uninstalls a local release, and the README archive check runs (Windows)."""
     binary, err = ensure_weavon_binary(ctx)
     if err or binary is None:
         return failed(err or "no weavon binary")
     env = {"PYTHONDONTWRITEBYTECODE": "1", "WEAVON_BIN": str(binary.resolve())}
-    argv = [PYTHON, "-B", "-m", "unittest", "-v", "tools/measure/test_installers.py", "-k", "InstallPs1Test"]
+    argv = [PYTHON, "-B", "-m", "unittest", "-v", "tools/measure/test_installers.py",
+            "-k", "InstallPs1", "-k", "ReadmeArchiveCheckTest"]
     code, _ = run_cmd(argv, ctx, env=env)
-    return PASSED if code == 0 else failed(f"install.ps1 install test failed (exit {code})")
+    return PASSED if code == 0 else failed(f"install.ps1 install test or README archive check failed (exit {code})")
 
 
 GENERATOR_CHECKS = (
+    "crates/weavon-cli/tools/licenses.py",
     "crates/weavon-html/tools/attributes.py",
     "tools/icc_gen.py",
 )
@@ -1354,8 +1368,8 @@ def check_tool_tests(ctx: GateContext) -> Result:
     return failed(f"tool tests failed in {', '.join(failures)}") if failures else PASSED
 
 
-def changed_crates(ctx: GateContext) -> tuple[list[str] | None, str]:
-    """The package names of the workspace crates with changes since the merge base with --base (origin/main)."""
+def changed_paths(ctx: GateContext) -> tuple[set[str] | None, str]:
+    """The files that changed since the merge base with --base (origin/main), and the base. None and the reason when git fails."""
     base = ctx.base or "origin/main"
     merge_base = subprocess.run(["git", "merge-base", "HEAD", base], cwd=ctx.root, capture_output=True, text=True)
     if merge_base.returncode != 0:
@@ -1369,6 +1383,14 @@ def changed_crates(ctx: GateContext) -> tuple[list[str] | None, str]:
         if proc.returncode != 0:
             return None, f"{' '.join(argv)} failed: {proc.stderr.strip()}"
         names.update(line for line in proc.stdout.splitlines() if line)
+    return names, base
+
+
+def changed_crates(ctx: GateContext) -> tuple[list[str] | None, str]:
+    """The package names of the workspace crates with changes since the merge base with --base (origin/main)."""
+    names, detail = changed_paths(ctx)
+    if names is None:
+        return None, detail
     members = tomllib.loads((ctx.root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
     crates: list[str] = []
     for member in members:
@@ -1378,7 +1400,27 @@ def changed_crates(ctx: GateContext) -> tuple[list[str] | None, str]:
     workspace_files = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml"}
     if names & workspace_files:
         return [], "a workspace file changed"
-    return sorted(crates), base
+    return sorted(crates), detail
+
+
+# No build, Rust test or Rust source reads the files of these folders. The
+# README.md files are not in the list: Rust tests read them.
+DOCS_FOLDERS = ("docs/", "site/", "changelog.d/")
+
+
+def docs_only_pull_request(ctx: GateContext) -> str | None:
+    """Why a Rust check of the platform profile does not apply: the pull request changes only DOCS_FOLDERS.
+
+    The Rust checks then get the same inputs as on the base commit. The check
+    job of ci.yml still runs them on Linux, and each push to main runs the
+    platform profile in full.
+    """
+    if ctx.profile != "platform" or os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return None
+    names, _ = changed_paths(ctx)
+    if not names or not all(name.startswith(DOCS_FOLDERS) for name in names):
+        return None
+    return f"the pull request changes only files in {', '.join(DOCS_FOLDERS)}"
 
 
 def check_rust_clippy_changed(ctx: GateContext) -> Result:
@@ -1455,9 +1497,20 @@ def check_musl_binary(ctx: GateContext) -> Result:
     return PASSED if code == 0 else failed(f"exit code {code} of {' '.join(test)}")
 
 
+def cargo_features(features: str, package: str = "") -> list[str]:
+    return [] if features == "default" else ["--features", f"{package}{features}"]
+
+
+def build_dist(ctx: GateContext, source: Path, features: str) -> int:
+    env = dist_build.build_env(source, dist_build.host_triple() or "", os.environ)
+    env["CARGO_TARGET_DIR"] = str(repo_paths.cargo_target_dir(root=ctx.root))
+    argv = [*dist_build.cargo_command(None), *cargo_features(features)]
+    code, _ = run_cmd(argv, ctx, cwd=source, env=env)
+    return code
+
+
 def check_dist_smoke(ctx: GateContext) -> Result:
-    env = dist_build.build_env(ctx.root, dist_build.host_triple() or "", os.environ)
-    code, _ = run_cmd(dist_build.cargo_command(None), ctx, env=env)
+    code = build_dist(ctx, ctx.root, ctx.features)
     if code != 0:
         return failed(f"dist build failed (exit {code})")
 
@@ -1499,16 +1552,44 @@ def release_binary(ctx: GateContext) -> Path:
     return repo_paths.cargo_binary("weavon", "dist", root=ctx.root)
 
 
+def build_base_binary(ctx: GateContext, head: Path, folder: Path) -> Path | Result:
+    saved = folder / "head"
+    shutil.copy2(head, saved)
+    tree = folder / "base-tree"
+    code, out = run_cmd(["git", "worktree", "add", "--detach", str(tree), ctx.base], ctx, capture=True)
+    if code != 0:
+        return failed(f"cannot check out the base {ctx.base}: {out.strip()[-300:]}")
+    try:
+        features = ctx.features if size_ledger.declares_feature(tree, ctx.features) else "default"
+        code = build_dist(ctx, tree, features)
+        if code != 0:
+            return failed(f"dist build of the base {ctx.base} failed (exit {code})")
+        base = folder / "base"
+        shutil.copy2(head, base)
+        return base
+    finally:
+        run_cmd(["git", "worktree", "remove", "--force", str(tree)], ctx)
+        shutil.copy2(saved, head)
+
+
 def check_binary_size(ctx: GateContext) -> Result:
     binary = release_binary(ctx)
     target = ctx.target or dist_build.host_triple()
     if not binary.is_file():
         return failed(f"binary not found for size gate: {binary}")
-    argv = [PYTHON, "-B", "tools/measure/size_ledger.py", str(binary)]
+    if ctx.base and ctx.target:
+        return failed("the growth check over --base builds the host binary, so give no --target")
+    argv = [PYTHON, "-B", "tools/measure/size_ledger.py", str(binary), "--features", ctx.features]
     if target:
         argv += ["--target", target]
-    code, _ = run_cmd(argv, ctx)
-    return PASSED if code == 0 else failed(f"binary size gate failed for {binary} ({target})")
+    with tempfile.TemporaryDirectory(prefix="weavon-size-base-") as tmp:
+        if ctx.base:
+            base = build_base_binary(ctx, binary, Path(tmp))
+            if isinstance(base, Result):
+                return base
+            argv += ["--base-binary", str(base)]
+        code, _ = run_cmd(argv, ctx)
+    return PASSED if code == 0 else failed(f"binary size gate failed for {binary} ({target}, {ctx.features})")
 
 
 DUP_BLOB_BYTES = 4096
@@ -1674,6 +1755,12 @@ def check_c_abi_rpath(ctx: GateContext) -> Result:
     if code != 0 or install_id != "@rpath/libweavon_c.dylib":
         return failed(f"{library} has the install name {install_id!r}, expected '@rpath/libweavon_c.dylib'")
     return PASSED
+
+
+def check_nix_sandbox_tests(ctx: GateContext) -> Result:
+    if shutil.which("nix-build") is None:
+        return skipped("nix-build is not on PATH")
+    return cmd_check(["nix-build", "tools/nix", "--no-out-link"])(ctx)
 
 
 def check_wasm_node(ctx: GateContext) -> Result:
@@ -2102,6 +2189,70 @@ def check_container_image(ctx: GateContext) -> Result:
     return PASSED
 
 
+# The clean systems of linux-package-install: the name, the container image and the package type.
+# The containers run on the machine of the gate. They are not clean VMs.
+LINUX_PACKAGE_SYSTEMS = (
+    ("Debian stable", "debian:stable", ".deb"),
+    ("Ubuntu LTS", "ubuntu:26.04", ".deb"),
+    ("Fedora", "fedora:latest", ".rpm"),
+)
+INSTALL_CHECK = "packaging/linux/install-check.sh"
+
+
+def workspace_version(root: Path) -> str:
+    return tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+
+
+def check_linux_package_files(ctx: GateContext) -> Result:
+    """The .deb and the .rpm of --assets: name, version, licence, /usr/bin/weavon and the licence files."""
+    if ctx.assets is None:
+        return skipped("needs --assets with one .deb and one .rpm package")
+    if not ctx.assets.is_dir():
+        return failed(f"{ctx.assets} is not a folder")
+    version = workspace_version(ctx.root)
+    found: list[str] = []
+    for suffix in (".deb", ".rpm"):
+        try:
+            path = linux_packages.choose(ctx.assets, suffix, platform.machine())
+            found += [f"{path.name}: {problem}" for problem in linux_packages.problems(linux_packages.read_package(path), version)]
+        except linux_packages.PackageError as error:
+            found.append(str(error))
+    for problem in found:
+        note(ctx, f"FAIL linux-package-files: {problem}")
+    if found:
+        return failed(f"{len(found)} problems, the first is {found[0]}")
+    note(ctx, f"linux-package-files: the .deb and the .rpm are {linux_packages.NAME} {version} under {linux_packages.LICENCE} with {linux_packages.PROGRAM}")
+    return PASSED
+
+
+def check_linux_package_install(ctx: GateContext) -> Result:
+    """apt and dnf install the packages of --assets in clean containers, then install-check.sh checks the result."""
+    if ctx.assets is None:
+        return skipped("needs --assets with one .deb and one .rpm package")
+    if not ctx.assets.is_dir():
+        return failed(f"{ctx.assets} is not a folder")
+    if shutil.which("docker") is None:
+        return skipped("needs docker")
+    version = workspace_version(ctx.root)
+    failures: list[str] = []
+    for system, image, suffix in LINUX_PACKAGE_SYSTEMS:
+        try:
+            package = linux_packages.choose(ctx.assets, suffix, platform.machine()).resolve()
+        except linux_packages.PackageError as error:
+            return failed(str(error))
+        code, _ = run_cmd([
+            "docker", "run", "--rm", "--pull", "always",
+            "-v", f"{ctx.root / INSTALL_CHECK}:/check/install-check.sh:ro",
+            "-v", f"{package}:/check/{package.name}:ro",
+            image, "sh", "/check/install-check.sh", f"/check/{package.name}", version,
+        ], ctx)
+        if code != 0:
+            failures.append(f"{system} ({image}, exit {code})")
+    passed = len(LINUX_PACKAGE_SYSTEMS) - len(failures)
+    note(ctx, f"linux-package-install: {passed} of {len(LINUX_PACKAGE_SYSTEMS)} clean containers on this machine installed the packages (containers, not clean VMs)")
+    return failed(f"install-check.sh failed in {', '.join(failures)}") if failures else PASSED
+
+
 SECOND_USER_TEST = "programs::a_second_user_cannot_change_a_trusted_program"
 
 # Runs as root in the container. A write fails while the folder is closed.
@@ -2164,8 +2315,11 @@ CHECKS: list[Check] = [
     Check("msrv-metadata", check_msrv_metadata, ("local", "quick", "ci", "platform", "msrv", "release", "publish", "measure"), "Single-source MSRV metadata consistency"),
     Check("release-manifests", check_release_manifests, ("local", "quick", "ci", "release", "publish", "measure"), "Package manifest versions and internal workspace pins"),
     Check("notices-check", cmd_check([PYTHON, "-B", "tools/check_notices.py"]), ("local", "ci", "release", "publish", "publish-crates", "measure"), "Crate third-party NOTICE.md coverage"),
+    Check("licence-packs", cmd_check([PYTHON, "-I", "tools/measure/licence_scan.py", "packs"]), ("local", "quick", "ci", "release", "publish", "measure", "precheck"), "Each pack and model weight has a licence on the pack list of docs/DATA_FILES_LICENCES.md"),
+    Check("clean-spec", cmd_check([PYTHON, "-I", "tools/measure/licence_scan.py", "clean-spec"]), ("local", "quick", "ci", "release", "publish", "measure", "precheck"), "No file starts with the licence header of a project whose code Weavon never copies"),
     Check("cargo-deny", check_cargo_deny, ("local", "ci", "release", "publish", "security", "measure"), "Dependency advisories, licences, bans, and sources"),
     Check("cargo-audit", check_cargo_audit, ("local", "ci", "release", "publish", "security", "measure"), "RustSec advisory audit"),
+    Check("cargo-semver-checks", check_cargo_semver_checks, ("local", "release", "publish", "semver"), f"No breaking API change in {', '.join(SEMVER_CRATES)} against their {SEMVER_BASELINE} release"),
     Check("repo-hygiene", cmd_check([PYTHON, "-B", "tools/check_repo_hygiene.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Ratcheted repository hygiene: stale Pandoc versions, old names, local paths"),
     Check("adr-records", cmd_check([PYTHON, "-B", "tools/check_adrs.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "docs/adr/ index, record status and required record sections"),
     Check("adr-crates", cmd_check([PYTHON, "-B", "tools/adr/check_crates.py"]), ("local", "quick", "ci", "platform", "release", "publish", "measure", "precheck"), "Crate rows, layers and plane arrows of docs/adr/0006 and 0005 match cargo metadata"),
@@ -2184,16 +2338,17 @@ CHECKS: list[Check] = [
     Check("changelog-fragments", check_changelog_fragments, ("local", "quick", "ci"), "Changelog fragments parse, and a pull request does not edit [Unreleased] in CHANGELOG.md"),
     Check("changelog-released", check_changelog_released, ("release", "publish"), "No changelog fragment and no [Unreleased] line at a release tag"),
     Check("release-notes", check_release_notes, ("release", "publish"), "Annotated tag release notes and CHANGELOG checks"),
+    Check("release-assets", check_release_assets, ("release-assets",), "The --assets folder holds each archive and package of --tag, and each matches its .sha256 file and SHA256SUMS.txt"),
     Check("record-labels", check_record_labels, ("local", "quick", "ci"), "Each stored oracle record names the declared oracle, and a skipped unit fails the run", hosts=("linux", "macos")),
     Check("oracle-stamps", check_oracle_stamps, ("release", "publish"), "Stored oracle records match spec/inventory/oracle.json"),
     Check("rust-clippy-changed", check_rust_clippy_changed, ("quick",), "Clippy lints of the crates that changed since --base (origin/main)"),
-    Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "measure"), "Clippy lints across workspace"),
-    Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos")),
-    Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests"),
-    Check("rust-tests", check_rust_tests, ("local", "ci", "platform"), "Workspace tests and conformance baseline"),
-    Check("trust-check-cost", check_trust_check_cost, ("platform",), "The cost of the owner check of weavon trust on Windows", hosts=("windows",)),
+    Check("rust-clippy", cmd_check(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--quiet", "--", "-D", "warnings"]), ("local", "ci", "platform", "measure"), "Clippy lints across workspace", not_for=docs_only_pull_request),
+    Check("rust-doc", cmd_check(["cargo", "doc", "--workspace", "--no-deps", "--locked", "--quiet"], env={"RUSTDOCFLAGS": "-D warnings"}), ("local", "ci", "platform", "measure"), "Rustdoc warnings check", hosts=("linux", "macos"), not_for=docs_only_pull_request),
+    Check("c-abi-build", cmd_check(["cargo", "build", "--locked", "--quiet", "-p", "weavon-c"]), ("local", "ci", "platform", "measure"), "Build weavon-c staticlib for C ABI tests", not_for=docs_only_pull_request),
+    Check("rust-tests", check_rust_tests, ("local", "ci", "platform"), "Workspace tests and conformance baseline", not_for=docs_only_pull_request),
+    Check("trust-check-cost", check_trust_check_cost, ("platform",), "The cost of the owner check of weavon trust on Windows", hosts=("windows",), not_for=docs_only_pull_request),
     Check("trust-second-user", check_trust_second_user, ("ci",), "A second user cannot change a trusted program, in a container with two users", hosts=("linux",)),
-    Check("cargo-features", check_cargo_features, ("ci",), "All 11 Cargo feature sets and server isolation"),
+    Check("cargo-features", check_cargo_features, ("ci",), "Each Cargo feature set of weavon, and server isolation"),
     Check("wasm-check", check_wasm, ("ci",), "WebAssembly wasm32 build and all-formats tests"),
     Check("docs-fmt", check_docs_fmt, ("local", "ci", "release"), "weavon fmt --check and AST round-trip on repo docs"),
     Check("ecosystem-tests", check_ecosystem_tests, ("local", "ci", "release", "publish"), "Installer and ecosystem integration tests"),
@@ -2208,13 +2363,14 @@ CHECKS: list[Check] = [
     Check("timing-tests", cmd_check([PYTHON, "-B", "tools/timing_tests.py"], tool_from_checkout=True), ("timing",), "Real time limits of the guarded tests, one test at a time, a failed test run 3 times"),
     Check("ignored-tests-list", cmd_check(["cargo", "test", "--workspace", "--release", "--", "--ignored", "--list", "--format", "terse"]), ("ignored",), "List the ignored tests that the weekly job runs"),
     Check("ignored-tests", cmd_check(["cargo", "test", "--workspace", "--release", "--no-fail-fast", "--", "--ignored", "--skip", SECOND_USER_TEST]), ("ignored",), "The ignored tests, with the oracle and the Pandoc test folder (weekly job)"),
+    Check("nix-sandbox-tests", check_nix_sandbox_tests, ("nix",), "The workspace tests in a Nix build sandbox without /usr/bin (tools/nix)", hosts=("linux",)),
     Check("asciidoc-grid", check_asciidoc_grid, ("local", "ci"), "Asciidoctor judges the native inline marks of the AsciiDoc writer"),
     Check("font-metrics", check_font_metrics, ("font-metrics",), "Advance widths of each Office font against its open font (tools/fonts/)"),
     Check("recipes", check_recipes, ("recipes",), "Each recipe of docs/recipes/ with its test in tools/recipes/tests/"),
-    Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release", hosts=("windows",)),
+    Check("install-ps1", check_install_ps1, ("platform",), "install.ps1 installs and uninstalls a local release, and the README archive check runs in PowerShell", hosts=("windows",), not_for=docs_only_pull_request),
     Check("tool-tests", check_tool_tests, ("local", "ci", "release", "publish", "measure"), "Python tool unit tests"),
     Check("dist-smoke", check_dist_smoke, ("dist",), "Stripped dist build and CLI smoke tests"),
-    Check("binary-size", check_binary_size, ("dist", "release-build"), "Per-target binary size ledger gate"),
+    Check("binary-size", check_binary_size, ("dist", "release-build"), "Size limits of spec/size-budgets.json, and the growth over --base"),
     Check("dup-blobs", check_dup_blobs, ("dist",), f"No duplicated blob of {DUP_BLOB_BYTES} B or more in the dist binary"),
     Check("msrv-check", check_msrv_build, ("msrv",), "Compile workspace and native bindings on declared MSRV"),
     Check("musl-binary", check_musl_binary, ("musl",), "Static musl binary: no ELF interpreter, a Lua filter, the sandbox limit, weavon-lua tests", hosts=("linux",)),
@@ -2224,14 +2380,16 @@ CHECKS: list[Check] = [
     Check("vscode-extension", check_vscode_extension, ("local", "ci", "publish-vscode"), "VS Code extension tests against the weavon program"),
     Check("neovim-plugin", check_neovim_plugin, ("local", "ci"), "Neovim plugin tests in LuaJIT"),
     Check("vim-plugin", check_vim_plugin, ("local", "ci"), "Vim plugin tests in Vim"),
-    Check("c-abi-rpath", check_c_abi_rpath, ("local", "platform"), "The macOS weavon-c library has the install name @rpath/libweavon_c.dylib", hosts=("macos",)),
+    Check("c-abi-rpath", check_c_abi_rpath, ("local", "platform"), "The macOS weavon-c library has the install name @rpath/libweavon_c.dylib", hosts=("macos",), not_for=docs_only_pull_request),
     Check("release-binary", check_release_binary, ("release-build",), "Release binary of --target: format, chained fixups, start, Lua error, conversions"),
     Check("c-abi-library", check_c_abi_library, ("release-build",), "Release C ABI library of --target: files, install name, exports, C program", not_for=c_abi_not_built),
     Check("python-wheel", check_python_wheel, ("publish-wheel",), "Platform wheel in dist/: tag, files, PEP 600 libraries, twine, clean install"),
     Check("python-sdist", check_python_sdist, ("publish-pypi",), "PyPI upload set in dist/: 5 wheels, the source distribution, twine"),
     Check("npm-package", check_npm_package, ("publish-npm",), "npm package: tests with the packaged module and the packed file list"),
     Check("container-image", check_container_image, ("container",), "Container image (--image): weavon, pandoc name, one conversion"),
-    Check("pdf-epub-compliance", cmd_check([PYTHON, "-B", "tools/validate/verapdf_check.py"]), ("validate",), "veraPDF PDF/A-2u and PDF/UA-1 and EPUBCheck records for each output of tools/validate/corpus.py"),
+    Check("linux-package-files", check_linux_package_files, ("linux-packages",), "The .deb and the .rpm of --assets: name, version, licence, /usr/bin/weavon and the licence files"),
+    Check("linux-package-install", check_linux_package_install, ("linux-packages",), "apt and dnf install the packages of --assets in clean Debian stable, Ubuntu LTS and Fedora containers, then weavon --version and one conversion run", hosts=("linux",)),
+    Check("pdf-epub-compliance", cmd_check([PYTHON, "-B", "tools/validate/verapdf_check.py", "--fail-on-claimed"]), ("validate",), "veraPDF PDF/A-2u and PDF/UA-1 and EPUBCheck records for each output of tools/validate/corpus.py, and no output breaks a standard that it claims"),
     Check("visual-gate", cmd_check([PYTHON, "-B", "tools/validate/visual_gate.py"]), ("validate",), "No missing glyph and no changed page in each PDF of tools/validate/corpus.py"),
 ]
 
@@ -2259,16 +2417,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", dest="checks", action="append", choices=list(CHECKS_BY_NAME), help="run only named check(s)")
     parser.add_argument("--list", action="store_true", help="list checks and profiles, then exit")
     parser.add_argument("--update-spec", action="store_true", help="update spec/baseline.json, spec/capabilities.json, the site and the facts after tests pass")
-    parser.add_argument("--base", help="base revision for licence-scan")
+    parser.add_argument("--base", help="base revision for licence-scan, and for the growth limit of binary-size")
     parser.add_argument("--tag", help="release tag to validate (for example v0.3.1)")
     parser.add_argument("--notes-file", type=Path, help="release notes file to validate")
     parser.add_argument("--write-notes", type=Path, help="write verified release notes text to PATH")
     parser.add_argument("--binary", type=Path, help="binary path for binary-size, dup-blobs or docs-fmt")
     parser.add_argument("--target", help="target triple for binary-size")
+    parser.add_argument("--features", choices=size_ledger.FEATURE_SETS, default="default", help="feature set of dist-smoke, binary-size and msrv-check")
     parser.add_argument("--keep-going", action="store_true", help="run each check after a failure, then fail with the list of failed checks")
-    parser.add_argument("--require-tools", action="store_true", help="fail when a check is skipped (always on in CI and in the ci, release, publish and security profiles)")
+    *strict, last_strict = sorted(STRICT_PROFILES)
+    parser.add_argument("--require-tools", action="store_true", help=f"fail when a check is skipped (always on in CI and in the {', '.join(strict)} and {last_strict} profiles)")
     parser.add_argument("--image", help="container image NAME:TAG for container-image")
     parser.add_argument("--results", type=Path, help="benchmark result file or folder for bench-results (default: benchmarks/results)")
+    parser.add_argument("--assets", type=Path, help="release folder for release-assets (archives, packages, their .sha256 files and SHA256SUMS.txt), or the folder of the .deb and .rpm packages for linux-packages")
     parser.add_argument("--require-licence-index", action="store_true", help="fail when local licence index is missing")
     args = parser.parse_args(argv)
 
@@ -2302,10 +2463,12 @@ def main(argv: list[str] | None = None) -> int:
         write_notes=args.write_notes,
         binary=args.binary,
         target=args.target,
+        features=args.features,
         require_tools=args.require_tools,
         require_licence_index=args.require_licence_index,
         image=args.image,
         results=args.results,
+        assets=args.assets,
     )
     if os.name != "nt":
         folder, message = choose_temp_folder(Path(tempfile.gettempdir()))

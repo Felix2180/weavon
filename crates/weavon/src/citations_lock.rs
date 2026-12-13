@@ -43,9 +43,6 @@ const MAX_LOCKFILE: usize = 64 << 20;
 /// The largest nesting depth of the JSON that the resolver reads.
 const MAX_JSON_DEPTH: usize = 64;
 
-/// The largest number of authors that the resolver keeps for one work.
-const MAX_AUTHORS: usize = 100;
-
 /// The largest reply of one request that the resolver reads, in bytes.
 const MAX_FETCH_BYTES: usize = 8 << 20;
 
@@ -384,7 +381,7 @@ impl LockEntry {
         let text = |name: &str| value.lookup(name).and_then(|v| scalar_text(&v));
         let mut authors = Vec::new();
         if let Some(list) = value.lookup("author") {
-            for name in list.items().take(MAX_AUTHORS) {
+            for name in list.items() {
                 let family = name.lookup("family").and_then(|v| scalar_text(&v));
                 let given = name.lookup("given").and_then(|v| scalar_text(&v));
                 let literal = name.lookup("literal").and_then(|v| scalar_text(&v));
@@ -637,11 +634,15 @@ fn citation_keys(doc: &Pandoc) -> Vec<String> {
     keys.0
 }
 
-/// Reads the lockfile. A missing file gives an empty lockfile. The file is
+/// Returns the largest lockfile that the resolver reads. The file is
 /// at most 64 MiB, or less when the input limit of the context is smaller.
+fn lockfile_limit(context: &Context) -> usize {
+    MAX_LOCKFILE.min(usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX))
+}
+
+/// Reads the lockfile. A missing file gives an empty lockfile.
 fn read_lockfile(path: &str, context: &mut Context) -> Result<Option<CitationLockfile>> {
-    let limit =
-        MAX_LOCKFILE.min(usize::try_from(context.limits.max_input_size).unwrap_or(usize::MAX));
+    let limit = lockfile_limit(context);
     match context.host().read_file_limited(path, limit) {
         Ok(bytes) => {
             let text = String::from_utf8(bytes).map_err(|_| {
@@ -792,15 +793,23 @@ pub fn resolve_document_citations(
                 }
             }
             if existing.as_ref() != Some(&lockfile) {
+                let json = lockfile.to_json();
+                let limit = lockfile_limit(context);
+                if json.len() > limit {
+                    let error = Error::App(
+                        format!(
+                            "the lockfile needs {} bytes, and the resolver reads at most {} bytes",
+                            json.len(),
+                            limit
+                        )
+                        .into(),
+                    );
+                    return Err(lockfile_error(context, path, &error));
+                }
                 // A new file and a rename: an interrupted write keeps the
                 // old lockfile, and a symbolic link stops the write.
-                crate::util::replace_file(
-                    context.host(),
-                    path,
-                    lockfile.to_json().as_bytes(),
-                    false,
-                )
-                .map_err(|error| weavon_core::error::io_error(path, "writeFile", &error))?;
+                crate::util::replace_file(context.host(), path, json.as_bytes(), false)
+                    .map_err(|error| weavon_core::error::io_error(path, "writeFile", &error))?;
             }
         }
     }

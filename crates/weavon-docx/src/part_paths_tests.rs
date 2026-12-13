@@ -2,8 +2,6 @@
 //! `w:hyperlink`. Each compat expectation is the output of
 //! `pandoc -f docx -t native` of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for the same package.
 
-#![allow(clippy::expect_used)]
-
 use weavon_archive::zip::ArchiveWriter;
 use weavon_ast::{Attr, Block, Inline, Target};
 use weavon_core::{CompatMode, Context, ReaderOptions, TrackChanges};

@@ -1083,6 +1083,83 @@ fn book_html_numbers_chapters_in_sequence() {
     assert!(!html.contains(r#"data-number="1" id="sec:metrics""#));
 }
 
+/// Regression for issue 187: with `number-sections: true` the headings of
+/// the body had numbers, but the sidebar of the HTML target had none.
+#[test]
+fn book_html_sidebar_shows_the_section_numbers_of_the_body() {
+    let work = Work::new("book-toc-numbers");
+    work.write(
+        "book/ch00.md",
+        "# Preface {#preface .unnumbered}\n\nText.\n\n## Thanks {#thanks -}\n\nText.\n",
+    );
+    work.write(
+        "book/ch01.md",
+        "# Foundations {#sec:a}\n\n## Method {#sec:m}\n\n### Detail {#sec:d}\n\n\
+         ## Note {#note .unnumbered}\n\nText.\n",
+    );
+    work.write(
+        "book/ch02.md",
+        "# Metrics {#sec:b}\n\n## Setup {#sec:s}\n\nText.\n",
+    );
+    let titles = [
+        (1, "preface", None, "Preface"),
+        (2, "thanks", None, "Thanks"),
+        (1, "sec:a", Some("1"), "Foundations"),
+        (2, "sec:m", Some("1.1"), "Method"),
+        (3, "sec:d", Some("1.1.1"), "Detail"),
+        (2, "note", None, "Note"),
+        (1, "sec:b", Some("2"), "Metrics"),
+        (2, "sec:s", Some("2.1"), "Setup"),
+    ];
+    for setting in ["number-sections: true\n", "number-sections: false\n", ""] {
+        work.write(
+            "book/weavon.yaml",
+            format!("title: T\nchapters: [ch00.md, ch01.md, ch02.md]\ntargets: [html]\n{setting}"),
+        );
+        let built = run_in(&work.path("book"), &["build"]);
+        assert_eq!(built.code, 0, "{setting}{}", built.stderr);
+        let html = std::fs::read_to_string(work.path("book/dist/index.html")).expect("read html");
+        let sidebar = html
+            .split_once("<nav id=\"book-toc\"")
+            .and_then(|(_, rest)| rest.split_once("</nav>"))
+            .map(|(nav, _)| nav)
+            .expect("sidebar TOC");
+        let items: Vec<&str> = sidebar
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("<li"))
+            .collect();
+        let numbered = setting.contains("true");
+        let expected: Vec<String> = titles
+            .iter()
+            .map(|(level, id, number, title)| match number.filter(|_| numbered) {
+                Some(number) => format!(
+                    r##"<li class="lvl-{level}"><a href="#{id}"><span class="toc-section-number">{number}</span> {title}</a></li>"##
+                ),
+                None => format!(r##"<li class="lvl-{level}"><a href="#{id}">{title}</a></li>"##),
+            })
+            .collect();
+        assert_eq!(items, expected, "{setting}");
+        for (level, id, number, _) in titles {
+            let body_number = format!(
+                r#"<h{level} data-number="{}" id="{id}""#,
+                number.unwrap_or("")
+            );
+            assert_eq!(
+                html.contains(&body_number),
+                numbered && number.is_some(),
+                "{setting}{id}"
+            );
+        }
+        assert!(
+            html.contains(
+                "nav#book-toc .toc-section-number{color:var(--muted);margin-inline-end:.25rem}"
+            ),
+            "{setting}"
+        );
+    }
+}
+
 const CUSTOM_SYNTAX_XML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <language name="MyCustomLang" section="Sources" extensions="*.mcl" version="1" kateversion="5.0">
   <highlighting>
@@ -1314,6 +1391,121 @@ targets:
         no_cfg.stdout.contains("@sec:intro") && no_cfg.stdout.contains("#overview"),
         "--no-config must disable sibling chapter lookup: {}",
         no_cfg.stdout
+    );
+}
+
+#[test]
+fn lint_gives_sibling_chapter_targets_only_to_a_chapter_of_the_book() {
+    let book = Work::new("lint-book-scope");
+    book.write("weavon.yaml", "chapters:\n  - a.md\n  - b.md\n");
+    book.write("a.md", "# A\n\nSee [B](#other).\n");
+    book.write("b.md", "# Other\n\nBody text.\n");
+    book.write("unrelated.md", "# Unrelated\n\nSee [B](#other).\n");
+
+    let chapter = run_in(&book.0, &["lint", "a.md"]);
+    assert_eq!(
+        chapter.code, 0,
+        "a chapter resolves #other from b.md, stdout: {}, stderr: {}",
+        chapter.stdout, chapter.stderr
+    );
+
+    let unrelated = run_in(&book.0, &["lint", "unrelated.md"]);
+    assert_eq!(
+        unrelated.code, 1,
+        "a file outside the chapter list gets no sibling targets: {}",
+        unrelated.stdout
+    );
+    assert!(
+        unrelated.stdout.contains("W005") && unrelated.stdout.contains("#other"),
+        "unrelated.md must report W005 for #other: {}",
+        unrelated.stdout
+    );
+}
+
+#[test]
+fn lint_scans_4096_sibling_chapters_and_reports_the_rest() {
+    let book = Work::new("lint-large-book");
+    let config = |last: usize| {
+        let mut yaml = String::from("title: Large\nchapters:\n  - ch0.md\n");
+        for n in 1..=last {
+            yaml.push_str(&format!("  - ch{n}.md\n"));
+        }
+        yaml
+    };
+    for n in 1..=4097 {
+        book.write(
+            &format!("ch{n}.md"),
+            format!("# Chapter {n} {{#sec:c{n}}}\n"),
+        );
+    }
+
+    book.write("weavon.yaml", config(300));
+    book.write("ch0.md", "# Start\n\nSee @sec:c257.\n");
+    let clean = run_in(&book.0, &["lint", "ch0.md"]);
+    assert_eq!(
+        (clean.code, clean.stdout.as_str()),
+        (0, ""),
+        "chapter 257 must resolve, stderr: {}",
+        clean.stderr
+    );
+
+    book.write("weavon.yaml", config(4097));
+    book.write(
+        "ch0.md",
+        "# Start\n\nSee @sec:c257, @sec:c4096 and @sec:c4097.\n",
+    );
+    let bound = run_in(&book.0, &["lint", "--diagnostics", "json", "ch0.md"]);
+    assert_eq!(bound.code, 1, "stdout: {}", bound.stdout);
+    let findings: serde_json::Value =
+        serde_json::from_str(&bound.stdout).expect("lint JSON output is valid");
+    let codes: Vec<(&str, &str)> = findings
+        .as_array()
+        .expect("lint JSON output is an array")
+        .iter()
+        .map(|finding| {
+            (
+                finding["code"].as_str().unwrap_or_default(),
+                finding["message"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(codes.len(), 2, "{codes:?}");
+    assert_eq!(codes[0].0, "W008");
+    assert!(codes[0].1.contains("@sec:c4097"), "{codes:?}");
+    assert_eq!(codes[1].0, "I_BOOK_SCAN");
+    assert!(
+        codes[1].1.starts_with("1 book chapter was not scanned"),
+        "{codes:?}"
+    );
+    assert!(
+        findings[1]["help"]
+            .as_str()
+            .is_some_and(|help| help.contains("ch4097.md")),
+        "{findings}"
+    );
+}
+
+#[test]
+fn lint_reads_no_file_outside_the_project_through_a_sibling_chapter() {
+    let outside = Work::new("lint-outside");
+    let secret = outside.write("secret.tex", "\\section{Leak}\\label{leak}\n");
+    let book = Work::new("lint-sibling-input");
+    book.write(
+        "weavon.yaml",
+        "title: Book\nchapters:\n  - ch0.md\n  - ch1.tex\n",
+    );
+    book.write("ch1.tex", format!("\\input{{{}}}\n", secret.display()));
+    book.write("ch0.md", "# Start\n\nSee [the leak](#leak).\n");
+    let res = run_in(&book.0, &["lint", "ch0.md"]);
+    assert_eq!(
+        res.code, 1,
+        "stdout: {}, stderr: {}",
+        res.stdout, res.stderr
+    );
+    assert!(
+        res.stdout.contains("W005") && res.stdout.contains("#leak"),
+        "{}",
+        res.stdout
     );
 }
 

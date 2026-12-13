@@ -16,6 +16,8 @@ use std::process::{Command, Stdio};
 
 use weavon_archive::zip::{Archive, ArchiveLimits};
 
+mod tool_path;
+
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#;
 const FAKE_RSVG: &str = r#"#!/bin/sh
@@ -53,7 +55,7 @@ fn run(label: &str, mode: &str, with_rsvg: bool, markdown: &str) -> Run {
     let out = Command::new(WEAVON)
         .args([mode, "in.md", "-o", "out.docx"])
         .current_dir(&dir)
-        .env("PATH", format!("{}:/bin:/usr/bin", tools.display()))
+        .env("PATH", tool_path::with_tools(&tools, &["cat"]))
         .env("ARGS", dir.join("args.txt"))
         .stdin(Stdio::null())
         .output()

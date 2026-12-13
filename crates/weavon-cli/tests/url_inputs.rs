@@ -727,6 +727,57 @@ fn binary_url_bodies_and_formats() {
 }
 
 #[test]
+fn mixed_url_inputs_refused() {
+    if !curl_is_available() {
+        return;
+    }
+    let work = Work::new("mixed");
+    let docx_body = generate_docx(&work.0, "# Report\n");
+    work.write_bytes("notes.md", b"# Text\n");
+    let server = LocalServer::start(move |req, stream| match req.target.as_str() {
+        "/notes.md" => write_http(
+            stream,
+            "200 OK",
+            &[("Content-Type", "text/markdown")],
+            b"# Text\n",
+        ),
+        "/report.docx" => write_http(
+            stream,
+            "200 OK",
+            &[(
+                "Content-Type",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )],
+            &docx_body,
+        ),
+        _ => write_http(stream, "404 Not Found", &[], b""),
+    });
+    let md_url = format!("{}/notes.md", server.base());
+    let docx_url = format!("{}/report.docx", server.base());
+    let (md, docx) = (md_url.as_str(), docx_url.as_str());
+
+    let unpack = "couldn't unpack docx container: \
+                  Did not find end of central directory signature\n";
+    let not_text = |source: &str| format!("{}\n", weavon::input_not_text_error(source));
+    for mode in [&["--compat=pandoc"][..], &[][..]] {
+        for (inputs, code, stderr) in [
+            ([docx, "notes.md"], 63, unpack.to_owned()),
+            ([docx, md], 63, unpack.to_owned()),
+            (["notes.md", docx], 95, not_text(docx)),
+            ([md, docx], 95, not_text(docx)),
+            ([md, "gen.docx"], 95, not_text("gen.docx")),
+        ] {
+            let args = [mode, &inputs[..], &["-o", "out.html"]].concat();
+            let out = run(&work.0, &args);
+            assert_eq!(out.code, code, "{args:?}: {}", out.stderr);
+            assert_eq!(out.stderr, stderr, "{args:?}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+            assert!(!work.path("out.html").exists(), "{args:?}");
+        }
+    }
+}
+
+#[test]
 fn request_headers_and_non_http_schemes() {
     if !curl_is_available() {
         return;

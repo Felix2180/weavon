@@ -3,7 +3,7 @@
 
 use mlua::Value;
 use weavon_ast::SortCold as _;
-use weavon_core::{Extension, Extensions, default_extensions, supported_extensions};
+use weavon_core::{Extension, Extensions, FormatId, default_extensions, supported_extensions};
 
 use crate::construct::Call;
 use crate::peek::{Peek, PeekError, all_choices};
@@ -83,10 +83,10 @@ pub(crate) fn extension_names(extensions: Extensions) -> Vec<&'static str> {
 /// oracle matrix shows; each other format gets `auto_identifiers`.
 pub(crate) fn default_extensions_of(format: &str) -> Extensions {
     let mut defaults = default_extensions(format);
-    match format {
-        "gfm" => defaults.enable(Extension::AutoIdentifiers),
-        "textile" => defaults.enable(Extension::RawHtml),
-        "markua" => return Extensions::empty(),
+    match FormatId::from_name(format) {
+        Some(FormatId::Gfm) => defaults.enable(Extension::AutoIdentifiers),
+        Some(FormatId::Textile) => defaults.enable(Extension::RawHtml),
+        Some(FormatId::Markua) => return Extensions::empty(),
         _ => {}
     }
     if defaults.is_empty() {

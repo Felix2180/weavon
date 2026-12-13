@@ -2,36 +2,20 @@ use std::cmp::Reverse;
 
 use crate::CrateResult as Result;
 use weavon_ast::walk::{Visitor, Walkable};
-use weavon_ast::{Attr, Block, Format, Inline, MathType, Pandoc, QuoteType, Target, Text};
+use weavon_ast::{Attr, Block, Inline, Pandoc, QuoteType, Target, Text};
 use weavon_core::{Extension, shared};
 
 use super::{State, attrs};
 use weavon_core::shared::ascii_words_to_inlines as plain_text;
 
+mod macros;
+
+use macros::MACROS;
+
 const REFERENCE: &str = "asciidoc-reference";
 const NOTE: &str = "asciidoc-note";
 const DELIMITERS: &[&str] = &[
     "+++", "++", "+", "**", "*", "__", "_", "``", "`", "##", "#", "~", "^", "`\"", "`'", ">>",
-];
-
-const MACROS: &[&str] = &[
-    "footnote:",
-    "footnoteref:",
-    "latexmath:",
-    "asciimath:",
-    "stem:",
-    "image:",
-    "link:",
-    "mailto:",
-    "xref:",
-    "pass:",
-    "kbd:",
-    "btn:",
-    "menu:",
-    "icon:",
-    "http://",
-    "https://",
-    "ftp://",
 ];
 
 // The scan adds offsets in descending order.
@@ -139,6 +123,14 @@ impl Index {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Cursor<'a> {
+    i: usize,
+    ch: char,
+    tail: &'a str,
+    before: Option<char>,
+}
+
 impl State<'_> {
     pub(super) fn inlines(&mut self, text: &str, depth: usize) -> Result<Vec<Inline>> {
         self.depth(depth)?;
@@ -183,212 +175,173 @@ impl State<'_> {
                 i += 4;
                 continue;
             }
-            if ch == '\n' {
-                let east_asian = self
-                    .options
-                    .extensions
-                    .contains(Extension::EastAsianLineBreaks)
-                    && before.is_some_and(wide)
-                    && weavon_core::shared::str_from(tail, 1)
-                        .chars()
-                        .next()
-                        .is_some_and(wide);
-                if matches!(output.last(), Some(Inline::Space)) {
-                    output.pop();
-                }
-                if !east_asian || hard {
-                    output.push(if hard {
-                        Inline::LineBreak
-                    } else {
-                        Inline::SoftBreak
-                    });
-                }
-            } else if ch.is_ascii_whitespace() {
-                if !matches!(
-                    output.last(),
-                    None | Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
-                ) {
-                    output.push(Inline::Space);
-                }
-            } else if ch == '\\'
-                && let Some(escaped) = weavon_core::shared::str_from(tail, 1)
-                    .chars()
-                    .next()
-                    .filter(|ch| {
-                        matches!(
-                            ch,
-                            '*' | '_'
-                                | '#'
-                                | '['
-                                | ']'
-                                | '{'
-                                | '}'
-                                | '\\'
-                                | '\''
-                                | '"'
-                                | '`'
-                                | '+'
-                                | '~'
-                                | '^'
-                                | '|'
-                        )
-                    })
-            {
-                push_char(&mut output, escaped);
-                i += escaped.len_utf8();
-            } else if ch == '{'
-                && let Some(close) = index.attribute_ends.get(i).filter(|close| **close < end)
-                && let Some(length) = self
-                    .attribute(weavon_core::shared::str_range(text, i + 1, *close))
-                    .map(str::len)
-            {
-                self.charge(length as u64)?;
-                let value = self
-                    .attribute(weavon_core::shared::str_range(text, i + 1, *close))
-                    .unwrap_or_default();
-                for ch in value.chars() {
-                    if ch == ' ' {
-                        output.push(Inline::Space);
-                    } else {
-                        push_char(&mut output, ch);
-                    }
-                }
-                i = close + 1;
-                continue;
-            } else if ch == '&'
-                && let Some((entity, length)) = entity(tail)
-            {
-                push_char(&mut output, entity);
-                i += length;
-                continue;
-            } else if ch == '<'
-                && let Some((url, length)) = angle_link(tail)
-            {
-                output.push(Inline::link(
-                    Attr::default(),
-                    vec![Inline::Str(weavon_core::shared::text_from(url))],
-                    Target::new(url, ""),
-                ));
-                i += length;
-                continue;
-            } else if ch == '['
-                && tail.starts_with("[[")
-                && let Some(close) = index
-                    .brackets
-                    .get(i)
-                    .or_else(|| {
-                        let nested = index.brackets.get(i + 1)?;
-                        weavon_core::shared::str_range(text, i, end)
-                            .starts_with("[[[")
-                            .then_some(nested)
-                    })
-                    .filter(|close| **close < end)
-                && let Some(value) =
-                    weavon_core::shared::str_range(text, i + 2, *close).strip_suffix(']')
-            {
-                let (id, label) = value.split_once(',').unwrap_or((value, value));
-                let label = self.inlines(label, depth + 1)?;
-                self.define_label(id, label);
-                output.push(Inline::span(Attr::new(id, vec![], vec![]), vec![]));
-                i = close + 1;
-                continue;
-            } else if let Some((next, inline)) = self.inline_macro(text, index, i, end, depth)? {
-                for node in inline {
-                    if let Inline::Str(value) = node {
-                        if let Some(Inline::Str(text)) = output.last_mut() {
-                            text.push_str(&value);
-                        } else {
-                            output.push(Inline::Str(value));
-                        }
-                    } else {
-                        output.push(node);
-                    }
-                }
-                i = next;
-                continue;
-            } else if let Some((next, inline)) =
-                self.delimited(text, index, i, end, depth, before)?
-            {
-                for node in inline {
-                    if let Inline::Str(value) = node {
-                        if let Some(Inline::Str(text)) = output.last_mut() {
-                            text.push_str(&value);
-                        } else {
-                            output.push(Inline::Str(value));
-                        }
-                    } else {
-                        output.push(node);
-                    }
-                }
-                i = next;
-                continue;
-            } else if !before.is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@'))
-                && (tail.starts_with("http://")
-                    || tail.starts_with("https://")
-                    || tail.starts_with("ftp://"))
-            {
-                let url = tail
-                    .split(|ch: char| {
-                        ch.is_ascii_whitespace() || matches!(ch, '<' | '>' | ']' | '"' | '`')
-                    })
-                    .next()
-                    .unwrap_or(tail)
-                    .trim_end_matches([',', '.', ';', ':', ')', '!', '?']);
-                output.push(Inline::link(
-                    Attr::default(),
-                    vec![Inline::Str(weavon_core::shared::text_from(url))],
-                    Target::new(url, ""),
-                ));
-                i += url.len();
-                continue;
-            } else if ch.is_ascii_alphanumeric()
-                && before.is_none_or(|ch| !email_char(ch))
-                && let Some(email) = email(tail)
-            {
-                output.push(Inline::link(
-                    Attr::default(),
-                    vec![Inline::Str(weavon_core::shared::text_from(email))],
-                    Target::new(email, ""),
-                ));
-                i += email.len();
-                continue;
-            } else if let Some((token, replacement)) = [
-                ("(C)", '©'),
-                ("(R)", '®'),
-                ("(TM)", '™'),
-                ("=>", '⇒'),
-                ("->", '→'),
-                ("<=", '⇐'),
-                ("<-", '←'),
-            ]
-            .into_iter()
-            .find(|(token, _)| tail.starts_with(token))
-            {
-                push_char(&mut output, replacement);
-                i += token.len();
-                continue;
-            } else if tail.starts_with("...") {
-                push_char(&mut output, '…');
-                i += 2;
-            } else if tail.starts_with("--")
-                && !tail.starts_with("---")
-                && before.is_some_and(char::is_alphanumeric)
-                && weavon_core::shared::str_from(tail, 2).starts_with(char::is_alphanumeric)
-            {
-                push_char(&mut output, '—');
-                push_char(&mut output, '\u{200b}');
-                i += 1;
-            } else if ch == '\'' {
-                push_char(&mut output, '’');
+            let at = Cursor {
+                i,
+                ch,
+                tail,
+                before,
+            };
+            i = if let Some(next) = self.line_end(at, hard, &mut output) {
+                next
+            } else if let Some(next) = self.markup_at(text, index, at, end, depth, &mut output)? {
+                next
             } else {
-                push_char(&mut output, ch);
-            }
-            i += ch.len_utf8();
+                typography_at(at, &mut output)
+            };
         }
         if matches!(output.last(), Some(Inline::Space)) {
             output.pop();
         }
         Ok(output)
+    }
+
+    fn line_end(&self, at: Cursor<'_>, hard: bool, output: &mut Vec<Inline>) -> Option<usize> {
+        let Cursor {
+            i,
+            ch,
+            tail,
+            before,
+        } = at;
+        if ch == '\n' {
+            let east_asian = self
+                .options
+                .extensions
+                .contains(Extension::EastAsianLineBreaks)
+                && before.is_some_and(wide)
+                && weavon_core::shared::str_from(tail, 1)
+                    .chars()
+                    .next()
+                    .is_some_and(wide);
+            if matches!(output.last(), Some(Inline::Space)) {
+                output.pop();
+            }
+            if !east_asian || hard {
+                output.push(if hard {
+                    Inline::LineBreak
+                } else {
+                    Inline::SoftBreak
+                });
+            }
+        } else if ch.is_ascii_whitespace() {
+            if !matches!(
+                output.last(),
+                None | Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
+            ) {
+                output.push(Inline::Space);
+            }
+        } else {
+            return None;
+        }
+        Some(i + ch.len_utf8())
+    }
+
+    fn markup_at(
+        &mut self,
+        text: &str,
+        index: &Index,
+        at: Cursor<'_>,
+        end: usize,
+        depth: usize,
+        output: &mut Vec<Inline>,
+    ) -> Result<Option<usize>> {
+        let Cursor {
+            i,
+            ch,
+            tail,
+            before,
+        } = at;
+        if ch == '\\'
+            && let Some(escaped) = weavon_core::shared::str_from(tail, 1)
+                .chars()
+                .next()
+                .filter(|ch| {
+                    matches!(
+                        ch,
+                        '*' | '_'
+                            | '#'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
+                            | '\\'
+                            | '\''
+                            | '"'
+                            | '`'
+                            | '+'
+                            | '~'
+                            | '^'
+                            | '|'
+                    )
+                })
+        {
+            push_char(output, escaped);
+            return Ok(Some(i + escaped.len_utf8() + ch.len_utf8()));
+        }
+        if ch == '{'
+            && let Some(close) = index.attribute_ends.get(i).filter(|close| **close < end)
+            && let Some(length) = self
+                .attribute(weavon_core::shared::str_range(text, i + 1, *close))
+                .map(str::len)
+        {
+            self.charge(length as u64)?;
+            let value = self
+                .attribute(weavon_core::shared::str_range(text, i + 1, *close))
+                .unwrap_or_default();
+            for ch in value.chars() {
+                if ch == ' ' {
+                    output.push(Inline::Space);
+                } else {
+                    push_char(output, ch);
+                }
+            }
+            return Ok(Some(close + 1));
+        }
+        if ch == '&'
+            && let Some((entity, length)) = entity(tail)
+        {
+            push_char(output, entity);
+            return Ok(Some(i + length));
+        }
+        if ch == '<'
+            && let Some((url, length)) = angle_link(tail)
+        {
+            output.push(Inline::link(
+                Attr::default(),
+                vec![Inline::Str(weavon_core::shared::text_from(url))],
+                Target::new(url, ""),
+            ));
+            return Ok(Some(i + length));
+        }
+        if ch == '['
+            && tail.starts_with("[[")
+            && let Some(close) = index
+                .brackets
+                .get(i)
+                .or_else(|| {
+                    let nested = index.brackets.get(i + 1)?;
+                    weavon_core::shared::str_range(text, i, end)
+                        .starts_with("[[[")
+                        .then_some(nested)
+                })
+                .filter(|close| **close < end)
+            && let Some(value) =
+                weavon_core::shared::str_range(text, i + 2, *close).strip_suffix(']')
+        {
+            let (id, label) = value.split_once(',').unwrap_or((value, value));
+            let label = self.inlines(label, depth + 1)?;
+            self.define_label(id, label);
+            output.push(Inline::span(Attr::new(id, vec![], vec![]), vec![]));
+            return Ok(Some(close + 1));
+        }
+        if let Some((next, inline)) = self.inline_macro(text, index, i, end, depth)? {
+            push_merged(output, inline);
+            return Ok(Some(next));
+        }
+        if let Some((next, inline)) = self.delimited(text, index, i, end, depth, before)? {
+            push_merged(output, inline);
+            return Ok(Some(next));
+        }
+        Ok(None)
     }
 
     fn delimited(
@@ -522,199 +475,6 @@ impl State<'_> {
             return Ok(Some((next, nodes)));
         }
         Ok(None)
-    }
-
-    fn inline_macro(
-        &mut self,
-        text: &str,
-        index: &Index,
-        start: usize,
-        end: usize,
-        depth: usize,
-    ) -> Result<Option<(usize, Vec<Inline>)>> {
-        let Some(&(name, stop)) = index.macros.get(start).filter(|(_, stop)| *stop < end) else {
-            return Ok(None);
-        };
-        let body = weavon_core::shared::str_range(text, start + name.len(), end);
-        let (target, open) = if let Some(rest) = body.strip_prefix("pass:[")
-            && let Some(close) = index
-                .brackets
-                .get(start + name.len() + 5)
-                .filter(|i| **i < end)
-            && weavon_core::shared::str_range(text, *close + 1, end).starts_with('[')
-        {
-            (
-                weavon_core::shared::str_to(rest, close - start - name.len() - 6),
-                *close + 1,
-            )
-        } else {
-            (
-                weavon_core::shared::str_range(text, start + name.len(), stop),
-                stop,
-            )
-        };
-        let Some(close) = index
-            .brackets
-            .get(open)
-            .copied()
-            .filter(|close| *close < end)
-        else {
-            return Ok(None);
-        };
-        let value = weavon_core::shared::str_range(text, open + 1, close);
-        let mut url = target.trim_matches('+').to_owned();
-
-        let inline = match name {
-            "footnote:" if target.is_empty() => Inline::Note(vec![Block::Para(
-                self.inline_range(text, index, open + 1, close, depth + 1, false)?,
-            )]),
-            "footnote:" | "footnoteref:" => {
-                let key = if name == "footnoteref:" {
-                    value.split(',').next().unwrap_or("").trim()
-                } else {
-                    target
-                };
-                if !target.is_empty() && !value.is_empty() && name == "footnote:" {
-                    let note = self.inline_range(text, index, open + 1, close, depth + 1, false)?;
-                    let cost = inline_cost(&note);
-                    if !self.notes.iter().any(|(k, _)| k.as_str() == key) {
-                        self.notes
-                            .push((weavon_core::shared::text_from(key), (note, cost)));
-                    }
-                }
-                Inline::raw_inline(
-                    Format(weavon_core::shared::text_from(NOTE)),
-                    weavon_core::shared::text_from(key),
-                )
-            }
-            "latexmath:" | "asciimath:" | "stem:" => {
-                Inline::Math(MathType::InlineMath, weavon_core::shared::text_from(value))
-            }
-            "image:" => self.image(&url, value, depth + 1)?,
-            "xref:" => self.xref(&url, value, depth + 1)?,
-            "pass:" => return Ok(Some((close + 1, html_inlines(self.html(value, depth)?)))),
-            "kbd:" => {
-                let mut nodes = Vec::new();
-                for key in value.split('+') {
-                    if !nodes.is_empty() {
-                        nodes.push(Inline::Str(weavon_core::shared::text_from("+")));
-                    }
-                    nodes.push(strong_span("kbd", key.into()));
-                }
-                return Ok(Some((close + 1, nodes)));
-            }
-            "btn:" => strong_span("button", weavon_data::concat3("[", value, "]")),
-            "menu:" => strong_span(
-                "menu",
-                std::iter::once(target)
-                    .chain(value.split('>'))
-                    .map(str::trim)
-                    .collect::<Vec<_>>()
-                    .join("\u{a0}›\u{a0}"),
-            ),
-            "icon:" => {
-                let mut parsed = attrs::Attributes::default();
-                parsed.parse(value);
-                parsed
-                    .attr
-                    .classes
-                    .push(weavon_core::shared::text_from("icon"));
-                Inline::image(
-                    parsed.attr,
-                    vec![],
-                    Target::new(weavon_data::concat3("./images/icons/", &url, ".png"), ""),
-                )
-            }
-            _ => {
-                if !matches!(name, "link:" | "mailto:") {
-                    url.insert_str(0, name);
-                }
-                let mut attr = Attr::default();
-                let label = if value.is_empty() {
-                    vec![Inline::Str(weavon_core::shared::text_from(url.as_str()))]
-                } else if value.starts_with('"')
-                    && let Some((label, options)) =
-                        weavon_core::shared::str_from(value, 1).split_once('"')
-                {
-                    let mut parsed = attrs::Attributes::default();
-                    parsed.parse(options.trim_start_matches(','));
-                    attr = parsed.finish();
-                    self.inlines(label, depth + 1)?
-                } else {
-                    self.inline_range(text, index, open + 1, close, depth + 1, false)?
-                };
-                Inline::link(attr, label, Target::new(url, ""))
-            }
-        };
-        Ok(Some((close + 1, vec![inline])))
-    }
-
-    pub(super) fn image(&mut self, path: &str, value: &str, _depth: usize) -> Result<Inline> {
-        let mut fields = attrs::fields(value);
-        let mut label = String::new();
-        let mut attr = Attr::default();
-        let mut title = String::new();
-        for (index, field) in fields.by_ref().enumerate() {
-            let field = field.trim();
-            let (key, value) = field.split_once('=').unwrap_or({
-                (
-                    match index {
-                        0 => "alt",
-                        1 => "width",
-                        2 => "height",
-                        _ => "",
-                    },
-                    field,
-                )
-            });
-            let value = attrs::unquote(value);
-            match key {
-                "alt" => label = value.into(),
-                "title" => title = value.into(),
-                "width" | "height" => {
-                    let number =
-                        value.trim_end_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
-                    if !number.is_empty() {
-                        attr.attributes.push((
-                            weavon_core::shared::text_from(key),
-                            weavon_core::shared::text_owned(weavon_data::concat2(number, "px")),
-                        ));
-                    }
-                }
-                "role" => attr.classes.extend(value.split_whitespace().map(Text::new)),
-                _ if !key.is_empty() => attr.attributes.push((
-                    weavon_core::shared::text_from(key),
-                    weavon_core::shared::text_from(value),
-                )),
-                _ => {}
-            }
-        }
-        Ok(Inline::image(
-            attr,
-            label
-                .split_whitespace()
-                .enumerate()
-                .flat_map(|(i, word)| {
-                    (i > 0)
-                        .then_some(Inline::Space)
-                        .into_iter()
-                        .chain(std::iter::once(Inline::Str(
-                            weavon_core::shared::text_from(word),
-                        )))
-                })
-                .collect(),
-            Target::new(path, title),
-        ))
-    }
-
-    fn xref(&mut self, key: &str, label: &str, depth: usize) -> Result<Inline> {
-        if label.is_empty() {
-            return Ok(Inline::raw_inline(
-                Format(weavon_core::shared::text_from(REFERENCE)),
-                weavon_core::shared::text_from(key),
-            ));
-        }
-        Ok(link(key, self.inlines(label.trim(), depth)?))
     }
 
     pub(super) fn paragraph(
@@ -852,6 +612,91 @@ fn link(key: &str, label: Vec<Inline>) -> Inline {
         label,
         Target::new(weavon_data::concat2("#", key), ""),
     )
+}
+
+fn typography_at(at: Cursor<'_>, output: &mut Vec<Inline>) -> usize {
+    let Cursor {
+        i,
+        ch,
+        tail,
+        before,
+    } = at;
+    if !before.is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@'))
+        && (tail.starts_with("http://")
+            || tail.starts_with("https://")
+            || tail.starts_with("ftp://"))
+    {
+        let url = tail
+            .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '<' | '>' | ']' | '"' | '`'))
+            .next()
+            .unwrap_or(tail)
+            .trim_end_matches([',', '.', ';', ':', ')', '!', '?']);
+        output.push(Inline::link(
+            Attr::default(),
+            vec![Inline::Str(weavon_core::shared::text_from(url))],
+            Target::new(url, ""),
+        ));
+        return i + url.len();
+    }
+    if ch.is_ascii_alphanumeric()
+        && before.is_none_or(|ch| !email_char(ch))
+        && let Some(email) = email(tail)
+    {
+        output.push(Inline::link(
+            Attr::default(),
+            vec![Inline::Str(weavon_core::shared::text_from(email))],
+            Target::new(email, ""),
+        ));
+        return i + email.len();
+    }
+    if let Some((token, replacement)) = [
+        ("(C)", '©'),
+        ("(R)", '®'),
+        ("(TM)", '™'),
+        ("=>", '⇒'),
+        ("->", '→'),
+        ("<=", '⇐'),
+        ("<-", '←'),
+    ]
+    .into_iter()
+    .find(|(token, _)| tail.starts_with(token))
+    {
+        push_char(output, replacement);
+        return i + token.len();
+    }
+    let skip = if tail.starts_with("...") {
+        push_char(output, '…');
+        2
+    } else if tail.starts_with("--")
+        && !tail.starts_with("---")
+        && before.is_some_and(char::is_alphanumeric)
+        && weavon_core::shared::str_from(tail, 2).starts_with(char::is_alphanumeric)
+    {
+        push_char(output, '—');
+        push_char(output, '\u{200b}');
+        1
+    } else if ch == '\'' {
+        push_char(output, '’');
+        0
+    } else {
+        push_char(output, ch);
+        0
+    };
+    i + skip + ch.len_utf8()
+}
+
+fn push_merged(output: &mut Vec<Inline>, nodes: Vec<Inline>) {
+    for node in nodes {
+        if let Inline::Str(value) = node {
+            if let Some(Inline::Str(text)) = output.last_mut() {
+                text.push_str(&value);
+            } else {
+                output.push(Inline::Str(value));
+            }
+        } else {
+            output.push(node);
+        }
+    }
 }
 
 fn push_char(output: &mut Vec<Inline>, ch: char) {

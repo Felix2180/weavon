@@ -209,6 +209,7 @@ input[type="checkbox"] { accent-color: var(--ink); width: 15px; height: 15px; ma
   position: fixed; left: 0; right: 0; top: calc(var(--bar-h) - 1px); height: 1px; z-index: 61; pointer-events: none;
   background: var(--ink); transform-origin: 0 50%; transform: scaleX(var(--scroll-progress, 0));
 }
+html { scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
 .topbar {
   position: sticky; top: 0; z-index: 60; height: var(--bar-h); padding-top: var(--safe-t);
   display: flex; align-items: center; background: var(--bg); border-bottom: 1px solid var(--rule);
@@ -398,9 +399,9 @@ pre code { background: none; padding: 0; color: inherit; font: inherit; }
 .seg:not(.has-indicator) button[aria-selected="true"], .seg:not(.has-indicator) button[aria-checked="true"], .tab-list:not(.has-indicator) button[aria-selected="true"] { background: var(--wash); }
 .seg-pill, .tab-indicator {
   position: absolute; top: 0; left: 0; z-index: 0; border-radius: 6px; pointer-events: none; background: color-mix(in srgb, var(--ink) 11%, transparent);
-  width: var(--w, 0); height: var(--h, 0); transform: translate(var(--x, 0), var(--y, 0));
+  transform-origin: 0 0;
 }
-.pill-ready > .seg-pill { transition: transform 0.36s var(--spring), width 0.36s var(--spring), height 0.36s var(--spring), opacity 0.14s var(--ease); }
+.pill-ready > .seg-pill { transition: opacity 0.14s var(--ease); }
 .seg button .num { color: var(--ink-3); font-size: 12px; }
 .panel-label { display: none; font: 500 13px/18px var(--mono); color: var(--ink-3); margin-bottom: 6px; }
 :root:not(.js) .panel-label { display: block; }
@@ -916,6 +917,7 @@ pre code { background: none; padding: 0; color: inherit; font: inherit; }
 html.js .float-dock.at-hero, html.js .float-dock.at-top { translate: -50% 18px; opacity: 0; pointer-events: none; }
 .float-dock.js-placed { left: 0; translate: 0 0; }
 html.js .float-dock.js-placed.at-hero, html.js .float-dock.js-placed.at-top { translate: 0 18px; }
+html.js .float-dock.js-placed:has(:focus-visible) { translate: 0 0; opacity: 1; pointer-events: auto; }
 .float-dock.inv { --bg: var(--i-bg); --ink: var(--i-ink); --ink-3: var(--i-ink-3); --rule: var(--i-rule); }
 .float-dock a, .float-dock button {
   position: relative; z-index: 1; display: inline-flex; align-items: center; flex: none;
@@ -926,7 +928,7 @@ html.js .float-dock.js-placed.at-hero, html.js .float-dock.js-placed.at-top { tr
 .float-dock .dk-n { font-weight: 400; }
 .float-dock .lbl { display: inline-block; overflow: hidden; width: 0; opacity: 0; color: inherit; }
 .float-dock .lbl::before { content: ""; display: inline-block; width: 8px; }
-html:not(.js) .float-dock a.on .lbl { width: auto; opacity: 1; }
+.float-dock .lbl.expanded, html:not(.js) .float-dock a.on .lbl { width: auto; opacity: 1; }
 .float-dock a.on { color: var(--ink); }
 .float-dock a.is-hot, .float-dock button.is-hot { color: var(--bg); }
 @media (hover: hover) and (pointer: fine) {
@@ -934,7 +936,7 @@ html:not(.js) .float-dock a.on .lbl { width: auto; opacity: 1; }
   .float-dock a.is-hot:hover, .float-dock button.is-hot:hover { color: var(--bg); }
 }
 .float-dock .dock-knob {
-  position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 0; width: 0; border-radius: 999px;
+  transform-origin: 0 50%; position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 0; width: 0; border-radius: 999px;
   background: var(--ink); pointer-events: none; opacity: 0; transition: opacity 0.18s var(--ease), background-color 0.22s var(--ease);
 }
 .float-dock .dock-knob.is-live { opacity: 1; }
@@ -966,6 +968,7 @@ html:not(.js) .float-dock a.on .lbl { width: auto; opacity: 1; }
     -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
   }
   .nav::-webkit-scrollbar { display: none; }
+  .nav:focus-within, .nav[data-end] { -webkit-mask-image: none; mask-image: none; }
   .nav a, .nav-ext { flex: none; }
 }
 @media (max-width: 900px) and (pointer: fine) {
@@ -1143,6 +1146,18 @@ html:not(.js) .kbd:active, html:not(.js) .race-replay:active, html:not(.js) .rac
 .chapter-links a:active, .footer-nav a:active, .crumbs a:active, .nf-list a:active, .related-card:active .related-title, .fold > summary:active, .faq-item summary:active, .pal li button:active { color: var(--ink); opacity: 0.72; }
 .icon-btn:active, .pane-button:active, .copy-btn:active, .copy-button:active, .is-pressed.icon-btn, .is-pressed.pane-button, .is-pressed.copy-btn, .is-pressed.copy-button { background: var(--wash); }
 .cbar:active { background: var(--wash); }
+
+@media (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .rule-grip { position: absolute; z-index: 1; inset: auto 0 -12px; height: 24px; touch-action: pan-x pinch-zoom; }
+  .rule-grip.top { top: -12px; bottom: auto; }
+}
+.wv-w { white-space: nowrap; }
+.wv { display: inline-block; }
+.pluck { display: block; position: absolute; left: 0; top: 0; height: 120px; pointer-events: none; background: var(--ink); }
+.pluck.is-soft { background: var(--rule); }
+.sec-head.is-plucked::after { visibility: hidden; }
+.mast.is-plucked { border-bottom-color: transparent; }
+.article > section.is-plucked, .colo-line.is-plucked, .colo-rule.is-plucked { border-top-color: transparent; }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

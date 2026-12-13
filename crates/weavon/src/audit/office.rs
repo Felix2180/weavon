@@ -15,6 +15,7 @@ pub(super) fn scan(
     context: &Context,
 ) -> Result<Vec<LossEvent>> {
     use weavon_archive::zip::{Archive, ArchiveLimits};
+    use weavon_core::FormatId;
 
     let Ok(mut archive) = Archive::open(bytes, ArchiveLimits::from_limits(&context.limits)) else {
         return Ok(Vec::new());
@@ -29,10 +30,10 @@ pub(super) fn scan(
         Some(String::from_utf8_lossy(&bytes).into_owned())
     };
     let check = || context.check_deadline();
-    match format {
-        "docx" => rules::docx(&mut part, reader_options, &check),
-        "pptx" => rules::pptx(&mut part, &names, &check),
-        "odt" => rules::odt(&mut part, &check),
+    match FormatId::from_name(format) {
+        Some(FormatId::Docx) => rules::docx(&mut part, reader_options, &check),
+        Some(FormatId::Pptx) => rules::pptx(&mut part, &names, &check),
+        Some(FormatId::Odt) => rules::odt(&mut part, &check),
         _ => Ok(Vec::new()),
     }
 }

@@ -273,6 +273,9 @@ def _bind(lib: ctypes.CDLL) -> None:
     if hasattr(lib, "weavon_convert_ex"):
         lib.weavon_convert_ex.argtypes = [buf, size, text, text, ctypes.POINTER(_ConvertOptions)]
         lib.weavon_convert_ex.restype = _Result
+    if hasattr(lib, "weavon_convert_with_reference_doc"):
+        lib.weavon_convert_with_reference_doc.argtypes = [buf, size, text, text, ctypes.POINTER(_ConvertOptions), buf, size]
+        lib.weavon_convert_with_reference_doc.restype = _Result
     lib.weavon_result_free.argtypes = [ctypes.POINTER(_Result)]
     lib.weavon_result_free.restype = None
 
@@ -424,12 +427,14 @@ class WeavonClient:
         toc: bool = False,
         timeout_ms: int = 0,
         cancel_token: Any = None,
+        reference_doc: Optional[bytes] = None,
     ) -> bytes:
         """Converts a document and returns the output bytes.
 
         With no ``from_format``, native mode sniffs the input and compat mode
         uses ``markdown``. ``main_content``, ``clean`` and ``base_url`` have
-        an effect only in native mode.
+        an effect only in native mode. Pass DOCX, ODT, or PPTX style data
+        as bytes in ``reference_doc``.
         """
         data = _source_bytes(source)
         to_c = _c_string(to_format, "to_format")
@@ -449,7 +454,7 @@ class WeavonClient:
                 c_token = get_handle(self._lib)
         default_math = math is None or (mode == CompatMode.NATIVE and math == "mathml")
         needs_ex = bool(standalone) or bool(toc) or not default_math or timeout_val > 0 or c_token is not None
-        if needs_ex:
+        if needs_ex or reference_doc is not None:
             if not hasattr(self._lib, "weavon_convert_ex"):
                 raise WeavonInvalidArgError(
                     "standalone, toc, custom math, timeout_ms, and cancel_token require libweavon_c 0.3.0 or newer (weavon_convert_ex).",
@@ -467,7 +472,15 @@ class WeavonClient:
                 math_method=math_c,
                 table_of_contents=int(bool(toc)),
             )
-            return self._call("weavon_convert_ex", data, len(data), from_c, to_c, ctypes.byref(opts))
+            args = (data, len(data), from_c, to_c, ctypes.byref(opts))
+            if reference_doc is not None:
+                if not hasattr(self._lib, "weavon_convert_with_reference_doc"):
+                    raise WeavonInvalidArgError(
+                        "reference_doc requires libweavon_c 0.3.1 or newer.", _ERR_INVALID_ARG
+                    )
+                reference = _source_bytes(reference_doc, "reference_doc")
+                return self._call("weavon_convert_with_reference_doc", *args, reference, len(reference))
+            return self._call("weavon_convert_ex", *args)
         if main_content or clean or base_c is not None:
             return self._call(
                 "weavon_convert_with_options",

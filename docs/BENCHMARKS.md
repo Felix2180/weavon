@@ -5,7 +5,7 @@ can also compare two programs, for example a branch and `main`. Gate 6 of
 `docs/CONTRIBUTING.md` uses this comparison, and the gate requires that the
 benchmarks of the changed paths are not more than 5% slower than `main`.
 
-## <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->
+## <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact -->
 
 Each number in this section comes from a committed result file of
 `tools/bench/suite.py`. One run of `.github/workflows/benchmarks.yml` writes
@@ -42,7 +42,7 @@ measured on <!-- fact:wall_date -->2026-12-08<!-- /fact --> for commit `<!-- fac
 `docx-json` uses a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> compressed DOCX file. `-nohl` disables syntax
 highlighting.
 
-| Workload | Input | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
+| Workload | Input | <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
 | --- | ---: | ---: | ---: | ---: |
 | `cm-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.cm-json.weavon_ms_num -->32.50<!-- /fact --> / <!-- fact:wall.cm-json.weavon_rss_num -->24.8<!-- /fact --> | <!-- fact:wall.cm-json.pandoc_ms_num -->1,537.08<!-- /fact --> / <!-- fact:wall.cm-json.pandoc_rss_num -->235.4<!-- /fact --> | <!-- fact:wall.cm-json.speedup_x -->47.3x<!-- /fact --> |
 | `html-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.html-json.weavon_ms_num -->17.38<!-- /fact --> / <!-- fact:wall.html-json.weavon_rss_num -->18.9<!-- /fact --> | <!-- fact:wall.html-json.pandoc_ms_num -->1,300.73<!-- /fact --> / <!-- fact:wall.html-json.pandoc_rss_num -->353.4<!-- /fact --> | <!-- fact:wall.html-json.speedup_x -->74.8x<!-- /fact --> |
@@ -56,7 +56,7 @@ highlighting.
 | `latex-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.latex-json.weavon_ms_num -->22.76<!-- /fact --> / <!-- fact:wall.latex-json.weavon_rss_num -->18.2<!-- /fact --> | <!-- fact:wall.latex-json.pandoc_ms_num -->1,021.19<!-- /fact --> / <!-- fact:wall.latex-json.pandoc_rss_num -->152.6<!-- /fact --> | <!-- fact:wall.latex-json.speedup_x -->44.9x<!-- /fact --> |
 | `docx-json` | <!-- fact:wall_input_docx -->106 KB<!-- /fact --> | <!-- fact:wall.docx-json.weavon_ms_num -->25.36<!-- /fact --> / <!-- fact:wall.docx-json.weavon_rss_num -->14.5<!-- /fact --> | <!-- fact:wall.docx-json.pandoc_ms_num -->1,823.84<!-- /fact --> / <!-- fact:wall.docx-json.pandoc_rss_num -->362.0<!-- /fact --> | <!-- fact:wall.docx-json.speedup_x -->71.9x<!-- /fact --> |
 
-<!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> is <!-- fact:speed_geomean_x -->53x<!-- /fact --> faster than <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> as the geometric mean of these
+<!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> is <!-- fact:speed_geomean_x -->53x<!-- /fact --> faster than <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> as the geometric mean of these
 <!-- fact:wall_count -->11<!-- /fact --> workloads, and <!-- fact:speed_range -->27x to 115x<!-- /fact --> faster on single workloads. It uses
 <!-- fact:rss_range -->8x to 29x<!-- /fact --> lower peak RSS, with <!-- fact:wall_of -->11 of 11<!-- /fact --> outputs byte-identical to <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> under
 `--compat=pandoc`. Cold start (`--version`) takes <!-- fact:cold_start_ms -->8.66 ms<!-- /fact --> and
@@ -70,14 +70,14 @@ highlighting.
 | Linux x86_64 | <!-- fact:bench.linux-x86_64.machine -->a GitHub Actions ubuntu24 runner with Intel(R) Xeon(R) 6975P-C, 4 cores, and Linux 7.0.0-1018-aws<!-- /fact --> | <!-- fact:bench.linux-x86_64.speed_geomean_x -->50x<!-- /fact --> | <!-- fact:bench.linux-x86_64.speed_range -->32x to 84x<!-- /fact --> | <!-- fact:bench.linux-x86_64.rss_range -->7x to 18x<!-- /fact --> | `benchmarks/results/4aad83e-linux-x86_64.json` |
 | Windows x86_64 | <!-- fact:bench.windows-x86_64.machine -->a GitHub Actions win25-vs2026 runner with AMD EPYC 9V74 80-Core Processor, 4 cores, and Windows 2025Server<!-- /fact --> | <!-- fact:bench.windows-x86_64.speed_geomean_x -->37x<!-- /fact --> | <!-- fact:bench.windows-x86_64.speed_range -->20x to 73x<!-- /fact --> | <!-- fact:bench.windows-x86_64.rss_range -->6x to 22x<!-- /fact --> | `benchmarks/results/4aad83e-windows-x86_64.json` |
 
-### Binary size of <!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->
+### Binary size
 
 | Build | Size |
 | --- | ---: |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, shipped macOS ARM64 `dist` binary | <!-- fact:binary_size_b -->8,979,200 B<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->, <!-- fact:binary_size_mib -->8.56 MiB<!-- /fact -->) |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist`) | <!-- fact:wasm.core_dist.raw_b -->4,745,115 B<!-- /fact --> (<!-- fact:wasm.core_dist.raw_mb -->4.75 MB<!-- /fact -->, <!-- fact:wasm.core_dist.gzip_mb -->1.94 MB<!-- /fact --> with gzip) |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | <!-- fact:wasm.pdf_dist_wasm.raw_b -->5,989,385 B<!-- /fact --> (<!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.99 MB<!-- /fact -->, <!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.59 MB<!-- /fact --> with gzip) |
-| <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist-wasm`) | <!-- fact:wasm.core_dist_wasm.raw_b -->4,467,088 B<!-- /fact --> (<!-- fact:wasm.core_dist_wasm.raw_mb -->4.47 MB<!-- /fact -->, <!-- fact:wasm.core_dist_wasm.gzip_mb -->1.85 MB<!-- /fact --> with gzip) |
+| <!-- fact:release_binary_release_v -->Weavon v0.3.0<!-- /fact -->, shipped macOS ARM64 `dist` binary | <!-- fact:binary_size_b -->8,979,200 B<!-- /fact --> (<!-- fact:binary_size_mb -->8.98 MB<!-- /fact -->, <!-- fact:binary_size_mib -->8.56 MiB<!-- /fact -->) |
+| <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist`) | <!-- fact:wasm.core_dist.raw_b -->4,745,115 B<!-- /fact --> (<!-- fact:wasm.core_dist.raw_mb -->4.75 MB<!-- /fact -->, <!-- fact:wasm.core_dist.gzip_mb -->1.94 MB<!-- /fact --> with gzip) |
+| <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` with `--features pdf` (`dist-wasm`) | <!-- fact:wasm.pdf_dist_wasm.raw_b -->5,989,385 B<!-- /fact --> (<!-- fact:wasm.pdf_dist_wasm.raw_mb -->5.99 MB<!-- /fact -->, <!-- fact:wasm.pdf_dist_wasm.gzip_mb -->2.59 MB<!-- /fact --> with gzip) |
+| <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact -->, `weavon_wasm.wasm` core (`dist-wasm`) | <!-- fact:wasm.core_dist_wasm.raw_b -->4,467,088 B<!-- /fact --> (<!-- fact:wasm.core_dist_wasm.raw_mb -->4.47 MB<!-- /fact -->, <!-- fact:wasm.core_dist_wasm.gzip_mb -->1.85 MB<!-- /fact --> with gzip) |
 
 Three changes keep the binary small.
 
@@ -91,11 +91,11 @@ Three changes keep the binary small.
   builds use smaller linker settings.
 
 The release workflow builds binaries for all <!-- fact:release_targets -->7<!-- /fact --> targets alongside five C ABI
-shared library archives for the `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` GitHub Release assets.
+shared library archives for the `<!-- fact:release_binary_version_v -->v0.3.0<!-- /fact -->` GitHub Release assets.
 
-#### Published <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> release binaries across platforms
+#### Published <!-- fact:release_binary_version_v -->v0.3.0<!-- /fact --> release binaries across platforms
 
-Measured directly from the published `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` GitHub Release archives.
+Measured directly from the published `<!-- fact:release_binary_version_v -->v0.3.0<!-- /fact -->` GitHub Release archives.
 
 | Platform | Target | Binary | Binary size | Archive | Archive size |
 | --- | --- | --- | ---: | --- | ---: |
@@ -114,7 +114,7 @@ time and the median peak RSS of <!-- fact:pdf_runs -->11<!-- /fact --> interleav
 compile their own source files, and Weavon and Pandoc convert the same
 Markdown file.
 
-| Workload | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Typst | Tectonic | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Typst | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
+| Workload | <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Typst | Tectonic | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Typst | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Cold start (`--version`) | <!-- fact:pdf.cold-start.weavon-embedded.ms -->3.75 ms<!-- /fact --> / <!-- fact:pdf.cold-start.weavon-embedded.mib -->2.3 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.typst.ms -->6.00 ms<!-- /fact --> / <!-- fact:pdf.cold-start.typst.mib -->5.3 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.tectonic.ms -->7.38 ms<!-- /fact --> / <!-- fact:pdf.cold-start.tectonic.mib -->6.0 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.pandoc-typst.ms -->55.13 ms<!-- /fact --> / <!-- fact:pdf.cold-start.pandoc-typst.mib -->34.0 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.pandoc-tectonic.ms -->74.13 ms<!-- /fact --> / <!-- fact:pdf.cold-start.pandoc-tectonic.mib -->34.2 MiB<!-- /fact --> |
 | Short note (1 page) | <!-- fact:pdf.short-note.weavon-embedded.ms -->40.46 ms<!-- /fact --> / <!-- fact:pdf.short-note.weavon-embedded.mib -->10.7 MiB<!-- /fact --> | <!-- fact:pdf.short-note.typst.ms -->112.31 ms<!-- /fact --> / <!-- fact:pdf.short-note.typst.mib -->38.5 MiB<!-- /fact --> | <!-- fact:pdf.short-note.tectonic.ms -->341.72 ms<!-- /fact --> / <!-- fact:pdf.short-note.tectonic.mib -->225.0 MiB<!-- /fact --> | <!-- fact:pdf.short-note.pandoc-typst.ms -->222.43 ms<!-- /fact --> / <!-- fact:pdf.short-note.pandoc-typst.mib -->107.9 MiB<!-- /fact --> | <!-- fact:pdf.short-note.pandoc-tectonic.ms -->1,750.65 ms<!-- /fact --> / <!-- fact:pdf.short-note.pandoc-tectonic.mib -->257.7 MiB<!-- /fact --> |

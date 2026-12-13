@@ -91,6 +91,7 @@ SELF_CHECK_FILES = {
 OLD_NAME_CHECKER_FILES = SELF_CHECK_FILES | {
     "scripts/gate.py",
     "scripts/test_gate.py",
+    "tools/changelog/join.py",
     "tools/measure/test_site_seo.py",
     "tools/measure/tests/test_licence_scan.py",
 }
@@ -119,6 +120,8 @@ FACTS_CHECK_FILES = {
 DEFAULT_BASELINE_REL = "tools/repo-hygiene-baseline.json"
 
 CHANGELOG_HISTORY_HEADING_RE = re.compile(r"^##\s+\[?v?0\.[12]\.\d+")
+# A closed row of docs/ISSUES.md is history only when it names the release that closed it.
+CLOSED_IN_RELEASE_RE = re.compile(r"\bClosed in v\d+\.\d+\.\d+\b")
 BENCHMARKS_HISTORY_HEADING_RE = re.compile(
     r"^##\s+(?:Weavon v0\.[12]\.\d+|Size and speed of v0\.[12]\.\d+|First 0\.[12]\.\d+ measurement|Release 0\.[12]\.\d+)"
 )
@@ -309,7 +312,8 @@ def check_pandoc_version(root: Path) -> list[str]:
             if rel == "docs/BENCHMARKS.md" and line.startswith("## "):
                 in_benchmarks_history = bool(BENCHMARKS_HISTORY_HEADING_RE.match(line))
 
-            if in_changelog_history or in_issues_closed or in_benchmarks_history or idx in facts_history:
+            closed_in_release = in_issues_closed and CLOSED_IN_RELEASE_RE.search(line)
+            if in_changelog_history or closed_in_release or in_benchmarks_history or idx in facts_history:
                 continue
 
             if is_rs and not line.lstrip().startswith(("//", "/*", "* ")):

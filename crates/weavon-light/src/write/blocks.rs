@@ -1,10 +1,12 @@
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, ColWidth, Inline};
+use weavon_core::FormatId;
 use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
 use weavon_layout as layout;
 use weavon_layout::{Doc, Parts, literal};
 
+use super::lists::{complex_list, textile_list_style};
 use super::vimdoc::vim_heading_case;
 use super::{State, html_attribute, textile_attributes};
 use crate::Format;
@@ -24,12 +26,12 @@ impl<'a, 'd> State<'a, 'd> {
         while let Some(block) = blocks.next() {
             let next = if self.format == Format::T2t
                 && let Block::RawBlock(b) = block
-                && b.0.as_str() == "html"
+                && b.0.as_str() == FormatId::Html
             {
                 let (_, text) = &**b;
                 let mut raw = text.trim_end_matches('\n').to_owned();
                 while let Some(Block::RawBlock(b)) = blocks.peek()
-                    && b.0.as_str() == "html"
+                    && b.0.as_str() == FormatId::Html
                 {
                     let (_, extra) = &**b;
                     raw.push('\n');
@@ -42,7 +44,7 @@ impl<'a, 'd> State<'a, 'd> {
             };
             if next.is_empty() {
                 skipped_tex |= matches!(self.format, Format::Textile | Format::T2t)
-                    && matches!(block, Block::RawBlock(b) if matches!(b.0.as_str(), "tex" | "latex"));
+                    && matches!(block, Block::RawBlock(b) if b.0.as_str() == FormatId::Latex || b.0.as_str() == "tex");
                 continue;
             }
             let next = if self.format == Format::Muse && muse_blank_before(block) {
@@ -51,10 +53,10 @@ impl<'a, 'd> State<'a, 'd> {
                 next
             };
             let extra_blank = usize::from(std::mem::take(&mut skipped_tex));
-            let plain = if matches!(self.format, Format::Vimdoc | Format::Muse) {
-                previous.is_some_and(ends_plain)
-            } else {
-                matches!(previous, Some(Block::Plain(_)))
+            let plain = match self.format {
+                Format::Vimdoc | Format::Muse => previous.is_some_and(ends_plain),
+                Format::Haddock => matches!(previous, Some(Block::Plain(_) | Block::RawBlock(..))),
+                _ => matches!(previous, Some(Block::Plain(_))),
             };
             if plain && !(self.format == Format::Muse && matches!(block, Block::RawBlock(..)))
                 || (self.format == Format::Vimdoc && matches!(previous, Some(Block::CodeBlock(..))))
@@ -139,11 +141,12 @@ impl<'a, 'd> State<'a, 'd> {
                 let (level, attr, xs) = &**b;
                 self.header(*level, attr, xs)?
             }
+            // Pandoc puts a blank line before a Haddock rule.
             Block::HorizontalRule => literal(match f {
                 Textile => "<hr />".into(),
                 Muse => "----".into(),
                 T2t => "--------------------".into(),
-                Haddock => "_".repeat(self.columns),
+                Haddock => return Ok(layout::blankline() + literal("_".repeat(self.columns))),
                 Vimdoc => self.vim_rule(),
                 Opml => String::new(),
             }),
@@ -166,7 +169,7 @@ impl<'a, 'd> State<'a, 'd> {
                         text,
                         end,
                     ))
-                } else if format.as_str() == "html" && f == Textile
+                } else if format.as_str() == FormatId::Html && f == Textile
                     || Format::get(format.as_str()) == Some(f)
                 {
                     literal(text)
@@ -403,7 +406,7 @@ impl<'a, 'd> State<'a, 'd> {
         }))
     }
 
-    fn code_block(&self, attr: &Attr, code: &str) -> Doc {
+    pub(super) fn code_block(&self, attr: &Attr, code: &str) -> Doc {
         let lang = attr.classes.first().map_or("", weavon_ast::Text::as_str);
         literal(match self.format {
             Format::Textile if !textile_native_code(code) => {
@@ -441,17 +444,9 @@ impl<'a, 'd> State<'a, 'd> {
                     };
                 weavon_data::concat5(open, "\n", code, newline, close)
             }
-            Format::Haddock => code
-                .lines()
-                .map(|s| {
-                    if s.is_empty() {
-                        ">".into()
-                    } else {
-                        weavon_data::concat2("> ", s)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
+            Format::Haddock => {
+                return layout::prefixed("> ", literal(code));
+            }
             Format::Vimdoc => {
                 return literal(weavon_data::concat4(
                     ">",
@@ -462,241 +457,6 @@ impl<'a, 'd> State<'a, 'd> {
                 .above(layout::flush(literal("<")));
             }
             _ => code.into(),
-        })
-    }
-
-    pub(super) fn list(
-        &mut self,
-        items: &'d [Vec<Block>],
-        ordered: Option<weavon_ast::ListAttributes>,
-    ) -> Result<Doc> {
-        use Format::*;
-        let mut out = Doc::default();
-        let kind = if ordered.is_some() { "#" } else { "*" };
-        self.list.push(kind);
-        let loose = matches!(self.format, Haddock | Vimdoc)
-            && items
-                .iter()
-                .any(|item| matches!(item.first(), Some(Block::Para(_))));
-        for (index, blocks) in items.iter().enumerate() {
-            let prefix = match self.format {
-                Textile => match ordered {
-                    Some(attr) if index == 0 && attr.start > 1 => {
-                        weavon_data::wrap_i64(&self.list.concat(), attr.start, " ")
-                    }
-                    _ => weavon_data::concat2(&(self.list.concat()), " "),
-                },
-                Muse | Haddock | Vimdoc => {
-                    let pad = if self.format == Muse && self.list.len() == 1 {
-                        " "
-                    } else {
-                        ""
-                    };
-                    if let Some(attr) = ordered {
-                        let n = attr.start.saturating_add(index as i64);
-                        let marker = list_marker(attr, n, self.format);
-                        if self.format == Haddock {
-                            format!("{marker:4}")
-                        } else {
-                            weavon_data::concat3(pad, &marker, " ")
-                        }
-                    } else if self.format == Haddock {
-                        "-   ".into()
-                    } else {
-                        weavon_data::concat2(pad, "- ")
-                    }
-                }
-                T2t => {
-                    if ordered.is_some() {
-                        "+ ".into()
-                    } else {
-                        "- ".into()
-                    }
-                }
-                Opml => "- ".into(),
-            };
-            let mut item = Doc::default();
-            for (i, block) in blocks.iter().enumerate() {
-                let body = self.block(block)?;
-                let nested = matches!(block, Block::BulletList(_) | Block::OrderedList(..));
-                if i == 0 {
-                    item = if nested {
-                        literal(prefix.trim_end()).above(body)
-                    } else if self.format == Textile {
-                        literal(prefix.as_str()) + body
-                    } else if self.format == T2t {
-                        let rendered = self.render_unwrapped(&body)?;
-                        let trimmed = rendered.trim_end_matches([' ', '\n']);
-                        literal(prefix.as_str()) + literal(trimmed)
-                    } else {
-                        self.charge_generated(prefix.len())?;
-                        let body = if self.format == Muse && muse_blank_before(block) {
-                            layout::blankline() + body
-                        } else {
-                            body
-                        };
-                        layout::hang(prefix.len(), literal(prefix.as_str()), body)
-                    };
-                } else {
-                    let indent = if self.format == Textile || self.format == T2t && !nested {
-                        0
-                    } else {
-                        prefix.len()
-                    };
-                    self.charge_generated(indent)?;
-                    let body = layout::nest(indent, body);
-                    item = if self.format == T2t
-                        || nested
-                            && !(matches!(self.format, Muse | Haddock | Vimdoc)
-                                && matches!(blocks.first(), Some(Block::Para(_))))
-                    {
-                        item.above(body)
-                    } else {
-                        item.above_blank(body)
-                    };
-                }
-            }
-            if blocks.is_empty() {
-                // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> keeps the space after the marker of an empty
-                // Textile item.
-                item = if self.format == Textile {
-                    literal(prefix.as_str())
-                } else {
-                    literal(prefix.trim_end())
-                };
-            }
-            out = if loose {
-                out.above_blank(item)
-            } else {
-                out.above(item)
-            };
-        }
-        self.list.pop();
-        Ok(out)
-    }
-
-    fn definitions(&mut self, items: &'d [(Vec<Inline>, Vec<Vec<Block>>)]) -> Result<Doc> {
-        let mut out = Doc::default();
-        let loose = matches!(self.format, Format::Haddock | Format::Vimdoc)
-            && items
-                .iter()
-                .flat_map(|(_, definitions)| definitions)
-                .any(|blocks| matches!(blocks.first(), Some(Block::Para(_))));
-        for (term, definitions) in items {
-            let term = match (self.format, term.as_slice()) {
-                (Format::Vimdoc, [Inline::Code(b)]) if !b.0.id.is_empty() => {
-                    let (attr, code) = &**b;
-                    self.charge_generated(self.columns)?;
-                    literal(self.vim_tag(code, &attr.id, true))
-                }
-                (Format::Vimdoc, [Inline::Span(b)]) if !b.0.id.is_empty() => {
-                    let (attr, xs) = &**b;
-                    let doc = self.inlines(xs)?;
-                    let label = self.render_unwrapped(&doc)?;
-                    self.charge_generated(self.columns)?;
-                    literal(self.vim_tag(&label, &attr.id, true))
-                }
-                _ => {
-                    let prev =
-                        std::mem::replace(&mut self.muse_single_line, self.format == Format::Muse);
-                    let doc = self.inlines(term)?;
-                    self.muse_single_line = prev;
-                    if matches!(self.format, Format::Muse | Format::Vimdoc) {
-                        layout::nowrap(doc)
-                    } else {
-                        doc
-                    }
-                }
-            };
-            let mut row = match self.format {
-                Format::Textile => literal("<dt>") + term + literal("</dt>"),
-                Format::T2t => literal(": **") + term + literal("**"),
-                Format::Haddock => literal("[") + term + literal("]"),
-                Format::Muse => literal(" ") + term + literal(" :: "),
-                _ => term,
-            };
-            let muse_indent = row.offset();
-            for (index, blocks) in definitions.iter().enumerate() {
-                if self.format == Format::Muse {
-                    self.list.push("");
-                }
-                let prior_definition = self.textile_definition;
-                self.textile_definition |= self.format == Format::Textile;
-                let body = if self.format == Format::T2t {
-                    let mut body = Doc::default();
-                    for (i, block) in blocks.iter().enumerate() {
-                        let rendered = self.block(block)?;
-                        body = if i == 0 {
-                            if matches!(block, Block::OrderedList(..) | Block::BulletList(_)) {
-                                body.above(layout::nest(2, rendered))
-                            } else {
-                                let text = self.render_unwrapped(&rendered)?;
-                                let trimmed = text.trim_end_matches([' ', '\n']);
-                                body.above(literal("  ") + literal(trimmed))
-                            }
-                        } else if matches!(block, Block::BlockQuote(_)) {
-                            body.above_blank(rendered)
-                        } else if matches!(block, Block::OrderedList(..) | Block::BulletList(_)) {
-                            body.above(layout::nest(2, rendered))
-                        } else {
-                            body.above(rendered)
-                        };
-                    }
-                    body
-                } else {
-                    self.blocks(blocks)?
-                };
-                self.textile_definition = prior_definition;
-                if self.format == Format::Muse {
-                    self.list.pop();
-                }
-                let indent = match self.format {
-                    Format::Muse => muse_indent,
-                    Format::Haddock | Format::Vimdoc => 4,
-                    _ => 0,
-                };
-                self.charge_generated(indent)?;
-                row = match self.format {
-                    Format::Textile => {
-                        let body = if matches!(
-                            blocks.last(),
-                            Some(Block::BlockQuote(_) | Block::CodeBlock(..))
-                        ) {
-                            body + layout::blankline()
-                        } else if matches!(
-                            blocks.last(),
-                            Some(Block::OrderedList(..) | Block::BulletList(_))
-                        ) {
-                            body + layout::cr()
-                        } else {
-                            body
-                        };
-                        row.above(literal("<dd>") + body + literal("</dd>"))
-                    }
-                    Format::Muse if index == 0 => row + layout::nest(muse_indent, body),
-                    Format::Muse => row.above(layout::hang(
-                        muse_indent,
-                        literal(weavon_data::concat2(
-                            &(" ".repeat(muse_indent.saturating_sub(3))),
-                            ":: ",
-                        )),
-                        body,
-                    )),
-                    Format::T2t => row.above(body),
-                    _ if loose && index > 0 => row.above_blank(layout::nest(4, body)),
-                    _ => row.above(layout::nest(4, body)),
-                };
-            }
-            out = if loose {
-                out.above_blank(row)
-            } else {
-                out.above(row)
-            };
-        }
-        Ok(if self.format == Format::Textile {
-            literal("<dl>").above(out).above(literal("</dl>"))
-        } else {
-            out
         })
     }
 
@@ -772,65 +532,6 @@ impl<'a, 'd> State<'a, 'd> {
             self.context,
         )?))
     }
-
-    fn html_list(&mut self, block: &Block) -> Result<Doc> {
-        let mut block = block.clone();
-        weavon_ast::walk::walk_inlines_mut(&mut block, |inline| {
-            if let Inline::Str(text) = inline {
-                *text = weavon_core::shared::text_owned(text.replace('’', "'"));
-            }
-        });
-        weavon_ast::walk::walk_blocks_mut(&mut block, |block| {
-            if let Block::CodeBlock(b) = block
-                && textile_native_code(&b.1)
-            {
-                let (attr, code) = &**b;
-                let raw = self.code_block(attr, code).render(None);
-                *block = Block::raw_block(
-                    weavon_ast::Format::new("html"),
-                    weavon_core::shared::text_owned(weavon_data::concat2(&raw, "\n\n")),
-                );
-            }
-        });
-        let doc = self.html(&block)?;
-        let source = self.render_unwrapped(&doc)?;
-        let out = source
-            .lines()
-            .map(|line| {
-                let line = line.trim_start();
-                if !line.starts_with("<ol ") {
-                    return line.to_owned();
-                }
-                line.replace("type=\"1\"", "style=\"list-style-type: decimal;\"")
-                    .replace("type=\"i\"", "style=\"list-style-type: lower-roman;\"")
-                    .replace("type=\"I\"", "style=\"list-style-type: upper-roman;\"")
-                    .replace("type=\"a\"", "style=\"list-style-type: lower-alpha;\"")
-                    .replace("type=\"A\"", "style=\"list-style-type: upper-alpha;\"")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let out = out
-            .replace("</ol></li>", "</ol>\n</li>")
-            .replace("</ul></li>", "</ul>\n</li>");
-        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes a blank line after a nested list when another
-        // block of the same item follows it.
-        let lines: Vec<&str> = out.split('\n').collect();
-        let mut spaced = String::with_capacity(out.len());
-        for (index, line) in lines.iter().enumerate() {
-            if index > 0 {
-                spaced.push('\n');
-            }
-            spaced.push_str(line);
-            if matches!(*line, "</ul>" | "</ol>")
-                && lines
-                    .get(index + 1)
-                    .is_some_and(|next| !next.is_empty() && *next != "</li>")
-            {
-                spaced.push('\n');
-            }
-        }
-        Ok(literal(spaced))
-    }
 }
 
 pub(super) fn textile_note_spacing(last: Option<&Block>, compact: bool) -> usize {
@@ -877,95 +578,9 @@ pub(super) fn section_number(sections: &[i64]) -> String {
     out
 }
 
-fn list_marker(attr: weavon_ast::ListAttributes, value: i64, format: Format) -> String {
-    use weavon_ast::{ListNumberDelim as Delim, ListNumberStyle as Style};
-    let label = match (format, attr.style) {
-        (Format::Muse | Format::Vimdoc, Style::LowerAlpha | Style::UpperAlpha)
-            if (1..=26).contains(&value) =>
-        {
-            let first = if attr.style == Style::LowerAlpha {
-                b'a'
-            } else {
-                b'A'
-            };
-            char::from(first + value as u8 - 1).to_string()
-        }
-        (Format::Muse | Format::Vimdoc, Style::LowerRoman | Style::UpperRoman)
-            if (1..=3999).contains(&value) =>
-        {
-            let mut value = value;
-            let mut roman = String::new();
-            for (number, letters) in [
-                (1000, "M"),
-                (900, "CM"),
-                (500, "D"),
-                (400, "CD"),
-                (100, "C"),
-                (90, "XC"),
-                (50, "L"),
-                (40, "XL"),
-                (10, "X"),
-                (9, "IX"),
-                (5, "V"),
-                (4, "IV"),
-                (1, "I"),
-            ] {
-                while value >= number {
-                    roman.push_str(letters);
-                    value -= number;
-                }
-            }
-            if attr.style == Style::LowerRoman {
-                roman.to_ascii_lowercase()
-            } else {
-                roman
-            }
-        }
-        _ => value.to_string(),
-    };
-    match (format, attr.delim) {
-        (Format::Muse, _) => weavon_data::concat2(&label, "."),
-        (_, Delim::TwoParens) => weavon_data::concat3("(", &label, ")"),
-        (_, Delim::OneParen) => weavon_data::concat2(&label, ")"),
-        _ => weavon_data::concat2(&label, "."),
-    }
-}
-
-/// Returns true when <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes the list as HTML and not as Textile
-/// list markup. Each item of a Textile list is empty, one paragraph, one
-/// list, or one paragraph and one list, and each nested list at any depth
-/// must be a Textile list too.
-fn complex_list(items: &[Vec<Block>]) -> bool {
-    let mut lists = vec![items];
-    while let Some(items) = lists.pop() {
-        for item in items {
-            let nested = match item.as_slice() {
-                [] | [Block::Plain(_) | Block::Para(_)] => continue,
-                [list] | [Block::Plain(_) | Block::Para(_), list] => list,
-                _ => return true,
-            };
-            match nested {
-                Block::BulletList(nested) => lists.push(nested),
-                Block::OrderedList(b) if !textile_list_style(b.0) => return true,
-                Block::OrderedList(b) => lists.push(&b.1),
-                _ => return true,
-            }
-        }
-    }
-    false
-}
-
-/// Returns true when Textile list markup can show the numbers of the
-/// ordered list: decimal numbers. A start number above 1 follows the
-/// markers of the first item, for example `##2`.
-fn textile_list_style(attr: weavon_ast::ListAttributes) -> bool {
-    use weavon_ast::ListNumberStyle as Style;
-    matches!(attr.style, Style::DefaultStyle | Style::Decimal)
-}
-
 /// Tells whether Pandoc puts an empty line before this Muse block even at the
 /// start of a list item or a quote.
-fn muse_blank_before(block: &Block) -> bool {
+pub(super) fn muse_blank_before(block: &Block) -> bool {
     matches!(
         block,
         Block::BlockQuote(_) | Block::HorizontalRule | Block::RawBlock(_) | Block::Header(_)

@@ -67,6 +67,35 @@ class ImportTest(unittest.TestCase):
 
 
 class ConvertTextTest(CompatTestCase):
+    def test_reference_doc_supplies_styles_but_not_body_text(self) -> None:
+        source = self.dir / "source.docx"
+        reference = self.dir / "my=styles.docx"
+        output = self.dir / "result.docx"
+        pypandoc.convert_text("Old body", "docx", format="md", outputfile=source)
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(reference, "w") as new:
+            for name in old.namelist():
+                data = old.read(name)
+                if name == "word/styles.xml":
+                    data = data.replace(
+                        b"</w:styles>",
+                        b'<w:style w:type="paragraph" w:styleId="FieldReport">'
+                        b'<w:name w:val="Field Report"/></w:style></w:styles>',
+                    )
+                new.writestr(name, data)
+        for args in ([f"--reference-doc={reference}"], ["--reference-doc", str(reference)]):
+            with self.subTest(args=args):
+                pypandoc.convert_text("New body", "docx", format="md", extra_args=args, outputfile=output)
+                with zipfile.ZipFile(output) as result:
+                    self.assertIn(b"FieldReport", result.read("word/styles.xml"))
+                    self.assertIn(b"New body", result.read("word/document.xml"))
+                    self.assertNotIn(b"Old body", result.read("word/document.xml"))
+
+    def test_reference_doc_requires_a_readable_file(self) -> None:
+        for args in (["--reference-doc"], ["--reference-doc="], [f"--reference-doc={self.dir / 'missing'}"]):
+            with self.subTest(args=args), self.assertRaisesRegex(CompatError, "reference-doc"):
+                pypandoc.convert_text("Body", "docx", format="md", extra_args=args, outputfile=self.dir / "out.docx")
+
+
     def test_markdown_to_html_matches_pandoc_mode(self) -> None:
         html = pypandoc.convert_text("# Hello\n\nSome *text*.", "html", format="markdown")
         # Both weavon.convert and pypandoc end a text fragment with a final newline.

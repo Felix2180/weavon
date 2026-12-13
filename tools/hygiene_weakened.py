@@ -41,7 +41,7 @@ NEEDS_ORACLE_REASON = re.compile(
     r'\bignore\s*=\s*"(?:requires|needs|uses)\b[^"]*(?:\b(?:oracle|pandoc)\b|WEAVON_ORACLE_PANDOC|WEAVON_PANDOC_SRC)',
     re.IGNORECASE,
 )
-ORACLE_IGNORE_MARK_COUNT = 114
+ORACLE_IGNORE_MARK_COUNT = 116
 GATE_CHECK_REASON = re.compile(r'\bignore\s*=\s*"[^"]*\bthe ([a-z0-9-]+) check of scripts/gate\.py\b')
 
 
@@ -73,6 +73,7 @@ class Number:
     key: str
     value: int
     entry: str
+    moved_from: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,18 +85,19 @@ class NumberFile:
     new_key_is_weaker: bool
 
 
-def size_ledger_numbers(text: str) -> list[Number]:
-    found: list[Number] = []
-    inside = False
-    for line in text.splitlines():
-        if line.startswith("TARGET_BASELINES"):
-            inside = True
-            continue
-        if inside and line.startswith("}"):
-            break
-        match = re.match(r'\s*"([^"]+)":\s*([\d_]+),', line) if inside else None
-        if match:
-            found.append(Number(match.group(1), int(match.group(2).replace("_", "")), line))
+def version_as_number(version: str) -> int:
+    return int("".join(f"{int(part):04d}" for part in version.split(".")))
+
+
+def size_budget_numbers(text: str) -> list[Number]:
+    raw = json.loads(text)
+    head = json.dumps({key: value for key, value in raw.items() if key not in ("targets", "probes")})
+    found = [Number("growth_limit", raw["growth_limit"], head)]
+    found += [Number(key, version_as_number(raw[key]), head) for key in ("goal_from", "reference_from")]
+    for target, entry in raw["targets"].items():
+        line = json.dumps(entry)
+        found += [Number(f"{target}:budget:{features}", value, line) for features, value in entry["budget"].items()]
+        found += [Number(f"{target}:{key}", entry[key], line) for key in ("goal", "reference")]
     return found
 
 
@@ -103,7 +105,8 @@ def hygiene_baseline_numbers(text: str) -> list[Number]:
     found: list[Number] = []
     for check, groups in json.loads(text).get("checks", {}).items():
         for group, spec in groups.items():
-            found.append(Number(f"{check}:{group}", int(spec.get("count", 0)), json.dumps(spec)))
+            moved_from = f"{check}:{spec['moved_from']}" if spec.get("moved_from") else ""
+            found.append(Number(f"{check}:{group}", int(spec.get("count", 0)), json.dumps(spec), moved_from))
     return found
 
 
@@ -112,7 +115,7 @@ def exclusion_numbers(text: str) -> list[Number]:
 
 
 NUMBER_FILES = (
-    NumberFile("tools/measure/size_ledger.py", size_ledger_numbers, False),
+    NumberFile("spec/size-budgets.json", size_budget_numbers, False),
     NumberFile("tools/repo-hygiene-baseline.json", hygiene_baseline_numbers, True),
     NumberFile("tools/pandoc-testsuite/exclusions.json", exclusion_numbers, True),
 )
@@ -217,10 +220,14 @@ def count_oracle_ignore_marks(root: Path) -> int:
     return sum(1 for entries in marks for _, entry in entries if NEEDS_ORACLE_REASON.search(first_line(entry)))
 
 
-def base_key(key: str, before: dict[str, int]) -> str:
-    """The key of the base that held `key`: the key itself, or the longest folder group (`CHECK:DIR/`) above it."""
+def base_key(number: Number, before: dict[str, int], head_keys: set[str]) -> str:
+    """The key of the base that held `number`: its own key, the key that its `moved_from` names
+    when the head no longer has that key, or the longest folder group (`CHECK:DIR/`) above it."""
+    key = number.key
     if key in before:
         return key
+    if number.moved_from in before and number.moved_from not in head_keys:
+        return number.moved_from
     check, _, path = key.partition(":")
     folders = [k for k in before if k.endswith("/") and k.startswith(check + ":") and path.startswith(k[len(check) + 1 :])]
     return max(folders, key=len, default=key)
@@ -238,8 +245,10 @@ def weakened_numbers(root: Path, base: str) -> list[str]:
         before = {n.key: n.value for n in spec.read(base_text)}
         # File groups that split a folder group of the base count together against that group.
         grouped: dict[str, list[Number]] = {}
-        for number in spec.read(head_text):
-            grouped.setdefault(base_key(number.key, before), []).append(number)
+        head = spec.read(head_text)
+        head_keys = {number.key for number in head}
+        for number in head:
+            grouped.setdefault(base_key(number, before, head_keys), []).append(number)
         for key, numbers in grouped.items():
             if key not in before and not spec.new_key_is_weaker:
                 continue

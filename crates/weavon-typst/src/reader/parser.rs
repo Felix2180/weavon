@@ -1,3 +1,5 @@
+mod keywords;
+
 use crate::CrateResult as Result;
 use weavon_core::Error;
 
@@ -335,98 +337,21 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            if line_start && c == '=' {
-                let start = self.pos;
-                let level = self.scan(|c| c == '=').len();
-                if self.take(" ") {
-                    self.scan(|c| c == ' ' || c == '\t');
-                    let mut title = self.markup(Some('\r'), depth - 1)?;
-                    let mut id = "";
-                    let mut separate = None;
-                    if let Some(Mark::Label(label, tight)) = title.last() {
-                        if *tight {
-                            id = label;
-                        } else {
-                            separate = Some(*label);
-                        }
-                        title.pop();
-                    } else {
-                        let before = self.pos;
-                        if self.take("\r\n") || self.take("\n") || self.take("\r") {
-                            self.scan(|c| c == ' ' || c == '\t');
-                            if let Some(label) = self.label() {
-                                id = label;
-                            } else {
-                                self.pos = before;
-                            }
-                        }
-                    }
-                    if matches!(marks.as_slice(), [Mark::Space]) {
-                        marks.pop();
-                    }
-                    marks.push(Mark::Heading(level as i64, title, id));
-                    if let Some(label) = separate {
-                        marks.push(Mark::Label(label, false));
-                    }
-                    line_start = false;
-                    continue;
-                }
-                self.pos = start;
+            if line_start && c == '=' && self.heading_mark(&mut marks, depth)? {
+                line_start = false;
+                continue;
             }
-            if line_start && matches!(c, '-' | '+' | '/' | '0'..='9') {
-                let start = self.pos;
-                let marker = if c.is_ascii_digit() {
-                    self.scan(|c| c.is_ascii_digit());
-                    if self.take(".") {
-                        weavon_core::shared::str_range(self.source, start, self.pos)
-                    } else {
-                        ""
-                    }
-                } else {
-                    self.step();
-                    weavon_core::shared::str_range(self.source, start, self.pos)
-                };
-                if !marker.is_empty() && self.take(" ") {
-                    if matches!(marks.as_slice(), [Mark::Space]) {
-                        marks.pop();
-                    }
-                    if marker == "/" {
-                        let term = self.markup(Some(':'), depth - 1)?;
-                        self.scan(|c| c == ' ' || c == '\t');
-                        let desc = self.markup(Some('\r'), depth - 1)?;
-                        marks.push(Mark::Term(indent, term, desc));
-                    } else {
-                        marks.push(Mark::List(
-                            marker,
-                            indent,
-                            self.markup(Some('\r'), depth - 1)?,
-                        ));
-                    }
-                    line_start = false;
-                    continue;
-                }
-                self.pos = start;
+            if line_start
+                && matches!(c, '-' | '+' | '/' | '0'..='9')
+                && self.list_mark(c, &mut marks, indent, depth)?
+            {
+                line_start = false;
+                continue;
             }
             line_start = false;
             let start = self.pos;
             let mark = match c {
-                '#' => {
-                    self.step();
-                    let expression = self.expr(depth, 0, false)?;
-                    let statement = matches!(
-                        expression.kind,
-                        Kind::Let(..) | Kind::Set(..) | Kind::Show(..) | Kind::Import(..)
-                    );
-                    let consumes = self.take(";");
-                    if statement && !consumes {
-                        self.scan(|c| c == ' ' || c == '\t' || c == '\r');
-                        self.comment()?;
-                        if self.take("\n") {
-                            line_start = true;
-                        }
-                    }
-                    Mark::Expression(expression)
-                }
+                '#' => self.hash_mark(&mut line_start, depth)?,
                 '`' => {
                     let (lang, source, block) = self.raw()?;
                     Mark::Raw(lang, source, block)
@@ -473,26 +398,7 @@ impl<'a> Parser<'a> {
                         Mark::Reference(value, body)
                     }
                 }
-                '\\' => {
-                    self.step();
-                    if self.take("u{") {
-                        let digits = self.scan(|c| c.is_ascii_hexdigit());
-                        self.expect("}")?;
-                        let value = u32::from_str_radix(digits, 16)
-                            .ok()
-                            .and_then(char::from_u32)
-                            .ok_or_else(|| self.fail("Invalid Unicode escape."))?;
-                        Mark::Escape(value)
-                    } else if self.peek().is_none_or(char::is_whitespace) {
-                        self.scan(|c| c.is_whitespace() && c != '\n');
-                        if self.take("\n") {
-                            line_start = true;
-                        }
-                        Mark::Styled("linebreak", Vec::new())
-                    } else {
-                        Mark::Escape(self.step().unwrap_or('\\'))
-                    }
-                }
+                '\\' => self.escape_mark(&mut line_start)?,
                 '(' if self.tail().starts_with("(http") => {
                     self.step();
                     Mark::Text("(")
@@ -506,28 +412,7 @@ impl<'a> Parser<'a> {
                     self.pos = start + url.len();
                     Mark::Link(url)
                 }
-                _ => {
-                    self.step();
-                    self.scan(|c| {
-                        !c.is_whitespace()
-                            && !matches!(
-                                c,
-                                '#' | '`'
-                                    | '$'
-                                    | '*'
-                                    | '_'
-                                    | '<'
-                                    | '@'
-                                    | '\\'
-                                    | '/'
-                                    | ']'
-                                    | ':'
-                                    | '('
-                            )
-                            && Some(c) != end
-                    });
-                    Mark::Text(weavon_core::shared::str_range(self.source, start, self.pos))
-                }
+                _ => self.text_mark(start, end),
             };
             marks.push(mark);
         }
@@ -537,6 +422,138 @@ impl<'a> Parser<'a> {
             ));
         }
         Ok(marks)
+    }
+
+    fn heading_mark(&mut self, marks: &mut Vec<Mark<'a>>, depth: usize) -> Result<bool> {
+        let start = self.pos;
+        let level = self.scan(|c| c == '=').len();
+        if self.take(" ") {
+            self.scan(|c| c == ' ' || c == '\t');
+            let mut title = self.markup(Some('\r'), depth - 1)?;
+            let mut id = "";
+            let mut separate = None;
+            if let Some(Mark::Label(label, tight)) = title.last() {
+                if *tight {
+                    id = label;
+                } else {
+                    separate = Some(*label);
+                }
+                title.pop();
+            } else {
+                let before = self.pos;
+                if self.take("\r\n") || self.take("\n") || self.take("\r") {
+                    self.scan(|c| c == ' ' || c == '\t');
+                    if let Some(label) = self.label() {
+                        id = label;
+                    } else {
+                        self.pos = before;
+                    }
+                }
+            }
+            if matches!(marks.as_slice(), [Mark::Space]) {
+                marks.pop();
+            }
+            marks.push(Mark::Heading(level as i64, title, id));
+            if let Some(label) = separate {
+                marks.push(Mark::Label(label, false));
+            }
+            return Ok(true);
+        }
+        self.pos = start;
+        Ok(false)
+    }
+
+    fn list_mark(
+        &mut self,
+        c: char,
+        marks: &mut Vec<Mark<'a>>,
+        indent: usize,
+        depth: usize,
+    ) -> Result<bool> {
+        let start = self.pos;
+        let marker = if c.is_ascii_digit() {
+            self.scan(|c| c.is_ascii_digit());
+            if self.take(".") {
+                weavon_core::shared::str_range(self.source, start, self.pos)
+            } else {
+                ""
+            }
+        } else {
+            self.step();
+            weavon_core::shared::str_range(self.source, start, self.pos)
+        };
+        if !marker.is_empty() && self.take(" ") {
+            if matches!(marks.as_slice(), [Mark::Space]) {
+                marks.pop();
+            }
+            if marker == "/" {
+                let term = self.markup(Some(':'), depth - 1)?;
+                self.scan(|c| c == ' ' || c == '\t');
+                let desc = self.markup(Some('\r'), depth - 1)?;
+                marks.push(Mark::Term(indent, term, desc));
+            } else {
+                marks.push(Mark::List(
+                    marker,
+                    indent,
+                    self.markup(Some('\r'), depth - 1)?,
+                ));
+            }
+            return Ok(true);
+        }
+        self.pos = start;
+        Ok(false)
+    }
+
+    fn hash_mark(&mut self, line_start: &mut bool, depth: usize) -> Result<Mark<'a>> {
+        self.step();
+        let expression = self.expr(depth, 0, false)?;
+        let statement = matches!(
+            expression.kind,
+            Kind::Let(..) | Kind::Set(..) | Kind::Show(..) | Kind::Import(..)
+        );
+        let consumes = self.take(";");
+        if statement && !consumes {
+            self.scan(|c| c == ' ' || c == '\t' || c == '\r');
+            self.comment()?;
+            if self.take("\n") {
+                *line_start = true;
+            }
+        }
+        Ok(Mark::Expression(expression))
+    }
+
+    fn escape_mark(&mut self, line_start: &mut bool) -> Result<Mark<'a>> {
+        self.step();
+        Ok(if self.take("u{") {
+            let digits = self.scan(|c| c.is_ascii_hexdigit());
+            self.expect("}")?;
+            let value = u32::from_str_radix(digits, 16)
+                .ok()
+                .and_then(char::from_u32)
+                .ok_or_else(|| self.fail("Invalid Unicode escape."))?;
+            Mark::Escape(value)
+        } else if self.peek().is_none_or(char::is_whitespace) {
+            self.scan(|c| c.is_whitespace() && c != '\n');
+            if self.take("\n") {
+                *line_start = true;
+            }
+            Mark::Styled("linebreak", Vec::new())
+        } else {
+            Mark::Escape(self.step().unwrap_or('\\'))
+        })
+    }
+
+    fn text_mark(&mut self, start: usize, end: Option<char>) -> Mark<'a> {
+        self.step();
+        self.scan(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '#' | '`' | '$' | '*' | '_' | '<' | '@' | '\\' | '/' | ']' | ':' | '('
+                )
+                && Some(c) != end
+        });
+        Mark::Text(weavon_core::shared::str_range(self.source, start, self.pos))
     }
 
     fn expr(&mut self, depth: usize, precedence: u8, code: bool) -> Result<Expr<'a>> {
@@ -861,160 +878,6 @@ impl<'a> Parser<'a> {
             }
             _ => return self.keyword_expr(depth),
         })
-    }
-
-    fn keyword_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        let word = self.word();
-        Ok(match word {
-            "" => {
-                return Err(crate::BoxError::from(
-                    self.fail("Expected a Typst expression."),
-                ));
-            }
-            "let" => return self.let_expr(depth),
-            "if" => return self.if_expr(depth),
-            "while" => {
-                self.whitespace(true)?;
-                let condition = self.expr(depth, 0, true)?;
-                self.whitespace(true)?;
-                Kind::While(Box::new(condition), Box::new(self.branch(depth)?))
-            }
-            "for" => return self.for_expr(depth),
-            "context" => {
-                self.whitespace(true)?;
-                self.expr(depth, 0, true)?.kind
-            }
-            "not" => {
-                self.whitespace(true)?;
-                Kind::Unary(word, Box::new(self.expr(depth, 4, true)?))
-            }
-            "set" => return self.set_expr(depth),
-            "show" => return self.show_expr(depth),
-            "include" => {
-                self.whitespace(true)?;
-                Kind::Include(Box::new(self.expr(depth, 0, true)?))
-            }
-            "import" => return self.import_expr(depth),
-            "break" => Kind::Break,
-            "continue" => Kind::Continue,
-            "return" => {
-                self.whitespace(false)?;
-                let expr = if matches!(self.peek(), None | Some(';' | '}' | '\n')) {
-                    None
-                } else {
-                    Some(Box::new(self.expr(depth, 0, true)?))
-                };
-                Kind::Return(expr)
-            }
-            _ => Kind::Name(word),
-        })
-    }
-
-    fn let_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        self.whitespace(true)?;
-        let binding = self.expr(depth, 2, true)?;
-        self.whitespace(false)?;
-        let value = if self.take("=") {
-            self.whitespace(true)?;
-            Some(Box::new(self.expr(depth, 0, true)?))
-        } else {
-            None
-        };
-        Ok(Kind::Let(Box::new(binding), value))
-    }
-
-    fn if_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        self.whitespace(true)?;
-        let condition = self.expr(depth, 0, true)?;
-        self.whitespace(true)?;
-        let yes = self.branch(depth)?;
-        let end = self.pos;
-        self.whitespace(true)?;
-        let no = if self.keyword("else") {
-            self.whitespace(true)?;
-            Some(Box::new(if self.tail().starts_with("if ") {
-                self.expr(depth, 0, true)?
-            } else {
-                self.branch(depth)?
-            }))
-        } else {
-            self.pos = end;
-            None
-        };
-        Ok(Kind::If(Box::new(condition), Box::new(yes), no))
-    }
-
-    fn for_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        self.whitespace(true)?;
-        let pat = self.expr(depth, 5, true)?;
-        self.whitespace(true)?;
-        if !self.keyword("in") {
-            return Err(crate::BoxError::from(self.fail("Expected in.")));
-        }
-        self.whitespace(true)?;
-        let items = self.expr(depth, 0, true)?;
-        self.whitespace(true)?;
-        Ok(Kind::For(
-            Box::new(pat),
-            Box::new(items),
-            Box::new(self.branch(depth)?),
-        ))
-    }
-
-    fn show_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        self.whitespace(true)?;
-        let selector = if self.take(":") {
-            None
-        } else {
-            let selector = self.expr(depth, 0, true)?;
-            self.whitespace(true)?;
-            self.expect(":")?;
-            Some(Box::new(selector))
-        };
-        self.whitespace(true)?;
-        Ok(Kind::Show(selector, Box::new(self.expr(depth, 0, true)?)))
-    }
-
-    fn set_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        self.whitespace(true)?;
-        let rule = self.expr(depth, 0, true)?;
-        let end = self.pos;
-        self.whitespace(false)?;
-        let condition = if self.keyword("if") {
-            self.whitespace(true)?;
-            Some(Box::new(self.expr(depth, 0, true)?))
-        } else {
-            self.pos = end;
-            None
-        };
-        Ok(Kind::Set(Box::new(rule), condition))
-    }
-
-    fn import_expr(&mut self, depth: usize) -> Result<Kind<'a>> {
-        self.whitespace(true)?;
-        let source = self.expr(depth, 0, true)?;
-        self.whitespace(false)?;
-        let mut names = Vec::new();
-        if self.take(":") {
-            self.whitespace(true)?;
-            if self.take("*") {
-                names.push("*");
-            } else {
-                loop {
-                    let name = self.word();
-                    if name.is_empty() {
-                        return Err(crate::BoxError::from(self.fail("Expected an import name.")));
-                    }
-                    names.push(name);
-                    self.whitespace(false)?;
-                    if !self.take(",") {
-                        break;
-                    }
-                    self.whitespace(true)?;
-                }
-            }
-        }
-        Ok(Kind::Import(Box::new(source), names))
     }
 }
 

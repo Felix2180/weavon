@@ -21,8 +21,8 @@ use weavon_ast::{
 use weavon_citeproc::{Lang, parse_lang};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::{
-    BinaryWriter, CaptionPosition, Context, Error, Extension, LogMessage, Result, TemplateWriter,
-    WrapOption, Writer, WriterOptions,
+    BinaryWriter, CaptionPosition, Context, Error, Extension, FormatId, LogMessage, Result,
+    TemplateWriter, WrapOption, Writer, WriterOptions,
 };
 use weavon_layout::{Doc, cr, hcat, nest, text, vcat};
 use weavon_templates::{Template, Val};
@@ -46,12 +46,12 @@ enum Format {
 }
 
 pub(crate) fn writer(format: &str) -> Option<Writer> {
-    match format {
-        "opendocument" => Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
+    match FormatId::from_name(format) {
+        Some(FormatId::Opendocument) => Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
             write_opendocument,
         )))),
-        "odt" => Some(Writer::Binary(Arc::new(OdtWriter))),
-        "fodt" => Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
+        Some(FormatId::Odt) => Some(Writer::Binary(Arc::new(OdtWriter))),
+        Some(FormatId::Fodt) => Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
             |doc, options, context| package::write_fodt(doc, options, context).map_err(Into::into),
         )))),
         _ => None,
@@ -519,7 +519,7 @@ impl Renderer<'_> {
                 body?
             }
             Block::HorizontalRule => text("<text:p text:style-name=\"Horizontal_20_Line\" />"),
-            Block::RawBlock(b) if b.0.0 == "opendocument" => text(&b.1),
+            Block::RawBlock(b) if b.0.0 == FormatId::Opendocument => text(&b.1),
             Block::RawBlock(..) => Doc::default(),
             Block::BulletList(items) => self.list(items, None, depth + 1)?,
             Block::OrderedList(b) => {

@@ -1,15 +1,18 @@
+mod inlines;
+mod tables;
+
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Alignment, Attr, Block, Inline, MathType, Pandoc, QuoteType, Row, Table, Text};
+use weavon_ast::{Attr, Block, Inline, Pandoc, Row, Table, Text};
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Error, WrapOption, WriterOptions};
+use weavon_core::{Context, Error, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
 
-use crate::inline::url_start;
-use crate::{cell_error, depth_error};
+use crate::depth_error;
+use tables::table_rows;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dialect {
@@ -73,7 +76,9 @@ pub(super) fn write(
     } else {
         let mut text = body.text;
         let final_break = if dialect == Dialect::XWiki {
-            body.final_break.unwrap_or(1).max(1)
+            body.final_break
+                .unwrap_or(1)
+                .max(usize::from(text.is_empty()))
         } else {
             body.final_break.unwrap_or(usize::from(!text.is_empty()))
         };
@@ -566,8 +571,10 @@ impl Renderer<'_> {
                 let (format, text) = &**b;
                 if format.as_str() == if x { "xwiki" } else { "zimwiki" } {
                     Piece {
-                        final_break: (!x).then_some(0),
-                        ..Piece::block(text.as_str(), 2)
+                        final_break: Some(usize::from(
+                            x && !text.is_empty() && !text.ends_with('\n'),
+                        )),
+                        ..Piece::block(text.as_str(), 1)
                     }
                 } else {
                     Piece {
@@ -578,168 +585,6 @@ impl Renderer<'_> {
             }
         };
         push_emit(tasks, piece);
-        Ok(())
-    }
-
-    fn inline<'a>(
-        &self,
-        inline: &'a Inline,
-        depth: usize,
-        tasks: &mut Vec<Task<'a>>,
-    ) -> Result<()> {
-        let x = self.dialect == Dialect::XWiki;
-        let (open, items, close) = match inline {
-            Inline::Emph(items) => ("//", items, "//"),
-            Inline::Strong(items) => ("**", items, "**"),
-            Inline::Underline(items) => ("__", items, "__"),
-            Inline::Strikeout(items) => {
-                let mark = if x { "--" } else { "~~" };
-                (mark, items, mark)
-            }
-            Inline::Superscript(items) => {
-                if x {
-                    ("^^", items, "^^")
-                } else {
-                    ("^{", items, "}")
-                }
-            }
-            Inline::Subscript(items) => {
-                if x {
-                    (",,", items, ",,")
-                } else {
-                    ("_{", items, "}")
-                }
-            }
-            Inline::SmallCaps(items) => ("", items, ""),
-            Inline::Cite(b) => {
-                let (_, items) = &**b;
-                ("", items, "")
-            }
-            Inline::Quoted(QuoteType::SingleQuote, items) => ("‘", items, "’"),
-            Inline::Quoted(QuoteType::DoubleQuote, items) => ("“", items, "”"),
-            Inline::Span(b) => {
-                let (attr, items) = &**b;
-                push_decorate(
-                    tasks,
-                    if x { anchor(attr) } else { String::new() },
-                    String::new(),
-                    0,
-                );
-                tasks.push(Task::Inlines(items, depth + 1));
-                return Ok(());
-            }
-            Inline::Link(b) => {
-                let (_, items, target) = &**b;
-                let url = &target.url;
-                if x {
-                    if matches!(items.as_slice(), [Inline::Str(text)] if text == url)
-                        && url_start(url)
-                    {
-                        self.depth(depth + 1)?;
-                        push_emit(tasks, Piece::text(url.as_str()));
-                    } else {
-                        tasks.push(Task::Link(url));
-                        tasks.push(Task::Inlines(items, depth + 1));
-                    }
-                } else {
-                    self.depth(depth + 1)?;
-                    if let [Inline::Str(label)] = items.as_slice() {
-                        let out = if url.starts_with("mailto:") {
-                            weavon_data::concat3("<", label, ">")
-                        } else if label == url {
-                            label.to_string()
-                        } else if self.table_depth > 0 {
-                            weavon_data::concat3("[[", url.strip_prefix('/').unwrap_or(url), "]]")
-                        } else {
-                            weavon_data::concat5(
-                                "[[",
-                                url.strip_prefix('/').unwrap_or(url),
-                                "|",
-                                label,
-                                "]]",
-                            )
-                        };
-                        push_emit(tasks, Piece::text(out));
-                    } else {
-                        tasks.push(Task::ZimLink(items, url));
-                        tasks.push(Task::Inlines(items, depth + 1));
-                    }
-                }
-                return Ok(());
-            }
-            Inline::Image(b) => {
-                let (attr, items, target) = &**b;
-                tasks.push(Task::Image(attr, &target.url, &target.title));
-                tasks.push(Task::Inlines(items, depth + 1));
-                return Ok(());
-            }
-            Inline::Note(blocks) => {
-                let (open, close) = if x {
-                    ("{{footnote}}", "{{/footnote}}")
-                } else {
-                    (" **{Note:** ", "**}**")
-                };
-                push_decorate(tasks, open.into(), close.into(), 0);
-                tasks.push(Task::Blocks(blocks, depth + 1));
-                return Ok(());
-            }
-            _ => {
-                let text = match inline {
-                    Inline::Str(value) => self.escape(value)?,
-                    Inline::Space => " ".into(),
-                    Inline::SoftBreak => {
-                        if !x && self.options.wrap_text == WrapOption::WrapPreserve {
-                            "\n".into()
-                        } else {
-                            " ".into()
-                        }
-                    }
-                    Inline::LineBreak => {
-                        if x {
-                            "\\\\".into()
-                        } else {
-                            "\n".into()
-                        }
-                    }
-                    Inline::Code(b) => {
-                        let (attr, text) = &**b;
-                        if x {
-                            let lang = attr
-                                .classes
-                                .iter()
-                                .find(|class| crate::writer::is_highlight_language(class));
-                            let language = lang.map_or_else(String::new, |lang| {
-                                weavon_data::concat3(" language=\"", lang, "\"")
-                            });
-                            weavon_data::concat5("{{code", &language, "}}", text, "{{/code}}")
-                        } else {
-                            weavon_data::concat3("''", text, "''")
-                        }
-                    }
-                    Inline::Math(kind, text) => {
-                        let text = text.replace('\n', " ");
-                        if x {
-                            weavon_data::concat3("{{formula}}", &text, "{{/formula}}")
-                        } else {
-                            let mark = if *kind == MathType::DisplayMath {
-                                "$$"
-                            } else {
-                                "$"
-                            };
-                            weavon_data::concat3(mark, &text, mark)
-                        }
-                    }
-                    Inline::RawInline(b) if b.0.as_str() == if x { "xwiki" } else { "zimwiki" } => {
-                        b.1.to_string()
-                    }
-                    _ => String::new(),
-                };
-                push_emit(tasks, Piece::text(text));
-                return Ok(());
-            }
-        };
-        push_decorate(tasks, open.into(), close.into(), 0);
-        tasks.push(Task::Inlines(items, depth + 1));
         Ok(())
     }
 
@@ -799,106 +644,6 @@ impl Renderer<'_> {
             }
         }
         Ok(())
-    }
-
-    fn escape(&self, value: &str) -> Result<String> {
-        let x = self.dialect == Dialect::XWiki;
-        self.output_size(value.len())?;
-        let mut escaped = String::new();
-        let mut start = 0;
-        let mut len = value.len();
-        for (at, &byte) in value.as_bytes().iter().enumerate() {
-            if at < start {
-                continue;
-            }
-            if x && byte == b'~' {
-                len = len.saturating_add(1);
-                self.output_size(len)?;
-                escaped.push_str(weavon_core::shared::str_range(value, start, at));
-                escaped.push_str("~~");
-                start = at + 1;
-            } else if (if x {
-                matches!(byte, b'*' | b'-' | b'/' | b',' | b'^')
-            } else {
-                matches!(byte, b'*' | b'/' | b'_' | b'~')
-            }) && value.as_bytes().get(at + 1) == Some(&byte)
-            {
-                len = len.saturating_add(if x { 2 } else { 4 });
-                self.output_size(len)?;
-                escaped.push_str(weavon_core::shared::str_range(value, start, at));
-                let ch = char::from(byte);
-                if x {
-                    escaped.extend(['~', ch, '~', ch]);
-                } else {
-                    escaped.extend(['\'', '\'', ch, ch, '\'', '\'']);
-                }
-                start = at + 2;
-            }
-        }
-        escaped.push_str(weavon_core::shared::str_from(value, start));
-        Ok(escaped)
-    }
-
-    fn quote(&self, body: Piece) -> Result<Piece> {
-        let x = self.dialect == Dialect::XWiki;
-        let lines = body.text.bytes().filter(|&b| b == b'\n').count() + 1;
-        let prefix = if x { ">" } else { "> " };
-        let final_marker = x && body.after > 1 && !body.text.ends_with('\n');
-        let len = body
-            .text
-            .len()
-            .saturating_add(lines.saturating_mul(prefix.len()))
-            .saturating_add(2 * usize::from(final_marker));
-        self.output_size(len)?;
-        let mut text = String::with_capacity(len);
-        for (i, line) in body.text.split('\n').enumerate() {
-            if i > 0 {
-                text.push('\n');
-            }
-            text.push_str(prefix);
-            text.push_str(line);
-        }
-        if final_marker {
-            text.push_str("\n>");
-        }
-        Ok(Piece::block(text, if x { 1 } else { 2 }))
-    }
-
-    fn image(&self, attr: &Attr, label: String, target: &str, title: &str) -> String {
-        if self.dialect == Dialect::XWiki {
-            let mut options = Vec::new();
-            if !label.is_empty() {
-                options.push(weavon_data::concat3("alt=\"", &label, "\""));
-            }
-            if !title.is_empty() {
-                options.push(weavon_data::concat3("title=\"", title, "\""));
-            }
-            let options = if options.is_empty() {
-                String::new()
-            } else {
-                weavon_data::concat2("||", &(options.join(" ")))
-            };
-            weavon_data::concat4("[[image:", target, &options, "]]")
-        } else {
-            let width = dimensions(attr.get("width"), self.options.dpi);
-            let height = dimensions(attr.get("height"), self.options.dpi);
-            let size = match (width, height) {
-                (None, None) => String::new(),
-                (Some(width), None) => weavon_data::prefix_u64("?", width),
-                (width, Some(height)) => weavon_data::concat4(
-                    "?",
-                    &weavon_data::u64_str(width.unwrap_or(0)),
-                    "x",
-                    &weavon_data::u64_str(height),
-                ),
-            };
-            let label = if title.is_empty() { &label } else { title };
-            if label.is_empty() {
-                weavon_data::concat4("{{", target, &size, "}}")
-            } else {
-                weavon_data::concat_slices(&["{{", target, &size, "|", label, "}}"])
-            }
-        }
     }
 
     fn figure(&self, attr: &Attr, caption: Piece, body: Piece) -> Piece {
@@ -977,187 +722,6 @@ impl Renderer<'_> {
             },
         ))
     }
-
-    fn table(
-        &mut self,
-        table: &Table,
-        source: Vec<(&Row, usize)>,
-        values: Vec<Piece>,
-        caption: String,
-    ) -> Result<Piece> {
-        let x = self.dialect == Dialect::XWiki;
-        let width = table.col_specs.len();
-        if width == 0 {
-            return Ok(Piece::block(caption, 2));
-        }
-        let caption = if x { String::new() } else { caption };
-        let mut values = values.into_iter();
-        let mut rows = Vec::new();
-        let mut widths = vec![1; width];
-        let mut occupied_until = vec![0; width];
-        for (r, (source_row, group_end)) in source.into_iter().enumerate() {
-            let mut row = Vec::new();
-            for (cell, piece) in source_row
-                .cells
-                .iter()
-                .zip(values.by_ref().take(source_row.cells.len()))
-            {
-                while row.len() < width && occupied_until[row.len()] > r {
-                    self.pad_row(&mut row, 1)?;
-                }
-                let column = row.len();
-                if column == width {
-                    continue;
-                }
-                let span = span_length(cell.col_span, width - column);
-                let span = occupied_until
-                    .get(column..column + span)
-                    .unwrap_or_default()
-                    .iter()
-                    .take_while(|&&end| end <= r)
-                    .count();
-                occupied_until
-                    .get_mut(column..column + span)
-                    .unwrap_or_default()
-                    .fill(r + span_length(cell.row_span, group_end - r));
-                let text = if x
-                    && (cell.content.len() > 1 || piece.text.contains('\n') || piece.after > 1)
-                {
-                    weavon_data::concat3("(((", &piece.text, "\n)))")
-                } else if x {
-                    piece.text
-                } else if r < table.head.rows.len() {
-                    piece.text.replace('\n', " ")
-                } else if cell.content.len() > 1 {
-                    let mut text = piece.text;
-                    if piece.after > 1 {
-                        text.push('\n');
-                    }
-                    text
-                } else {
-                    let mut text = piece.text.replace('\n', "\\n");
-                    if piece.after > 1 {
-                        text.push('\n');
-                    }
-                    text
-                };
-                let length = literal(text.replace('\n', " ")).offset();
-                let padding = if r >= table.head.rows.len() {
-                    match table.col_specs[column].align {
-                        Alignment::AlignLeft | Alignment::AlignRight => 2,
-                        Alignment::AlignCenter => 4,
-                        Alignment::AlignDefault => 0,
-                    }
-                } else {
-                    0
-                };
-                widths[column] = widths[column].max(length + padding);
-                row.push((text, length));
-                self.pad_row(&mut row, span - 1)?;
-            }
-            let missing = width - row.len();
-            self.pad_row(&mut row, missing)?;
-            rows.push(row);
-        }
-        let has_head = rows
-            .first()
-            .is_some_and(|row| !row.iter().all(|(text, _)| text.is_empty()))
-            && !table.head.rows.is_empty();
-        if table.head.rows.is_empty() {
-            self.cells = self.cells.checked_sub(width).ok_or_else(cell_error)?;
-            rows.insert(0, vec![(String::new(), 0); width]);
-        }
-        if !x && !has_head && rows.len() > 1 {
-            rows[0] = rows[1].clone();
-        }
-        let mut out = caption;
-        for (r, row) in rows.into_iter().enumerate() {
-            if r > 0 || !out.is_empty() {
-                out.push('\n');
-            }
-            if x {
-                let marker = if r == 0 { "|=" } else { "|" };
-                for (column, (cell, _)) in row.into_iter().enumerate() {
-                    self.output_size(
-                        out.len()
-                            .saturating_add(cell.len())
-                            .saturating_add(marker.len() + usize::from(column > 0)),
-                    )?;
-                    if column > 0 {
-                        out.push(' ');
-                    }
-                    out.push_str(marker);
-                    out.push_str(&cell);
-                }
-            } else {
-                out.push('|');
-                for (column, (cell, length)) in row.into_iter().enumerate() {
-                    let align = table.col_specs[column].align;
-                    let gap = widths[column] - length;
-                    let left = match align {
-                        Alignment::AlignRight => gap,
-                        Alignment::AlignCenter => gap / 2,
-                        _ => 0,
-                    };
-                    self.output_size(out.len().saturating_add(cell.len()).saturating_add(gap + 1))?;
-                    out.push_str(&" ".repeat(left));
-                    out.push_str(&cell);
-                    out.push_str(&" ".repeat(gap - left));
-                    out.push('|');
-                }
-                if r == 0 {
-                    out.push_str("\n|");
-                    for (column, &width) in widths.iter().enumerate() {
-                        let align = table.col_specs[column].align;
-                        let left = matches!(align, Alignment::AlignLeft | Alignment::AlignCenter);
-                        let right = matches!(align, Alignment::AlignRight | Alignment::AlignCenter);
-                        self.output_size(out.len().saturating_add(width + 1))?;
-                        let mut separator = "-".repeat(width);
-                        if left {
-                            separator.replace_range(..1, ":");
-                        }
-                        if right {
-                            separator.replace_range(width - 1.., ":");
-                        }
-                        out.push_str(&separator);
-                        out.push('|');
-                    }
-                }
-            }
-        }
-        self.output_size(out.len())?;
-        Ok(Piece::block(out, 2))
-    }
-
-    fn pad_row(&mut self, row: &mut Vec<(String, usize)>, missing: usize) -> Result<()> {
-        self.cells = self.cells.checked_sub(missing).ok_or_else(cell_error)?;
-        row.resize_with(row.len() + missing, || (String::new(), 0));
-        Ok(())
-    }
-}
-
-fn table_rows(table: &Table) -> Vec<(&Row, usize)> {
-    let mut rows = Vec::new();
-    // Row spans stop at the end of their row group.
-    for group in std::iter::once(table.head.rows.as_slice())
-        .chain(
-            table
-                .bodies
-                .iter()
-                .flat_map(|body| [body.head.as_slice(), body.body.as_slice()]),
-        )
-        .chain(std::iter::once(table.foot.rows.as_slice()))
-    {
-        let end = rows.len() + group.len();
-        rows.extend(group.iter().map(|row| (row, end)));
-    }
-    rows
-}
-
-fn span_length(length: i64, max: usize) -> usize {
-    usize::try_from(length.max(1))
-        .unwrap_or(usize::MAX)
-        .min(max)
 }
 
 fn anchor(attr: &Attr) -> String {
@@ -1166,25 +730,6 @@ fn anchor(attr: &Attr) -> String {
     } else {
         weavon_data::concat3("{{id name=\"", &attr.id, "\" /}}")
     }
-}
-
-fn dimensions(value: Option<&str>, dpi: i64) -> Option<u64> {
-    let value = value?;
-    let end = value
-        .find(|c: char| !matches!(c, '0'..='9' | '.'))
-        .unwrap_or(value.len());
-    let size = weavon_core::shared::str_to(value, end)
-        .parse::<f64>()
-        .ok()?;
-    let factor = match weavon_core::shared::str_from(value, end) {
-        "" | "px" => 1.0,
-        "in" => dpi as f64,
-        "cm" => dpi as f64 / 2.54,
-        "mm" => dpi as f64 / 25.4,
-        "pt" => dpi as f64 / 72.0,
-        _ => return None,
-    };
-    Some((size * factor) as u64)
 }
 
 fn output_error() -> Error {

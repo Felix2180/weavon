@@ -35,8 +35,9 @@ impl Render<'_> {
         let mut spans = vec![0; cols];
         let mut rendered = Vec::new();
         for row in rows {
-            let row = self.row(row, &mut spans, depth)?;
-            for (lines, width) in row.iter().zip(&mut widths) {
+            let (row, offsets) = self.row(row, &mut spans, depth)?;
+            for ((lines, offset), width) in row.iter().zip(offsets).zip(&mut widths) {
+                *width = (*width).max(offset);
                 for line in lines {
                     *width = (*width).max(real_length(line));
                 }
@@ -118,8 +119,16 @@ impl Render<'_> {
         Ok(())
     }
 
-    fn row(&mut self, row: &Row, spans: &mut [usize], depth: usize) -> Result<Vec<Vec<String>>> {
+    /// Returns the lines of each cell of `row`, and the width of each cell
+    /// with the breakable spaces that the lines drop at their ends.
+    fn row(
+        &mut self,
+        row: &Row,
+        spans: &mut [usize],
+        depth: usize,
+    ) -> Result<(Vec<Vec<String>>, Vec<usize>)> {
         let mut columns = vec![Vec::new(); spans.len()];
+        let mut offsets = vec![0; spans.len()];
         let mut cells = row.cells.iter();
         let mut column = 0;
         while column < spans.len() {
@@ -131,8 +140,13 @@ impl Render<'_> {
             let height = usize::try_from(cell.row_span.max(1)).unwrap_or(usize::MAX);
             let width = usize::try_from(cell.col_span.max(1)).unwrap_or(usize::MAX);
             let end = column.saturating_add(width).min(spans.len());
-            let content = chomp(self.blocks(&cell.content, depth + 1)?).render(None);
-            columns[column] = content.split('\n').map(str::to_owned).collect();
+            let content = self.blocks(&cell.content, depth + 1)?;
+            offsets[column] = content.offset();
+            columns[column] = chomp(content)
+                .render(None)
+                .split('\n')
+                .map(str::to_owned)
+                .collect();
             for span in &mut spans[column..end] {
                 *span = (*span).max(height);
             }
@@ -141,6 +155,6 @@ impl Render<'_> {
         for span in spans {
             *span = span.saturating_sub(1);
         }
-        Ok(columns)
+        Ok((columns, offsets))
     }
 }

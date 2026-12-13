@@ -10,7 +10,7 @@ use weavon_ast::*;
 use weavon_core::Term;
 use weavon_core::shared::{meta_context::meta_to_context, stringify, stringify_meta};
 use weavon_core::{
-    CaptionPosition, Context, Error, Extension, HighlightMethod, LogMessage, WrapOption,
+    CaptionPosition, Context, Error, Extension, FormatId, HighlightMethod, LogMessage, WrapOption,
     WriterOptions,
 };
 use weavon_layout::{
@@ -290,7 +290,7 @@ impl Renderer<'_> {
                 hcat(docs)
             }
             Block::HorizontalRule => blankline() + literal("#divider()"),
-            Block::RawBlock(b) if b.0.0 == "typst" => literal(&b.1),
+            Block::RawBlock(b) if b.0.0 == FormatId::Typst => literal(&b.1),
             Block::RawBlock(..) => empty(),
             Block::Header(b) => {
                 let (level, attr, inlines) = &**b;
@@ -544,7 +544,7 @@ impl Renderer<'_> {
                 let (attr, text) = &**b;
                 self.code(attr, text, false)?
             }
-            Inline::RawInline(b) if b.0.0 == "typst" => literal(&b.1),
+            Inline::RawInline(b) if b.0.0 == FormatId::Typst => literal(&b.1),
             Inline::RawInline(..) => empty(),
             Inline::Quoted(kind, inlines) => {
                 let (open, close) = match (smart, kind) {

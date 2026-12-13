@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use weavon::config::{ProjectFile, ResolvedConfig, ScriptKind};
+use weavon::config::{ExtendedConfig, FormatValue, ProjectFile, ScriptKind};
 use weavon::shared::sha256_hex;
 use weavon::{Host, StartRefusal};
 
@@ -65,7 +65,7 @@ struct ReadScript {
 }
 
 fn read_scripts(
-    config: &ResolvedConfig,
+    config: &ExtendedConfig,
     folders: &DataFolders,
     project: &str,
     host: &mut dyn Host,
@@ -170,7 +170,7 @@ fn start_file(
 }
 
 fn read_started_programs(
-    config: &ResolvedConfig,
+    config: &ExtendedConfig,
     project: &str,
     host: &mut dyn Host,
 ) -> Result<Vec<ReadScript>, String> {
@@ -181,9 +181,9 @@ fn read_started_programs(
         .filter(|script| script.kind == ScriptKind::JsonFilter)
         .filter_map(|script| crate::filter::interpreter(script.path))
         .collect();
-    let writer = match &config.to {
-        Some(weavon::config::FormatValue::BuiltIn(writer)) if trusted.pdf_program.is_none() => {
-            weavon_pdf::resolve_pdf_plan(Some(writer), None).ok()
+    let writer = match config.base.to.as_deref().map(FormatValue::parse) {
+        Some(FormatValue::BuiltIn(writer)) if trusted.pdf_program.is_none() => {
+            weavon_pdf::resolve_pdf_plan(Some(writer.as_str()), None).ok()
         }
         _ => None,
     };
@@ -457,7 +457,7 @@ pub enum Refusal {
 /// result of the parse of `file.bytes`, with the selected profile.
 pub fn check(
     file: &ProjectFile,
-    config: &ResolvedConfig,
+    config: &ExtendedConfig,
     folders: &DataFolders,
     host: &mut dyn Host,
 ) -> Result<Arc<TrustedScripts>, Refusal> {
@@ -586,8 +586,8 @@ pub fn record(
     let config_path = config_identity(&file.path, host)
         .map_err(|error| format!("cannot read {}: {error}", file.path))?;
     let top = file.parse(None, host).map_err(|error| error.to_string())?;
-    let mut configs = Vec::with_capacity(top.available_profiles.len() + 1);
-    for profile in &top.available_profiles {
+    let mut configs = Vec::with_capacity(top.base.available_profiles.len() + 1);
+    for profile in &top.base.available_profiles {
         configs.push(
             file.parse(Some(profile.as_str()), host)
                 .map_err(|error| error.to_string())?,

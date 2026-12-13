@@ -17,7 +17,9 @@ pub mod convert;
 mod data_files;
 pub mod defaults;
 mod filter;
+mod help;
 pub mod info;
+mod licenses;
 mod lua;
 pub mod memory;
 pub mod native;
@@ -29,10 +31,11 @@ mod steps;
 pub mod subcommands;
 pub mod subsystem;
 pub mod template;
+mod terminal;
 
 use std::io::{IsTerminal, Write};
 
-use weavon::{CompatMode, Error, Result, search_path::Platform};
+use weavon::{CompatMode, Error, FormatId, Result, search_path::Platform};
 
 use crate::cli::{Environment, Step};
 use crate::settings::Settings;
@@ -416,7 +419,7 @@ fn exit_code(result: Result<i32>, native_args: Option<&[String]>) -> i32 {
     }
     // A failure to write the message must not change the exit code.
     let hint = match &error {
-        Error::UnknownWriter(format) if format == "pdf" => {
+        Error::UnknownWriter(format) if format == FormatId::Pdf => {
             "To create a pdf using pandoc, use -t latex|beamer|context|ms|html5|typst\n\
              and specify an output file with .pdf extension (-o filename.pdf)."
                 .to_owned()
@@ -669,47 +672,6 @@ fn apply_actions(
     Ok((settings, None))
 }
 
-fn run_help_subcommand(arguments: &[String]) -> Result<i32> {
-    let Some(topic) = arguments.first().map(String::as_str) else {
-        write_stdout_text(&info::native_help())?;
-        return Ok(0);
-    };
-    if matches!(topic, "--all" | "all") {
-        write_stdout_text(&info::native_help_all())?;
-        return Ok(0);
-    }
-    if matches!(topic, "help" | "-h" | "--help") {
-        write_stdout_text("Usage: weavon help [COMMAND | --all]\n\n")?;
-        write_stdout_text(&info::native_help())?;
-        return Ok(0);
-    }
-    if topic == "version" {
-        write_stdout(
-            b"Usage: weavon version\n\nPrints the Weavon version, features, and default user data directory.\nIf a regular file named 'version' exists in the current directory, weavon converts that file instead.\nUse 'weavon --version' to always print the version.\n",
-        )?;
-        return Ok(0);
-    }
-    if topic == "convert" {
-        write_stdout_text(CONVERT_HELP)?;
-        return Ok(0);
-    }
-    #[cfg(feature = "server")]
-    if topic == "server" {
-        write_stdout_text(&native_server_help("weavon"))?;
-        return Ok(0);
-    }
-    if let Some(command) = subcommands::Subcommand::from_name(topic) {
-        write_stdout(command.usage().as_bytes())?;
-        return Ok(0);
-    }
-    let hint = native::hints::subcommand_hint(topic)
-        .map(|near| weavon_data::concat3("\nhint: did you mean 'weavon help ", near, "'?"))
-        .unwrap_or_else(|| "\nhint: run 'weavon --help' to list available commands".to_owned());
-    Err(Error::Option(
-        weavon_data::concat4("error: unknown command '", topic, "'", &hint).into(),
-    ))
-}
-
 fn check_mistyped_subcommand(positional: &[String]) -> Result<()> {
     let Some(first) = positional.first() else {
         return Ok(());
@@ -753,15 +715,21 @@ fn run_checked(
     if mode.is_native() {
         if rest.is_empty() && std::io::stdin().is_terminal() {
             write_stdout_text(&info::native_help())?;
+            terminal::welcome();
             return Ok(0);
         }
         if let Some((name, arguments)) = rest.split_first() {
             if name == "help" {
-                return run_help_subcommand(arguments);
+                return help::run(arguments);
             }
             if name == "version" && arguments.is_empty() && !std::path::Path::new(name).is_file() {
                 write_stdout(info::version_text("weavon", &default_user_data_dir()).as_bytes())?;
                 return Ok(0);
+            }
+            if matches!(name.as_str(), "licenses" | "licences")
+                && !std::path::Path::new(name).is_file()
+            {
+                return licenses::run(arguments);
             }
             if name == "convert" {
                 if arguments.is_empty() && std::io::stdin().is_terminal()
@@ -834,10 +802,7 @@ fn run_native_with_origin(
             if settings.native.output_dir.is_some() {
                 return subcommands::batch::run_conversion_batch(*settings, positional);
             }
-            match memory::limit_conversion(settings.native.max_memory)? {
-                Some(code) => Ok(code),
-                None => convert::run_once(*settings, positional).map(|()| 0),
-            }
+            convert::run_native(settings, positional)
         }
     }
 }
@@ -874,8 +839,7 @@ fn native_settings_with_origin(
     let mut base = Settings::default();
     base.native.mode = CompatMode::Native;
     base.native.compat_explicit = compat_explicit;
-    base.native.offline =
-        native::offline_env_enabled(std::env::var(native::OFFLINE_VARIABLE).ok().as_deref());
+    base.native.offline = native::offline_from_env();
     for action in &parsed.native {
         native::apply(&mut base.native, action)?;
     }
@@ -955,8 +919,8 @@ fn native_settings_with_origin(
 /// with the network policy and native SSRF guard of the conversion. Each
 /// conversion has its own host, so the policy of one conversion does not
 /// change another.
-pub(crate) fn native_host(settings: &Settings, inputs: &[String]) -> weavon::ConfiguredNativeHost {
-    weavon::ConfiguredNativeHost::for_mode(settings.native.mode, settings.native.offline, inputs)
+pub(crate) fn native_host(settings: &Settings, inputs: &[String]) -> weavon::GuardedNativeHost {
+    weavon::GuardedNativeHost::for_mode(settings.native.mode, settings.native.offline, inputs)
 }
 
 /// Returns `true` when the command line turns on the sandbox: the last

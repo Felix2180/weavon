@@ -188,7 +188,7 @@ impl Omml {
             Exp::Middle(text) => self.symbol(Class::Ord, text),
             Exp::Accent { body, mark } => self.accent(body, mark.mathml),
             Exp::Space(space) => {
-                let text = match space.width {
+                let text = match space.width.as_str() {
                     "0.167em" => "\u{2009}",
                     "0.222em" => "\u{2005}",
                     "0.278em" | "0.444em" | "0.5em" => "\u{2004}",
@@ -196,7 +196,7 @@ impl Omml {
                     "0.333em" => return,
                     "1.0em" => "\u{2001}",
                     "2.0em" => "\u{2001}\u{2001}",
-                    _ => space.text,
+                    _ => space.text.as_deref().unwrap_or_default(),
                 };
                 self.run(text, self.style.map(|style| style.other), false, false);
             }
@@ -267,11 +267,11 @@ impl Omml {
     }
 
     fn symbol(&mut self, class: Class, text: &str) {
-        if text.is_empty() {
+        let function = matches!(class, Class::Func | Class::FuncLimits);
+        if text.is_empty() && !function {
             self.unstyled_run("\u{200b}");
             return;
         }
-        let function = matches!(class, Class::Func | Class::FuncLimits);
         let style = match (self.style, class) {
             (_, Class::Text) => None,
             (Some(style), Class::Ident) => Some(style.ident),

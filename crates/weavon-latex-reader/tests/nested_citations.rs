@@ -18,13 +18,11 @@ fn read(input: &str) -> TestResult<Pandoc> {
 
 #[test]
 fn text_in_nested_citations_reads_in_linear_time() {
-    // Each open citation records the text after it for its raw form.
     let timed = |depth: usize| {
         let input = "\\cite[".repeat(depth) + &"x ".repeat(depth * 10);
         let started = std::time::Instant::now();
         let doc = read(&input).unwrap();
         let elapsed = started.elapsed().as_secs_f64();
-        // A citation without keys gives nothing, as in Pandoc.
         assert!(doc.blocks.is_empty());
         elapsed
     };

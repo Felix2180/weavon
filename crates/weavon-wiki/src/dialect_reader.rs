@@ -1,7 +1,9 @@
+mod lists;
+
 use crate::CrateResult as Result;
 use weavon_ast::{
-    Alignment, Attr, Block, Cell, ColSpec, Inline, ListAttributes, ListNumberStyle, MathType, Meta,
-    MetaValue, Pandoc, Row, Table, TableBody,
+    Alignment, Attr, Block, Cell, ColSpec, Inline, MathType, Meta, MetaValue, Pandoc, Row, Table,
+    TableBody,
 };
 use weavon_core::shared::{IdentifierSet, auto_identifier, stringify};
 use weavon_core::{Context, Extension, Extensions, ReaderOptions, Sources};
@@ -404,200 +406,208 @@ impl Parser {
         at: &mut usize,
         depth: usize,
     ) -> Result<Option<Block>> {
-        let line = source.line(*at);
         match self.dialect {
-            Dialect::Tiki => {
-                if let Some(rest) = line.strip_prefix("{CODE(")
-                    && let Some((options, body)) = rest.split_once(")}")
-                {
-                    let start = body.as_ptr() as usize - source.text.as_ptr() as usize;
-                    if let Some(end) = next_at(&source.codes, start) {
-                        let stop = source.end_after(end);
-                        let closing = source.line(stop - 1);
-                        if end + "{CODE}".len() != source.offsets[stop - 1] + closing.len() {
-                            return Ok(None);
-                        }
-                        *at = stop;
-                        let mut attr = attrs(options);
-                        if let Some(lang) = attr.get("colors") {
-                            attr.classes.push(weavon_core::shared::text_from(lang));
-                        }
-                        if !options.is_empty() && attr.get("ln") != Some("0") {
-                            attr.classes
-                                .push(weavon_core::shared::text_from("numberLines"));
-                        }
-                        return Ok(Some(Block::code_block(
-                            attr,
-                            weavon_core::shared::text_from(weavon_core::shared::str_range(
-                                source.text,
-                                start,
-                                end,
-                            )),
-                        )));
-                    }
+            Dialect::Tiki => self.tiki_special(source, at, depth),
+            Dialect::TWiki | Dialect::Vim => self.twiki_vim_special(source, at, depth),
+        }
+    }
+
+    fn tiki_special(
+        &mut self,
+        source: &mut Lines<'_>,
+        at: &mut usize,
+        depth: usize,
+    ) -> Result<Option<Block>> {
+        let line = source.line(*at);
+        if let Some(rest) = line.strip_prefix("{CODE(")
+            && let Some((options, body)) = rest.split_once(")}")
+        {
+            let start = body.as_ptr() as usize - source.text.as_ptr() as usize;
+            if let Some(end) = next_at(&source.codes, start) {
+                let stop = source.end_after(end);
+                let closing = source.line(stop - 1);
+                if end + "{CODE}".len() != source.offsets[stop - 1] + closing.len() {
+                    return Ok(None);
                 }
-                if let Some(body) = tiki_table_start(line) {
-                    let start = body.as_ptr() as usize - source.text.as_ptr() as usize;
-                    if let Some(end) = next_at(&source.tables, start)
-                        && !weavon_core::shared::str_from(source.text, end).starts_with("|||")
-                    {
-                        *at = source.end_after(end);
-                        return self
-                            .table(
-                                weavon_core::shared::str_range(source.text, start, end).lines(),
-                                false,
-                                depth,
-                            )
-                            .map(Some);
-                    }
+                *at = stop;
+                let mut attr = attrs(options);
+                if let Some(lang) = attr.get("colors") {
+                    attr.classes.push(weavon_core::shared::text_from(lang));
                 }
-                if line.starts_with("::") && line.ends_with("::") && line.len() > 4 {
-                    *at += 1;
-                    let mut items = vec![Inline::Str(weavon_core::shared::text_owned(
-                        weavon_data::concat3(
-                            " NOT SUPPORTED: :: (centered) BEGIN: ",
-                            line,
-                            " :END ",
-                        ),
-                    ))];
-                    let next_line = source.line(*at);
-                    let next = if next_line.trim().is_empty() || self.block_start(next_line) {
-                        Vec::new()
-                    } else {
-                        self.paragraph(source, at, depth)?
-                    };
-                    if !next.is_empty() {
-                        items.push(Inline::Space);
-                        items.extend(next);
-                    }
-                    return Ok(Some(Block::Para(items)));
+                if !options.is_empty() && attr.get("ln") != Some("0") {
+                    attr.classes
+                        .push(weavon_core::shared::text_from("numberLines"));
+                }
+                return Ok(Some(Block::code_block(
+                    attr,
+                    weavon_core::shared::text_from(weavon_core::shared::str_range(
+                        source.text,
+                        start,
+                        end,
+                    )),
+                )));
+            }
+        }
+        if let Some(body) = tiki_table_start(line) {
+            let start = body.as_ptr() as usize - source.text.as_ptr() as usize;
+            if let Some(end) = next_at(&source.tables, start)
+                && !weavon_core::shared::str_from(source.text, end).starts_with("|||")
+            {
+                *at = source.end_after(end);
+                return self
+                    .table(
+                        weavon_core::shared::str_range(source.text, start, end).lines(),
+                        false,
+                        depth,
+                    )
+                    .map(Some);
+            }
+        }
+        if line.starts_with("::") && line.ends_with("::") && line.len() > 4 {
+            *at += 1;
+            let mut items = vec![Inline::Str(weavon_core::shared::text_owned(
+                weavon_data::concat3(" NOT SUPPORTED: :: (centered) BEGIN: ", line, " :END "),
+            ))];
+            let next_line = source.line(*at);
+            let next = if next_line.trim().is_empty() || self.block_start(next_line) {
+                Vec::new()
+            } else {
+                self.paragraph(source, at, depth)?
+            };
+            if !next.is_empty() {
+                items.push(Inline::Space);
+                items.extend(next);
+            }
+            return Ok(Some(Block::Para(items)));
+        }
+        Ok(None)
+    }
+
+    fn twiki_vim_special(
+        &mut self,
+        source: &mut Lines<'_>,
+        at: &mut usize,
+        depth: usize,
+    ) -> Result<Option<Block>> {
+        let line = source.line(*at);
+        let trimmed = line.trim_start();
+        if self.dialect == Dialect::TWiki
+            && let Some((info, body)) = twiki_open(line, "pre")
+        {
+            let start = body.as_ptr() as usize - source.text.as_ptr() as usize;
+            let end = next_at(&source.pre_closes, start);
+            let finish = end.unwrap_or(source.text.len());
+            *at = source.lines.len();
+            if let Some(end) = end {
+                let stop = source.end_after(end);
+                *at = stop;
+                let closing = source.line(stop - 1);
+                let start = closing.as_ptr() as usize - source.text.as_ptr() as usize;
+                let tail = weavon_core::shared::str_from(closing, end - start + "</pre>".len());
+                if !tail.trim().is_empty() {
+                    source.lines[stop - 1] = tail;
+                    *at = stop - 1;
                 }
             }
-            Dialect::TWiki | Dialect::Vim => {
-                let trimmed = line.trim_start();
-                if self.dialect == Dialect::TWiki
-                    && let Some((info, body)) = twiki_open(line, "pre")
-                {
-                    let start = body.as_ptr() as usize - source.text.as_ptr() as usize;
-                    let end = next_at(&source.pre_closes, start);
-                    let finish = end.unwrap_or(source.text.len());
-                    *at = source.lines.len();
-                    if let Some(end) = end {
-                        let stop = source.end_after(end);
-                        *at = stop;
-                        let closing = source.line(stop - 1);
-                        let start = closing.as_ptr() as usize - source.text.as_ptr() as usize;
-                        let tail =
-                            weavon_core::shared::str_from(closing, end - start + "</pre>".len());
-                        if !tail.trim().is_empty() {
-                            source.lines[stop - 1] = tail;
-                            *at = stop - 1;
-                        }
-                    }
-                    let code = weavon_core::shared::str_range(source.text, start, finish)
-                        .trim_matches(['\r', '\n']);
-                    return Ok(Some(Block::code_block(
-                        attrs(info),
-                        weavon_core::shared::text_from(code),
-                    )));
+            let code = weavon_core::shared::str_range(source.text, start, finish)
+                .trim_matches(['\r', '\n']);
+            return Ok(Some(Block::code_block(
+                attrs(info),
+                weavon_core::shared::text_from(code),
+            )));
+        }
+        let info = if self.dialect == Dialect::TWiki {
+            trimmed
+                .strip_prefix("<verbatim")
+                .and_then(|s| s.split_once('>'))
+                .map(|(attr, body)| (attr, body.as_ptr() as usize - source.text.as_ptr() as usize))
+        } else {
+            trimmed.strip_prefix("{{{").map(|info| {
+                (
+                    info,
+                    source
+                        .offsets
+                        .get(*at + 1)
+                        .copied()
+                        .unwrap_or(source.text.len()),
+                )
+            })
+        };
+        if let Some((info, start)) = info
+            && let Some(end) = next_at(&source.codes, start)
+        {
+            let stop = source.end_after(end);
+            let mut attr = attrs(info.trim());
+            if self.dialect == Dialect::Vim && !info.is_empty() && !info.contains('=') {
+                attr = class(info.trim());
+            }
+            let body =
+                weavon_core::shared::str_range(source.text, start, end).trim_matches(['\r', '\n']);
+            *at = stop;
+            if self.dialect == Dialect::TWiki {
+                let closing = source.line(stop - 1);
+                let closing_start = closing.as_ptr() as usize - source.text.as_ptr() as usize;
+                let tail = weavon_core::shared::str_from(
+                    closing,
+                    end - closing_start + "</verbatim>".len(),
+                );
+                if !tail.trim().is_empty() {
+                    source.lines[stop - 1] = tail;
+                    *at = stop - 1;
                 }
-                let info = if self.dialect == Dialect::TWiki {
-                    trimmed
-                        .strip_prefix("<verbatim")
-                        .and_then(|s| s.split_once('>'))
-                        .map(|(attr, body)| {
-                            (attr, body.as_ptr() as usize - source.text.as_ptr() as usize)
-                        })
-                } else {
-                    trimmed.strip_prefix("{{{").map(|info| {
-                        (
-                            info,
-                            source
-                                .offsets
-                                .get(*at + 1)
-                                .copied()
-                                .unwrap_or(source.text.len()),
-                        )
-                    })
+            }
+            return Ok(Some(Block::code_block(
+                attr,
+                weavon_core::shared::text_from(body),
+            )));
+        }
+        if self.dialect == Dialect::Vim
+            && let Some(info) = trimmed.strip_prefix("{{$")
+            && let Some(end) = next_at(&source.math, *at + 1)
+        {
+            let content = join_lines(source.lines.get(*at + 1..end).unwrap_or_default());
+            *at = end + 1;
+            let body = if let Some((tag, first)) =
+                info.strip_prefix('%').and_then(|s| s.rsplit_once('%'))
+            {
+                let env = match tag {
+                    "align" => "aligned",
+                    "multline" => "gathered",
+                    tag => tag,
                 };
-                if let Some((info, start)) = info
-                    && let Some(end) = next_at(&source.codes, start)
-                {
-                    let stop = source.end_after(end);
-                    let mut attr = attrs(info.trim());
-                    if self.dialect == Dialect::Vim && !info.is_empty() && !info.contains('=') {
-                        attr = class(info.trim());
-                    }
-                    let body = weavon_core::shared::str_range(source.text, start, end)
-                        .trim_matches(['\r', '\n']);
-                    *at = stop;
-                    if self.dialect == Dialect::TWiki {
-                        let closing = source.line(stop - 1);
-                        let closing_start =
-                            closing.as_ptr() as usize - source.text.as_ptr() as usize;
-                        let tail = weavon_core::shared::str_from(
-                            closing,
-                            end - closing_start + "</verbatim>".len(),
-                        );
-                        if !tail.trim().is_empty() {
-                            source.lines[stop - 1] = tail;
-                            *at = stop - 1;
-                        }
-                    }
-                    return Ok(Some(Block::code_block(
-                        attr,
-                        weavon_core::shared::text_from(body),
-                    )));
-                }
-                if self.dialect == Dialect::Vim
-                    && let Some(info) = trimmed.strip_prefix("{{$")
-                    && let Some(end) = next_at(&source.math, *at + 1)
-                {
-                    let content = join_lines(source.lines.get(*at + 1..end).unwrap_or_default());
-                    *at = end + 1;
-                    let body = if let Some((tag, first)) =
-                        info.strip_prefix('%').and_then(|s| s.rsplit_once('%'))
-                    {
-                        let env = match tag {
-                            "align" => "aligned",
-                            "multline" => "gathered",
-                            tag => tag,
-                        };
-                        let first = if first.is_empty() {
-                            String::new()
-                        } else {
-                            weavon_data::concat2(first, "\n")
-                        };
-                        weavon_data::concat_slices(&[
-                            "\\begin{", env, "}\n", &first, &content, "\n\\end{", env, "}",
-                        ])
-                    } else {
-                        content
-                    };
-                    return Ok(Some(Block::Para(vec![Inline::Math(
-                        MathType::DisplayMath,
-                        body.into(),
-                    )])));
-                }
-                if pipe_line(line) {
-                    let start = *at;
-                    while pipe_line(source.line(*at)) {
-                        *at += 1;
-                    }
-                    return self
-                        .table(
-                            source
-                                .lines
-                                .get(start..*at)
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|line| line.trim()),
-                            self.dialect == Dialect::Vim && indent(line) > 0,
-                            depth,
-                        )
-                        .map(Some);
-                }
+                let first = if first.is_empty() {
+                    String::new()
+                } else {
+                    weavon_data::concat2(first, "\n")
+                };
+                weavon_data::concat_slices(&[
+                    "\\begin{", env, "}\n", &first, &content, "\n\\end{", env, "}",
+                ])
+            } else {
+                content
+            };
+            return Ok(Some(Block::Para(vec![Inline::Math(
+                MathType::DisplayMath,
+                body.into(),
+            )])));
+        }
+        if pipe_line(line) {
+            let start = *at;
+            while pipe_line(source.line(*at)) {
+                *at += 1;
             }
+            return self
+                .table(
+                    source
+                        .lines
+                        .get(start..*at)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|line| line.trim()),
+                    self.dialect == Dialect::Vim && indent(line) > 0,
+                    depth,
+                )
+                .map(Some);
         }
         Ok(None)
     }
@@ -719,283 +729,6 @@ impl Parser {
         self.cells = self.cells.checked_sub(cells).ok_or_else(cell_error)?;
         Ok(())
     }
-
-    fn marker<'a>(&self, line: &'a str) -> Option<Marker<'a>> {
-        let text = line.trim_start_matches([' ', '\t']);
-        let indentation = indent(line);
-        let mut kind = None;
-        let (level, rest) = match self.dialect {
-            Dialect::Tiki => {
-                let first = *line.as_bytes().first()?;
-                if !matches!(first, b'*' | b'#') {
-                    return None;
-                }
-                let depth = line.bytes().take_while(|&b| b == first).count();
-                if first == b'#' {
-                    kind = Some(ListNumberStyle::DefaultStyle);
-                }
-                (depth, weavon_core::shared::str_from(line, depth))
-            }
-            Dialect::TWiki => {
-                if indentation < 3 || !indentation.is_multiple_of(3) {
-                    return None;
-                }
-                if let Some(rest) = text.strip_prefix('*') {
-                    (
-                        indentation,
-                        rest.strip_prefix([' ', '\t'])
-                            .or_else(|| rest.is_empty().then_some(rest))?,
-                    )
-                } else {
-                    let (prefix, rest) = text.split_once(". ")?;
-                    kind = Some(match prefix {
-                        "1" => ListNumberStyle::DefaultStyle,
-                        "a" => ListNumberStyle::LowerAlpha,
-                        "A" => ListNumberStyle::UpperAlpha,
-                        "i" => ListNumberStyle::LowerRoman,
-                        "I" => ListNumberStyle::UpperRoman,
-                        _ => return None,
-                    });
-                    (indentation, rest)
-                }
-            }
-            Dialect::Vim => {
-                let (prefix, rest) = text.split_once(char::is_whitespace)?;
-                match prefix {
-                    "*" | "-" => {}
-                    "#" => kind = Some(ListNumberStyle::DefaultStyle),
-                    _ => {
-                        if !vim_ordered_marker(prefix) {
-                            return None;
-                        }
-                        kind = Some(ListNumberStyle::DefaultStyle);
-                    }
-                }
-                (indentation, rest)
-            }
-        };
-        Some(Marker {
-            level,
-            kind,
-            text: rest.trim(),
-        })
-    }
-
-    fn list(&mut self, source: &mut Lines<'_>, at: &mut usize, depth: usize) -> Result<Block> {
-        let Some(first) = self.marker(source.line(*at)) else {
-            return Ok(Block::BulletList(Vec::new()));
-        };
-        let mut frames: Vec<ListFrame> = Vec::new();
-        let mut limit = first.level;
-        let mut vim_root = first.level;
-        while *at < source.lines.len() {
-            let line = source.line(*at);
-            if let Some(mark) = self.marker(line) {
-                if mark.level < vim_root {
-                    break;
-                }
-                let mut outdented = false;
-                while frames.len() > 1
-                    && frames.last().is_some_and(|frame| frame.level > mark.level)
-                {
-                    close_list(&mut frames);
-                    outdented = true;
-                }
-                let vim_sibling = self.dialect == Dialect::Vim && outdented;
-                if vim_sibling && frames.len() == 1 {
-                    vim_root = mark.level;
-                }
-                let sibling = frames
-                    .last()
-                    .is_some_and(|frame| mark.level <= frame.level || vim_sibling);
-                let new_kind = self.dialect != Dialect::Vim
-                    && frames.last().is_some_and(|frame| frame.kind != mark.kind);
-                if sibling && new_kind {
-                    let item_depth = depth + frames.len();
-                    if self.dialect == Dialect::TWiki
-                        && let Some(item) =
-                            frames.last_mut().and_then(|frame| frame.items.last_mut())
-                    {
-                        let items = self.inlines(line, item_depth, false)?;
-                        append_item(item, items, self.dialect);
-                        *at += 1;
-                        continue;
-                    }
-                    if frames.len() == 1 {
-                        break;
-                    }
-                    close_list(&mut frames);
-                }
-                if !sibling || new_kind {
-                    if frames.len() >= self.depth.saturating_sub(depth) {
-                        return Err(crate::BoxError::from(depth_error()));
-                    }
-                    frames.push(ListFrame {
-                        level: mark.level,
-                        kind: mark.kind,
-                        items: Vec::new(),
-                    });
-                }
-                limit = frames.last().map_or(mark.level, |frame| frame.level);
-                let mut text = mark.text;
-                let mut status = None;
-                if self.dialect == Dialect::Vim {
-                    (status, text) = todo(text);
-                }
-                let mut content = self.inlines(text, depth + frames.len(), false)?;
-                if let Some(status) = status {
-                    content.insert(0, status);
-                }
-                if let Some(frame) = frames.last_mut() {
-                    frame.items.push(if content.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![Block::Plain(content)]
-                    });
-                }
-                *at += 1;
-                continue;
-            }
-            let item_depth = depth + frames.len();
-            let Some(frame) = frames.last_mut() else {
-                break;
-            };
-            let Some(item) = frame.items.last_mut() else {
-                break;
-            };
-            if line.trim().is_empty() {
-                break;
-            }
-            if self.dialect == Dialect::Vim && self.comment(line) {
-                *at += 1;
-                continue;
-            }
-            if self.dialect == Dialect::TWiki
-                && indent(line) > limit
-                && self.definition(line).is_some()
-            {
-                item.push(self.definitions(source, at, item_depth)?);
-                continue;
-            }
-            if self.dialect == Dialect::Vim
-                && ((line.trim_start().starts_with("{{{") || line.trim_start().starts_with("{{$"))
-                    || pipe_line(line))
-                && let Some(block) = self.special(source, at, item_depth)?
-            {
-                item.push(block);
-                continue;
-            }
-            let continuation = match self.dialect {
-                Dialect::Tiki => line.strip_prefix('+'),
-                Dialect::TWiki => (indent(line) > limit
-                    || indent(line) == limit && self.definition(line).is_some())
-                .then_some(line),
-                Dialect::Vim => (indent(line) > first.level).then_some(line),
-            };
-            let Some(text) = continuation else { break };
-            let items = self.inlines(text, item_depth, false)?;
-            append_item(item, items, self.dialect);
-            *at += 1;
-        }
-        while frames.len() > 1 {
-            close_list(&mut frames);
-        }
-        Ok(frames
-            .pop()
-            .map_or(Block::BulletList(Vec::new()), ListFrame::block))
-    }
-
-    fn definition<'a>(&self, line: &'a str) -> Option<(&'a str, &'a str)> {
-        match self.dialect {
-            Dialect::Tiki => line.strip_prefix(';')?.split_once(':'),
-            Dialect::TWiki if indent(line) >= 3 => {
-                line.trim_start().strip_prefix("$ ")?.split_once(':')
-            }
-            Dialect::TWiki => None,
-            Dialect::Vim if indent(line) < 4 => {
-                let line = line.trim_end();
-                for (at, _) in line.rmatch_indices("::") {
-                    let end = at + 2;
-                    if end == line.len()
-                        || weavon_core::shared::str_from(line, end).starts_with(char::is_whitespace)
-                    {
-                        if weavon_core::shared::str_to(line, at).ends_with(':')
-                            && line.as_bytes().get(at + 2) == Some(&b':')
-                        {
-                            continue;
-                        }
-                        return Some((
-                            weavon_core::shared::str_to(line, at),
-                            weavon_core::shared::str_from(line, end),
-                        ));
-                    }
-                }
-                None
-            }
-            Dialect::Vim => None,
-        }
-    }
-
-    fn definitions(&mut self, source: &Lines<'_>, at: &mut usize, depth: usize) -> Result<Block> {
-        let mut out: Vec<(Vec<Inline>, Vec<Vec<Block>>)> = Vec::new();
-        while let Some((term, value)) = self.definition(source.line(*at)) {
-            let line = source.line(*at);
-            let indentation = indent(line);
-            let mut items = self.inlines(value, depth, false)?;
-            *at += 1;
-            if self.dialect != Dialect::Vim {
-                loop {
-                    let next = source.line(*at);
-                    let tail = if self.dialect == Dialect::Tiki {
-                        next.strip_prefix('+')
-                    } else {
-                        (indent(next) > indentation
-                            && !next.trim().is_empty()
-                            && self.definition(next).is_none()
-                            && self.marker(next).is_none())
-                        .then_some(next)
-                    };
-                    let Some(tail) = tail else { break };
-                    items.push(Inline::Space);
-                    items.extend(self.inlines(tail, depth, false)?);
-                    *at += 1;
-                }
-            }
-            let blocks = if items.is_empty() {
-                Vec::new()
-            } else {
-                vec![Block::Plain(items)]
-            };
-            if self.dialect == Dialect::Vim && term.trim().is_empty() {
-                if let Some((_, values)) = out.last_mut() {
-                    if !blocks.is_empty() {
-                        values.push(blocks);
-                    }
-                } else {
-                    out.push((Vec::new(), vec![blocks]));
-                }
-            } else {
-                out.push((self.inlines(term, depth, false)?, vec![blocks]));
-            }
-        }
-        for (_, definitions) in &mut out {
-            if definitions.len() > 1 && definitions.first().is_some_and(Vec::is_empty) {
-                definitions.remove(0);
-            }
-        }
-        Ok(Block::DefinitionList(out))
-    }
-}
-
-fn vim_ordered_marker(text: &str) -> bool {
-    let Some(marker) = text.strip_suffix(['.', ')']).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    marker.bytes().all(|b| b.is_ascii_digit())
-        || text.ends_with(')')
-            && (marker.len() == 1 && marker.bytes().all(|b| b.is_ascii_alphabetic())
-                || marker.bytes().all(|b| b"ivxlcdm".contains(&b))
-                || marker.bytes().all(|b| b"IVXLCDM".contains(&b)))
 }
 
 fn twiki_open<'a>(line: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
@@ -1063,76 +796,4 @@ fn twiki_header_cell(text: &str) -> Option<(&str, Alignment)> {
     };
     let value = text.trim().strip_prefix('*')?.strip_suffix('*')?;
     (!value.is_empty()).then_some((value, align))
-}
-
-struct Marker<'a> {
-    level: usize,
-    kind: Option<ListNumberStyle>,
-    text: &'a str,
-}
-
-struct ListFrame {
-    level: usize,
-    kind: Option<ListNumberStyle>,
-    items: Vec<Vec<Block>>,
-}
-
-impl ListFrame {
-    fn block(self) -> Block {
-        if let Some(style) = self.kind {
-            Block::ordered_list(
-                ListAttributes {
-                    style,
-                    ..ListAttributes::default()
-                },
-                self.items,
-            )
-        } else {
-            Block::BulletList(self.items)
-        }
-    }
-}
-
-fn close_list(frames: &mut Vec<ListFrame>) {
-    if let Some(frame) = frames.pop()
-        && let Some(item) = frames.last_mut().and_then(|parent| parent.items.last_mut())
-    {
-        item.push(frame.block());
-    }
-}
-
-fn append_item(item: &mut Vec<Block>, items: Vec<Inline>, dialect: Dialect) {
-    if let Some(Block::Plain(last)) = item.last_mut() {
-        if !matches!(last.last(), Some(Inline::LineBreak)) {
-            last.push(if dialect == Dialect::Vim {
-                Inline::SoftBreak
-            } else {
-                Inline::Space
-            });
-        }
-        last.extend(items);
-    } else {
-        item.push(Block::Plain(items));
-    }
-}
-
-fn todo(text: &str) -> (Option<Inline>, &str) {
-    for (marker, class_name) in [
-        ("[ ]", "done0"),
-        ("[.]", "done1"),
-        ("[o]", "done2"),
-        ("[O]", "done3"),
-        ("[X]", "done4"),
-        ("[-]", "rejected"),
-    ] {
-        if let Some(rest) = text.strip_prefix(marker)
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            return (
-                Some(Inline::span(class(class_name), Vec::new())),
-                rest.trim_start(),
-            );
-        }
-    }
-    (None, text)
 }

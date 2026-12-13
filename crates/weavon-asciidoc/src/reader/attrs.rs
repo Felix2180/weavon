@@ -10,15 +10,15 @@ pub(super) struct Attributes<'a> {
 }
 
 impl Attributes<'_> {
-    pub fn style(&self) -> &str {
+    pub(super) fn style(&self) -> &str {
         self.position.first().map_or("", String::as_str)
     }
 
-    pub fn option(&self, value: &str) -> bool {
+    pub(super) fn option(&self, value: &str) -> bool {
         self.options.iter().any(|option| option == value)
     }
 
-    pub fn parse(&mut self, text: &str) {
+    pub(super) fn parse(&mut self, text: &str) {
         for (index, field) in fields(text).enumerate() {
             let field = field.trim();
             if let Some((key, value)) = field.split_once('=') {
@@ -69,7 +69,7 @@ impl Attributes<'_> {
         }
     }
 
-    pub fn finish(mut self) -> Attr {
+    pub(super) fn finish(mut self) -> Attr {
         if !self.options.is_empty() {
             self.attr.attributes.push((
                 weavon_core::shared::text_from("options"),

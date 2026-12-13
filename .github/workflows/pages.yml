@@ -23,7 +23,7 @@ on:
       - "spec/corpus.json"
       - "spec/pandoc-testsuite.json"
       - "spec/facts-allowlist.json"
-      - "benchmarks/results/0.3.0-*.json"
+      - "benchmarks/results/*.json"
       - "docs/SERVER.md"
       - "docs/BENCHMARKS.md"
       - "Cargo.toml"

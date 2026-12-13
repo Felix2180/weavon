@@ -45,7 +45,7 @@ use std::sync::Arc;
 pub use native::{BLOCK_REF_CLASS, EMBED_CLASS, TAG_CLASS, obsidian_extensions, read_obsidian};
 
 use weavon_ast::Pandoc;
-use weavon_core::{Context, LogMessage, Reader, ReaderOptions, Result, Sources};
+use weavon_core::{Context, FormatId, LogMessage, Reader, ReaderOptions, Result, Sources};
 
 /// The format names that this crate reads.
 pub const FORMATS: &[&str] = &[
@@ -61,7 +61,7 @@ pub fn reader(format: &str) -> Option<Reader> {
     if !FORMATS.contains(&format) {
         return None;
     }
-    let deprecated = format == "markdown_github";
+    let deprecated = format == FormatId::MarkdownGithub;
     Some(Reader::Text(Arc::new(
         move |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
             if deprecated {

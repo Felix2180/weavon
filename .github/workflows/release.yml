@@ -14,7 +14,7 @@ concurrency:
 jobs:
   verify-version:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -38,7 +38,7 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           # The pins are PINNED_TOOLS in scripts/gate.py.
-          tool: cargo-deny@0.22.1,cargo-audit@0.23.0
+          tool: cargo-deny@0.22.1,cargo-audit@0.23.0,cargo-semver-checks@0.52.0
       - name: Run the unified release gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -205,13 +205,6 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE README.md THIRD_PARTY_NOTICES.md \
             target/THIRD_PARTY_LICENSES.html "$name/"
           cp -R third_party/licences/* "$name/third_party/licences/"
-          if [[ "$TARGET" == *-unknown-linux-musl ]]; then
-            if [[ ! -f /usr/share/doc/musl/copyright ]]; then
-              echo "missing /usr/share/doc/musl/copyright for static musl archive"
-              exit 1
-            fi
-            cp /usr/share/doc/musl/copyright "$name/third_party/licences/musl.txt"
-          fi
           if [[ "$RUNNER_OS" == Windows ]]; then
             archive="$name.zip"
             PACKAGE="$name" ARCHIVE="artifacts/$archive" pwsh -NoProfile -Command \
@@ -293,6 +286,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: weavon-*
@@ -309,7 +308,8 @@ jobs:
           cat ./*.sha256 | tr -d '\r' | awk '{ name = $2; sub(/^\*/, "", name); print $1 "  " name }' \
             | sort -k 2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          test "$(wc -l < SHA256SUMS.txt)" -eq "$(ls ./*.sha256 | wc -l)"
+      - name: Check each release file against the checksums
+        run: python3 -B scripts/gate.py --profile release-assets --tag "$GITHUB_REF_NAME" --assets artifacts
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

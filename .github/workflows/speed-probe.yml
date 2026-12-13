@@ -1,0 +1,305 @@
+name: Speed probe
+
+# Opt-in. It builds weavon from a commit of main and runs tools/bench/speed_probe.py
+# from the branch of the run, so a result file names a commit that stays on main.
+on:
+  workflow_dispatch:
+    inputs:
+      weavon_sha:
+        description: "The full SHA of a commit of main to build and measure"
+        required: true
+      candidate:
+        description: "The build to measure"
+        type: choice
+        default: base
+        options:
+          - base
+          - pgo
+      runs:
+        description: "Timed interleaved runs of each probe workload"
+        required: false
+        default: "15"
+      profile:
+        description: "After the timed runs, record samply profiles of the start path and the conversions with the lowest speedup"
+        type: boolean
+        default: false
+      linux_perf_access:
+        description: "Lower kernel.perf_event_paranoid to 1 on the Linux runner so samply can record (with profile only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-probe-${{ inputs.weavon_sha }}-${{ inputs.candidate }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  probe:
+    name: Speed probe (${{ matrix.platform_id }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_id: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            exe_ext: ""
+            pandoc_url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-arm64-macOS.zip
+            pandoc_sha256: 58d6593884fec9d4424b641b92503c316d9c36decb2891ff8d73ae74dd3b6304
+            pandoc_ext: zip
+            hyperfine_url: https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-aarch64-apple-darwin.tar.gz
+            hyperfine_sha256: 590b839cfea386b384ce0b42d16daf2910277cf30950656194bb3a5f20dea81e
+            samply_url: https://github.com/mstange/samply/releases/download/samply-v0.13.1/samply-aarch64-apple-darwin.tar.xz
+            samply_sha256: 7597239aa3769e75058be5ed359dbfe067f5e7714a5f052c45dd81d509aec17f
+          - platform_id: linux-x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            exe_ext: ""
+            pandoc_url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-linux-amd64.tar.gz
+            pandoc_sha256: c5f4720cdefb3f7bdc5d07202ef579feef0d1370773c873804dd8fdaa8c4f1b8
+            pandoc_ext: tar.gz
+            hyperfine_url: https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-x86_64-unknown-linux-gnu.tar.gz
+            hyperfine_sha256: ae2beda2ac99c098427e4f755244552daf20e514422889cca6d44421e2d93c87
+            samply_url: https://github.com/mstange/samply/releases/download/samply-v0.13.1/samply-x86_64-unknown-linux-gnu.tar.xz
+            samply_sha256: 61875daad67888798690dea3cb2748279df6ac299c5c6a857d67eed7642473d9
+          - platform_id: windows-x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe_ext: ".exe"
+            pandoc_url: https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip
+            pandoc_sha256: 0144b96e8c7b023fd382ec5ef5bdc475e873f1019d6fa72502492df2c9a94a3b
+            pandoc_ext: zip
+            hyperfine_url: https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-x86_64-pc-windows-msvc.zip
+            hyperfine_sha256: 3dec51acee1060908e67948838d6bc0a7aacde0774acebfa4afb220dcf0bc078
+            samply_url: https://github.com/mstange/samply/releases/download/samply-v0.13.1/samply-x86_64-pc-windows-msvc.zip
+            samply_sha256: 8fed74dac18197bbb2520125b0199255e09709bed7903a7672a06225a5d7e976
+    env:
+      TARGET: ${{ matrix.target }}
+      EXE_EXT: ${{ matrix.exe_ext }}
+      PLATFORM_ID: ${{ matrix.platform_id }}
+      WEAVON_SHA: ${{ inputs.weavon_sha }}
+      CANDIDATE: ${{ inputs.candidate }}
+      PROFILE: ${{ inputs.profile }}
+      RUNS: ${{ inputs.runs }}
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the measured main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$WEAVON_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::weavon_sha must be a full lowercase SHA of 40 hexadecimal characters"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$WEAVON_SHA" refs/remotes/origin/main; then
+            echo "::error::$WEAVON_SHA is not a commit of main"
+            exit 1
+          fi
+          git worktree add --detach weavon-src "$WEAVON_SHA"
+
+      - name: Install the Rust toolchain and target
+        shell: bash
+        working-directory: weavon-src
+        run: |
+          rustup show
+          rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: weavon-src -> target
+          key: speed-probe-${{ inputs.candidate }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install the pinned tools with a SHA-256 check
+        shell: bash
+        env:
+          PANDOC_URL: ${{ matrix.pandoc_url }}
+          PANDOC_SHA256: ${{ matrix.pandoc_sha256 }}
+          HYPERFINE_URL: ${{ matrix.hyperfine_url }}
+          HYPERFINE_SHA256: ${{ matrix.hyperfine_sha256 }}
+          SAMPLY_URL: ${{ matrix.samply_url }}
+          SAMPLY_SHA256: ${{ matrix.samply_sha256 }}
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="$RUNNER_TEMP/bench-tools"
+          mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/archives"
+          if [ "$EXE_EXT" = ".exe" ]; then PY="python"; else PY="python3"; fi
+          cat > "$TOOLS_DIR/install.py" <<'PY'
+          import hashlib, pathlib, shutil, sys, tempfile
+          archive, expected, name, dest = sys.argv[1:]
+          actual = hashlib.sha256(pathlib.Path(archive).read_bytes()).hexdigest()
+          if actual != expected:
+              sys.exit(f"SHA-256 mismatch of {archive}: expected {expected}, got {actual}")
+          with tempfile.TemporaryDirectory() as tmp:
+              tar_only = {} if archive.endswith(".zip") else {"filter": "data"}
+              shutil.unpack_archive(archive, tmp, **tar_only)
+              found = [p for p in pathlib.Path(tmp).rglob(name) if p.is_file()]
+              if len(found) != 1:
+                  sys.exit(f"{archive} holds {len(found)} files named {name}, not 1")
+              shutil.copyfile(found[0], dest)
+          pathlib.Path(dest).chmod(0o755)
+          print(f"Verified SHA-256 {actual} and installed {dest}")
+          PY
+          install() {
+            archive="$TOOLS_DIR/archives/$(basename "$2")"
+            curl --fail --location --retry 3 --silent --show-error -o "$archive" "$2"
+            "$PY" -I "$TOOLS_DIR/install.py" "$archive" "$3" "$1${EXE_EXT}" "$TOOLS_DIR/bin/$1${EXE_EXT}"
+            "$TOOLS_DIR/bin/$1${EXE_EXT}" --version | head -n 1
+          }
+          install pandoc "$PANDOC_URL" "$PANDOC_SHA256"
+          install hyperfine "$HYPERFINE_URL" "$HYPERFINE_SHA256"
+          if [ "$PROFILE" = "true" ]; then
+            install samply "$SAMPLY_URL" "$SAMPLY_SHA256"
+          fi
+
+      - name: Build the empty C program
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$EXE_EXT" = ".exe" ]; then PY="python"; else PY="python3"; fi
+          "$PY" -B tools/bench/speed_probe.py build-empty --out "$RUNNER_TEMP/bench-tools/bin/empty${EXE_EXT}"
+
+      - name: Build the measured Weavon dist binary
+        shell: bash
+        env:
+          WEAVON_ZOPFLI: "1"
+        run: |
+          set -euo pipefail
+          if [ "$EXE_EXT" = ".exe" ]; then PY="python"; else PY="python3"; fi
+          to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+          cd weavon-src
+          flags=""
+          if [[ "$TARGET" == *-unknown-linux-* ]]; then
+            echo "WEAVON_DIST_LINK=1" >> "$GITHUB_ENV"
+            export WEAVON_DIST_LINK=1
+            host="$(rustc -vV | sed -n 's/^host: //p')"
+            gcc_ld="$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
+            test -x "$gcc_ld/ld.lld" || { echo "missing bundled lld at $gcc_ld/ld.lld"; exit 1; }
+            flags="-C link-arg=-B$gcc_ld -C link-arg=-fuse-ld=lld"
+          elif [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+            flags="-Cllvm-args=-homogeneous-prolog-epilog -Cllvm-args=-machine-outliner-reruns=1"
+          elif [[ "$TARGET" == *-pc-windows-msvc ]]; then
+            flags="-C link-arg=/OPT:REF -C link-arg=/OPT:ICF=5 -C link-arg=/INCREMENTAL:NO -C link-arg=/DEBUG:NONE"
+          fi
+          flags="$flags --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src/= --remap-path-prefix=$(to_native "$(pwd)")=w"
+
+          if [ "$CANDIDATE" = "pgo" ]; then
+            pgo_dir="$RUNNER_TEMP/pgo"
+            mkdir -p "$pgo_dir"
+            RUSTFLAGS="$flags -Cprofile-generate=$(to_native "$pgo_dir")" \
+              cargo build --locked --profile dist --target "$TARGET" --target-dir "$RUNNER_TEMP/target-pgo-gen" -p weavon-cli --bin weavon
+            (cd .. && "$PY" -B tools/bench/speed_probe.py train \
+              --weavon "$(to_native "$RUNNER_TEMP/target-pgo-gen/$TARGET/dist/weavon${EXE_EXT}")" \
+              --pandoc "$(to_native "$RUNNER_TEMP/bench-tools/bin/pandoc${EXE_EXT}")" \
+              --source weavon-src)
+            host="$(rustc -vV | sed -n 's/^host: //p')"
+            "$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata${EXE_EXT}" merge \
+              -o "$(to_native "$pgo_dir/merged.profdata")" "$(to_native "$pgo_dir")"
+            flags="$flags -Cprofile-use=$(to_native "$pgo_dir/merged.profdata")"
+          elif [ "$CANDIDATE" != "base" ]; then
+            echo "::error::unknown candidate $CANDIDATE"
+            exit 1
+          fi
+
+          echo "WEAVON_RUSTFLAGS=$flags" >> "$GITHUB_ENV"
+          RUSTFLAGS="$flags" cargo build --locked --profile dist --target "$TARGET" -p weavon-cli --bin weavon
+          "target/$TARGET/dist/weavon${EXE_EXT}" --version
+
+      - name: Run the speed probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$EXE_EXT" = ".exe" ]; then PY="python"; else PY="python3"; fi
+          to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+          BIN_DIR="$RUNNER_TEMP/bench-tools/bin"
+          suffix=""
+          if [ "$CANDIDATE" != "base" ]; then suffix="-$CANDIDATE"; fi
+          mkdir -p bench-results
+          out="bench-results/p-speed-${WEAVON_SHA:0:7}-${PLATFORM_ID}${suffix}.json"
+          echo "SPEED_RESULT=$out" >> "$GITHUB_ENV"
+          "$PY" -B tools/bench/speed_probe.py run \
+            --weavon "$(to_native "$PWD/weavon-src/target/$TARGET/dist/weavon${EXE_EXT}")" \
+            --pandoc "$(to_native "$BIN_DIR/pandoc${EXE_EXT}")" \
+            --hyperfine "$(to_native "$BIN_DIR/hyperfine${EXE_EXT}")" \
+            --empty-program "$(to_native "$BIN_DIR/empty${EXE_EXT}")" \
+            --source weavon-src \
+            --candidate "$CANDIDATE" \
+            --profile dist \
+            --runs "$RUNS" \
+            --load-wait 600 \
+            --out "$out"
+
+      - name: Verify the speed probe result
+        shell: bash
+        run: python -B scripts/gate.py --check bench-results --results bench-results
+
+      - name: Upload the speed probe result
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: speed-probe-${{ matrix.platform_id }}-${{ inputs.candidate }}
+          path: bench-results/*.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Build the Weavon binary with symbols for the profiles
+        if: inputs.profile
+        shell: bash
+        working-directory: weavon-src
+        env:
+          WEAVON_ZOPFLI: "1"
+          CARGO_PROFILE_DIST_DEBUG: "true"
+          CARGO_PROFILE_DIST_STRIP: "false"
+        run: |
+          set -euo pipefail
+          RUSTFLAGS="${WEAVON_RUSTFLAGS//-C link-arg=\/DEBUG:NONE/}" cargo build --locked --profile dist --target "$TARGET" --target-dir "$RUNNER_TEMP/target-symbols" -p weavon-cli --bin weavon
+
+      - name: Allow perf events for samply on Linux
+        if: inputs.profile && inputs.linux_perf_access && runner.os == 'Linux'
+        shell: bash
+        run: echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid
+
+      - name: Record the samply profiles
+        if: inputs.profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$EXE_EXT" = ".exe" ]; then PY="python"; else PY="python3"; fi
+          to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+          name="$(basename "$SPEED_RESULT" .json)"
+          "$PY" -B tools/bench/speed_profile.py \
+            --result "$SPEED_RESULT" \
+            --weavon "$(to_native "$RUNNER_TEMP/target-symbols/$TARGET/dist/weavon${EXE_EXT}")" \
+            --samply "$(to_native "$RUNNER_TEMP/bench-tools/bin/samply${EXE_EXT}")" \
+            --source weavon-src \
+            --dir "speed-profiles/$name" \
+            --out "speed-profiles/${name/p-speed-/p-profile-}.json"
+
+      - name: Upload the samply profiles
+        if: inputs.profile
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: speed-probe-profiles-${{ matrix.platform_id }}-${{ inputs.candidate }}
+          path: speed-profiles
+          if-no-files-found: error
+          retention-days: 30

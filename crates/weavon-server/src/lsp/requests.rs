@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use weavon::CancelToken;
 use weavon::fmt::{FmtOptions, format_markdown};
+use weavon_core::FormatId;
 
 use crate::rpc::{self, Call, METHOD_NOT_FOUND, quote as json_str};
 
@@ -145,7 +146,7 @@ impl Lsp<'_> {
             }
             "textDocument/formatting" => {
                 let mut cx = self.context(Some(cancel), uri);
-                (doc.from.as_deref() == Some("markdown"))
+                (doc.from.as_deref() == Some(FormatId::Markdown.as_str()))
                     .then(|| format_markdown(text, &FmtOptions::default(), &mut cx).ok())
                     .flatten()
                     .filter(|result| result.changed)

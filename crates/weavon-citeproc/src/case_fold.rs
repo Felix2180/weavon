@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 /// The full case fold of a text, as `Data.Text.toCaseFold` gives it. Each
 /// character folds alone: a final sigma folds as each other sigma.
-pub fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let code = u32::from(c);

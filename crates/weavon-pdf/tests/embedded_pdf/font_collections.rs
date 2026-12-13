@@ -368,3 +368,132 @@ fn the_environment_can_disable_font_family_resolution() {
     let file = String::from_utf8_lossy(&pdf);
     assert!(!file.contains("WeavonTestSerif"));
 }
+
+/// The PostScript name of the font of each shown run that has `c`, without
+/// the subset tag.
+fn fonts_of_char(pdf: &[u8], c: char) -> Vec<String> {
+    let file = String::from_utf8_lossy(&inflate_streams(pdf)).into_owned();
+    let mut names = BTreeMap::new();
+    let mut from = 0;
+    while let Some(at) = file[from..].find("/Font <<") {
+        let start = from + at + 8;
+        let end = file[start..]
+            .find(">>")
+            .map_or(file.len(), |end| start + end);
+        from = end;
+        let entries: Vec<&str> = file[start..end].split_whitespace().collect();
+        for entry in entries.chunks(4) {
+            let [name, id, _, _] = entry else { continue };
+            let base = object_body(&file, id)
+                .and_then(|font| {
+                    let rest = font.split("/BaseFont /").nth(1)?;
+                    let base = rest.split_whitespace().next()?;
+                    Some(base.split_once('+').map_or(base, |(_, n)| n).to_owned())
+                })
+                .unwrap_or_default();
+            names.insert(name.trim_start_matches('/').to_owned(), base);
+        }
+    }
+    let mut fonts = Vec::new();
+    for line in decode_glyphs(&file).lines() {
+        let parts: Vec<&str> = line.split(" Tf ").collect();
+        for (at, part) in parts.iter().enumerate().skip(1) {
+            let current = parts[at - 1]
+                .split_whitespace()
+                .rev()
+                .nth(1)
+                .unwrap_or("")
+                .trim_start_matches('/');
+            let shows_c = part.split(") Tj").any(|show| {
+                show.rfind('(')
+                    .is_some_and(|open| show[open + 1..].contains(c))
+            });
+            let font = names.get(current).cloned().unwrap_or_default();
+            if shows_c && !fonts.contains(&font) {
+                fonts.push(font);
+            }
+        }
+    }
+    fonts
+}
+
+fn serif_list_pdf(css: Option<&str>, text_in: &str) -> (Vec<u8>, Context) {
+    let mut host = PureHost {
+        sandboxed: true,
+        ..PureHost::default()
+    };
+    host.files
+        .insert("/fonts/serif.otf".into(), TEST_SERIF.to_vec());
+    let mut context = Context::new(Box::new(host)).with_compat(CompatMode::Native);
+    context.set_source_date_epoch(Some(1_700_000_000));
+    let mut meta = vec![("pdf-font", meta_text("/fonts/serif.otf"))];
+    if let Some(css) = css {
+        meta.push(("pdf-css", meta_text(css)));
+    }
+    let pdf = write_embedded_pdf(
+        &doc(&meta, vec![para(text_in)]),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    (pdf, context)
+}
+
+#[test]
+fn the_order_of_a_font_family_list_selects_the_face_of_each_character() {
+    let text_in = "A Ω α → Ж €";
+    for (css, a_font) in [
+        (
+            Some("p { font-family: \"WeavonTestSerif Regular\", sans-serif; }"),
+            "WeavonTestSerif-Regular",
+        ),
+        (
+            Some("p { font-family: sans-serif, \"WeavonTestSerif Regular\"; }"),
+            "Arimo-Regular",
+        ),
+        (
+            Some("p { font-family: \"No Such Face\", WeavonTestSerif-Regular, sans-serif; }"),
+            "WeavonTestSerif-Regular",
+        ),
+        (None, "Arimo-Regular"),
+    ] {
+        let (pdf, context) = serif_list_pdf(css, text_in);
+        check_structure(&pdf);
+        assert!(
+            !codes(&context)
+                .iter()
+                .any(|code| code == "W_PDF_GLYPH_MISSING"),
+            "{css:?}: {:?}",
+            codes(&context)
+        );
+        assert_eq!(extracted_text(&pdf), text_in, "{css:?}");
+        assert_eq!(fonts_of_char(&pdf, 'A'), [a_font], "{css:?}");
+        assert_eq!(fonts_of_char(&pdf, 'Ж'), ["Arimo-Regular"], "{css:?}");
+    }
+}
+
+#[test]
+fn a_damaged_family_face_is_dropped_and_the_list_takes_the_next_face() {
+    let tables = usize::from(u16::from_be_bytes([TEST_SERIF[4], TEST_SERIF[5]]));
+    let at = (0..tables)
+        .map(|k| &TEST_SERIF[12 + 16 * k..28 + 16 * k])
+        .find(|record| &record[..4] == b"CFF ")
+        .map(|record| u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize)
+        .unwrap();
+    let mut bytes = TEST_SERIF.to_vec();
+    bytes[at] = 9;
+    let mut context =
+        context_with_system_fonts(&[("WeavonTestSerif-Regular.otf", &bytes)], false, &[]);
+    let css = "body { font-family: \"WeavonTestSerif Regular\", sans-serif; }";
+    let pdf = write_embedded_pdf(
+        &doc(&[("pdf-css", meta_text(css))], vec![para("Damaged A")]),
+        &EmbeddedPdfOptions::default(),
+        &mut context,
+    )
+    .unwrap();
+    check_structure(&pdf);
+    assert_eq!(codes(&context), ["W_PDF_FONT_DAMAGED"]);
+    assert!(!text(&pdf).contains("/FontFile3"));
+    assert_eq!(fonts_of_char(&pdf, 'A'), ["Arimo-Regular"]);
+    assert_eq!(extracted_text(&pdf), "Damaged A");
+}

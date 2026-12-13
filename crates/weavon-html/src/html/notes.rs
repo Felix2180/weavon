@@ -24,7 +24,7 @@ impl Html<'_> {
             self.flushed += count;
             let mut attrs = Vec::new();
             if modern {
-                attrs.push(("id".into(), self.prefixed("footnotes")));
+                attrs.push(("id".into(), self.notes_section_id("footnotes".into())));
             }
             attrs.push(("class".into(), "footnotes footnotes-end-of-document".into()));
             if modern {
@@ -56,11 +56,6 @@ impl Html<'_> {
         self.flushed += count;
         self.note_groups += 1;
         let location = kind;
-        let id = if self.note_groups > 1 {
-            self.prefixed(&format!("footnotes-{}", self.note_groups))
-        } else {
-            self.prefixed("footnotes")
-        };
         let (suffix, name, role) = match location {
             ReferenceLocation::EndOfDocument => ("document", "section", "doc-endnotes"),
             ReferenceLocation::EndOfSection => ("section", "aside", "doc-footnote"),
@@ -72,6 +67,11 @@ impl Html<'_> {
             format!("footnotes footnotes-end-of-{suffix}")
         };
         let (name, attrs) = if self.html5() {
+            let id = self.notes_section_id(if self.note_groups > 1 {
+                format!("footnotes-{}", self.note_groups)
+            } else {
+                "footnotes".to_owned()
+            });
             let mut attrs = vec![
                 ("id".to_owned(), id),
                 ("class".to_owned(), class),
@@ -117,6 +117,26 @@ impl Html<'_> {
                 Ok(())
             })
         })
+    }
+
+    /// Returns the prefixed identifier of a notes section: `wanted`, as
+    /// Pandoc writes it, when no element has it. Else native mode takes the
+    /// first free `footnotes-N`, so that a heading keeps its identifier.
+    fn notes_section_id(&mut self, wanted: String) -> String {
+        let id = match &mut self.taken_note_ids {
+            None => wanted,
+            Some(taken) => {
+                let mut id = wanted;
+                let mut number = 0;
+                while taken.iter().any(|used| *used == id) {
+                    number += 1;
+                    id = format!("footnotes-{number}");
+                }
+                taken.push(Text::from(id.as_str()));
+                id
+            }
+        };
+        self.prefixed(&id)
     }
 
     fn note_number(&self, index: usize) -> usize {

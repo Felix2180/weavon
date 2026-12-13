@@ -10,18 +10,18 @@ mod writer;
 
 use std::sync::Arc;
 
-use weavon_core::{Reader, TemplateWriter, Writer};
+use weavon_core::{FormatId, Reader, TemplateWriter, Writer};
 use writer::Format;
 
 /// Returns the reader for a supported format.
 pub fn reader(format: &str) -> Option<Reader> {
-    match format {
-        "man" => Some(Reader::Text(Arc::new(
+    match FormatId::from_name(format) {
+        Some(FormatId::Man) => Some(Reader::Text(Arc::new(
             |s: &weavon_core::Sources,
              o: &weavon_core::ReaderOptions,
              c: &mut weavon_core::Context| { man::read(s, o, c).map_err(Into::into) },
         ))),
-        "mdoc" => Some(Reader::Text(Arc::new(
+        Some(FormatId::Mdoc) => Some(Reader::Text(Arc::new(
             |s: &weavon_core::Sources,
              o: &weavon_core::ReaderOptions,
              c: &mut weavon_core::Context| { mdoc::read(s, o, c).map_err(Into::into) },
@@ -32,9 +32,9 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for a supported format.
 pub fn writer(format: &str) -> Option<Writer> {
-    let format = match format {
-        "man" => Format::Man,
-        "ms" => Format::Ms,
+    let format = match FormatId::from_name(format) {
+        Some(FormatId::Man) => Format::Man,
+        Some(FormatId::Ms) => Format::Ms,
         _ => return None,
     };
     Some(Writer::Text(Arc::new(TemplateWriter(

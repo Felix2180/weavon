@@ -9,12 +9,12 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from collections import Counter
 from functools import cached_property
 from pathlib import Path
-from typing import NamedTuple
 
+from rust_source import FN_RE, FnSpan, Literal, RustFile
 from source_anchor import Source
 from tool_missing import EXIT_TOOL_MISSING, ToolMissing, run_rule
 
@@ -42,7 +42,7 @@ FLAT_ARM_MAX_LINES = 3
 SHAPE_MIN_BODY_LINES = 5
 SHAPE_MIN_TOKENS = 60
 REPO_CRATE = "(repo)"
-HELPER_COPY_ALLOW_FILE = "tools/repo-hygiene-baseline.json"
+ALLOW_FILE = "tools/repo-hygiene-baseline.json"
 LAYER_CHECK_SCRIPT = "tools/adr/check_crates.py"
 FORMAT_ID_FILE = "crates/weavon-core/src/format_id.rs"
 HOST_EXEMPT_CRATES = frozenset(
@@ -68,11 +68,11 @@ PROCESS_START_ALLOW = {
     ("crates/weavon-lua/src/system.rs", "call"): "pandoc.pipe of a Lua script, which starts what the script names",
 }
 STDERR_WRITE_ALLOW = {
-    ("crates/weavon-core/src/context/native.rs", "show_log_message"): "NativeHost shows a log message of the library through terminal_text",
-    ("crates/weavon-core/src/context/native.rs", "show_process_stderr"): "NativeHost passes on the standard error of a child program unchanged, as Pandoc does",
-    ("crates/weavon-core/src/context/native.rs", "write_standard_stream"): "NativeHost writes the standard error of a script through terminal_bytes",
-    ("crates/weavon-cli/src/stderr.rs", "text"): "the program writes a message through terminal_text",
-    ("crates/weavon-cli/src/stderr.rs", "styled"): "the program writes a TerminalText, which shows each control character of its text as a picture",
+    ("crates/weavon-core/src/context/native.rs", "write_stream"): "NativeHost writes a log message through terminal_text, the standard error of a child program unchanged as Pandoc does, and the standard error of a script through terminal_bytes, or gives them to the stream writer of the program",
+    ("crates/weavon-cli/src/terminal/live.rs", "write_stderr"): "the one writer of the program to standard error writes the text of stderr.rs, the stream writer of the native host and the drawing above the drawing",
+    ("crates/weavon-cli/src/terminal/canvas.rs", "write"): "the drawing writes its frames of printable characters, line breaks, cursor moves up and erases (ADR 42)",
+    ("crates/weavon-cli/src/terminal.rs", "size"): "the program reads the size of the terminal of standard error and writes nothing",
+    ("crates/weavon-cli/src/memory/child.rs", "send_stage"): "the child of a memory limit sends a stage line to its parent, which takes the line out of the stream",
     ("crates/weavon-server/src/server.rs", "run"): "the start line of weavon server holds only a socket address",
     ("crates/weavon-server/src/worker.rs", "log"): "the server writes a message for its operator through terminal_text",
     ("crates/weavon-cli/src/memory.rs", "watch"): "the watcher writes the stop mark or a report that terminal_text made before, with no allocation, then ends the process",
@@ -85,25 +85,7 @@ TOOL_DATA_DIRS = {"fixtures", "data", "cases", "golden", "expected", "results", 
 READER_SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl", ".md", ".yml", ".yaml", ".toml", ".rs", ".json"}
 READER_MAX_BYTES = 3_000_000
 
-_LEX_RE = re.compile(
-    r"(?P<line>//[^\n]*)"
-    r"|(?P<block>/\*)"
-    r'|(?P<raw>(?<!\w)b?r(?P<hashes>#*)")'
-    r'|(?P<str>(?<!\w)b?")'
-    r"|(?P<chr>(?<!\w)b?'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^\\'\n])')"
-)
-_STR_END_RE = re.compile(r'(?:\\.|[^"\\])*"', re.S)
-_NON_NEWLINE_RE = re.compile(r"[^\n]")
-_BRACE_RE = re.compile(r"[{}]")
-_SIGNATURE_TOKEN_RE = re.compile(r"[(\[{;)\]]")
 _CALL_OR_BRACE_RE = re.compile(r"[(){}\[\],]")
-_FN_RE = re.compile(r"(?<![\w$])fn\s+([A-Za-z_]\w*)")
-_ATTR_START_RE = re.compile(r"#!?\[")
-_CFG_RE = re.compile(r"#(?P<inner>!?)\[\s*cfg\s*\((?P<body>[^\]]*)\)\s*\]")
-_TEST_WORD_RE = re.compile(r"\btest\b")
-_NOT_TEST_RE = re.compile(r"\bnot\s*\(\s*test\b")
-_MOD_TESTS_RE = re.compile(r"\bmod\s+tests\s*\{")
-_MOD_DECL_RE = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 _TEST_ATTR_RE = re.compile(r"#\[\s*(?:\w+::)*test\s*\]")
 _BETWEEN_ATTRS_RE = re.compile(r"(?:\s|#\[[^\]]*\])*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?")
 _ALLOW_RE = re.compile(r"#!?\[\s*allow\s*\((?P<body>[^\]]*?)\)\s*\]")
@@ -127,7 +109,15 @@ _BOX_ERROR_RE = re.compile(r"\b(?:struct|type)\s+BoxError\b")
 _ESCAPE_NAME_RE = re.compile(r"escape|esc\b|esc_")
 _MARKUP_ENTITY_RE = re.compile(r"&amp;|&lt;")
 _FORMAT_IDS_RE = re.compile(r"^format_ids!\s*\{(?P<body>.*?)^\}", re.S | re.M)
-_FORMAT_FOLLOW_RE = re.compile(r'\s*(?:==|!=|(?:\|\s*"[^"\n]*"\s*)*=>)')
+_FORMAT_FOLLOW_RE = re.compile(r'\s*(?:==|!=|(?:\|\s*"[^"\n]*"\s*)*(?:=>|if\b))')
+_EQ_CALL_RE = re.compile(r"\.\s*eq(?:_ignore_ascii_case)?\s*\(\s*&?\s*$")
+_EQ_SOME_RE = re.compile(r"(?:==|!=)\s*Some\s*\(\s*$")
+_MATCHES_OPEN_RE = re.compile(r"\bmatches!\s*$")
+_CALL_OPEN_RE = re.compile(r"(?:\b[a-z_]\w*!?|[\])\"])\s*$")
+_PATTERN_END_RE = re.compile(r"\s*(?:=>|if\b|\|)")
+_NESTED_PATTERN_RE = re.compile(r'\s*(?:\)|,|\|\s*(?:"|_|\())')
+_LET_EQ_RE = re.compile(r"\s*=(?![=>])")
+_LET_BEFORE_RE = re.compile(r"\blet\s+(?:[A-Z]\w*(?:::\w+)*\s*)?$")
 _WORD_RE = re.compile(r"[\w.\-/]+")
 _HELPER_FAMILIES = (
     ("app-err", re.compile(r"app_err")),
@@ -137,225 +127,8 @@ _HELPER_FAMILIES = (
 )
 
 
-class Literal(NamedTuple):
-    start: int
-    end: int
-    value: str
-
-
-class TestItems(NamedTuple):
-    ranges: list[tuple[int, int]]
-    whole_file: bool
-    child_modules: list[str]
-
-
-class FnSpan(NamedTuple):
-    name: str
-    start: int
-    open: int
-    close: int
-
-
 Hit = tuple[str, str]
 Findings = dict[str, "list[Hit] | None"]
-
-
-def _block_comment_end(text: str, start: int) -> int:
-    depth = 1
-    pos = start + 2
-    while depth:
-        close = text.find("*/", pos)
-        if close < 0:
-            return len(text)
-        nested = text.find("/*", pos)
-        if 0 <= nested < close:
-            depth += 1
-            pos = nested + 2
-        else:
-            depth -= 1
-            pos = close + 2
-    return pos
-
-
-def _blank(segment: str, quotes: tuple[int, int | None] | None = None) -> str:
-    chars = list(_NON_NEWLINE_RE.sub(" ", segment))
-    if quotes is not None:
-        chars[quotes[0]] = '"'
-        if quotes[1] is not None:
-            chars[quotes[1]] = '"'
-    return "".join(chars)
-
-
-def mask_rust(text: str) -> tuple[str, list[Literal]]:
-    pieces: list[str] = []
-    literals: list[Literal] = []
-    last = 0
-    pos = 0
-    while True:
-        match = _LEX_RE.search(text, pos)
-        if match is None:
-            break
-        start = match.start()
-        if match.group("line") is not None:
-            end = match.end()
-            blanked = _blank(text[start:end])
-        elif match.group("block") is not None:
-            end = _block_comment_end(text, start)
-            blanked = _blank(text[start:end])
-        elif match.group("raw") is not None:
-            closer = '"' + match.group("hashes")
-            found = text.find(closer, match.end())
-            end = len(text) if found < 0 else found + len(closer)
-            inner_end = len(text) if found < 0 else found
-            literals.append(Literal(start, end, text[match.end() : inner_end]))
-            blanked = _blank(text[start:end], (match.end() - 1 - start, None if found < 0 else found - start))
-        elif match.group("str") is not None:
-            closing = _STR_END_RE.match(text, match.end())
-            end = len(text) if closing is None else closing.end()
-            literals.append(Literal(start, end, text[match.end() : end - 1 if closing else end]))
-            blanked = _blank(text[start:end], (match.end() - 1 - start, end - 1 - start if closing else None))
-        else:
-            end = match.end()
-            blanked = _blank(text[start:end])
-        pieces.append(text[last:start])
-        pieces.append(blanked)
-        last = pos = end
-    pieces.append(text[last:])
-    return "".join(pieces), literals
-
-
-def match_braces(masked: str) -> dict[int, int]:
-    closing: dict[int, int] = {}
-    stack: list[int] = []
-    for match in _BRACE_RE.finditer(masked):
-        if match.group() == "{":
-            stack.append(match.start())
-        elif stack:
-            closing[stack.pop()] = match.start()
-    return closing
-
-
-def _skip_attributes(masked: str, pos: int) -> int:
-    while True:
-        while pos < len(masked) and masked[pos].isspace():
-            pos += 1
-        match = _ATTR_START_RE.match(masked, pos)
-        if match is None:
-            return pos
-        depth = 1
-        pos = match.end()
-        while pos < len(masked) and depth:
-            depth += {"[": 1, "]": -1}.get(masked[pos], 0)
-            pos += 1
-
-
-def _item_end(masked: str, braces: dict[int, int], pos: int) -> int:
-    depth = 0
-    for match in _SIGNATURE_TOKEN_RE.finditer(masked, _skip_attributes(masked, pos)):
-        char = match.group()
-        if char in "([":
-            depth += 1
-        elif char in ")]":
-            depth -= 1
-        elif depth <= 0 and char == ";":
-            return match.end()
-        elif depth <= 0 and char == "{":
-            return braces.get(match.start(), len(masked) - 1) + 1
-    return len(masked)
-
-
-def find_test_items(masked: str, braces: dict[int, int]) -> TestItems:
-    ranges: list[tuple[int, int]] = []
-    whole_file = False
-    child_modules: list[str] = []
-    for match in _CFG_RE.finditer(masked):
-        body = match.group("body")
-        if not _TEST_WORD_RE.search(body) or _NOT_TEST_RE.search(body):
-            continue
-        if match.group("inner"):
-            whole_file = True
-            continue
-        item_start = _skip_attributes(masked, match.end())
-        ranges.append((match.start(), _item_end(masked, braces, match.end())))
-        declared = _MOD_DECL_RE.match(masked, item_start)
-        if declared:
-            child_modules.append(declared.group(1))
-    for match in _MOD_TESTS_RE.finditer(masked):
-        brace = match.end() - 1
-        ranges.append((match.start(), braces.get(brace, len(masked) - 1) + 1))
-    return TestItems(merge_ranges(ranges), whole_file, child_modules)
-
-
-def merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(ranges):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def is_test_path(rel: str) -> bool:
-    parts = rel.split("/")[2:]
-    name = parts[-1]
-    return any(part in ("tests", "benches") for part in parts[:-1]) or name == "tests.rs" or name.endswith("_tests.rs")
-
-
-class RustFile:
-    def __init__(self, root: Path, rel: str) -> None:
-        self.rel = rel
-        self.crate = rel.split("/")[1]
-        self.text = (root / rel).read_text(encoding="utf-8", errors="replace")
-        self.masked, self.literals = mask_rust(self.text)
-        self.newlines = [match.start() for match in re.finditer("\n", self.text)]
-        self.total_lines = self.text.count("\n") + (0 if not self.text or self.text.endswith("\n") else 1)
-        self.braces = match_braces(self.masked)
-        items = find_test_items(self.masked, self.braces)
-        self.test_modules = items.child_modules
-        self.test_file = items.whole_file or is_test_path(rel)
-        self.test_ranges = items.ranges
-        self._range_starts = [start for start, _ in items.ranges]
-
-    def line_of(self, offset: int) -> int:
-        return bisect_left(self.newlines, offset) + 1
-
-    def in_test(self, offset: int) -> bool:
-        if self.test_file:
-            return True
-        index = bisect_right(self._range_starts, offset) - 1
-        return index >= 0 and offset < self.test_ranges[index][1]
-
-    @cached_property
-    def test_lines(self) -> int:
-        if self.test_file:
-            return self.total_lines
-        return sum(self.line_of(max(start, end - 1)) - self.line_of(start) + 1 for start, end in self.test_ranges)
-
-    @cached_property
-    def functions(self) -> list[FnSpan]:
-        spans: list[FnSpan] = []
-        for match in _FN_RE.finditer(self.masked):
-            depth = 0
-            for token in _SIGNATURE_TOKEN_RE.finditer(self.masked, match.end()):
-                char = token.group()
-                if char in "([":
-                    depth += 1
-                elif char in ")]":
-                    depth -= 1
-                elif depth <= 0 and char == ";":
-                    break
-                elif depth <= 0 and char == "{":
-                    close = self.braces.get(token.start())
-                    if close is not None:
-                        spans.append(FnSpan(match.group(1), match.start(), token.start(), close))
-                    break
-        return spans
-
-    def fn_lines(self, span: FnSpan) -> int:
-        return self.line_of(span.close) - self.line_of(span.start) + 1
-
-
 def rust_paths(tracked: list[str]) -> list[str]:
     return [
         rel
@@ -588,13 +361,17 @@ def _shape_key(file: RustFile, span: FnSpan) -> tuple[str, ...] | None:
     return tuple(key)
 
 
+def _allow_entries(root: Path, rule: str) -> list[dict[str, str]]:
+    """Returns the entries of `allow.<rule>` of the baseline."""
+    path = root / ALLOW_FILE
+    if not path.is_file():
+        return []
+    return json.loads(path.read_text(encoding="utf-8")).get("allow", {}).get(rule, [])
+
+
 def _helper_copy_allow(root: Path) -> dict[tuple[str, str], str]:
     """Returns the reason of each allowed copy, by path and name, from `allow.helper-copy` of the baseline."""
-    path = root / HELPER_COPY_ALLOW_FILE
-    if not path.is_file():
-        return {}
-    entries = json.loads(path.read_text(encoding="utf-8")).get("allow", {}).get("helper-copy", [])
-    return {(entry["path"], entry["name"]): entry.get("reason", "").strip() for entry in entries}
+    return {(entry["path"], entry["name"]): entry.get("reason", "").strip() for entry in _allow_entries(root, "helper-copy")}
 
 
 def rule_helper_copy(tree: RustTree) -> list[Hit]:
@@ -636,7 +413,7 @@ def rule_helper_copy(tree: RustTree) -> list[Hit]:
                 for crate, rel, _, detail in kept:
                     found.setdefault((crate, f"{rel}:{detail} ({kind})"), "")
     for (rel, name), reason in sorted(allow.items()):
-        entry = f"{HELPER_COPY_ALLOW_FILE}: helper-copy allow entry {rel} {name}"
+        entry = f"{ALLOW_FILE}: helper-copy allow entry {rel} {name}"
         if not reason:
             found.setdefault((REPO_CRATE, f"{entry} has no reason"), "")
         if (rel, name) not in matched:
@@ -650,7 +427,7 @@ def rule_test_assert(tree: RustTree) -> list[Hit]:
         by_start = {span.start: span for span in file.functions}
         asserting = tree.asserting_names.get(file.crate, set())
         for attr in _TEST_ATTR_RE.finditer(file.masked):
-            declared = _FN_RE.search(file.masked, attr.end())
+            declared = FN_RE.search(file.masked, attr.end())
             if declared is None or not _BETWEEN_ATTRS_RE.fullmatch(file.masked, attr.end(), declared.start()):
                 continue
             span = by_start.get(declared.start())
@@ -664,18 +441,91 @@ def rule_test_assert(tree: RustTree) -> list[Hit]:
     return hits
 
 
+def _enclosing_paren(file: RustFile, offset: int) -> tuple[int, int] | None:
+    index = bisect_left(file.paren_opens, offset) - 1
+    while index >= 0:
+        open_ = file.paren_opens[index]
+        close = file.parens[open_]
+        if close > offset:
+            return open_, close
+        index -= 1
+    return None
+
+
+def _in_pattern(file: RustFile, offset: int) -> bool:
+    """Returns whether the literal at `offset` is in a `matches!` pattern or in a parenthesized pattern of an arm or a `let`."""
+    group = _enclosing_paren(file, offset)
+    while group is not None:
+        open_, close = group
+        opener = file.masked[max(0, open_ - 40) : open_]
+        if _MATCHES_OPEN_RE.search(opener):
+            return _top_level_comma(file.masked, open_ + 1, close) < offset
+        if _CALL_OPEN_RE.search(opener):
+            return False
+        after = file.masked[close + 1 : close + 40]
+        if _PATTERN_END_RE.match(after) or (_LET_EQ_RE.match(after) and _LET_BEFORE_RE.search(opener)):
+            return True
+        if not _NESTED_PATTERN_RE.match(after):
+            return False
+        group = _enclosing_paren(file, open_)
+    return False
+
+
+def _top_level_comma(masked: str, start: int, end: int) -> int:
+    depth = 0
+    for index in range(start, end):
+        char = masked[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            return index
+    return end
+
+
+def _format_compares(file: RustFile, names: frozenset[str]) -> list[Literal]:
+    found: list[Literal] = []
+    for literal in file.literals:
+        if literal.value not in names or file.text[literal.start] == "b" or file.in_test(literal.start):
+            continue
+        before = file.masked[max(0, literal.start - 40) : literal.start]
+        if (
+            before.rstrip().endswith(("==", "!="))
+            or _FORMAT_FOLLOW_RE.match(file.masked, literal.end)
+            or _EQ_CALL_RE.search(before)
+            or _EQ_SOME_RE.search(before)
+            or _in_pattern(file, literal.start)
+        ):
+            found.append(literal)
+    return found
+
+
+def _enclosing_fn(file: RustFile, offset: int) -> str:
+    spans = [span for span in file.functions if span.open < offset < span.close]
+    return min(spans, key=lambda span: span.close - span.open).name if spans else ""
+
+
 def rule_format_string(tree: RustTree) -> list[Hit]:
     names = tree.format_names
+    allow = {(entry["path"], entry["fn"], entry["name"]): entry.get("reason", "").strip() for entry in _allow_entries(tree.root, "format-string")}
+    used: set[tuple[str, str, str]] = set()
     hits: list[Hit] = []
     for file in tree.files:
         if file.test_file:
             continue
-        for literal in file.literals:
-            if literal.value not in names or file.text[literal.start] == "b" or file.in_test(literal.start):
+        for literal in _format_compares(file, names):
+            key = (file.rel, _enclosing_fn(file, literal.start), literal.value)
+            if key in allow:
+                used.add(key)
                 continue
-            before = file.masked[max(0, literal.start - 4) : literal.start].rstrip()
-            if before.endswith(("==", "!=")) or _FORMAT_FOLLOW_RE.match(file.masked, literal.end):
-                hits.append((file.crate, f'{file.rel}:{file.line_of(literal.start)}: format name "{literal.value}" compared as a string'))
+            hits.append((file.crate, f'{file.rel}:{file.line_of(literal.start)}: format name "{literal.value}" compared as a string'))
+    for key, reason in sorted(allow.items()):
+        entry = f"{ALLOW_FILE}: format-string allow entry {' '.join(key)}"
+        if not reason:
+            hits.append((REPO_CRATE, f"{entry} has no reason"))
+        if key not in used:
+            hits.append((REPO_CRATE, f"{entry} matches no compare"))
     return hits
 
 
@@ -712,8 +562,7 @@ def rule_process_start(tree: RustTree) -> list[Hit]:
                 continue
             if _in_host_impl(file, start):
                 continue
-            enclosing = [span for span in file.functions if span.open < start < span.close]
-            name = min(enclosing, key=lambda span: span.close - span.open).name if enclosing else ""
+            name = _enclosing_fn(file, start)
             if (file.rel, name) in PROCESS_START_ALLOW:
                 used.add((file.rel, name))
                 continue
@@ -735,8 +584,7 @@ def rule_stderr_write(tree: RustTree) -> list[Hit]:
             start = match.start()
             if file.in_test(start):
                 continue
-            enclosing = [span for span in file.functions if span.open < start < span.close]
-            name = min(enclosing, key=lambda span: span.close - span.open).name if enclosing else ""
+            name = _enclosing_fn(file, start)
             if (file.rel, name) in STDERR_WRITE_ALLOW:
                 used.add((file.rel, name))
                 continue

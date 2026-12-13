@@ -37,6 +37,7 @@ use std::time::{Duration, Instant, SystemTime};
 use weavon::ast::json::{JsonTape, JsonWriter};
 use weavon::pipeline::{PipelineOptions, convert_bytes};
 use weavon::{CompatMode, ConfiguredNativeHost, Context, NetworkPolicy, Output};
+use weavon_core::FormatId;
 use weavon_core::shared::{Quotes, escape_html};
 
 use crate::sse::{self, ServeHandle};
@@ -63,10 +64,10 @@ pub enum PreviewFormat {
 impl PreviewFormat {
     /// Reads `html`, `slides` or `pdf`.
     pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "html" => Some(Self::Html),
-            "slides" | "revealjs" => Some(Self::Slides),
-            "pdf" => Some(Self::Pdf),
+        match (FormatId::from_name(name), name) {
+            (Some(FormatId::Html), _) => Some(Self::Html),
+            (Some(FormatId::Revealjs), _) | (_, "slides") => Some(Self::Slides),
+            (Some(FormatId::Pdf), _) => Some(Self::Pdf),
             _ => None,
         }
     }

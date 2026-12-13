@@ -240,6 +240,7 @@ impl Fonts {
                 data: Arc::clone(data),
                 used: GlyphSet::new(),
                 bold: index == 1,
+                italic: false,
                 mono: index == 2,
                 scale: 1.0,
                 no_synthetic_italic: false,
@@ -255,6 +256,7 @@ impl Fonts {
         let mut styled_fallbacks_bold = Vec::new();
         let mut fallbacks = Vec::new();
         let mut fallbacks_bold = Vec::new();
+        let mut css_only = Vec::new();
         for (role, data, scale) in extras {
             if data.is_bitmap_only() {
                 let label = data
@@ -268,12 +270,14 @@ impl Fonts {
             let name = data.postscript_name().unwrap_or("").to_ascii_lowercase();
             let fixed = data.face().metrics().is_fixed_pitch;
             let bold = data.face().style().is_bold() || name.contains("bold");
+            let italic = data.face().style().italic;
             let no_synthetic_italic =
-                matches!(role, Role::Fallback | Role::FallbackBold) && !data.face().style().italic;
+                matches!(role, Role::Fallback | Role::FallbackBold) && !italic;
             faces.push(Face {
                 data,
                 used: GlyphSet::new(),
                 bold,
+                italic,
                 mono: fixed,
                 scale: if scale.is_finite() && scale > 0.0 {
                     scale
@@ -286,12 +290,22 @@ impl Fonts {
             let selects_main = role == Role::Main && main.is_none();
             match role {
                 Role::Main if selects_main => main = Some(index),
+                Role::Main
+                    if bold
+                        && main_bold.is_none()
+                        && main
+                            .and_then(|main| faces.get(main))
+                            .is_some_and(|main| !main.bold) =>
+                {
+                    main_bold = Some(index);
+                }
                 Role::MainBold if in_main_file && main_bold.is_none() => main_bold = Some(index),
                 Role::Mono if mono.is_none() => mono = Some(index),
                 Role::MainBold => {}
                 Role::StyledFallback => styled_fallbacks.push(index),
                 Role::StyledFallbackBold => styled_fallbacks_bold.push(index),
                 Role::FallbackBold => fallbacks_bold.push(index),
+                Role::Family => css_only.push(index),
                 _ => fallbacks.push(index),
             }
             in_main_file = selects_main || (in_main_file && role == Role::MainBold);
@@ -309,6 +323,7 @@ impl Fonts {
                 .chain(core.iter().copied())
                 .chain(extra_fb.iter().copied())
                 .chain(fallbacks.iter().copied())
+                .chain(css_only.iter().copied())
                 .collect()
         };
         let styled_bold_chain: Vec<usize> = styled_fallbacks_bold
@@ -368,6 +383,7 @@ impl Fonts {
                     .chain(styled.iter().copied())
                     .chain(first.iter().flatten().copied())
                     .chain(core.iter().copied())
+                    .chain(css_only.iter().copied())
                     .collect()
             };
             let cjk_orders = [
@@ -388,9 +404,15 @@ impl Fonts {
             cjk_stacks,
             cjk_chains: Vec::new(),
             cjk_runs: false,
+            family_lists: Vec::new(),
+            list_ids: HashMap::new(),
+            family_ids: HashMap::new(),
+            css_stacks: HashMap::new(),
+            chain_entries: 0,
             variants: Vec::new(),
             by_variant: Vec::new(),
-            widths: Vec::new(),
+            widths: HashMap::new(),
+            cached_widths: 0,
             box_metrics: HashMap::new(),
             char_fast: HashMap::new(),
             missing: Vec::new(),

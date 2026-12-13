@@ -51,10 +51,9 @@ pub(super) struct PngLayout {
     pub(super) has_alpha: bool,
     pub(super) color_len: usize,
     pub(super) alpha_len: usize,
-    /// Bytes counted against the document budget.
-    pub(super) cost: usize,
-    /// Bytes counted against cumulative decode work budget.
-    pub(super) work_cost: usize,
+    /// The decoded bytes that the work limit counts: the scanlines and the
+    /// samples.
+    pub(super) work_cost: u64,
 }
 
 impl PngLayout {
@@ -99,11 +98,6 @@ impl PngLayout {
             }
             total
         };
-        if raw_len > MAX_DECODE_WORK {
-            return skip(format!(
-                "the decoded image needs more than {MAX_DECODE_WORK} bytes"
-            ));
-        }
         let out_channels = if matches!(header.color_type, 2 | 3 | 6) {
             3
         } else {
@@ -112,9 +106,9 @@ impl PngLayout {
         let has_alpha = matches!(header.color_type, 4 | 6) || transparency;
         let downscale_cap = if header.interlace == 1 {
             // Interlaced downscaling uses u64 accumulators (8x bytes per channel + count).
-            budget.document.min(MAX_IMAGE_BYTES / 10)
+            MAX_IMAGE_BYTES / 10
         } else {
-            budget.document.min(MAX_IMAGE_BYTES)
+            MAX_IMAGE_BYTES
         };
         let (dst_w, dst_h) = target_dimensions(
             header.width,
@@ -129,13 +123,8 @@ impl PngLayout {
         let color_len = out_pixels.checked_mul(out_channels).ok_or_else(too_large)?;
         let alpha_len = if has_alpha { out_pixels } else { 0 };
         let cost = color_len.checked_add(alpha_len).ok_or_else(too_large)?;
-        let work_cost = cost.saturating_add(raw_len);
-        budget.check(cost)?;
-        if work_cost > budget.work {
-            return skip(format!(
-                "the images of the document tried to decode more than {MAX_DECODE_WORK} bytes"
-            ));
-        }
+        let work_cost = (cost as u64).saturating_add(raw_len as u64);
+        budget.decode(work_cost, color_len as u64)?;
         Ok(PngLayout {
             raw_len,
             dst_w,
@@ -144,7 +133,6 @@ impl PngLayout {
             has_alpha,
             color_len,
             alpha_len,
-            cost,
             work_cost,
         })
     }
@@ -200,8 +188,8 @@ pub(super) fn decode_png(
     bytes: &[u8],
     context: &Context,
     budget: Budget,
-    work: &mut usize,
-) -> std::result::Result<(Image, usize, u32, u32), Failure> {
+    work: &mut u64,
+) -> std::result::Result<(Image, u32, u32), Failure> {
     let (kind, data, pos) = png_chunk(bytes, PNG_SIGNATURE.len())?;
     if kind != b"IHDR" {
         return skip("the PNG file does not start with a header chunk");
@@ -230,7 +218,6 @@ pub(super) fn decode_png(
         has_alpha,
         color_len,
         alpha_len,
-        cost,
         ..
     } = layout;
     let width = header.width as usize;
@@ -296,7 +283,7 @@ pub(super) fn decode_png(
         form: None,
         baseline: None,
     };
-    Ok((image, cost, header.width, header.height))
+    Ok((image, header.width, header.height))
 }
 
 struct PngChunks<'a> {
@@ -312,7 +299,7 @@ fn read_png_chunks<'a>(
     header: &PngHeader,
     context: &Context,
     budget: Budget,
-    work: &mut usize,
+    work: &mut u64,
 ) -> std::result::Result<PngChunks<'a>, Failure> {
     let mut palette: Option<&[u8]> = None;
     let mut transparency: Option<&[u8]> = None;

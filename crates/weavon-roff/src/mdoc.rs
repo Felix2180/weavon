@@ -3,7 +3,7 @@ use weavon_ast::{
     Attr, Block, Cell, ColSpec, Inline, ListAttributes, Meta, MetaValue, Pandoc, QuoteType, Row,
     Table, TableBody, Target,
 };
-use weavon_core::{Context, Error, ReaderOptions, Sources};
+use weavon_core::{Context, Error, ReaderOptions, Sources, Uncaught};
 
 use crate::escape::{
     Arg, Line, args, attr, charge_cells, decode, depth, input_size, push_str, source_lines, words,
@@ -23,10 +23,16 @@ pub(crate) fn read(sources: &Sources, _: &ReaderOptions, ctx: &mut Context) -> R
         author_split: false,
     };
     let meta = reader.prologue()?;
-    Ok(Pandoc {
-        meta,
-        blocks: reader.blocks(&[], 0)?,
-    })
+    let blocks = reader.blocks(&[], 0)?;
+    // Pandoc stops when a SYNOPSIS section runs to the end of the input
+    // (I-ROFF-01). Native mode keeps the document.
+    if reader.section == "SYNOPSIS" && ctx.compat_mode().is_compat() {
+        return Err(crate::BoxError::from(Error::uncaught(
+            "Text.ParserCombinators.Parsec.Prim.many: combinator 'many' is applied to a parser that accepts an empty string.",
+            Uncaught::Parsec,
+        )));
+    }
+    Ok(Pandoc { meta, blocks })
 }
 
 struct Parser<'a> {

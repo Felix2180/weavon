@@ -6,9 +6,10 @@ standard that its `--pdf-standard` option claims. Each EPUB gets an EPUBCheck
 record. The run fails (exit 1) when a conversion failed, when an output has no
 record for one of its profiles, or when a checker gives no result (verdict
 `error`). A broken standard is a `fail` record. The record has `claimed: true`
-when the output claims the standard (each EPUB claims EPUB). With
---fail-on-claimed, a claimed `fail` also fails the run. A missing checker
-gives exit 77.
+when the output claims the standard. Each EPUB claims EPUB. A PDF claims each
+standard of its `--pdf-standard` option and each standard that the
+identification in its XMP metadata declares. With --fail-on-claimed, a claimed
+`fail` also fails the run. A missing checker gives exit 77.
 
     python3 -B tools/validate/verapdf_check.py [--manifest FILE] [--out FILE]
         [--verapdf CMD] [--epubcheck CMD]
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,6 +50,7 @@ PROFILES = (
     Profile("PDF/UA-1", "ua1", frozenset({"ua-1", "pdfua-1", "pdf/ua-1"})),
 )
 EVERY_PDF = ("PDF/A-2u", "PDF/UA-1")
+IDENTIFICATION = re.compile(r"(pdfa|pdfua)id:(part|conformance)(?:>|\s*=\s*[\"'])\s*(\w)")
 
 
 class Verdict(NamedTuple):
@@ -57,9 +60,25 @@ class Verdict(NamedTuple):
 EPUB = "EPUB"
 
 
-def claimed(output: dict) -> set[str]:
+def declared(path: Path) -> set[str]:
+    text = path.read_bytes().decode("latin-1")
+    fields = {f"{schema}:{key}": value for schema, key, value in IDENTIFICATION.findall(text)}
+    standards = set()
+    if part := fields.get("pdfa:part"):
+        standards.add(f"PDF/A-{part}{fields.get('pdfa:conformance', '').lower()}")
+    if part := fields.get("pdfua:part"):
+        standards.add(f"PDF/UA-{part}")
+    return standards
+
+
+def with_claims(output: dict, folder: Path) -> dict:
+    if output["kind"] == "epub":
+        return {**output, "claims": [EPUB]}
     tokens = {token.lower() for token in output["standards"]}
-    return {profile.name for profile in PROFILES if profile.tokens & tokens}
+    claims = {profile.name for profile in PROFILES if profile.tokens & tokens}
+    if output["converted"]:
+        claims |= declared(folder / output["id"])
+    return {**output, "claims": sorted(claims)}
 
 
 def record(output: dict, check: str, profile: str, verdict: str, rules: list[str], detail: str = "") -> dict:
@@ -69,7 +88,7 @@ def record(output: dict, check: str, profile: str, verdict: str, rules: list[str
         "args": output["args"],
         "check": check,
         "profile": profile,
-        "claimed": profile == EPUB or profile in claimed(output),
+        "claimed": profile in output["claims"],
         "verdict": verdict,
         "rules": rules,
         "detail": detail,
@@ -117,7 +136,7 @@ def run_verapdf(verapdf: list[str], profile: Profile, files: list[Path]) -> tupl
 def check_pdfs(verapdf: list[str], folder: Path, pdfs: list[dict]) -> list[dict]:
     records: list[dict] = []
     for profile in PROFILES:
-        selected = [o for o in pdfs if profile.name in EVERY_PDF or profile.name in claimed(o)]
+        selected = [o for o in pdfs if profile.name in EVERY_PDF or profile.name in o["claims"]]
         if not selected:
             continue
         files = [(folder / o["id"]).resolve() for o in selected]
@@ -157,7 +176,7 @@ def checker_version(argv: list[str], flag: str) -> str:
 def expected_records(output: dict) -> list[tuple[str, str]]:
     if output["kind"] == "epub":
         return [("epubcheck", EPUB)]
-    return [("verapdf", p.name) for p in PROFILES if p.name in EVERY_PDF or p.name in claimed(output)]
+    return [("verapdf", name) for name in sorted({*EVERY_PDF, *output["claims"]})]
 
 
 def problems_of(outputs: list[dict], records: list[dict], fail_on_claimed: bool) -> list[str]:
@@ -194,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_TOOL_MISSING
     manifest = corpus.load_manifest(args.manifest)
     folder = args.manifest.parent
-    outputs = manifest["outputs"]
+    outputs = [with_claims(o, folder) for o in manifest["outputs"]]
     converted = [o for o in outputs if o["converted"]]
     records = check_pdfs(verapdf, folder, [o for o in converted if o["kind"] == "pdf"])
     records += [check_epub(epubcheck, folder, o) for o in converted if o["kind"] == "epub"]

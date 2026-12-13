@@ -10,7 +10,7 @@ pub(super) struct Highlight {
 }
 
 impl Highlight {
-    pub fn new(options: &WriterOptions, name: &str) -> Result<Self> {
+    pub(super) fn new(options: &WriterOptions, name: &str) -> Result<Self> {
         let decode = |bytes| {
             std::str::from_utf8(bytes).map_err(|error| {
                 Error::App(weavon_core::shared::text_owned(

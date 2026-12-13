@@ -40,7 +40,13 @@ impl Html<'_> {
         let wraps = self.wraps();
         while i < inlines.len() {
             let start = i;
-            self.fast_plain_inlines(inlines, &mut i, wraps, depth);
+            let end = if self.cancel.is_some() || self.deadline.is_some() {
+                self.check_deadline()?;
+                inlines.len().min(i + 256)
+            } else {
+                inlines.len()
+            };
+            self.fast_plain_inlines(&inlines[..end], &mut i, wraps, depth);
             if i == start && i < inlines.len() {
                 self.inline(&inlines[i], depth)?;
                 i += 1;

@@ -1117,3 +1117,143 @@ fn embedded_pdf_renders_less_greater_and_cdot_from_markdown_without_warnings() {
         "expected dot operator or middle dot in extracted PDF text: {plain}"
     );
 }
+
+/// Returns a 16 x 16 baseline JPEG file that is larger than one MiB. The PDF
+/// stores the file without change, so `-V pdf-max-image-mib=1` is too small
+/// for it.
+fn large_jpeg() -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 8, 0, 16, 0, 16, 3];
+    for id in 1..=3 {
+        out.extend([id, 0x11, 0]);
+    }
+    out.extend([0xFF, 0xDA, 0x00, 0x0C, 3, 1, 0, 2, 0, 3, 0, 0, 0x3F, 0]);
+    out.resize(out.len() + (6 << 20) / 5, 0);
+    out.extend([0xFF, 0xD9]);
+    out
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let n = group
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= group.len() {
+                out.push(char::from(DIGITS[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Converts a document with `front` metadata and the image of
+/// [`large_jpeg`] as a data URI to an embedded PDF. The sandbox allows a
+/// data URI.
+fn convert_large_image(fixture: &Fixture, front: &str, extra: &[&str]) -> Output {
+    let uri = format!("data:image/jpeg;base64,{}", base64(&large_jpeg()));
+    fs::write(
+        fixture.path("image.md"),
+        format!("---\n{front}---\n\n![alt text]({uri})\n"),
+    )
+    .unwrap();
+    Command::new(WEAVON)
+        .current_dir(&fixture.0)
+        .args(["image.md", "--pdf-engine=embedded", "-o", "out.pdf"])
+        .arg("--data-dir")
+        .arg(fixture.path("data"))
+        .args(extra)
+        .env_remove("XDG_DATA_HOME")
+        .env("WEAVON_NO_SYSTEM_FONTS", "1")
+        .output()
+        .unwrap()
+}
+
+const IMAGE_FALLBACK: &str = "cannot show the image <data:image/jpeg URI>: the images of the document need more than 1 MiB in the PDF";
+const RAISE_HELP: &str = "Raise the limit with -V pdf-max-image-mib=N (up to 4096).";
+
+#[test]
+fn pdf_max_image_mib_cli_rejects_invalid_values_and_keeps_the_last() {
+    let fixture = Fixture::new("pdf-max-image-mib-invalid");
+    fs::write(fixture.path("one.md"), "Hello\n").unwrap();
+    for bad in ["0", "-1", "1.5", "64M", "4097", "99999999999999999999", ""] {
+        let var = format!("pdf-max-image-mib={bad}");
+        let output = Command::new(WEAVON)
+            .current_dir(&fixture.0)
+            .args([
+                "one.md",
+                "--pdf-engine=embedded",
+                "-V",
+                &var,
+                "-o",
+                "out.pdf",
+            ])
+            .arg("--data-dir")
+            .arg(fixture.path("data"))
+            .env_remove("XDG_DATA_HOME")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "-V {var} must fail");
+        let err = stderr(&output);
+        let expected = format!(
+            "Invalid pdf-max-image-mib value '{bad}': expected a whole number of MiB from 1 to 4096."
+        );
+        assert!(err.contains(&expected), "-V {var}: {err}");
+    }
+    let lowered = convert_large_image(
+        &fixture,
+        "",
+        &["-V", "pdf-max-image-mib=0", "-V", "pdf-max-image-mib=1"],
+    );
+    let err = stderr(&lowered);
+    assert!(lowered.status.success(), "{err}");
+    assert!(err.contains(IMAGE_FALLBACK), "{err}");
+    let raised = convert_large_image(
+        &fixture,
+        "",
+        &["-V", "pdf-max-image-mib=1", "-V", "pdf-max-image-mib=2"],
+    );
+    let err = stderr(&raised);
+    assert!(raised.status.success(), "{err}");
+    assert!(
+        !err.contains("W_PDF_IMAGE_FALLBACK") && !err.contains("cannot show"),
+        "{err}"
+    );
+}
+
+#[test]
+fn front_matter_pdf_max_image_mib_has_no_effect() {
+    let fixture = Fixture::new("pdf-max-image-mib-front-matter");
+    for value in ["1", "4096", "0"] {
+        for sandbox in [&[][..], &["--sandbox"][..]] {
+            let output =
+                convert_large_image(&fixture, &format!("pdf-max-image-mib: {value}\n"), sandbox);
+            let err = stderr(&output);
+            assert!(output.status.success(), "{value} {sandbox:?}: {err}");
+            assert!(!err.contains("cannot show"), "{value} {sandbox:?}: {err}");
+            assert!(is_pdf(&fixture.path("out.pdf")));
+        }
+    }
+}
+
+#[test]
+fn sandbox_pdf_max_image_mib_cli_lowers_and_raises_the_limit() {
+    let fixture = Fixture::new("sandbox-pdf-max-image-mib");
+    let lowered = convert_large_image(&fixture, "", &["--sandbox", "-V", "pdf-max-image-mib=1"]);
+    let err = stderr(&lowered);
+    assert!(lowered.status.success(), "{err}");
+    assert!(err.contains(IMAGE_FALLBACK), "{err}");
+    assert!(err.contains(RAISE_HELP), "{err}");
+    let raised = convert_large_image(
+        &fixture,
+        "pdf-max-image-mib: 1\n",
+        &["--sandbox", "-V", "pdf-max-image-mib=2"],
+    );
+    let err = stderr(&raised);
+    assert!(raised.status.success(), "{err}");
+    assert!(!err.contains("cannot show"), "{err}");
+}

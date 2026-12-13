@@ -77,6 +77,14 @@ pub struct ServerConfig {
     pub max_memory: Option<MemoryLimit>,
     /// Where a conversion runs.
     pub isolation: Isolation,
+    /// Allowed browser origins for `Access-Control-Allow-Origin` in native
+    /// mode. An empty list, the default, omits CORS response headers and
+    /// refuses each cross-origin request with `403 Forbidden`. Add exact
+    /// origins such as `https://app.example`, or `*` for wildcard access.
+    /// Without `*`, a native server on a loopback address also refuses a
+    /// request whose `Host` is not a loopback name or address. Compat mode
+    /// ignores this list and keeps the Pandoc wildcard policy.
+    pub cors_allow_origins: Vec<String>,
 }
 
 impl ServerConfig {
@@ -85,6 +93,25 @@ impl ServerConfig {
     pub fn with_compat(mut self, mode: CompatMode) -> Self {
         self.compat = mode;
         self
+    }
+
+    pub(crate) fn cors(&self, request: &http::Request) -> http::Cors<'_> {
+        http::cors(request, self.compat, &self.cors_allow_origins)
+    }
+
+    pub(crate) fn validate_cors_origins(&self) -> std::io::Result<()> {
+        if !self.compat.is_native() {
+            return Ok(());
+        }
+        for origin in &self.cors_allow_origins {
+            if !http::is_valid_cors_origin(origin) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Invalid CORS origin `{origin}`."),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -99,6 +126,7 @@ impl Default for ServerConfig {
             allow_inline_lua_filters: false,
             max_memory: None,
             isolation: Isolation::InProcess,
+            cors_allow_origins: Vec::new(),
         }
     }
 }

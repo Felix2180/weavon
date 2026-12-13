@@ -16,6 +16,7 @@ use super::{
 /// `curl` connects to the checked address only and uses no proxy.
 pub(super) fn curl_arguments(
     request: &FetchRequest<'_>,
+    idle_timeout: Option<Duration>,
     has_headers: bool,
     pin: Option<&Pin>,
 ) -> Vec<Text> {
@@ -25,7 +26,7 @@ pub(super) fn curl_arguments(
         "-q --silent --show-error --globoff --compressed --proto =http,https --proto-redir =http,https --max-redirs 0 --max-filesize",
     );
     arguments.push(text_owned(request.max_bytes.to_string()));
-    if request.idle_timeout.is_some() {
+    if idle_timeout.is_some() {
         arguments.push(text_from("--no-buffer"));
     }
     if !request
@@ -44,7 +45,7 @@ pub(super) fn curl_arguments(
         let seconds = timeout.as_secs_f64().max(0.001);
         push_pair("--max-time", text_owned(format!("{seconds:.3}")));
     }
-    let connect_limit = match (request.timeout, request.idle_timeout) {
+    let connect_limit = match (request.timeout, idle_timeout) {
         (Some(t), Some(i)) => Some(t.min(i)),
         (Some(t), None) => Some(t),
         (None, Some(i)) => Some(i),
@@ -75,8 +76,12 @@ pub(super) fn curl_arguments(
 
 /// [`curl_arguments`] for the tests of the module `context`.
 #[cfg(test)]
-pub(crate) fn curl_arguments_for_test(request: &FetchRequest<'_>, pin: Option<&Pin>) -> Vec<Text> {
-    curl_arguments(request, false, pin)
+pub(crate) fn curl_arguments_for_test(
+    request: &FetchRequest<'_>,
+    idle_timeout: Option<Duration>,
+    pin: Option<&Pin>,
+) -> Vec<Text> {
+    curl_arguments(request, idle_timeout, false, pin)
 }
 
 /// The metadata that `curl -w` gives.
@@ -156,13 +161,16 @@ pub(crate) fn system_resolve_with_timeout(
 ///
 /// `host` starts the process, so its environment changes (for example a
 /// proxy variable) apply. The [`FetchRequest::addresses`] check resolves
-/// the host name with the system resolver under [`FetchRequest::timeout`].
+/// the host name with the system resolver under [`FetchRequest::timeout`],
+/// or under `idle_timeout` without one. `curl` stops when no data arrives
+/// for `idle_timeout`.
 pub(crate) fn curl_fetch_once<H: Host + ?Sized>(
     host: &mut H,
     request: &FetchRequest<'_>,
+    idle_timeout: Option<Duration>,
 ) -> Result<FetchResponse> {
-    let timeout = request.timeout.or(request.idle_timeout);
-    curl_fetch_once_with(host, request, move |h, p| {
+    let timeout = request.timeout.or(idle_timeout);
+    curl_fetch_once_with(host, request, idle_timeout, move |h, p| {
         system_resolve_with_timeout(h, p, timeout)
     })
 }
@@ -171,6 +179,7 @@ pub(crate) fn curl_fetch_once<H: Host + ?Sized>(
 pub(crate) fn curl_fetch_once_with<H: Host + ?Sized>(
     host: &mut H,
     request: &FetchRequest<'_>,
+    idle_timeout: Option<Duration>,
     resolve: impl FnOnce(&str, u16) -> io::Result<Vec<IpAddr>>,
 ) -> Result<FetchResponse> {
     let url = request.url;
@@ -196,7 +205,12 @@ pub(crate) fn curl_fetch_once_with<H: Host + ?Sized>(
     {
         headers.extend_from_slice(b"Accept-Encoding: gzip\n");
     }
-    let arguments = curl_arguments(&effective_request, !headers.is_empty(), pin.as_ref());
+    let arguments = curl_arguments(
+        &effective_request,
+        idle_timeout,
+        !headers.is_empty(),
+        pin.as_ref(),
+    );
     let path_variable = host.environment_variable("PATH").unwrap_or_default();
     let curl = crate::context::start::find_on_absolute_path("curl", &path_variable, host)
         .ok_or_else(|| http_error(url, "the curl program is not available"))?;
@@ -211,7 +225,7 @@ pub(crate) fn curl_fetch_once_with<H: Host + ?Sized>(
                 max_stdout_bytes: Some(request.max_bytes),
                 max_stderr_bytes: Some(MAX_STDERR_BYTES),
             },
-            effective_request.idle_timeout,
+            idle_timeout,
         )
         .map_err(|error| match error.kind() {
             io::ErrorKind::FileTooLarge => http_error(

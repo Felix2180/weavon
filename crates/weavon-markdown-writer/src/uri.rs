@@ -1,7 +1,7 @@
 //! URI validation for Markdown autolinks.
 
 /// Returns the text that an autolink would display.
-pub(crate) fn autolink_label(url: &str) -> Option<&str> {
+pub fn autolink_label(url: &str) -> Option<&str> {
     let (scheme, body) = url.split_once(':')?;
     if !weavon_core::shared::is_uri_scheme(scheme) {
         return None;
@@ -40,7 +40,7 @@ pub(crate) fn autolink_label(url: &str) -> Option<&str> {
 
 /// Percent-encodes the white space and the characters `<>|"{}[]^`` ` ``
 /// of a URL, as the Markdown reader does with the URL of a link.
-pub(crate) fn escape_uri(url: &str) -> String {
+pub fn escape_uri(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for c in url.chars() {
         if crate::inlines::is_haskell_space(c) || "<>|\"{}[]^`".contains(c) {

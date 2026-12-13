@@ -41,8 +41,8 @@ use weavon::rag::{
     ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm, resolve_relative_urls,
 };
 use weavon_core::{
-    CompatMode, Context, Error, Extension, HtmlMathMethod, Output, PureHost, Reader, WriterOptions,
-    default_extensions, render_human, render_json, sniff_format,
+    CompatMode, Context, Error, Extension, FormatId, HtmlMathMethod, Output, PureHost, Reader,
+    WriterOptions, default_extensions, render_human, render_json, sniff_format,
 };
 
 use crate::convert::{
@@ -153,6 +153,14 @@ pub(crate) fn lua_header_too_large() -> Response {
     Failure::bad(LUA_SOURCE_TOO_LARGE).response()
 }
 
+pub(crate) fn forbidden_origin() -> Response {
+    Failure::new(403, "The request origin is not allowed.").response()
+}
+
+pub(crate) fn forbidden_host() -> Response {
+    Failure::new(403, "The request host is not a loopback name or address.").response()
+}
+
 type Outcome = Result<Response, Failure>;
 
 /// An error response: a status and a message for the client.
@@ -229,8 +237,10 @@ fn reply(content_type: &'static str, body: Vec<u8>, scope: &Scope) -> Outcome {
 /// the cancel token of the job.
 fn context(scope: &Scope, mode: CompatMode) -> Context {
     let mut context = Context::new(Box::new(PureHost::sandboxed()));
-    context.limits =
-        conversion_limits(scope.limits.max_body_bytes, scope.limits.max_response_bytes);
+    context.set_conversion_limits(conversion_limits(
+        scope.limits.max_body_bytes,
+        scope.limits.max_response_bytes,
+    ));
     context.set_deadline(scope.deadline.instant());
     context.set_cancel_token(Some(scope.cancel.clone()));
     context.set_compat_mode(mode);
@@ -358,16 +368,27 @@ fn writer_name(to: &str, mode: CompatMode) -> Result<String, Failure> {
 
 /// Returns the media type of the output of a writer.
 fn output_type(writer: &str, binary: bool) -> &'static str {
-    match writer {
-        "docx" => DOCX,
-        "pptx" => PPTX,
-        "odt" => ODT,
-        "epub" | "epub2" | "epub3" => EPUB,
+    match FormatId::from_name(writer) {
+        Some(FormatId::Docx) => DOCX,
+        Some(FormatId::Pptx) => PPTX,
+        Some(FormatId::Odt) => ODT,
+        Some(FormatId::Epub | FormatId::Epub2 | FormatId::Epub3) => EPUB,
         _ if binary => BINARY,
-        "html" | "html4" | "html5" | "revealjs" | "s5" | "slidy" | "slideous" | "dzslides" => HTML,
-        "json" => JSON,
-        "commonmark" | "commonmark_x" | "gfm" | "markua" => MARKDOWN,
-        name if name.contains("markdown") || name.contains("md") => MARKDOWN,
+        Some(
+            FormatId::Html
+            | FormatId::Html4
+            | FormatId::Html5
+            | FormatId::Revealjs
+            | FormatId::S5
+            | FormatId::Slidy
+            | FormatId::Slideous
+            | FormatId::Dzslides,
+        ) => HTML,
+        Some(FormatId::Json) => JSON,
+        Some(FormatId::Commonmark | FormatId::CommonmarkX | FormatId::Gfm | FormatId::Markua) => {
+            MARKDOWN
+        }
+        _ if writer.contains("markdown") || writer.contains("md") => MARKDOWN,
         _ => PLAIN,
     }
 }
@@ -405,7 +426,7 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
     };
     let to = query.get("to").unwrap_or("html");
     // PDF is a native output. In compat mode, `pdf` is an unknown writer.
-    if mode.is_native() && formats::format_spec_with_mode(to, mode).name == "pdf" {
+    if mode.is_native() && formats::format_spec_with_mode(to, mode).name == FormatId::Pdf {
         return convert_pdf(&bytes, &query, from, lua.as_deref(), scope);
     }
     let writer = writer_name(to, mode)?;
@@ -458,7 +479,12 @@ fn convert(request: &Request, query: &str, scope: &Scope) -> Outcome {
         Output::Binary(bytes) => (bytes, true),
         Output::Text(text) => {
             let mut text = text.into_string();
-            if standalone && matches!(writer.as_str(), "html" | "html4" | "html5" | "xhtml") {
+            if standalone
+                && (matches!(
+                    FormatId::from_name(writer.as_str()),
+                    Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
+                ) || writer.as_str() == "xhtml")
+            {
                 text = fill_empty_html_title(text);
             }
             if !text.is_empty() && !text.ends_with('\n') {
@@ -710,13 +736,13 @@ fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
     Query::parse(query, &[])?;
     let body = DiffRequest::parse(&request.body)?;
     let format = body.to.as_deref().unwrap_or("criticmarkup");
-    let (writer, content_type) = match format {
-        "criticmarkup" => (None, MARKDOWN),
-        "html" | "html5" => (Some("html"), HTML),
-        "markdown" | "md" => (Some("markdown"), MARKDOWN),
-        "docx" => (Some("docx"), DOCX),
-        "json" => (Some("json"), JSON),
-        "pdf" => (Some("pdf"), PDF),
+    let (writer, content_type) = match (FormatId::from_name(format), format) {
+        (_, "criticmarkup") => (None, MARKDOWN),
+        (Some(FormatId::Html | FormatId::Html5), _) => (Some("html"), HTML),
+        (Some(FormatId::Markdown), _) | (_, "md") => (Some("markdown"), MARKDOWN),
+        (Some(FormatId::Docx), _) => (Some("docx"), DOCX),
+        (Some(FormatId::Json), _) => (Some("json"), JSON),
+        (Some(FormatId::Pdf), _) => (Some("pdf"), PDF),
         _ => {
             return Err(Failure::bad(
                 "The field 'to' must be criticmarkup, html, markdown, docx, json or pdf.",
@@ -752,14 +778,14 @@ fn diff(request: &Request, query: &str, scope: &Scope) -> Outcome {
     };
     // The embedded engine draws the `insertion` and `deletion` marks as
     // colored, underlined and struck-through text.
-    if writer == "pdf" {
+    if writer == FormatId::Pdf {
         let body = write_pdf(&result.document, &mut context, scope)?;
         return reply(content_type, body, scope);
     }
     let mut options = WriterOptions::default();
     options.extensions = default_extensions(writer);
     options.native_features = true;
-    if writer == "markdown" {
+    if writer == FormatId::Markdown {
         options.extensions.enable(Extension::XCriticmarkup);
     }
     let output = formats::writer_with_mode(writer, mode)

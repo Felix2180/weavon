@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import workflow_yaml
 
@@ -49,10 +50,14 @@ DOCKER = ".github/workflows/docker.yml"
 BENCH = ".github/workflows/benchmarks.yml"
 TIMING = ".github/workflows/timing.yml"
 IGNORED = ".github/workflows/ignored-tests.yml"
+NIX = ".github/workflows/nix.yml"
 FUZZ = ".github/workflows/fuzz.yml"
 VALIDATE = ".github/workflows/validate.yml"
 RECIPES = ".github/workflows/recipes.yml"
 DASHBOARD = ".github/workflows/dashboard.yml"
+SPEED = ".github/workflows/speed-probe.yml"
+SIZE = ".github/workflows/size.yml"
+CI_RETRY = ".github/workflows/ci-retry.yml"
 _RUST = "setup: installs the Rust toolchain of rust-toolchain.toml"
 NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (FUZZ, "fuzz", "Install the pinned nightly toolchain"): "setup: installs the nightly toolchain that cargo-fuzz needs",
@@ -71,6 +76,16 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (BENCH, "benchmark", "Build stripped Weavon dist binary"): "build: the measured binary",
     (BENCH, "benchmark", "Build WebAssembly bundles (core dist, core dist-wasm, pdf dist-wasm)"): "build: the measured WebAssembly bundles",
     (BENCH, "benchmark", "Run full benchmark suite"): "build: writes the result file that the bench-results gate step verifies",
+    (SPEED, "probe", "Preserve LF line endings on Windows checkout"): "setup: sets core.autocrlf before the checkout",
+    (SPEED, "probe", "Check out the measured main commit"): "setup: adds a worktree of the commit to measure and refuses a commit that is not on main",
+    (SPEED, "probe", "Install the Rust toolchain and target"): _RUST + " of the measured commit and the target",
+    (SPEED, "probe", "Install the pinned tools with a SHA-256 check"): "setup: installs the compared program, the timer and the profiler",
+    (SPEED, "probe", "Build the empty C program"): "build: the program that the start time is measured above",
+    (SPEED, "probe", "Build the measured Weavon dist binary"): "build: the measured binary of the chosen candidate",
+    (SPEED, "probe", "Build the Weavon binary with symbols for the profiles"): "build: the binary that samply records",
+    (SPEED, "probe", "Run the speed probe"): "build: writes the result file that the bench-results gate step verifies",
+    (SPEED, "probe", "Allow perf events for samply on Linux"): "setup: lets samply record on Linux, only when the run asks for it",
+    (SPEED, "probe", "Record the samply profiles"): "build: writes the profile file, which is not a timing result",
     (CI, "check", "Install the Rust toolchain from rust-toolchain.toml and wasm32 target"): _RUST + " and the wasm32 target",
     (CI, "check", "Install LuaJIT and Vim for the editor plugin tests"): "setup: installs LuaJIT and Vim for the neovim-plugin and vim-plugin checks",
     (CI, "check", "Install Asciidoctor 2.0.26 with a SHA-256 check"): "setup: installs Asciidoctor for the asciidoc-grid check",
@@ -79,8 +94,9 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (CI, "platform", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the rust-tests check on Linux",
     (CI, "platform", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (CI, "dist-check", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
-    (CI, "dist-check", "Build and inspect the Debian and RPM packages"): "package: builds the .deb and .rpm files of the release step from the dist binary; the notices file stands in for THIRD_PARTY_LICENSES.html",
+    (CI, "dist-check", "Build the Debian and RPM packages"): "package: builds the .deb and .rpm files of the release step from the dist binary for the linux-packages gate; the notices file stands in for THIRD_PARTY_LICENSES.html",
     (CI, "bindings", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
+    (CI, "semver", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (RELEASE, "verify-version", "Fetch the annotated release tag"): "setup: restores the annotated tag that actions/checkout replaces",
     (RELEASE, "build", "Install musl toolchain"): "setup: installs musl-gcc for the musl targets",
@@ -91,6 +107,8 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (RELEASE, "build", "Package the binary and licences"): "package: archives and checksums",
     (RELEASE, "build", "Package the C ABI shared library"): "package: archives and checksums",
     (RELEASE, "build", "Package the Debian and RPM packages"): "package: .deb and .rpm files and checksums",
+    (SIZE, "measure", "Install musl toolchain"): "setup: installs musl-gcc for the musl targets",
+    (SIZE, "measure", "Build and measure the base and the candidate"): "build: the release build of two commits, and a size record that size_ledger.py reads",
     (RELEASE, "release", "Combine the checksums"): "package: joins the checksum files of the archives",
     (RELEASE, "release", "Publish the GitHub Release"): "publish: uploads the archives and the checked notes",
     (PUBLISH, "verify-version", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
@@ -116,6 +134,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (IGNORED, "ignored", "Install the Rust toolchain from rust-toolchain.toml"): _RUST,
     (IGNORED, "ignored", "Install open CJK fonts for embedded PDF tests"): "setup: installs Noto CJK fonts for the ignored-tests check",
     (IGNORED, "ignored", "Install the Pandoc 3.14 oracle with a SHA-256 check"): "setup: installs the oracle for the ignored-tests check",
+    (NIX, "nix", "Install Nix 2.36.0 with a SHA-256 check"): "setup: installs Nix for the nix-sandbox-tests check",
     (PAGES, "build", "Install the Rust toolchain from rust-toolchain.toml and the wasm32 target"): _RUST + " and the wasm32 target",
     (PAGES, "build", "Build the WebAssembly module with the PDF feature"): "build: the pages gate checks the module",
     (PAGES, "build", "Copy the module into the site"): "build: puts the module into site/",
@@ -130,6 +149,7 @@ NON_CHECK_STEPS: dict[tuple[str, str, str], str] = {
     (VALIDATE, "validate", "Install veraPDF 1.30.4 and EPUBCheck 5.4.0 with SHA-256 checks"): "setup: installs the checkers of the pdf-epub-compliance check",
     (VALIDATE, "validate", "Build the weavon binary"): "build: the program that converts the validation corpus",
     (VALIDATE, "validate", "Convert the validation corpus"): "build: writes the outputs and the manifest that the validate gate checks; a failed conversion is a record of the manifest",
+    (CI_RETRY, "retry", "Re-run the jobs that no hosted runner took"): "retry: re-runs a CI run whose only failures are jobs that no hosted runner took; the CI run decides the verdict",
 }
 
 
@@ -248,7 +268,7 @@ def audit_gate_steps(
 
 
 def audit_run_steps(rel: str, steps: list[Step], problems: list[str]) -> None:
-    """Each `run:` step is a gate call or a listed non-check step (setup, build, package, upload)."""
+    """Each `run:` step is a gate call or a listed non-check step (setup, build, package, publish, retry)."""
     for step in steps:
         if "run" not in step.data or is_gate_step(step):
             continue
@@ -274,8 +294,8 @@ def stale_non_check_steps(root: Path) -> list[str]:
     return [f"{key[0]} job {key[1]!r} step {key[2]!r}: NON_CHECK_STEPS names a step that does not exist" for key in NON_CHECK_STEPS if key not in present]
 
 
-def tool_pins(root: Path, action: str, expected: str) -> list[str]:
-    """Each step that uses `action` installs exactly the pinned tools `expected`."""
+def tool_pins(root: Path, action: str, expected: Callable[[list[str]], str]) -> list[str]:
+    """Each job installs with `action` exactly `expected(gate calls of the job)`, and no job lacks that step."""
     problems: list[str] = []
     for path in sorted((root / ".github/workflows").glob("*.yml")):
         if path.name.startswith("._"):
@@ -284,11 +304,18 @@ def tool_pins(root: Path, action: str, expected: str) -> list[str]:
         data = load(path, rel, problems)
         if data is None:
             continue
-        for step in steps_of(rel, data, problems):
-            if str(step.data.get("uses", "")).startswith(action):
+        steps = steps_of(rel, data, problems)
+        for job in dict.fromkeys(step.job for step in steps):
+            job_steps = [step for step in steps if step.job == job]
+            calls = [call for step in job_steps if is_gate_step(step) for call in run_commands(step.data["run"])]
+            tools = expected(calls)
+            installs = [step for step in job_steps if str(step.data.get("uses", "")).startswith(action)]
+            if tools and not installs:
+                problems.append(f"{rel} job {job!r}: the gate calls need a {action} step with tool {tools!r} (PINNED_TOOLS in scripts/gate.py)")
+            for step in installs:
                 tool = (step.data.get("with") or {}).get("tool")
-                if tool != expected:
-                    problems.append(f"{step.label}: tool must be exactly {expected!r} (PINNED_TOOLS in scripts/gate.py), got {tool!r}")
+                if tool != tools:
+                    problems.append(f"{step.label}: tool must be exactly {tools!r} (PINNED_TOOLS in scripts/gate.py), got {tool!r}")
     return problems
 
 

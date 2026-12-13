@@ -9,7 +9,7 @@
 
 use std::io;
 
-use mlua::Value;
+use mlua::{Lua, Value};
 use weavon_core::search_path::Platform;
 use weavon_core::{Host, PathKind, StartGuard, Timestamp};
 
@@ -34,15 +34,9 @@ pub(crate) fn call(
         name: haskell_name(name),
         arguments,
     };
-    let path = |index: usize, parameter: &str| call.text(index, parameter);
-    let text = |value: &str| -> Peek<Vec<Value>> { Ok(vec![push::text(lua, value)?]) };
-    let truthy = |index: usize| {
-        let value = call.argument(index);
-        !is_none_or_nil(&value) && value != Value::Boolean(false)
-    };
     match name {
         "read_file" => {
-            let file = path(0, "filepath")?;
+            let file = call.text(0, "filepath")?;
             check_nul_binary_file(&file)?;
             let bytes = host
                 .read_file(&file)
@@ -50,151 +44,33 @@ pub(crate) fn call(
             Ok(vec![Value::String(lua.create_string(bytes)?)])
         }
         "write_file" => {
-            let file = path(0, "filepath")?;
+            let file = call.text(0, "filepath")?;
             let contents = call.required(1, "contents", |v| bytes(cx, v))?;
             check_nul_binary_file(&file)?;
             host.write_file(&file, &contents)
                 .map_err(|e| ghc_error(Some(&file), "withBinaryFile", &e, false))?;
             Ok(Vec::new())
         }
-        "list_directory" => {
-            let directory = call.optional(0, "directory", |v| cx.text(v))?;
-            let directory = directory.unwrap_or_else(|| weavon_core::shared::text_from("."));
-            check_nul_posix(&directory, Some("getDirectoryContents"))?;
-            let names = host.list_directory(&directory).map_err(|e| {
-                ghc_error(
-                    Some(&directory),
-                    "getDirectoryContents:openDirStream",
-                    &e,
-                    false,
-                )
-            })?;
-            let mut values = Vec::with_capacity(names.len());
-            for name in &names {
-                values.push(push::text(lua, name)?);
-            }
-            Ok(vec![Value::Table(push::seq(lua, values)?)])
-        }
+        "list_directory" => list_directory(&call, host),
         "make_directory" => {
-            let directory = path(0, "dirname")?;
+            let directory = call.text(0, "dirname")?;
             check_nul_posix(&directory, None)?;
-            host.create_directory(&directory, truthy(1))
+            host.create_directory(&directory, truthy(&call, 1))
                 .map_err(|e| ghc_error(Some(&directory), "createDirectory", &e, false))?;
             Ok(Vec::new())
         }
         "remove" => {
-            let file = path(0, "filename")?;
+            let file = call.text(0, "filename")?;
             check_nul_posix(&file, None)?;
             host.remove_file(&file)
                 .map_err(|e| ghc_error(Some(&file), "removeLink", &e, false))?;
             Ok(Vec::new())
         }
-        "remove_directory" => {
-            let directory = path(0, "dirname")?;
-            let recursive = truthy(1);
-            if recursive {
-                check_nul_posix(&directory, Some("removeDirectoryRecursive"))?;
-                let meta = std::fs::symlink_metadata(directory.as_str()).map_err(|e| {
-                    ghc_error(
-                        Some(&directory),
-                        "removeDirectoryRecursive:getSymbolicLinkStatus",
-                        &e,
-                        false,
-                    )
-                })?;
-                if !meta.file_type().is_dir() {
-                    return Err(PeekError::throw(format!(
-                        "{directory}: removeDirectoryRecursive: inappropriate type (not a directory)"
-                    )));
-                }
-                remove_dir_tree(std::path::Path::new(directory.as_str())).map_err(|e| {
-                    ghc_error(Some(&directory), "removeDirectoryRecursive", &e, false)
-                })?;
-            } else {
-                check_nul_posix(&directory, None)?;
-                host.remove_directory(&directory, false)
-                    .map_err(|e| ghc_error(Some(&directory), "removeDirectory", &e, false))?;
-            }
-            Ok(Vec::new())
-        }
-        "rename" => {
-            let old = path(0, "old")?;
-            let new = path(1, "new")?;
-            check_nul_posix(&old, Some("renameFile:renamePath"))?;
-            check_nul_posix(&new, Some("renameFile:renamePath"))?;
-            // GHC names the operation by the kind of the source.
-            let directory = host.path_kind(&old, false).ok() == Some(PathKind::Directory);
-            if cfg!(windows)
-                && directory
-                && host.path_kind(&new, false).ok() == Some(PathKind::File)
-            {
-                let err = io::Error::new(io::ErrorKind::NotADirectory, "Not a directory");
-                return Err(ghc_error(
-                    None,
-                    &format!("renameDirectory:renamePath:rename '{}' to '{}'", old, new),
-                    &err,
-                    false,
-                ));
-            }
-            host.rename(&old, &new).map_err(|e| {
-                let target_kind = host.path_kind(&new, false).ok();
-                let mapped = if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {
-                    match (directory, target_kind) {
-                        (false, Some(PathKind::Directory)) => {
-                            io::Error::new(io::ErrorKind::IsADirectory, "is a directory")
-                        }
-                        (true, Some(PathKind::File)) => {
-                            io::Error::new(io::ErrorKind::NotADirectory, "Not a directory")
-                        }
-                        (true, Some(PathKind::Directory)) => {
-                            io::Error::new(io::ErrorKind::DirectoryNotEmpty, "Directory not empty")
-                        }
-                        _ => e,
-                    }
-                } else {
-                    e
-                };
-                if mapped.kind() == io::ErrorKind::IsADirectory && !directory {
-                    ghc_error(Some(&new), "renameFile", &mapped, true)
-                } else {
-                    let operation = if directory {
-                        "renameDirectory"
-                    } else {
-                        "renameFile"
-                    };
-                    ghc_error(
-                        None,
-                        &format!("{}:renamePath:rename '{}' to '{}'", operation, old, new),
-                        &mapped,
-                        false,
-                    )
-                }
-            })?;
-            Ok(Vec::new())
-        }
-        "copy" => {
-            let source = path(0, "source")?;
-            let target = path(1, "target")?;
-            check_nul_posix(
-                &source,
-                Some("copyFile:atomicCopyFileContents:withReplacementFile:copyFileToHandle"),
-            )?;
-            check_nul_posix(
-                &target,
-                Some("copyFile:atomicCopyFileContents:withReplacementFile:renameFile:renamePath"),
-            )?;
-            os::copy_file(&source, &target).map_err(|failure| {
-                ghc_error(
-                    failure.path.as_deref(),
-                    &failure.operation,
-                    &failure.error,
-                    true,
-                )
-            })?;
-            Ok(Vec::new())
-        }
+        "remove_directory" => remove_directory(&call, host),
+        "rename" => rename(&call, host),
+        "copy" => copy(&call),
         "times" => {
-            let file = path(0, "filepath")?;
+            let file = call.text(0, "filepath")?;
             check_nul_posix(&file, Some("getModificationTime"))?;
             let times = host.path_times(&file).map_err(|e| {
                 ghc_error(Some(&file), "getModificationTime:getFileStatus", &e, false)
@@ -208,10 +84,10 @@ pub(crate) fn call(
             let directory = host
                 .working_directory()
                 .map_err(|e| ghc_error(None, "getCurrentDirectory", &e, false))?;
-            text(&directory)
+            text(lua, &directory)
         }
         "set_working_directory" => {
-            let directory = path(0, "directory")?;
+            let directory = call.text(0, "directory")?;
             check_nul_posix(&directory, None)?;
             host.set_working_directory(&directory)
                 .map_err(|e| ghc_error(Some(&directory), "changeWorkingDirectory", &e, false))?;
@@ -225,39 +101,19 @@ pub(crate) fn call(
             Ok(vec![Value::Table(table)])
         }
         "getenv" => {
-            let variable = path(0, "name")?;
+            let variable = call.text(0, "name")?;
             Ok(vec![match os.variable(&variable) {
                 Some(value) => Value::String(lua.create_string(value)?),
                 None => Value::Nil,
             }])
         }
-        "shell_command" => match os.shell_command(&path(0, "command")?) {
-            Some(command) => text(&command),
+        "shell_command" => match os.shell_command(&call.text(0, "command")?) {
+            Some(command) => text(lua, &command),
             None => Ok(vec![Value::Nil]),
         },
-        "run_shell" => {
-            // The `os.execute` and `io.popen` of a `with_environment` call on
-            // Windows: the result of `os.execute` and the output.
-            let command = path(0, "command")?;
-            let input = call.optional(1, "input", |v| bytes(cx, v))?;
-            let output = os
-                .run_shell(&command, input.as_deref(), truthy(2))
-                .map_err(|e| PeekError::throw(e.to_string()))?;
-            let (ok, kind, code) = match output.exit_code {
-                0 => (Value::Boolean(true), "exit", 0i64),
-                #[cfg(unix)]
-                code if code < 0 => (Value::Nil, "signal", i64::from(code).abs()),
-                code => (Value::Nil, "exit", i64::from(code)),
-            };
-            Ok(vec![
-                ok,
-                push::text(lua, kind)?,
-                Value::Integer(code),
-                Value::String(lua.create_string(&output.stdout)?),
-            ])
-        }
+        "run_shell" => run_shell(&call, os),
         "with_working_directory" => {
-            let directory = path(0, "directory")?;
+            let directory = call.text(0, "directory")?;
             callback(&call, 1)?;
             check_nul_posix(&directory, None)?;
             let old = host
@@ -265,7 +121,7 @@ pub(crate) fn call(
                 .map_err(|e| ghc_error(None, "getCurrentDirectory", &e, false))?;
             host.set_working_directory(&directory)
                 .map_err(|e| ghc_error(Some(&directory), "changeWorkingDirectory", &e, false))?;
-            text(&old)
+            text(lua, &old)
         }
         "with_environment" => {
             let wanted = call.required(0, "environment", |v| string_pairs(cx, v))?;
@@ -277,91 +133,16 @@ pub(crate) fn call(
             os.leave();
             Ok(Vec::new())
         }
-        "with_temporary_directory" => {
-            // Without a third argument the parent is the temporary
-            // directory of the system, canonicalized as in GHC.
-            let (parent, template, function) = if arguments.len() < 3 {
-                (None, path(0, "templ")?, 1)
-            } else {
-                (Some(path(0, "parent_dir")?), path(1, "templ")?, 2)
-            };
-            callback(&call, function)?;
-            let parent = parent.unwrap_or_else(|| {
-                let raw = os
-                    .variable_text("TMPDIR")
-                    .or_else(|| os.variable_text("TEMP"))
-                    .or_else(|| os.variable_text("TMP"))
-                    .filter(|dir| !dir.is_empty())
-                    .unwrap_or_else(default_temp_dir);
-                let canonical = weavon_core::canonicalize_real_path(std::path::Path::new(&raw))
-                    .ok()
-                    .and_then(|path| path.to_str().map(str::to_owned))
-                    .unwrap_or(raw);
-                weavon_core::shared::text_owned(canonical)
-            });
-            if parent.contains('\0') || template.contains('\0') {
-                let candidate = format!(
-                    "{}/{}-0000000000000000",
-                    parent.trim_end_matches('/'),
-                    template
-                );
-                let message = format!(
-                    "{candidate}: createDirectory: invalid argument (POSIX filepaths must not contain internal NUL octets.)"
-                );
-                return Err(crate::runtime::trigger_fatal(lua, message));
-            }
-            let directory = host
-                .create_temporary_directory(&parent, &template)
-                .map_err(|e| {
-                    let candidate = format!(
-                        "{}/{}-{:016x}",
-                        parent.trim_end_matches('/'),
-                        template,
-                        u64::from(std::process::id())
-                    );
-                    let message = ghc_error(Some(&candidate), "createDirectory", &e, false).text();
-                    crate::runtime::trigger_fatal(lua, message)
-                })?;
-            text(&directory)
-        }
+        "with_temporary_directory" => with_temporary_directory(&call, host, os),
         "remove_tree" => {
             // Pandoc ignores an error of the removal of a temporary directory.
-            let directory = path(0, "directory")?;
+            let directory = call.text(0, "directory")?;
             let _ = remove_dir_tree(std::path::Path::new(directory.as_str()));
             Ok(Vec::new())
         }
-        "exists" => {
-            let file = path(0, "path")?;
-            let kind = call.optional(1, "type", |v| cx.text(v))?;
-            let mut found =
-                |follow: bool| host.path_kind(&file, follow).unwrap_or(PathKind::Missing);
-            let exists = match kind.map(|kind| kind.to_lowercase()).as_deref() {
-                None => found(true) != PathKind::Missing,
-                Some("directory") => found(true) == PathKind::Directory,
-                Some("file") => found(true) == PathKind::File,
-                Some("symlink") => {
-                    check_nul_posix(&file, Some("pathIsSymbolicLink"))?;
-                    let meta = std::fs::symlink_metadata(file.as_str()).map_err(|e| {
-                        ghc_error(
-                            Some(&file),
-                            "pathIsSymbolicLink:getSymbolicLinkStatus",
-                            &e,
-                            false,
-                        )
-                    })?;
-                    meta.file_type().is_symlink() && std::fs::metadata(file.as_str()).is_ok()
-                }
-                Some(other) => {
-                    return Err(PeekError::throw(format!(
-                        "Unsupported filesystem object type: {}",
-                        other
-                    )));
-                }
-            };
-            Ok(vec![Value::Boolean(exists)])
-        }
+        "exists" => exists(&call, host),
         "command" | "pipe" => {
-            let program = path(0, "command")?;
+            let program = call.text(0, "command")?;
             let arguments = call.required(1, "args", |v| {
                 cx.list(v, |item| Ok(cx.text(item)?.into_string()))
             })?;
@@ -420,6 +201,243 @@ pub(crate) fn call(
             other
         ))),
     }
+}
+
+fn list_directory(call: &Call, host: &mut dyn Host) -> Peek<Vec<Value>> {
+    let cx = call.cx;
+    let lua = cx.lua;
+    let directory = call.optional(0, "directory", |v| cx.text(v))?;
+    let directory = directory.unwrap_or_else(|| weavon_core::shared::text_from("."));
+    check_nul_posix(&directory, Some("getDirectoryContents"))?;
+    let names = host.list_directory(&directory).map_err(|e| {
+        ghc_error(
+            Some(&directory),
+            "getDirectoryContents:openDirStream",
+            &e,
+            false,
+        )
+    })?;
+    let mut values = Vec::with_capacity(names.len());
+    for name in &names {
+        values.push(push::text(lua, name)?);
+    }
+    Ok(vec![Value::Table(push::seq(lua, values)?)])
+}
+
+fn remove_directory(call: &Call, host: &mut dyn Host) -> Peek<Vec<Value>> {
+    let directory = call.text(0, "dirname")?;
+    let recursive = truthy(call, 1);
+    if recursive {
+        check_nul_posix(&directory, Some("removeDirectoryRecursive"))?;
+        let meta = std::fs::symlink_metadata(directory.as_str()).map_err(|e| {
+            ghc_error(
+                Some(&directory),
+                "removeDirectoryRecursive:getSymbolicLinkStatus",
+                &e,
+                false,
+            )
+        })?;
+        if !meta.file_type().is_dir() {
+            return Err(PeekError::throw(format!(
+                "{directory}: removeDirectoryRecursive: inappropriate type (not a directory)"
+            )));
+        }
+        remove_dir_tree(std::path::Path::new(directory.as_str()))
+            .map_err(|e| ghc_error(Some(&directory), "removeDirectoryRecursive", &e, false))?;
+    } else {
+        check_nul_posix(&directory, None)?;
+        host.remove_directory(&directory, false)
+            .map_err(|e| ghc_error(Some(&directory), "removeDirectory", &e, false))?;
+    }
+    Ok(Vec::new())
+}
+
+fn rename(call: &Call, host: &mut dyn Host) -> Peek<Vec<Value>> {
+    let old = call.text(0, "old")?;
+    let new = call.text(1, "new")?;
+    check_nul_posix(&old, Some("renameFile:renamePath"))?;
+    check_nul_posix(&new, Some("renameFile:renamePath"))?;
+    // GHC names the operation by the kind of the source.
+    let directory = host.path_kind(&old, false).ok() == Some(PathKind::Directory);
+    if cfg!(windows) && directory && host.path_kind(&new, false).ok() == Some(PathKind::File) {
+        let err = io::Error::new(io::ErrorKind::NotADirectory, "Not a directory");
+        return Err(ghc_error(
+            None,
+            &format!("renameDirectory:renamePath:rename '{}' to '{}'", old, new),
+            &err,
+            false,
+        ));
+    }
+    host.rename(&old, &new).map_err(|e| {
+        let target_kind = host.path_kind(&new, false).ok();
+        let mapped = if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied {
+            match (directory, target_kind) {
+                (false, Some(PathKind::Directory)) => {
+                    io::Error::new(io::ErrorKind::IsADirectory, "is a directory")
+                }
+                (true, Some(PathKind::File)) => {
+                    io::Error::new(io::ErrorKind::NotADirectory, "Not a directory")
+                }
+                (true, Some(PathKind::Directory)) => {
+                    io::Error::new(io::ErrorKind::DirectoryNotEmpty, "Directory not empty")
+                }
+                _ => e,
+            }
+        } else {
+            e
+        };
+        if mapped.kind() == io::ErrorKind::IsADirectory && !directory {
+            ghc_error(Some(&new), "renameFile", &mapped, true)
+        } else {
+            let operation = if directory {
+                "renameDirectory"
+            } else {
+                "renameFile"
+            };
+            ghc_error(
+                None,
+                &format!("{}:renamePath:rename '{}' to '{}'", operation, old, new),
+                &mapped,
+                false,
+            )
+        }
+    })?;
+    Ok(Vec::new())
+}
+
+fn copy(call: &Call) -> Peek<Vec<Value>> {
+    let source = call.text(0, "source")?;
+    let target = call.text(1, "target")?;
+    check_nul_posix(
+        &source,
+        Some("copyFile:atomicCopyFileContents:withReplacementFile:copyFileToHandle"),
+    )?;
+    check_nul_posix(
+        &target,
+        Some("copyFile:atomicCopyFileContents:withReplacementFile:renameFile:renamePath"),
+    )?;
+    os::copy_file(&source, &target).map_err(|failure| {
+        ghc_error(
+            failure.path.as_deref(),
+            &failure.operation,
+            &failure.error,
+            true,
+        )
+    })?;
+    Ok(Vec::new())
+}
+
+/// Runs the `os.execute` or `io.popen` command of a `with_environment` call
+/// on Windows, and gives the result of `os.execute` and the output.
+fn run_shell(call: &Call, os: &mut Os) -> Peek<Vec<Value>> {
+    let cx = call.cx;
+    let lua = cx.lua;
+    let command = call.text(0, "command")?;
+    let input = call.optional(1, "input", |v| bytes(cx, v))?;
+    let output = os
+        .run_shell(&command, input.as_deref(), truthy(call, 2))
+        .map_err(|e| PeekError::throw(e.to_string()))?;
+    let (ok, kind, code) = match output.exit_code {
+        0 => (Value::Boolean(true), "exit", 0i64),
+        #[cfg(unix)]
+        code if code < 0 => (Value::Nil, "signal", i64::from(code).abs()),
+        code => (Value::Nil, "exit", i64::from(code)),
+    };
+    Ok(vec![
+        ok,
+        push::text(lua, kind)?,
+        Value::Integer(code),
+        Value::String(lua.create_string(&output.stdout)?),
+    ])
+}
+
+fn with_temporary_directory(call: &Call, host: &mut dyn Host, os: &mut Os) -> Peek<Vec<Value>> {
+    let lua = call.cx.lua;
+    // Without a third argument the parent is the temporary
+    // directory of the system, canonicalized as in GHC.
+    let (parent, template, function) = if call.arguments.len() < 3 {
+        (None, call.text(0, "templ")?, 1)
+    } else {
+        (Some(call.text(0, "parent_dir")?), call.text(1, "templ")?, 2)
+    };
+    callback(call, function)?;
+    let parent = parent.unwrap_or_else(|| {
+        let raw = os
+            .variable_text("TMPDIR")
+            .or_else(|| os.variable_text("TEMP"))
+            .or_else(|| os.variable_text("TMP"))
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or_else(default_temp_dir);
+        let canonical = weavon_core::canonicalize_real_path(std::path::Path::new(&raw))
+            .ok()
+            .and_then(|path| path.to_str().map(str::to_owned))
+            .unwrap_or(raw);
+        weavon_core::shared::text_owned(canonical)
+    });
+    if parent.contains('\0') || template.contains('\0') {
+        let candidate = format!(
+            "{}/{}-0000000000000000",
+            parent.trim_end_matches('/'),
+            template
+        );
+        let message = format!(
+            "{candidate}: createDirectory: invalid argument (POSIX filepaths must not contain internal NUL octets.)"
+        );
+        return Err(crate::runtime::trigger_fatal(lua, message));
+    }
+    let directory = host
+        .create_temporary_directory(&parent, &template)
+        .map_err(|e| {
+            let candidate = format!(
+                "{}/{}-{:016x}",
+                parent.trim_end_matches('/'),
+                template,
+                u64::from(std::process::id())
+            );
+            let message = ghc_error(Some(&candidate), "createDirectory", &e, false).text();
+            crate::runtime::trigger_fatal(lua, message)
+        })?;
+    text(lua, &directory)
+}
+
+fn exists(call: &Call, host: &mut dyn Host) -> Peek<Vec<Value>> {
+    let cx = call.cx;
+    let file = call.text(0, "path")?;
+    let kind = call.optional(1, "type", |v| cx.text(v))?;
+    let mut found = |follow: bool| host.path_kind(&file, follow).unwrap_or(PathKind::Missing);
+    let exists = match kind.map(|kind| kind.to_lowercase()).as_deref() {
+        None => found(true) != PathKind::Missing,
+        Some("directory") => found(true) == PathKind::Directory,
+        Some("file") => found(true) == PathKind::File,
+        Some("symlink") => {
+            check_nul_posix(&file, Some("pathIsSymbolicLink"))?;
+            let meta = std::fs::symlink_metadata(file.as_str()).map_err(|e| {
+                ghc_error(
+                    Some(&file),
+                    "pathIsSymbolicLink:getSymbolicLinkStatus",
+                    &e,
+                    false,
+                )
+            })?;
+            meta.file_type().is_symlink() && std::fs::metadata(file.as_str()).is_ok()
+        }
+        Some(other) => {
+            return Err(PeekError::throw(format!(
+                "Unsupported filesystem object type: {}",
+                other
+            )));
+        }
+    };
+    Ok(vec![Value::Boolean(exists)])
+}
+
+fn text(lua: &Lua, value: &str) -> Peek<Vec<Value>> {
+    Ok(vec![push::text(lua, value)?])
+}
+
+fn truthy(call: &Call, index: usize) -> bool {
+    let value = call.argument(index);
+    !is_none_or_nil(&value) && value != Value::Boolean(false)
 }
 
 /// The name of the Haskell function in the messages of argument errors.

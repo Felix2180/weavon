@@ -377,12 +377,12 @@ covers = ["opt:filter"]
 
 [[case]]
 id = "filter-python-changes-the-document"
-cmd = ["-f", "markdown", "-t", "native", "-F", "./up.py"]
+cmd = ["-f", "markdown", "-t", "native", "-F", "./up.sh"]
 input = "a *b*\n\n# c\n"
 covers = ["opt:filter"]
 [case.files]
+"up.sh" = "#!/bin/sh\nexec python3 ./up.py \"$@\"\n"
 "up.py" = '''
-#!/usr/bin/env python3
 import json
 import sys
 
@@ -543,11 +543,11 @@ input = "a\n"
 
 [[case]]
 id = "filter-sees-metadata-and-shifted-headings"
-cmd = ["-f", "markdown", "-t", "native", "-s", "-M", "k=v", "--shift-heading-level-by=1", "-F", "./see.py"]
+cmd = ["-f", "markdown", "-t", "native", "-s", "-M", "k=v", "--shift-heading-level-by=1", "-F", "./see.sh"]
 input = "# h\n\na\n"
 [case.files]
+"see.sh" = "#!/bin/sh\nexec python3 ./see.py \"$@\"\n"
 "see.py" = '''
-#!/usr/bin/env python3
 import json
 import sys
 

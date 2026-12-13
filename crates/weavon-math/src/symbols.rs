@@ -445,7 +445,7 @@ mod tests {
             feed_bytes(&mut fp, m.as_bytes());
             feed_bytes(&mut fp, i.as_bytes());
         }
-        assert_eq!(fp, 0xc87c_3106_27b9_697d);
+        assert_eq!(fp, 0x9985_48cd_156e_c7b3);
 
         assert!(VARIANTS.windows(2).all(|w| text(w[0].0) < text(w[1].0)));
         let mut fp = 0xcbf2_9ce4_8422_2325_u64;
@@ -479,7 +479,7 @@ mod tests {
             feed_bytes(&mut fp, ks.as_bytes());
             feed_bytes(&mut fp, vs.as_bytes());
         }
-        assert_eq!(fp, 0x98bc_570e_a964_a231);
+        assert_eq!(fp, 0x3d92_f2a9_5022_4ccd);
         assert_eq!(negation("unknown"), None);
 
         let check_list = |table: &[Span], lookup: fn(&str) -> bool, expected: u64| {

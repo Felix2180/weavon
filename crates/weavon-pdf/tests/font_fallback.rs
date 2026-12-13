@@ -11,6 +11,9 @@ use weavon_ast::{Block, Inline, Meta, MetaValue, Pandoc};
 use weavon_core::{CompatMode, Context, NativeHost, PureHost, ReaderOptions};
 use weavon_pdf::{EmbeddedPdfOptions, read_pdf, write_embedded_pdf};
 
+#[path = "font_fallback/css.rs"]
+mod css;
+
 // ---------------------------------------------------------------------------
 // Minimal synthetic TrueType font builder (ASCII-only mainfont & vector test fonts)
 // ---------------------------------------------------------------------------
@@ -24,6 +27,45 @@ fn build_synthetic_ttf(
     x_height: i16,
     glyph_top: i16,
 ) -> Vec<u8> {
+    build_ttf(&TtfSpec {
+        chars,
+        family,
+        ps_name,
+        weight,
+        italic: false,
+        serif,
+        x_height,
+        glyph_top,
+        advance: 600,
+    })
+}
+
+/// The design of one synthetic TrueType face.
+struct TtfSpec<'a> {
+    chars: &'a [char],
+    family: &'a str,
+    ps_name: &'a str,
+    weight: u16,
+    italic: bool,
+    serif: Option<bool>,
+    x_height: i16,
+    glyph_top: i16,
+    /// The advance of each glyph, in units of a 1000-unit em.
+    advance: u16,
+}
+
+fn build_ttf(spec: &TtfSpec<'_>) -> Vec<u8> {
+    let TtfSpec {
+        chars,
+        family,
+        ps_name,
+        weight,
+        italic,
+        serif,
+        x_height,
+        glyph_top,
+        advance,
+    } = *spec;
     let mut uniq = chars.to_vec();
     uniq.sort_unstable();
     uniq.dedup();
@@ -76,7 +118,7 @@ fn build_synthetic_ttf(
                 glyf.push(0);
             }
         }
-        hmtx.extend(600u16.to_be_bytes());
+        hmtx.extend(advance.to_be_bytes());
         hmtx.extend(50i16.to_be_bytes());
         let cp = u32::from(c);
         if let Some(last) = groups.last_mut()
@@ -144,7 +186,11 @@ fn build_synthetic_ttf(
         os2[32] = 2;
         os2[33] = if is_serif { 2 } else { 11 };
     }
-    let selection: u16 = if weight >= 600 { 0x0020 } else { 0x0040 };
+    let selection: u16 = match (weight >= 600, italic) {
+        (_, true) => 0x0001 | if weight >= 600 { 0x0020 } else { 0 },
+        (true, false) => 0x0020,
+        (false, false) => 0x0040,
+    };
     os2[62..64].copy_from_slice(&selection.to_be_bytes());
     os2[68..70].copy_from_slice(&800i16.to_be_bytes());
     os2[70..72].copy_from_slice(&(-200i16).to_be_bytes());

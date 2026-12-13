@@ -18,7 +18,7 @@ fn list(items: &[Exp]) -> String {
             continue;
         }
         let override_base = match (item, previous) {
-            (Exp::Scripts { base, .. }, Some(previous)) if matches!(base.as_ref(), Exp::Sym(_, text) if text.is_empty()) => {
+            (Exp::Scripts { base, .. }, Some(previous)) if base.is_empty_base() => {
                 Some(if ends_in_prime(previous) { "\"\"" } else { "" })
             }
             _ => None,
@@ -113,7 +113,7 @@ fn expression(exp: &Exp) -> String {
         }
         Exp::Accent { body, mark } => accent(body, mark.mathml),
         Exp::Stack { base, under, over } => scripts(base, under.as_deref(), over.as_deref(), None),
-        Exp::Space(space) => match space.width {
+        Exp::Space(space) => match space.width.as_str() {
             "0.167em" => "thin".into(),
             "0.222em" => "med".into(),
             "0.278em" => "thick".into(),

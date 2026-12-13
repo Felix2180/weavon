@@ -357,9 +357,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let level = self.group_level;
         match definition {
             Definition::Command(mode) => {
-                let name = self.defined_name();
-                let spec = self.argument_tokens().unwrap_or_default();
-                let body = self.argument_tokens().unwrap_or_default();
+                let name = self.defined_name()?;
+                let spec = self.closed_argument()?;
+                let body = self.closed_argument()?;
                 if self.field.is_some() || name.is_empty() {
                     return Ok(());
                 }
@@ -368,8 +368,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                         let mut msg = Text::with_capacity(1 + name.len());
                         msg.push('\\');
                         msg.push_str(&name);
-                        let (line, column) = self.resolve_origin(origin);
-                        let pos = SourcePos::new(self.source_name.as_str(), line, column);
+                        let pos = self.origin_pos(origin);
                         self.context
                             .report(LogMessage::MacroAlreadyDefined(msg, pos));
                     }
@@ -378,6 +377,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 if !definitions::is_ignored_macro_def(&name)
                     && let Some(signature) = Signature::read(spec, self.input, &self.pool)
                 {
+                    let from_package = self.package_end.is_some();
                     self.macros.define(
                         name,
                         Macro {
@@ -386,6 +386,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                             signature: Some(Arc::new(signature)),
                             body: body.into(),
                             delimiters: None,
+                            from_package,
                         },
                         level,
                         false,
@@ -393,10 +394,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
             Definition::Environment(mode) => {
-                let name = Text::new(self.argument_source_text().trim());
-                let spec = self.argument_tokens().unwrap_or_default();
-                let begin = self.argument_tokens().unwrap_or_default();
-                let end = self.argument_tokens().unwrap_or_default();
+                let name = self.defined_environment_name()?;
+                let spec = self.closed_argument()?;
+                let begin = self.closed_argument()?;
+                let end = self.closed_argument()?;
                 if self.field.is_some()
                     || name.is_empty()
                     || (self.environments.contains_key(&name)
@@ -422,8 +423,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
             Definition::CopyCommand => {
-                let name = self.defined_name();
-                let target = self.defined_name();
+                let name = self.defined_name()?;
+                let target = self.defined_name()?;
                 if self.field.is_none() && !name.is_empty() && !target.is_empty() {
                     let definition = match self.macros.get(&target).cloned() {
                         Some(existing) => existing,
@@ -433,6 +434,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                             signature: None,
                             body: vec![self.word_token(&target)?].into(),
                             delimiters: None,
+                            from_package: self.package_end.is_some(),
                         },
                     };
                     if !definitions::is_ignored_macro_def(&name) {
@@ -441,8 +443,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
             }
             Definition::CopyEnvironment => {
-                let name = Text::new(self.argument_source_text().trim());
-                let target = Text::new(self.argument_source_text().trim());
+                let name = self.defined_environment_name()?;
+                let target = self.defined_environment_name()?;
                 if self.field.is_none() && !name.is_empty() && !target.is_empty() {
                     let definition = match self.environments.get(&target).cloned() {
                         Some(existing) => existing,
@@ -483,7 +485,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let arguments = self.document_arguments(signature, None)?;
         self.recorders.truncate(recorded);
         if let Some(arguments) = arguments {
-            self.push_macro(name, depth, &definition.body, &arguments, call)?;
+            self.push_macro(name, depth, definition, &arguments, call)?;
         }
         Ok(())
     }

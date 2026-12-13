@@ -2,7 +2,7 @@ use crate::CrateResult as Result;
 use std::borrow::Cow;
 use weavon_ast::{Attr, Format, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{Extension, LogMessage, WrapOption};
+use weavon_core::{Extension, FormatId, LogMessage, WrapOption};
 use weavon_layout::{Doc, blankline, cr, hcat, literal, nest, space, vcat};
 
 use super::{Image, Writer};
@@ -277,7 +277,7 @@ impl Writer<'_> {
                 };
                 blankline() + math + blankline()
             }
-            Inline::RawInline(b) if b.0 == "rst" => literal(&b.1),
+            Inline::RawInline(b) if b.0 == FormatId::Rst => literal(&b.1),
             Inline::RawInline(b) if is_tex(&b.0) => {
                 self.raw_tex = true;
                 literal(crate::concat_slices(&[":raw-latex:`", &b.1, "`"]))
@@ -507,8 +507,9 @@ impl Writer<'_> {
                 "| image:: ",
                 &target.url,
             ]));
-            let options = image_options(a, None, None, link);
+            let (options, open) = image_options(a, None, None, link);
             self.images.push(definition.above(vcat(options)));
+            self.last_image_open = open;
             if let Some((_, slot)) = self.image_ids.iter_mut().find(|(k, _)| k == name.as_str()) {
                 *slot = image;
             } else {
@@ -519,12 +520,21 @@ impl Writer<'_> {
     }
 }
 
+/// The classes of an image in text that give an `:align:` field.
+const TEXT_ALIGNS: [&str; 3] = ["align-top", "align-middle", "align-bottom"];
+/// The classes of an image in a figure that give an `:align:` field. An
+/// image in text drops them.
+const FIGURE_ALIGNS: [&str; 3] = ["align-left", "align-center", "align-right"];
+
+/// The field lines of an image. In a figure, `figure` is the attribute of
+/// the figure. The flag is `true` when the last line is `:name:`, a size or
+/// `:target:`, which <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes with no line end.
 pub(super) fn image_options(
     a: &Attr,
     figure: Option<&Attr>,
     alt: Option<Doc>,
     link: Option<&str>,
-) -> Vec<Doc> {
+) -> (Vec<Doc>, bool) {
     let mut out = Vec::new();
     if let Some(f) = figure.filter(|a| !a.id.is_empty()) {
         out.push(literal(crate::concat_slices(&["   name: ", &f.id])));
@@ -532,39 +542,30 @@ pub(super) fn image_options(
     if let Some(alt) = alt {
         out.push(literal("   :alt: ") + alt);
     }
-    if let Some(f) = figure.filter(|a| !a.classes.is_empty()) {
-        out.push(literal(crate::concat_slices(&[
-            "   :figclass: ",
-            &(f.classes.join(" ")),
-        ])));
-    }
-    if !a.id.is_empty() {
-        out.push(literal(crate::concat_slices(&["   :name: ", &a.id])));
-    }
+    let (aligns, dropped, class_field) = if figure.is_some() {
+        (&FIGURE_ALIGNS, &[][..], "   :figclass: ")
+    } else {
+        (&TEXT_ALIGNS, &FIGURE_ALIGNS[..], "   :class: ")
+    };
     match a.classes.as_slice() {
-        [align]
-            if matches!(
-                align.as_str(),
-                "align-top" | "align-middle" | "align-bottom"
-            ) =>
-        {
+        [] => {}
+        [align] if aligns.contains(&align.as_str()) => {
             out.push(literal(crate::concat_slices(&[
                 "   :align: ",
                 weavon_core::shared::str_from(align, 6),
             ])));
         }
-        [align]
-            if matches!(
-                align.as_str(),
-                "align-left" | "align-center" | "align-right"
-            ) => {}
-        classes if !classes.is_empty() => {
+        [align] if dropped.contains(&align.as_str()) => {}
+        classes => {
             out.push(literal(crate::concat_slices(&[
-                "   :class: ",
+                class_field,
                 &(classes.join(" ")),
             ])));
         }
-        _ => {}
+    }
+    let closed = out.len();
+    if !a.id.is_empty() {
+        out.push(literal(crate::concat_slices(&["   :name: ", &a.id])));
     }
     for name in ["width", "height"] {
         if let Some(value) = a.get(name) {
@@ -578,9 +579,10 @@ pub(super) fn image_options(
     if let Some(link) = link {
         out.push(literal(crate::concat_slices(&["   :target: ", link])));
     }
-    out
+    let open = out.len() > closed;
+    (out, open)
 }
 
 pub(super) fn is_tex(format: &Format) -> bool {
-    format.0 == "tex" || format.0 == "latex"
+    format.0 == "tex" || format.0 == FormatId::Latex
 }

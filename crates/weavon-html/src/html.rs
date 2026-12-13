@@ -65,6 +65,9 @@ pub(crate) fn write_with_slides(
         None
     };
     let mut writer = Html::new(options, version, context, min_level.unwrap_or(1));
+    if writer.native {
+        writer.taken_note_ids = Some(footnote_like_ids(&doc.blocks));
+    }
     let slides = format.map(|format| Slides {
         format,
         level: options
@@ -147,7 +150,7 @@ pub(crate) fn write_with_slides(
     #[cfg(test)]
     if options.template.is_none() && context.deadline().is_none() && !is_forcing_live_sink() {
         let mut live_ctx = Context::pure().with_compat(context.compat_mode());
-        live_ctx.limits = context.limits;
+        live_ctx.set_conversion_limits(context.conversion_limits());
         let live = with_forced_live_sink(|| {
             write_with_slides(doc, options, &mut live_ctx, version, format)
         })?;
@@ -211,6 +214,45 @@ pub(crate) fn write_epub_chapter(
     Ok(chapter)
 }
 
+/// Returns the identifiers in `blocks` that a notes section can take:
+/// `footnotes` and the identifiers that start with it. A heading with the
+/// text "Footnotes" has the identifier `footnotes`.
+fn footnote_like_ids(blocks: &[Block]) -> Vec<Text> {
+    struct Taken(Vec<Text>);
+    impl Taken {
+        fn take(&mut self, attr: &Attr) {
+            if attr.id.starts_with("footnotes") {
+                self.0.push(attr.id.clone());
+            }
+        }
+    }
+    impl weavon_ast::walk::Visitor for Taken {
+        fn block(&mut self, block: &Block) {
+            match block {
+                Block::CodeBlock(b) => self.take(&b.0),
+                Block::Header(b) => self.take(&b.1),
+                Block::Table(table) => self.take(&table.attr),
+                Block::Figure(b) => self.take(&b.0),
+                Block::Div(b) => self.take(&b.0),
+                _ => {}
+            }
+        }
+        fn inline(&mut self, inline: &Inline) {
+            match inline {
+                Inline::Code(b) => self.take(&b.0),
+                Inline::Link(b) | Inline::Image(b) => self.take(&b.0),
+                Inline::Span(b) => self.take(&b.0),
+                _ => {}
+            }
+        }
+    }
+    let mut taken = Taken(Vec::new());
+    for block in blocks {
+        weavon_ast::walk::query(block, &mut taken);
+    }
+    taken.0
+}
+
 fn render_fragment(
     blocks: &[Block],
     options: &WriterOptions,
@@ -228,6 +270,9 @@ fn render_fragment(
         },
     );
     writer.registry = weavon_highlight::load_registry(options)?;
+    if writer.native {
+        writer.taken_note_ids = Some(footnote_like_ids(blocks));
+    }
     let width = match options.wrap_text {
         WrapOption::WrapAuto if !writer.epub() => usize::try_from(options.columns).ok(),
         _ => None,
@@ -248,7 +293,7 @@ fn render_fragment(
     #[cfg(test)]
     if context.deadline().is_none() && !is_forcing_live_sink() {
         let mut live_ctx = Context::pure().with_compat(context.compat_mode());
-        live_ctx.limits = context.limits;
+        live_ctx.set_conversion_limits(context.conversion_limits());
         let (live, live_hl) =
             with_forced_live_sink(|| render_fragment(blocks, options, &mut live_ctx, version))?;
         assert_eq!(
@@ -348,6 +393,7 @@ pub(crate) struct Html<'a> {
     /// The largest number of grid positions that one table can have.
     pub(crate) max_table_cells: usize,
     pub(crate) deadline: Option<Instant>,
+    cancel: Option<weavon_core::CancelToken>,
     pub(crate) slides: Option<Slides>,
     /// Number of title sections that enclose the current Reveal.js section.
     slide_group_depth: usize,
@@ -420,6 +466,10 @@ pub(crate) struct Html<'a> {
     /// `true` in native mode: the writer renders callouts and tracked
     /// changes with their own elements. Compat mode keeps the Pandoc output.
     pub(crate) native: bool,
+    /// In native mode, the identifiers that a notes section must not take:
+    /// those of the document and those of the notes sections so far. Compat
+    /// mode has `None` and keeps the Pandoc identifiers.
+    taken_note_ids: Option<Vec<Text>>,
     /// Reusable buffer for MathML serialization across formulas.
     pub(crate) math_buf: String,
     /// Reusable buffer for highlighted code HTML across code blocks.
@@ -443,6 +493,7 @@ impl<'a> Html<'a> {
             max_depth: context.limits.max_nesting_depth,
             max_table_cells: context.limits.max_table_cells,
             deadline: context.deadline(),
+            cancel: context.cancel_token().cloned(),
             slides: None,
             slide_group_depth: 0,
             incremental_flags: Vec::new(),
@@ -476,6 +527,7 @@ impl<'a> Html<'a> {
             code_blocks: 0,
             wrote_highlighting: false,
             native: options.native_features,
+            taken_note_ids: None,
             math_buf: String::new(),
             code_buf: String::new(),
             highlight_session: None,
@@ -503,6 +555,17 @@ impl Html<'_> {
 
     pub(crate) fn html5(&self) -> bool {
         matches!(self.version, Version::Html5 | Version::Epub3)
+    }
+
+    pub(crate) fn check_deadline(&self) -> Result<()> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(weavon_core::CancelToken::is_cancelled)
+        {
+            return Err(Error::Cancelled);
+        }
+        Context::check_deadline_at(self.deadline)
     }
 
     /// Returns the next depth, or an error when the document is too deep.
@@ -879,6 +942,8 @@ fn tag_start_escaped(out: &mut Sink, name: &str, attrs: &[(String, String)]) {
 
 #[cfg(test)]
 mod media_element_tests;
+#[cfg(test)]
+mod note_id_tests;
 #[cfg(test)]
 mod tests;
 

@@ -35,22 +35,23 @@ pub use bwt::decompress_bwt;
 pub use compat::CompatMode;
 pub use context::{
     Accounts, AddressPolicy, CapabilityPolicy, CommonState, ConfiguredNativeHost, Context,
-    DependencyLog, EntryAccess, FetchRequest, FetchResponse, Host, LOCAL_SERVER_INPUT, LentHost,
-    Limits, MediaBag, MediaItem, NativeHost, NetworkGuard, NetworkPolicy, PathKind, PathTimes,
-    PolicyHost, Principal, ProcessOutput, ProcessRequest, PureHost, ReadDigest, RecordingHost,
-    ScopedNativeHost, StandardStream, StartGuard, StartRefusal, TemplateBody, Term, Timestamp,
-    TranslationLoader, UnixAccounts, UnixEntry, UnixGroup, WindowsAccount, WindowsAccounts,
-    WindowsEntry, WindowsGrant, XmlMemory, canonicalize_real_path, check_address,
-    effective_address_policy, find_on_absolute_path, follow_redirects, is_safe_media_segment,
-    open_regular_nofollow, read_real_file_limited, read_regular_nofollow_file, resolve_redirect,
-    resolve_resource_url, write_real_media_file,
+    ConversionLimits, DependencyLog, EntryAccess, FetchRequest, FetchResponse, GuardedNativeHost,
+    Host, LOCAL_SERVER_INPUT, LentHost, Limits, MediaBag, MediaItem, NativeHost, NetworkGuard,
+    NetworkPolicy, PathKind, PathTimes, PolicyHost, Principal, ProcessOutput, ProcessRequest,
+    PureHost, ReadDigest, RecordingHost, ScopedNativeHost, StandardStream, StartGuard,
+    StartRefusal, TemplateBody, Term, Timestamp, TranslationLoader, UnixAccounts, UnixEntry,
+    UnixGroup, WindowsAccount, WindowsAccounts, WindowsEntry, WindowsGrant, XmlMemory,
+    canonicalize_real_path, check_address, effective_address_policy, find_on_absolute_path,
+    follow_redirects, is_safe_media_segment, open_regular_nofollow, read_real_file_limited,
+    read_regular_nofollow_file, resolve_redirect, resolve_resource_url, set_stream_writer,
+    write_real_media_file,
 };
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
     Diagnostic, DiagnosticFormat, LabeledSpan, Paint, Severity, TerminalText, did_you_mean,
     render_human, render_json, render_sarif, render_terminal, terminal_bytes, terminal_text,
 };
-pub use error::{DEADLINE_MESSAGE, Error, Result};
+pub use error::{DEADLINE_MESSAGE, Error, Result, Uncaught};
 pub use extensions::{
     Extension, Extensions, FormatSpec, NATIVE_EXTENSIONS, default_extensions, format_extensions,
     supported_extensions, supported_extensions_for_mode,

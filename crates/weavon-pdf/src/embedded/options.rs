@@ -1,3 +1,4 @@
+use super::image::MAX_IMAGE_MIB;
 use super::*;
 
 /// Legal Bates page numbering specification (prefix + zero-padded starting integer).
@@ -499,6 +500,24 @@ pub(super) fn meta_flag(meta: &Meta, name: &str) -> Option<String> {
     }
 }
 
+/// Returns the note placement that one settings source asks for: its
+/// `pdf-notes` text, else its `notes` text, else `endnotes` for a true
+/// `endnotes` flag and `footnotes` for a false one.
+pub(super) fn notes_setting(
+    text: impl Fn(&str) -> Option<String>,
+    flag: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    text("pdf-notes").or_else(|| text("notes")).or_else(|| {
+        flag("endnotes").map(|value| {
+            if value.eq_ignore_ascii_case("false") {
+                "footnotes".to_owned()
+            } else {
+                "endnotes".to_owned()
+            }
+        })
+    })
+}
+
 /// Returns the text of each value of a template variable.
 pub(super) fn variable_texts(options: &WriterOptions, name: &str) -> Vec<String> {
     let simple = |value: &Val| match value {
@@ -565,6 +584,31 @@ pub(super) fn parse_pdf_max_pages(raw: &str) -> PdfResult<usize> {
         .ok_or_else(|| {
             pdf_err(format!(
                 "Invalid pdf-max-pages value '{trimmed}': must be from 1 to {MAX_EMBEDDED_MAX_PAGES}."
+            ))
+        })
+}
+
+/// Parses the caller-supplied `pdf-max-image-mib` template variable, a whole
+/// number of MiB from 1 to [`MAX_IMAGE_MIB`]. Repeated
+/// `-V pdf-max-image-mib=...` flags accumulate as a [`Val::List`], so the
+/// last value wins.
+pub(super) fn parse_pdf_max_image_mib_val(value: &Val) -> PdfResult<u64> {
+    let raw = match value {
+        Val::Simple(doc) => doc.render(None),
+        Val::List(items) => match items.last() {
+            Some(Val::Simple(doc)) => doc.render(None),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    let trimmed = raw.trim();
+    Some(trimmed)
+        .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|mib| (1..=MAX_IMAGE_MIB).contains(mib))
+        .ok_or_else(|| {
+            pdf_err(format!(
+                "Invalid pdf-max-image-mib value '{trimmed}': expected a whole number of MiB from 1 to {MAX_IMAGE_MIB}."
             ))
         })
 }

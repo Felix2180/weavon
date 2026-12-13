@@ -30,11 +30,16 @@ pub(super) fn name(index: usize) -> String {
     out
 }
 
+/// Splits the blocks into chapters at the headings of the split level.
+/// When the blocks do not start with such a heading, compat mode inserts a
+/// heading with the title, as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does. Native mode starts the first
+/// chapter with the blocks as they are and lists it with the title.
 pub(super) fn split(
     blocks: Vec<Block>,
     title: &[Inline],
     options: &WriterOptions,
     max_depth: usize,
+    native: bool,
 ) -> Result<(Vec<Chapter>, Vec<Heading>)> {
     let sections = make_sections(blocks, options.number_sections, None, max_depth)?;
     tree::inspect(&sections, None, max_depth)?;
@@ -60,16 +65,32 @@ pub(super) fn split(
     });
     let split_level = options.split_level.clamp(1, 6);
     let starts_chapter = |block: &Block| matches!(block, Block::Header(b) if b.0 <= split_level);
-    if !blocks.first().is_some_and(starts_chapter) {
-        let attr = Attr::new(
-            unique_id(title, &mut used, &mut suffixes, options),
-            vec![weavon_core::shared::text_from("unnumbered")],
-            Vec::new(),
-        );
-        blocks.insert(0, Block::header(1, attr, title.to_vec()));
-    }
     let mut chapters = Vec::new();
     let mut headings = Vec::new();
+    if !blocks.first().is_some_and(starts_chapter) {
+        if native {
+            chapters.push(Chapter {
+                blocks: Vec::new(),
+                matter: "bodymatter",
+            });
+            if options.toc_depth >= 1 {
+                headings.push(Heading {
+                    level: 1,
+                    label: stringify(title).into_string(),
+                    inlines: title.to_vec(),
+                    number: None,
+                    href: weavon_data::concat2("text/", &name(0)),
+                });
+            }
+        } else {
+            let attr = Attr::new(
+                unique_id(title, &mut used, &mut suffixes, options),
+                vec![weavon_core::shared::text_from("unnumbered")],
+                Vec::new(),
+            );
+            blocks.insert(0, Block::header(1, attr, title.to_vec()));
+        }
+    }
     for block in blocks {
         if starts_chapter(&block) {
             let Block::Header(b) = &block else {

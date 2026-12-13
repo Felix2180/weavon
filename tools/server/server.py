@@ -5,6 +5,7 @@ import argparse
 import json
 import time
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
 from cases import conformance_requests, fixed_requests
@@ -89,7 +90,8 @@ def measure(args):
     requests.extend(fixed_requests())
     planned = set()
     rows = []
-    for mode, run in (("http", http_run), ("cgi", cgi_run)):
+    for mode, transport in (("http", http_run), ("cgi", cgi_run)):
+        run = partial(transport, timeout=args.timeout)
         selected = [request for request in requests
                     if args.filter is None or args.filter in f"{mode}/{request.id}"]
         planned.update(f"{mode}/{request.id}" for request in selected)
@@ -101,7 +103,8 @@ def measure(args):
             planned.add(key)
             rows.append(option_result(args, option))
     counts = dict(Counter(row["status"] for row in rows))
-    report = {"selected": args.filter, "planned": sorted(planned), "counts": counts, "units": rows,
+    report = {"selected": args.filter, "conversion_timeout": args.timeout,
+              "planned": sorted(planned), "counts": counts, "units": rows,
               "e2e_not_expressible": skipped,
               "unstable_parts_ok": [row["id"] for row in rows if row.get("unstable_parts_ok")]}
     args.evidence.mkdir(parents=True, exist_ok=True)
@@ -117,6 +120,9 @@ def main():
     parser.add_argument("--weavon", required=True, type=Path)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--filter")
+    parser.add_argument("--timeout", type=int,
+                        help="the time limit in seconds of each request that does not test the time limit; "
+                             "the default is the time limit of the server")
     args = parser.parse_args()
     args.oracle = args.oracle.resolve(strict=True)
     args.weavon = args.weavon.resolve(strict=True)

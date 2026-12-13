@@ -603,7 +603,7 @@ fn title_block_authors(field: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Cold<'_> {
-    pub fn title_block(&mut self, lines: &[Ln]) -> usize {
+    pub(crate) fn title_block(&mut self, lines: &[Ln]) -> usize {
         let mut fields: Vec<Text> = Vec::new();
         let mut i = 0;
         while let Some(line) = lines.get(i) {
@@ -651,7 +651,7 @@ impl Cold<'_> {
         i
     }
 
-    pub fn mmd_title_block(&mut self, lines: &[Ln]) -> usize {
+    pub(crate) fn mmd_title_block(&mut self, lines: &[Ln]) -> usize {
         let mut i = 0;
         let mut fields: Vec<(Text, Text)> = Vec::new();
         while let Some(line) = lines.get(i) {
@@ -695,7 +695,7 @@ impl Cold<'_> {
         i
     }
 
-    pub fn abbreviation(&mut self, lines: &[Ln]) -> Option<usize> {
+    pub(crate) fn abbreviation(&mut self, lines: &[Ln]) -> Option<usize> {
         if !self.ext(Extension::Abbreviations) {
             return None;
         }

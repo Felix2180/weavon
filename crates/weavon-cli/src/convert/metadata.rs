@@ -4,7 +4,8 @@ use weavon::ast::SortCold as _;
 
 use weavon::ast::{Inline, Meta, MetaValue, Pandoc};
 use weavon::{
-    Context, Error, Extension, LogMessage, ReaderOptions, Result, Sources, Text, Verbosity, formats,
+    Context, Error, Extension, FormatId, LogMessage, ReaderOptions, Result, Sources, Text,
+    Verbosity, formats,
 };
 use weavon_yaml::{Entrance, Kind, Limits, Node, ResolveOptions, Value};
 
@@ -54,7 +55,10 @@ fn yaml_to_meta(node: &Node, options: &ReaderOptions, context: &mut Context) -> 
 /// `markdown` or `commonmark`.
 pub(super) fn metadata_options(reader_options: &ReaderOptions, from: &str) -> ReaderOptions {
     let mut options = reader_options.clone();
-    if !matches!(from, "markdown" | "commonmark") {
+    if !matches!(
+        FormatId::from_name(from),
+        Some(FormatId::Markdown | FormatId::Commonmark)
+    ) {
         options.extensions = weavon::default_extensions("markdown");
     }
     options.extensions.enable(Extension::YamlMetadataBlock);

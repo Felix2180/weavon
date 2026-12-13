@@ -1,5 +1,7 @@
 use crate::CrateResult as Result;
-use weavon_archive::xml::{self, QName, XmlElement, XmlLimits, XmlNode, XmlOptions};
+use weavon_archive::xml::{
+    self, QName, XmlBudget, XmlElement, XmlError, XmlNode, XmlOptions, XmlParseError,
+};
 use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, Pandoc, Target};
 use weavon_core::shared::{meta_context, stringify_meta};
 use weavon_core::{Context, Error, Reader, ReaderOptions, Sources, WriterOptions};
@@ -9,16 +11,18 @@ use weavon_templates::Val;
 use crate::{check_depth, document_budget, expansion_budget, inline};
 
 pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
-    let mut limits = XmlLimits::for_document(context);
+    let mut xml_budget = XmlBudget::for_document(context);
     let budget = expansion_budget(input.len(), context.limits.max_input_size);
-    limits.max_entity_bytes = limits.max_entity_bytes.min(budget);
-    limits.max_dom_bytes = limits.max_dom_bytes.min(budget);
-    let doc = xml::parse(input, &limits, XmlOptions::default()).map_err(|error| {
-        error.native_refusal("OPML").unwrap_or_else(|| Error::Xml {
-            file: Default::default(),
-            message: error.format_pandoc(),
-        })
-    })?;
+    xml_budget.limits.max_entity_bytes = xml_budget.limits.max_entity_bytes.min(budget);
+    xml_budget.limits.max_dom_bytes = xml_budget.limits.max_dom_bytes.min(budget);
+    let doc = xml_budget
+        .parse(input, XmlOptions::default())
+        .map_err(|error| {
+            error.native_refusal("OPML").unwrap_or_else(|| Error::Xml {
+                file: Default::default(),
+                message: error.format_pandoc(),
+            })
+        })?;
     let mut meta = Meta::default();
     let head = doc.root.child_local("head");
     for (field, tag) in [("title", "title"), ("date", "dateModified")] {
@@ -60,11 +64,11 @@ pub(crate) fn read(input: &str, options: &ReaderOptions, context: &mut Context) 
             remaining = remaining
                 .checked_sub(text.len().saturating_add(note.len()))
                 .ok_or_else(|| crate::app_err("The outline attributes are too large."))?;
-            let mut label_limits = limits.clone();
-            label_limits.max_depth = label_limits.max_depth.saturating_sub(depth);
+            let mut label_budget = xml_budget.clone();
+            label_budget.limits.max_depth = label_budget.limits.max_depth.saturating_sub(depth);
             let mut xs = read_label(
                 text,
-                &label_limits,
+                &label_budget,
                 options.extensions.contains(weavon_core::Extension::Smart),
             )?;
             if element
@@ -115,27 +119,25 @@ fn metadata_text(text: &str) -> Vec<Inline> {
     out
 }
 
-fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>> {
+fn read_label(text: &str, budget: &XmlBudget, smart: bool) -> Result<Vec<Inline>> {
     let normalized = close_void_tags(text);
-    let parsed = xml::parse_fragment(
+    let parsed = budget.parse_fragment(
         &normalized,
-        limits,
         XmlOptions {
             html_entities: true,
             ..Default::default()
         },
     );
     let mut xs = match parsed {
-        Ok(fragment) => label_nodes(&fragment.nodes, 0, limits.max_depth, smart)?,
-        Err(xml::XmlError::Depth(_)) => {
+        Ok(fragment) => label_nodes(&fragment.nodes, 0, budget.limits.max_depth, smart)?,
+        Err(XmlParseError::Xml(XmlError::Depth(_))) => {
             return Err(crate::BoxError::from(crate::app_err(
                 "The outline label is nested too deeply.",
             )));
         }
         Err(
-            xml::XmlError::Syntax { .. }
-            | xml::XmlError::UnknownEntity { .. }
-            | xml::XmlError::ExternalEntity { .. },
+            XmlParseError::Xml(XmlError::Syntax { .. } | XmlError::UnknownEntity { .. })
+            | XmlParseError::ExternalEntity { .. },
         ) => {
             let trimmed = text.trim();
             if let Some((tag, closing, token)) = label_tag(trimmed)
@@ -148,7 +150,12 @@ fn read_label(text: &str, limits: &XmlLimits, smart: bool) -> Result<Vec<Inline>
                     weavon_core::shared::text_from(token),
                 )]
             } else {
-                label_nodes(&recover_label(text, limits)?, 0, limits.max_depth, smart)?
+                label_nodes(
+                    &recover_label(text, budget)?,
+                    0,
+                    budget.limits.max_depth,
+                    smart,
+                )?
             }
         }
         Err(error) => return Err(crate::BoxError::from(Error::App(error.format_pandoc()))),
@@ -208,14 +215,14 @@ fn close_void_tags(text: &str) -> String {
     out
 }
 
-fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
+fn recover_label(mut text: &str, budget: &XmlBudget) -> Result<Vec<XmlNode>> {
     let options = XmlOptions {
         html_entities: true,
         ..Default::default()
     };
     let mut root = Vec::new();
     let mut open: Vec<XmlElement> = Vec::new();
-    let mut nodes_left = limits.nodes_left();
+    let mut nodes_left = budget.nodes_left();
     while !text.is_empty() {
         nodes_left = nodes_left
             .checked_sub(1)
@@ -250,19 +257,19 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
                     children: Vec::new(),
                 };
                 let start = token.trim_end_matches('>').trim_end_matches('/');
-                let element =
-                    xml::parse_fragment(&weavon_data::concat2(start, "/>"), limits, options)
-                        .ok()
-                        .and_then(|fragment| fragment.nodes.into_iter().next())
-                        .and_then(|node| match node {
-                            XmlNode::Element(node) => Some(node),
-                            XmlNode::Text(_) => None,
-                        })
-                        .unwrap_or(element);
+                let element = budget
+                    .parse_fragment(&weavon_data::concat2(start, "/>"), options)
+                    .ok()
+                    .and_then(|fragment| fragment.nodes.into_iter().next())
+                    .and_then(|node| match node {
+                        XmlNode::Element(node) => Some(node),
+                        XmlNode::Text(_) => None,
+                    })
+                    .unwrap_or(element);
                 if token.ends_with("/>") || matches!(tag.as_str(), "br" | "img" | "hr") {
                     content.push(XmlNode::Element(element));
                 } else {
-                    check_depth(open.len() + 1, limits.max_depth)?;
+                    check_depth(open.len() + 1, budget.limits.max_depth)?;
                     open.push(element);
                 }
             } else if !matches!(tag.as_str(), "html" | "head" | "body" | "div" | "p") {
@@ -292,20 +299,19 @@ fn recover_label(mut text: &str, limits: &XmlLimits) -> Result<Vec<XmlNode>> {
                 .last_mut()
                 .map_or(&mut root, |element| &mut element.children);
             let escaped = plain.replace('<', "&lt;");
-            let decoded: weavon_ast::Text = xml::parse_fragment(&escaped, limits, options)
-                .map_or_else(
-                    |_| weavon_core::shared::text_from(plain),
-                    |fragment| {
-                        fragment
-                            .nodes
-                            .into_iter()
-                            .filter_map(|node| match node {
-                                XmlNode::Text(text) => Some(text),
-                                XmlNode::Element(_) => None,
-                            })
-                            .collect()
-                    },
-                );
+            let decoded: weavon_ast::Text = budget.parse_fragment(&escaped, options).map_or_else(
+                |_| weavon_core::shared::text_from(plain),
+                |fragment| {
+                    fragment
+                        .nodes
+                        .into_iter()
+                        .filter_map(|node| match node {
+                            XmlNode::Text(text) => Some(text),
+                            XmlNode::Element(_) => None,
+                        })
+                        .collect()
+                },
+            );
             if let Some(XmlNode::Text(previous)) = content.last_mut() {
                 previous.push_str(&decoded);
             } else {

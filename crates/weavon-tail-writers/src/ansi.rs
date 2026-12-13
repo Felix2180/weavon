@@ -9,7 +9,7 @@ use weavon_ast::{
 };
 use weavon_core::shared::is_haskell_space;
 use weavon_core::shared::meta_context::meta_to_context;
-use weavon_core::{Context, LogMessage, WrapOption, WriterOptions};
+use weavon_core::{Context, FormatId, LogMessage, WrapOption, WriterOptions};
 use weavon_layout::{
     Color, Doc, bg, blankline, bold, cblock, chomp, cr, fg, hang, hcat, hsep, italic, lblock, link,
     literal, nest, nowrap, prefixed, rblock, space, strikeout, text, underlined, vcat, vfill, vsep,
@@ -146,7 +146,7 @@ fn ends_with_line_break(mut blocks: &[Block]) -> bool {
         }
         Some(Block::LineBlock(lines)) => lines
             .last()
-            .is_some_and(|line| inlines_end_with_line_break(line)),
+            .is_some_and(|line| line.is_empty() || inlines_end_with_line_break(line)),
         Some(Block::Figure(b)) => {
             if !b.1.long.is_empty() {
                 ends_with_line_break(&b.1.long)
@@ -280,7 +280,13 @@ impl Renderer<'_> {
             Block::Plain(items) => self.inlines(items) + blankline(),
             Block::Para(items) => self.inlines(items) + blankline(),
             Block::LineBlock(lines) => {
-                chomp(hcat(lines.iter().map(|line| self.inlines(line) + cr()))) + blankline()
+                chomp(hcat(lines.iter().map(|line| {
+                    if line.is_empty() {
+                        blankline()
+                    } else {
+                        self.inlines(line) + cr()
+                    }
+                }))) + blankline()
             }
             Block::Header(b) => {
                 let (level, attr, items) = &**b;
@@ -337,7 +343,7 @@ impl Renderer<'_> {
                 body + blankline() + nest(2, chomp(self.blocks(&caption.long))) + blankline()
             }
             Block::Table(table) => self.table(table),
-            Block::RawBlock(b) if b.0 == "ansi" => literal(&b.1) + blankline(),
+            Block::RawBlock(b) if b.0 == FormatId::Ansi => literal(&b.1) + blankline(),
             Block::RawBlock(..) => Doc::default(),
         }
     }
@@ -638,7 +644,7 @@ impl Renderer<'_> {
                 let label = (index + 1).to_string();
                 text(script(&label, true).unwrap_or(label))
             }
-            Inline::RawInline(b) if b.0 == "ansi" => literal(&b.1),
+            Inline::RawInline(b) if b.0 == FormatId::Ansi => literal(&b.1),
             Inline::RawInline(..) => Doc::default(),
         }
     }

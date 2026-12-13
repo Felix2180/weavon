@@ -1,5 +1,5 @@
 use crate::CrateResult as Result;
-use weavon_archive::xml::{self, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions};
+use weavon_archive::xml::{XmlBudget, XmlElement, XmlError, XmlNode, XmlOptions};
 use weavon_ast::{Inline, MetaValue, Pandoc, Text};
 use weavon_core::{Context, Error, ReaderOptions, Sources};
 
@@ -19,16 +19,12 @@ pub(super) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
     // Check the root after parsing all top-level nodes. This also detects text
     // before or after the root with the same error as a second root.
     let input = sources.concat();
-    let fragment = xml::parse_fragment(
-        &input,
-        &XmlLimits::for_document(context),
-        XmlOptions::default(),
-    )
-    .map_err(|error| {
-        error
-            .native_refusal("EndNote XML")
-            .unwrap_or_else(|| invalid_xml(xml_message(&error)))
-    })?;
+    let fragment = XmlBudget::for_document(context)
+        .parse_fragment(&input, XmlOptions::default())
+        .map_err(|error| match error.native_refusal("EndNote XML") {
+            Some(refusal) => refusal,
+            None => invalid_xml(xml_message(&XmlError::from(error))),
+        })?;
     let mut roots = fragment
         .nodes
         .into_iter()

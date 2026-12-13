@@ -1,11 +1,9 @@
 //! `weavon check`: check a document for missing glyphs, font issues, and PDF compliance.
 
-use std::io::IsTerminal;
-
 use weavon::lint::render_lint_sarif;
 use weavon::{
-    CompatMode, Diagnostic, DiagnosticFormat, Error, Result, Severity, SourceMap, Verbosity,
-    WEAVON_VERSION, render_human, render_json,
+    CompatMode, Diagnostic, DiagnosticFormat, Error, FormatId, Result, Severity, SourceMap,
+    Verbosity, WEAVON_VERSION, render_human, render_json,
 };
 
 use super::args::{Arg, Args};
@@ -140,9 +138,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 
     let sources = SourceMap::new();
     let text = match format {
-        DiagnosticFormat::Human => {
-            render_human(&findings, &sources, std::io::stdout().is_terminal())
-        }
+        DiagnosticFormat::Human => render_human(
+            &findings,
+            &sources,
+            crate::terminal::stdout_surface().styled(),
+        ),
         DiagnosticFormat::Json => render_json(&findings, &sources),
         DiagnosticFormat::Sarif => render_lint_sarif(&findings, &sources, WEAVON_VERSION),
     };
@@ -179,7 +179,7 @@ fn check_document(mut settings: Settings, input: String) -> Result<Vec<Diagnosti
     // Capture diagnostics silently during conversion so `weavon check` renders
     // them cleanly once on stdout in the requested format.
     settings.verbosity = Verbosity::Error;
-    if to == "pdf" {
+    if to == FormatId::Pdf {
         settings.pdf_engine = Some(weavon_pdf::EMBEDDED_ENGINE.to_owned());
     }
     let thread = std::thread::Builder::new()

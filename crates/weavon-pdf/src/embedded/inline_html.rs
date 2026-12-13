@@ -10,13 +10,14 @@
 //! document.
 
 use weavon_ast::{Attr, Text};
+use weavon_core::FormatId;
 use weavon_tagsoup::{TokenKind, tokenize};
 
 /// Returns `true` for a raw format that is HTML.
 pub(super) fn is_html(format: &str) -> bool {
     matches!(
-        format.to_ascii_lowercase().as_str(),
-        "html" | "html4" | "html5"
+        FormatId::from_name(format.to_ascii_lowercase().as_str()),
+        Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
     )
 }
 
@@ -86,14 +87,39 @@ fn classify(name: &str, attrs: &[(Text, Text)]) -> Option<Tag> {
     })
 }
 
-/// Returns the events of a raw HTML inline.
+/// Returns `true` for a tag that changes the style of the inlines after it.
+pub(super) fn is_style_tag(name: &str) -> bool {
+    classify(name, &[]).is_some()
+}
+
+/// Returns `true` for an element whose content a PDF never shows, such as
+/// `<script>`.
+pub(super) fn is_inert(name: &str) -> bool {
+    matches!(
+        name,
+        "script" | "style" | "template" | "iframe" | "svg" | "math" | "head" | "title"
+    )
+}
+
+/// Returns the events of a raw HTML inline. The content of an inert
+/// element gives no event.
 pub(super) fn events(html: &str) -> Vec<Event> {
     let mut out = Vec::new();
+    let mut inert: Option<String> = None;
     for token in tokenize(html) {
+        if let Some(skipped) = &inert {
+            if matches!(&token.kind, TokenKind::Close(name) if name.eq_ignore_ascii_case(skipped)) {
+                inert = None;
+            }
+            continue;
+        }
         match token.kind {
             TokenKind::Open(name, attrs) => {
                 let name = name.to_ascii_lowercase().to_string();
-                if name == "br" {
+                if is_inert(&name) {
+                    inert = Some(name.clone());
+                    out.push(Event::Ignored(name));
+                } else if name == "br" {
                     out.push(Event::Break);
                 } else if let Some(tag) = classify(&name, &attrs) {
                     out.push(Event::Open(name, tag));
@@ -140,6 +166,10 @@ mod tests {
         assert_eq!(events("</SUP>"), vec![Event::Close("sup".into())]);
         assert_eq!(events("<br/>"), vec![Event::Break]);
         assert_eq!(events("<abbr>"), vec![Event::Ignored("abbr".into())]);
+        assert_eq!(
+            events("<script>alert(1)</script>x"),
+            vec![Event::Ignored("script".into()), Event::Text("x".into())]
+        );
         let span = events("<span style=\"color: red\" class=\"a b\">");
         let [Event::Open(name, Tag::Span(attr))] = &span[..] else {
             panic!("{span:?}");

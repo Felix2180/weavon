@@ -1,11 +1,14 @@
+mod haddock;
 mod lists;
 mod metadata;
 mod muse;
 mod spans;
+mod t2t;
 mod tables;
+mod textile;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Alignment, Attr, Block, Format as RawFormat, Inline, Meta, Pandoc};
+use weavon_ast::{Alignment, Attr, Block, Inline, Meta, Pandoc};
 use weavon_core::shared::{IdentifierSet, auto_identifier, default_abbreviations};
 use weavon_core::{Extension, Limits, ReaderOptions};
 
@@ -14,7 +17,7 @@ use crate::{Format, check_depth, expansion_budget};
 use lists::{definition, list_marker};
 use muse::{
     BlockRegion, MuseRegion, match_regions, muse_indent_mark, region_line, region_open, trim_line,
-    trim_line_start, verse_line,
+    trim_line_start,
 };
 use tables::table_start;
 
@@ -192,314 +195,29 @@ impl State<'_> {
                 continue;
             }
             let nested = format == Format::Muse && (!regions.is_empty() || self.open_lists > 0);
-            if let Some((level, mut attr, title)) = heading(format, line).filter(|_| !nested) {
-                let extensions = self.inline.options.extensions;
-                i += 1;
-                let xs = if format == Format::Muse && extensions.contains(Extension::Amuse) {
-                    let start = i;
-                    while let Some(next) = lines.get(i)
-                        && !trim_line(format, next).is_empty()
-                        && heading(format, next).is_none()
-                    {
-                        i += 1;
-                    }
-                    // The leading space keeps the title out of the first column.
-                    let mut text = format!(" {}", trim_line(format, title));
-                    for line in lines.get(start..i).unwrap_or_default() {
-                        text.push('\n');
-                        text.push_str(muse_indent_mark(format, line));
-                    }
-                    self.muse_text(&text, depth)?
-                } else {
-                    self.inline.parse(trim_line(format, title), depth)?
-                };
-                if matches!(format, Format::Muse | Format::Textile) {
-                    if attr.id.is_empty() && extensions.contains(Extension::AutoIdentifiers) {
-                        attr.id = self.ids.unique(&auto_identifier(&xs, extensions));
-                    } else if !attr.id.is_empty() {
-                        self.ids.register(&attr.id);
-                    }
-                }
-                out.push(Block::header(level, attr, xs));
-                continue;
-            }
-            if format == Format::Textile {
-                if let Some((name, attr, extended, body)) = textile_block(line) {
-                    i += 1;
-                    if name == "table" {
-                        continue;
-                    }
-                    let start = i;
-                    while i < lines.len()
-                        && (extended || !lines[i].trim().is_empty())
-                        && (!extended || textile_block(lines[i]).is_none())
-                    {
-                        i += 1;
-                    }
-                    if name == "###" {
-                        continue;
-                    }
-                    let text = joined(body, lines.get(start..i).unwrap_or_default());
-                    let text = text.trim_end_matches('\n');
-                    let block = match name {
-                        "bc" | "pre" => Block::code_block(
-                            Attr::default(),
-                            weavon_core::shared::text_owned(expand_tabs(
-                                text,
-                                self.inline.options.tab_stop,
-                            )),
-                        ),
-                        "bq" => Block::BlockQuote(vec![Block::Para(
-                            self.inline.parse(text, depth + 1)?,
-                        )]),
-                        _ => {
-                            let para = Block::Para(self.inline.parse(text, depth)?);
-                            if attr.is_empty() {
-                                para
-                            } else {
-                                Block::div(attr, vec![para])
-                            }
-                        }
-                    };
-                    out.push(block);
-                    continue;
-                }
-                if let Some(body) = line.strip_prefix("<pre>") {
-                    let last = last_pre_close.get_or_insert_with(|| {
-                        lines.iter().rposition(|line| line.contains("</pre>"))
-                    });
-                    if last.is_some_and(|last| last >= i) {
-                        let (text, end) = collect_delimited(lines, i, body, "</pre>");
-                        out.push(Block::code_block(
-                            Attr::default(),
-                            expand_tabs(text.trim_matches('\n'), self.inline.options.tab_stop)
-                                .into(),
-                        ));
-                        i = end.unwrap_or(lines.len());
-                    } else {
-                        out.push(Block::raw_block(
-                            RawFormat::new("html"),
-                            weavon_core::shared::text_from("<pre>"),
-                        ));
-                        i += 1;
-                        if !body.trim().is_empty() {
-                            let start = i;
-                            i = paragraph_end(format, lines, i);
-                            let text = joined(body.trim(), lines.get(start..i).unwrap_or_default());
-                            split_textile_html(self.inline.parse(&text, depth)?, &mut out);
-                        }
-                    }
-                    continue;
-                }
-                if let Some(body) = line.strip_prefix("<notextile>") {
-                    let (text, end) = collect_delimited(lines, i, body, "</notextile>");
-                    out.push(Block::Para(vec![Inline::Str(
-                        weavon_core::shared::text_owned(text),
-                    )]));
-                    i = end.unwrap_or(lines.len());
-                    continue;
-                }
-                if block_html(trim)
-                    && let Some(end) = line.find('>')
-                {
-                    out.push(Block::raw_block(
-                        RawFormat::new("html"),
-                        weavon_core::shared::text_from(&line[..=end]),
-                    ));
-                    if !weavon_core::shared::str_from(line, end + 1)
-                        .trim()
-                        .is_empty()
-                    {
-                        split_textile_html(
-                            self.inline
-                                .parse(weavon_core::shared::str_from(line, end + 1), depth)?,
-                            &mut out,
-                        );
-                    }
-                    i += 1;
-                    continue;
-                }
-            }
-            if format == Format::Muse
-                && let Some(region) = MuseRegion::from_open_tag(trim)
-            {
-                let close = region.close_tag();
-                let (text, end) = collect_delimited(lines, i, "", close);
-                let text = text.trim_matches('\n');
-                let block = match region {
-                    MuseRegion::Example => Block::code_block(
-                        Attr::default(),
-                        weavon_core::shared::text_owned(strip_shared_margin(text)),
-                    ),
-                    MuseRegion::Verse => {
-                        let mut verse = Vec::new();
-                        for line in text.lines() {
-                            let text = verse_line(line);
-                            verse.push(self.muse_text(&text, depth + 1)?);
-                        }
-                        Block::LineBlock(verse)
-                    }
-                };
-                out.push(block);
-                i = end.unwrap_or(lines.len());
-                continue;
-            }
-            if format == Format::Muse
-                && let Some(first) = trim.strip_prefix("{{{")
-                && last_example_close
-                    .is_some_and(|last| last > i || last == i && first.contains("}}}"))
-            {
-                let (text, end) = collect_delimited(lines, i, first, "}}}");
-                if let Some(end) = end {
-                    out.push(Block::code_block(
-                        Attr::default(),
-                        weavon_core::shared::text_owned(strip_shared_margin(
-                            text.trim_matches('\n'),
-                        )),
-                    ));
-                    i = end;
-                    if let Some((_, tail)) = lines[end - 1].split_once("}}}")
-                        && !tail.trim().is_empty()
-                    {
-                        i = paragraph_end(format, lines, i);
-                        let text = joined(tail.trim(), lines.get(end..i).unwrap_or_default());
-                        out.push(Block::Para(self.inline.parse(&text, depth)?));
-                    }
-                    continue;
-                }
-            }
-            if format == Format::Muse
-                && let Some((raw_format, "")) = muse_literal_open(trim)
-            {
-                let (text, end) = collect_delimited(lines, i, "", "</literal>");
-                out.push(Block::raw_block(
-                    RawFormat::new(raw_format),
-                    weavon_core::shared::text_from(text.trim_matches('\n')),
-                ));
-                i = end.unwrap_or(lines.len());
-                continue;
-            }
-            if format == Format::Muse && line.starts_with("> ") {
-                let mut verse = Vec::new();
-                while let Some(text) = lines.get(i).and_then(|line| line.strip_prefix("> ")) {
-                    let text = verse_line(text);
-                    verse.push(self.inline.parse(&text, depth)?);
-                    i += 1;
-                }
-                out.push(Block::LineBlock(verse));
-                continue;
-            }
-            if format == Format::T2t
-                && let Some((fence, raw)) = [("```", false), ("\"\"\"", true), ("'''", true)]
-                    .into_iter()
-                    .find(|(fence, _)| {
-                        line.strip_prefix(fence)
-                            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-                    })
-            {
-                let start = i;
-                i += 1;
-                let text = if weavon_core::shared::str_from(line, 3).trim().is_empty() {
-                    while i < lines.len() && lines[i].trim_end() != fence {
-                        i += 1;
-                    }
-                    let mut text = lines.get(start + 1..i).unwrap_or_default().join("\n");
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    i = (i + 1).min(lines.len());
-                    text
-                } else {
-                    weavon_data::concat2(weavon_core::shared::str_from(line, 4).trim_end(), "\n")
-                };
-                out.push(if raw {
-                    Block::Para(vec![Inline::Str(weavon_core::shared::text_owned(text))])
-                } else {
-                    Block::code_block(Attr::default(), weavon_core::shared::text_owned(text))
-                });
-                continue;
-            }
-            if format == Format::T2t && line.starts_with('\t') {
-                let (end, block) = self.t2t_quote(lines, i, depth)?;
-                out.push(block);
+            if let Some(end) = self.heading_line(lines, i, line, depth, &mut out, nested)? {
                 i = end;
                 continue;
             }
-            if format == Format::Haddock {
-                if let Some(expr) = trim.strip_prefix(">>> ") {
-                    let mut xs = vec![
-                        classed_code(&["prompt"], ">>>"),
-                        Inline::Space,
-                        classed_code(&["haskell", "expr"], expr),
-                    ];
-                    i += 1;
-                    while let Some(result) = lines
-                        .get(i)
-                        .filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with(">>> "))
-                    {
-                        xs.push(Inline::LineBreak);
-                        xs.push(classed_code(&["result"], result.trim()));
-                        i += 1;
-                    }
-                    out.push(Block::Para(xs));
-                    continue;
-                }
-                if trim.starts_with('>') {
-                    let mut code = Vec::new();
-                    while let Some(rest) =
-                        lines.get(i).and_then(|s| s.trim_start().strip_prefix('>'))
-                    {
-                        code.push(rest.strip_prefix(' ').unwrap_or(rest));
-                        i += 1;
-                    }
-                    out.push(Block::code_block(
-                        Attr::default(),
-                        weavon_core::shared::text_owned(code.join("\n")),
-                    ));
-                    continue;
-                }
-                if let Some(property) = trim.strip_prefix("prop>") {
-                    out.push(Block::code_block(
-                        Attr::new(
-                            "",
-                            vec![
-                                weavon_core::shared::text_from("property"),
-                                weavon_core::shared::text_from("haskell"),
-                            ],
-                            vec![],
-                        ),
-                        weavon_core::shared::text_from(property.trim_start()),
-                    ));
-                    i += 1;
-                    continue;
-                }
-                if trim == "@"
-                    && let (text, Some(end)) = collect_delimited(lines, i, "", "\n@")
-                {
-                    let text = text.strip_prefix('\n').unwrap_or(&text);
-                    let mut xs = Vec::new();
-                    let mut has_markup = false;
-                    for line in text.lines() {
-                        let contents = self.haddock_code(line, depth)?;
-                        has_markup |=
-                            !matches!(contents.as_slice(), [Inline::Code(b)] if b.0.is_empty());
-                        let module = matches!(contents.first(), Some(Inline::Code(b)) if b.0.has_class("module"));
-                        if !xs.is_empty() && !module {
-                            xs.push(Inline::LineBreak);
-                        }
-                        xs.extend(contents);
-                    }
-                    out.push(if has_markup {
-                        Block::Para(xs)
-                    } else {
-                        Block::code_block(
-                            Attr::default(),
-                            weavon_core::shared::text_owned(weavon_data::concat2(text, "\n")),
-                        )
-                    });
-                    i = end;
-                    continue;
-                }
+            if let Some(end) =
+                self.textile_line(lines, i, trim, depth, &mut out, &mut last_pre_close)?
+            {
+                i = end;
+                continue;
+            }
+            if let Some(end) =
+                self.muse_line(lines, i, trim, depth, &mut out, last_example_close)?
+            {
+                i = end;
+                continue;
+            }
+            if let Some(end) = self.t2t_line(lines, i, line, depth, &mut out)? {
+                i = end;
+                continue;
+            }
+            if let Some(end) = self.haddock_line(lines, i, trim, depth, &mut out)? {
+                i = end;
+                continue;
             }
             if table_start(format, line)
                 && let Some((end, block)) = self.table(lines, i, depth)?
@@ -570,6 +288,50 @@ impl State<'_> {
             out = outer;
         }
         Ok(out)
+    }
+
+    fn heading_line(
+        &mut self,
+        lines: &[&str],
+        mut i: usize,
+        line: &str,
+        depth: usize,
+        out: &mut Vec<Block>,
+        nested: bool,
+    ) -> Result<Option<usize>> {
+        let format = self.inline.format;
+        if let Some((level, mut attr, title)) = heading(format, line).filter(|_| !nested) {
+            let extensions = self.inline.options.extensions;
+            i += 1;
+            let xs = if format == Format::Muse && extensions.contains(Extension::Amuse) {
+                let start = i;
+                while let Some(next) = lines.get(i)
+                    && !trim_line(format, next).is_empty()
+                    && heading(format, next).is_none()
+                {
+                    i += 1;
+                }
+                // The leading space keeps the title out of the first column.
+                let mut text = format!(" {}", trim_line(format, title));
+                for line in lines.get(start..i).unwrap_or_default() {
+                    text.push('\n');
+                    text.push_str(muse_indent_mark(format, line));
+                }
+                self.muse_text(&text, depth)?
+            } else {
+                self.inline.parse(trim_line(format, title), depth)?
+            };
+            if matches!(format, Format::Muse | Format::Textile) {
+                if attr.id.is_empty() && extensions.contains(Extension::AutoIdentifiers) {
+                    attr.id = self.ids.unique(&auto_identifier(&xs, extensions));
+                } else if !attr.id.is_empty() {
+                    self.ids.register(&attr.id);
+                }
+            }
+            out.push(Block::header(level, attr, xs));
+            return Ok(Some(i));
+        }
+        Ok(None)
     }
 }
 

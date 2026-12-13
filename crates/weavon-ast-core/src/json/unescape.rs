@@ -5,21 +5,34 @@ use crate::Text;
 /// Decodes the escapes of a JSON string literal, returning `None` on invalid escape syntax.
 pub fn unescape(raw: &str) -> Option<Text> {
     let mut out = Text::default();
+    decode(raw, |part| out.push_str(part))?;
+    Some(out)
+}
+
+/// Returns the length in bytes of the decoded text of a JSON string literal
+/// without decoding it, or `None` on invalid escape syntax.
+pub fn unescaped_len(raw: &str) -> Option<usize> {
+    let mut len = 0;
+    decode(raw, |part| len += part.len())?;
+    Some(len)
+}
+
+fn decode(raw: &str, mut emit: impl FnMut(&str)) -> Option<()> {
     let mut rest = raw;
     while let Some(index) = rest.find('\\') {
-        out.push_str(&rest[..index]);
+        emit(&rest[..index]);
         let bytes = rest.as_bytes();
         let escape = bytes.get(index + 1).copied()?;
         let mut next = index + 2;
         match escape {
-            b'"' => out.push('"'),
-            b'\\' => out.push('\\'),
-            b'/' => out.push('/'),
-            b'b' => out.push('\u{8}'),
-            b'f' => out.push('\u{c}'),
-            b'n' => out.push('\n'),
-            b'r' => out.push('\r'),
-            b't' => out.push('\t'),
+            b'"' => push_char('"', &mut emit),
+            b'\\' => push_char('\\', &mut emit),
+            b'/' => push_char('/', &mut emit),
+            b'b' => push_char('\u{8}', &mut emit),
+            b'f' => push_char('\u{c}', &mut emit),
+            b'n' => push_char('\n', &mut emit),
+            b'r' => push_char('\r', &mut emit),
+            b't' => push_char('\t', &mut emit),
             b'u' => {
                 let unit = hex4(bytes, next)?;
                 next += 4;
@@ -38,14 +51,18 @@ pub fn unescape(raw: &str) -> Option<Text> {
                     0xDC00..=0xDFFF => return None,
                     _ => unit,
                 };
-                out.push(char::from_u32(code)?);
+                push_char(char::from_u32(code)?, &mut emit);
             }
             _ => return None,
         }
         rest = rest.get(next..)?;
     }
-    out.push_str(rest);
-    Some(out)
+    emit(rest);
+    Some(())
+}
+
+fn push_char(c: char, emit: &mut impl FnMut(&str)) {
+    emit(c.encode_utf8(&mut [0; 4]));
 }
 
 fn hex4(bytes: &[u8], at: usize) -> Option<u32> {

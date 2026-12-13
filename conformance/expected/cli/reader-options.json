@@ -278,7 +278,7 @@
       "stderr": ""
     },
     "filter-python-changes-the-document#cmd": {
-      "key": "fe675c3fac01b0df",
+      "key": "ce6476b0b75aa19c",
       "exit": 0,
       "stdout": "[ Para [ Str \"A\" , Space , Emph [ Str \"B\" ] ]\n, Header 1 ( \"c\" , [] , [] ) [ Str \"C\" ]\n, Para [ Str \"native\" ]\n]\n",
       "stderr": ""
@@ -320,7 +320,7 @@
       "stderr": "{\"extensions\":[\"auto_identifiers\",\"line_blocks\",\"native_divs\",\"native_spans\"],\"standalone\":false,\"columns\":72,\"tab-stop\":4,\"indented-code-classes\":[],\"abbreviations\":[],\"default-image-extension\":\"\",\"track-changes\":\"accept-changes\",\"strip-comments\":false,\"typst-inputs\":[]}\n"
     },
     "filter-sees-metadata-and-shifted-headings#cmd": {
-      "key": "6563ec4836983286",
+      "key": "df4aa1d22008f679",
       "exit": 0,
       "stdout": "Pandoc\n  Meta { unMeta = fromList [ ( \"k\" , MetaString \"v\" ) ] }\n  [ Header 2 ( \"h\" , [] , [] ) [ Str \"h\" ]\n  , Para [ Str \"a\" ]\n  , Para [ Str \"k;1\" ]\n  ]\n",
       "stderr": ""

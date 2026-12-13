@@ -15,9 +15,8 @@ At most one Pandoc process and two Weavon processes run at a time.
 
 The comparison uses the exit code, standard output, standard error and the
 files that the program writes in the case folder, by the SHA-256 of all
-their bytes. It normalises only the case folder path (`{root}`), the
-`pandoc: ` prefix and the GHC backtrace (I-CLI-06), and the second line of
-`--version` (D-001).
+their bytes. It normalises only the case folder path (`{root}`) and the
+second line of `--version` (D-001).
 
 Results go to `results.jsonl` (one line for each case; a new run skips the
 cases that the file has) and the signature table to `signatures.txt`.
@@ -407,8 +406,6 @@ def normalise(root, c, exit_code, out, err, written):
         return data
 
     out, err = fix(out), fix(err)
-    err = err.split(b"HasCallStack backtrace:")[0]
-    err = re.sub(rb"(?m)^pandoc: ", b"", err)
     if "--version" in c["args"] or "-v" in c["args"]:
         lines = out.split(b"\n")
         if len(lines) > 1:

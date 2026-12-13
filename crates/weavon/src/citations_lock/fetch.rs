@@ -5,8 +5,7 @@ use weavon_core::shared::percent_encode;
 use weavon_core::{Context, Error, FetchRequest, Result};
 
 use super::{
-    LockEntry, MAX_AUTHORS, MAX_FETCH_BYTES, MAX_JSON_DEPTH, collapse_space, csl_year, first_year,
-    scalar_text,
+    LockEntry, MAX_FETCH_BYTES, MAX_JSON_DEPTH, collapse_space, csl_year, first_year, scalar_text,
 };
 
 /// Returns the URL that gives the record of a persistent identifier. The
@@ -172,9 +171,7 @@ pub(super) fn parse_arxiv(key: &str, xml: &str) -> Option<LockEntry> {
     }
     let mut authors = Vec::new();
     let mut rest = entry;
-    while authors.len() < MAX_AUTHORS
-        && let Some((_, block)) = rest.split_once("<author")
-    {
+    while let Some((_, block)) = rest.split_once("<author") {
         // `<author>` must not match `<author-info>`.
         if !block.starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) {
             rest = block;
@@ -276,8 +273,13 @@ pub(super) fn xml_text(text: &str) -> String {
     out
 }
 
+/// The largest number of author records that the resolver fetches for one
+/// Open Library edition.
+const MAX_AUTHOR_LOOKUPS: usize = 100;
+
 /// Reads an Open Library edition. The authors are links, so the resolver
-/// fetches the name of each author.
+/// fetches the name of each author. An edition with more authors than
+/// [`MAX_AUTHOR_LOOKUPS`] gives an error.
 pub(super) fn parse_open_library(
     key: &str,
     text: &str,
@@ -292,7 +294,7 @@ pub(super) fn parse_open_library(
     }
     let mut author_keys: Vec<String> = Vec::new();
     if let Some(list) = root.lookup("authors") {
-        for author in list.items().take(MAX_AUTHORS) {
+        for author in list.items() {
             if let Some(key) = author.lookup("key").and_then(|v| scalar_text(&v))
                 && let Some(name) = key.strip_prefix("/authors/")
                 && !name.is_empty()
@@ -300,6 +302,12 @@ pub(super) fn parse_open_library(
                 && name.bytes().all(|b| b.is_ascii_alphanumeric())
                 && !author_keys.contains(&key)
             {
+                if author_keys.len() == MAX_AUTHOR_LOOKUPS {
+                    return Err(format!(
+                        "the record has more than {} authors, and the resolver fetches at most {}",
+                        MAX_AUTHOR_LOOKUPS, MAX_AUTHOR_LOOKUPS
+                    ));
+                }
                 author_keys.push(key);
             }
         }

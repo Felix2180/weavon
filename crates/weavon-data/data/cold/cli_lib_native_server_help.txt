@@ -9,6 +9,9 @@ Options:
   -t, --timeout NUMBER     Request timeout in seconds (default: 2).
       --max-memory MIB     Memory limit of one conversion in MiB (default: 512).
                            Each conversion runs in a worker process.
+      --cors-allow-origin ORIGIN
+                           Allow cross-origin browser requests from ORIGIN
+                           (repeatable, or *; off by default).
   -v, --version            Show version information.
   -h, --help               Show this text.
 
@@ -20,4 +23,4 @@ Native routes:
   POST /v1/chunk        JSON Lines chunks for retrieval
   POST /v1/lint         Lint findings as SARIF, JSON or text
 
-Use --compat=pandoc to turn off the native routes.
+Use --compat=pandoc to turn off the native routes and keep Pandoc server CORS.

@@ -295,10 +295,7 @@ impl<'d> Layout<'d, '_> {
             }
             let line = self.with_leader(cur_line.clone(), &pages, cur_w, base);
             let top = self.y - above;
-            let baseline = self.draw_line(&line, x, cur_w, top, lh, base, align);
-            if let Some(marker) = self.marker.take() {
-                self.draw_marker(&marker, baseline);
-            }
+            self.draw_marked_line(&line, x, cur_w, top, lh, base, align);
             self.y -= lh + above + below;
             self.check_size()?;
             idx += 1;

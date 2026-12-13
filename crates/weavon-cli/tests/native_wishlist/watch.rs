@@ -24,6 +24,10 @@ fn watch_once_builds_the_output_and_reports_the_tracked_files() {
     );
     let html = String::from_utf8(work.read("out.html")).expect("UTF-8");
     assert!(html.contains("<p>Child text.</p>"), "{html}");
+    let child = spawn_watch(&work, &["child.md", "-o", "one.html", "--once"]);
+    let (code, stderr) = finish_watch(child);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("(1 tracked file)"), "{stderr}");
     let leftovers: Vec<_> = std::fs::read_dir(&work.0)
         .expect("the folder is read")
         .filter_map(Result::ok)

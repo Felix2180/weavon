@@ -9,8 +9,8 @@ use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
-    CompatMode, Context, Error, Extension, Extensions, FormatSpec, Reader, ReaderOptions, Result,
-    SniffedFormat, Source, SourceMap, Sources, formats,
+    CompatMode, Context, Error, Extension, Extensions, FormatId, FormatSpec, Reader, ReaderOptions,
+    Result, SniffedFormat, Source, SourceMap, Sources, formats,
 };
 
 use crate::convert::decode;
@@ -44,13 +44,9 @@ pub(super) struct Loaded {
 
 /// Returns a context in native mode with the nesting limit of the program.
 pub(super) fn native_context() -> Context {
-    let offline = crate::native::offline_env_enabled(
-        std::env::var(crate::native::OFFLINE_VARIABLE)
-            .ok()
-            .as_deref(),
-    );
-    let network = weavon::NetworkPolicy::for_mode(CompatMode::Native, offline);
-    let mut context = Context::new(Box::new(weavon::ConfiguredNativeHost::new(network)));
+    let offline = crate::native::offline_from_env();
+    let host = weavon::GuardedNativeHost::for_mode(CompatMode::Native, offline, &[]);
+    let mut context = Context::new(Box::new(host));
     context.set_compat_mode(CompatMode::Native);
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context
@@ -128,24 +124,21 @@ pub(super) fn load_bytes(
             if context.source_map().is_empty() {
                 *context.source_map_mut() = SourceMap::from_sources(&sources);
             }
-            if options.main_content && format == "html" {
+            if options.main_content && format == FormatId::Html {
                 formats::read_html_main_content(&sources, &reader_options, context)?
             } else {
                 reader.read(&sources, &reader_options, context)?
             }
         }
     };
+    let read_blocks = (!context.span_table().is_empty()).then(|| doc.blocks.clone());
     if reader_options.extensions.contains(Extension::XInclude) {
         let include = IncludeOptions {
             source_file: (!name.is_empty()).then(|| name.to_owned()),
             reader_options: reader_options.clone(),
             ..IncludeOptions::default()
         };
-        // A transclusion changes the tree at any depth, so the node paths
-        // of the source spans are not valid any more.
-        if !expand_includes(&mut doc, &include, context)?.is_empty() {
-            context.span_table_mut().clear();
-        }
+        expand_includes(&mut doc, &include, context)?;
     }
     if reader_options.extensions.contains(Extension::XCrossref) {
         let crossref = CrossrefOptions {
@@ -158,6 +151,9 @@ pub(super) fn load_bytes(
         clean_ast_for_llm(&mut doc, options.base_url.as_deref());
     } else if let Some(base) = &options.base_url {
         resolve_relative_urls(&mut doc, base);
+    }
+    if let Some(read_blocks) = read_blocks {
+        context.span_table_mut().follow(&read_blocks, &doc.blocks);
     }
     Ok(Loaded {
         doc,
@@ -200,5 +196,29 @@ pub(super) fn note_diagnostics(context: &Context) {
                 .as_str()
                 .trim_end(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_native_context_refuses_private_and_metadata_addresses() {
+        if crate::native::offline_from_env() {
+            return;
+        }
+        let mut context = native_context();
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:9/",
+        ] {
+            let request = weavon::FetchRequest::new(url, &[]);
+            let error = context.host().fetch(&request).unwrap_err();
+            assert!(
+                error.to_string().contains("not a public address"),
+                "{error}"
+            );
+        }
     }
 }

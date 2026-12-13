@@ -62,6 +62,7 @@ const UNSTAMPED_SPEC_FILES: &[&str] = &[
     "spec/inventory/oracle.json",
     "spec/inventory/output-formats.json",
     "spec/not-applicable.json",
+    "spec/size-budgets.json",
     "spec/unstable.json",
 ];
 
@@ -134,8 +135,10 @@ fn stamps(text: &str, stamp: Stamp) -> Result<Vec<String>, String> {
 }
 
 /// Lists each record under `root` that names an oracle version other than
-/// `declared`, as `PATH (VERSION)`. Each expected file of the conformance
-/// suite is a record too. A listed record that is missing is an error.
+/// `declared`, as `PATH (VERSION)`. The letter case of a version does not
+/// count, because `spec/server-summary.json` starts the program name with
+/// a capital letter. Each expected file of the conformance suite is a
+/// record too. A listed record that is missing is an error.
 pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, String> {
     let mut stale = Vec::new();
     let mut check = |relative: &str, stamp: Stamp| -> Result<(), String> {
@@ -144,7 +147,10 @@ pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, 
         let mut found = stamps(&text, stamp).map_err(|e| format!("{relative}: {e}"))?;
         found.sort();
         found.dedup();
-        for version in found.into_iter().filter(|version| version != declared) {
+        for version in found
+            .into_iter()
+            .filter(|version| !version.eq_ignore_ascii_case(declared))
+        {
             stale.push(format!("{relative} ({version})"));
         }
         Ok(())
@@ -172,7 +178,10 @@ pub(crate) fn stale_records(root: &Path, declared: &str) -> Result<Vec<String>, 
         nested_labels(&value, &mut found);
         found.sort();
         found.dedup();
-        for version in found.into_iter().filter(|version| version != declared) {
+        for version in found
+            .into_iter()
+            .filter(|version| !version.eq_ignore_ascii_case(declared))
+        {
             stale.push(format!("{relative} ({version})"));
         }
     }
@@ -262,13 +271,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let declared = DeclaredOracle::load(&root).unwrap();
         let stale = stale_records(&root, &declared.version).unwrap();
-        // No tool writes the server summary yet, and docs/SERVER.md marks its
-        // matrix as an old record. The list stays exact, so the test
-        // fails also when this record names the declared oracle again.
-        let known = ["spec/server-summary.json (Pandoc 3.13)"];
-        assert_eq!(
-            stale,
-            known,
+        assert!(
+            stale.is_empty(),
             "These records name an oracle other than the declared {}. Make them again with the declared oracle:\n{}",
             declared.version,
             stale.join("\n")
@@ -309,7 +313,11 @@ mod tests {
             Vec::<String>::new()
         );
 
-        // Plant an old label in one record of each kind and in one expected file.
+        write("spec/server-summary.json", r#"{"oracle":"Pandoc 3.13"}"#);
+        write(
+            "spec/size-budgets.json",
+            r#"{"data":{"oracle":"pandoc 3.13"}}"#,
+        );
         write("spec/corpus.json", r#"{"oracle":"pandoc 3.13"}"#);
         write(
             "crates/weavon-html/src/meta_fields.jsonl",
@@ -332,10 +340,12 @@ mod tests {
             stale_records(&root, "pandoc 9.9").unwrap(),
             [
                 "spec/corpus.json (pandoc 3.13)",
+                "spec/server-summary.json (Pandoc 3.13)",
                 "crates/weavon-html/src/meta_fields.jsonl (pandoc 3.13)",
                 "crates/weavon-lua/MODULES.md ()",
                 "docs/csl/probe-log.tsv (3.13)",
                 "conformance/expected/s/g.json (pandoc 3.13)",
+                "spec/size-budgets.json (pandoc 3.13)",
             ]
         );
 

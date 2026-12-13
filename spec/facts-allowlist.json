@@ -1,12 +1,6 @@
 {
   "entries": [
     {
-      "path": "CHANGELOG.md",
-      "text": "- `weavon mcp` sends a response that is larger than 16 MiB. The response limit is now 12 times `--max-input` and 1 MiB, so a response holds an output of the largest size.",
-      "class": "not-a-fact",
-      "reason": "the old fixed response limit and the new rule of weavon mcp, code constants (FRAME_BYTES_PER_INPUT_BYTE, FRAME_ROOM)"
-    },
-    {
       "path": "tools/check_ooxml_package.py",
       "text": "The tool reads no entry above 64 MiB and no entry above 1 MiB with a",
       "class": "not-a-fact",
@@ -115,6 +109,24 @@
       "reason": "pinned third-party Typst v0.15.1 benchmark tool download URL"
     },
     {
+      "path": ".github/workflows/speed-probe.yml",
+      "text": "hyperfine_url: https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-aarch64-apple-darwin.tar.gz",
+      "class": "not-a-fact",
+      "reason": "pinned third-party hyperfine v2.0.0 speed probe tool download URL"
+    },
+    {
+      "path": ".github/workflows/speed-probe.yml",
+      "text": "hyperfine_url: https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-x86_64-unknown-linux-gnu.tar.gz",
+      "class": "not-a-fact",
+      "reason": "pinned third-party hyperfine v2.0.0 speed probe tool download URL"
+    },
+    {
+      "path": ".github/workflows/speed-probe.yml",
+      "text": "hyperfine_url: https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-x86_64-pc-windows-msvc.zip",
+      "class": "not-a-fact",
+      "reason": "pinned third-party hyperfine v2.0.0 speed probe tool download URL"
+    },
+    {
       "path": ".github/workflows/validate.yml",
       "text": "EPUBCHECK_URL: https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip",
       "class": "not-a-fact",
@@ -161,42 +173,6 @@
       "text": "- **Limited memory.** A full build and test run needs much memory. On a machine with 16 GB, set `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=3`. On macOS, run a heavy or hostile input through `tools/measure/bin/limit-run MAX_MB SECONDS COMMAND`.",
       "class": "not-a-fact",
       "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "- Detect short lossless `VP8L` WebP images under 30 bytes in `weavon-archive`",
-      "class": "history",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "- Split hot code and cold code into 10 internal crates, so that the hot code",
-      "class": "history",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "Korean document with Noto Sans CJK or Hiragino gives a PDF of 16 to 22 KB",
-      "class": "record",
-      "reason": "recorded CJK PDF subsetting size range in changelog entry"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "`babel` `provide=*` across all 41 Babel-provided languages (including `ja`,",
-      "class": "history",
-      "reason": "documentation example, parser/resource limit, or specification note"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "`pandoc <!-- fact:pandoc_version_num -->3.14<!-- /fact -->`, and `PANDOC_VERSION` is <!-- fact:pandoc_version_num -->3.14<!-- /fact -->. `--compat=pandoc-3.13` stays",
-      "class": "history",
-      "reason": "backward-compatible --compat=pandoc-3.13 CLI/API alias string or test"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "instead of 5 to 18 MB. A CID-keyed font with a charset that gives two",
-      "class": "record",
-      "reason": "recorded CJK PDF subsetting size range in changelog entry"
     },
     {
       "path": "CODE_OF_CONDUCT.md",
@@ -257,12 +233,6 @@
       "text": "From v0.3.1, the release page also has a `.deb` package and an `.rpm`",
       "class": "history",
       "reason": "names the first release with .deb and .rpm packages; the statement stays true after later releases"
-    },
-    {
-      "path": "README.md",
-      "text": "**Weavon does not report 100% in the conformance harness because it refuses",
-      "class": "not-a-fact",
-      "reason": "deliberate conformance difference category breakdown"
     },
     {
       "path": "README.md",
@@ -1075,7 +1045,13 @@
       "reason": "fixed sample SLA table in the weavon init report template, not a Weavon measurement"
     },
     {
-      "path": "crates/weavon-cli/src/convert.rs",
+      "path": "crates/weavon-cli/src/convert/output.rs",
+      "text": "/// Streams Pandoc JSON directly into a 64 KiB buffered writer without",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-cli/src/convert/pipeline.rs",
       "text": "// Stream built-in `-t json` directly into a 64 KiB BufWriter so peak RSS",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1147,13 +1123,13 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/subcommands/assets.rs",
+      "path": "crates/weavon-cli/src/subcommands/assets/image.rs",
       "text": "/// Maximum decompressed PNG scanline buffer size (256 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/subcommands/assets.rs",
+      "path": "crates/weavon-cli/src/subcommands/assets/image.rs",
       "text": "/// type 2 (RGB) when every pixel is fully opaque to save 25% raw scanline size.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
@@ -1177,14 +1153,14 @@
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/subcommands/setup.rs",
-      "text": "// when the marker straddles the 64 KiB streaming chunk boundary) is accepted.",
+      "path": "crates/weavon-cli/src/subcommands/setup/fonts.rs",
+      "text": "/// Maximum allowed size of a downloaded font pack file (64 MiB).",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
     {
-      "path": "crates/weavon-cli/src/subcommands/setup.rs",
-      "text": "/// Maximum allowed size of a downloaded font pack file (64 MiB).",
+      "path": "crates/weavon-cli/src/subcommands/setup/fonts.rs",
+      "text": "/// read stops after `max_bytes + 1` bytes, so a file that grows does not",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -1292,7 +1268,7 @@
     },
     {
       "path": "crates/weavon-core/src/context/host.rs",
-      "text": "/// 300 seconds, a 30-second idle timeout, and 10 redirects.",
+      "text": "/// 300 seconds, and 10 redirects.",
       "class": "not-a-fact",
       "reason": "Rust code comment describing algorithm, limit, offset, or unit test (300 seconds)"
     },
@@ -2588,7 +2564,7 @@
     },
     {
       "path": "crates/weavon-pdf/src/embedded.rs",
-      "text": "/// each PNG image, 64 MiB of image data for each document, 4096",
+      "text": "/// each PNG image, 256 MiB of stored image data for each document (or",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -2834,7 +2810,13 @@
     },
     {
       "path": "crates/weavon-pdf/tests/embedded_pdf/tagging.rs",
-      "text": "// The header asks for 8192 x 8192 16-bit RGBA pixels: 512 MiB.",
+      "text": "// The header asks for 16000 x 16000 16-bit RGBA pixels: 1.9 GiB, more",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/embedded_pdf/tagging.rs",
+      "text": "// than the decode work limit of 1 GiB.",
       "class": "not-a-fact",
       "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     },
@@ -4178,24 +4160,6 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "### 1. Omitted GHC `HasCallStack` backtraces (15 units, `I-CLI-06`)",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "### 2. Upstream Haskell `scientific` crash on extreme JSON integer exponents (6 units, `I-JSON-01`)",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "### 3. Upstream Pandoc `mdoc` internal parser error at EOF (4 units, `I-ROFF-01`)",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
       "text": "| D-003 | The types of the document model use the derived `Clone`, `PartialEq` and `Drop`, which recurse. In a debug build on a 2 MB stack, `clone` of nested table cells overflows the stack between 200 and 400 levels, and `clone` of nested block quotes between 800 and 1600 levels. | A manual `Drop` for a node type forbids moving a field out of a node, which readers and writers do. The crate documentation of `weavon-ast` states the precondition: 200 nested tables or 510 nested levels of the other containers are safe on a 2 MB stack (test `a_tree_at_the_documented_depth_is_safe_on_a_small_stack`); the JSON reader accepts at most 510 nested block quotes and 127 nested tables by default. Readers stop at `Limits::max_nesting_depth` (128 by default), and the program uses a 1 GiB stack for its limit of 16384. Found by both reviews of json-codec, round 2 (Opus R2-01, Codex JC2-01). |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
@@ -4233,12 +4197,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-CITE-20 | Citeproc (measurement) | Pandoc test suite (`tools/pandoc-testsuite/run.py --filter cite`, 72 cases). All 72 of 72 cases pass with the built-in CSL locales and `default.csl`. The upstream Haskell CSL runner (`test/Spec.hs`) is not ported. | Partial. All 72 Pandoc citeproc testsuite cases pass. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-CLI-06 | Program | Some Pandoc errors print `pandoc: ` and a GHC backtrace (`HasCallStack backtrace:`): `-o` to a directory, `-o ''`, `-o` below a file (`createDirectory`), `--log=` with an empty name, `--log` in a missing folder, `--log` to a directory, `-o` below a folder that cannot be made, `--syntax-definition` with a missing file, and `--sandbox` with a missing `--epub-embed-font`, `--bibliography`, `--csl` or `--reference-doc` file or `citation-abbreviations` file of a defaults file (Pandoc reads these five files after the input files under `--sandbox`, in the order `--reference-doc`, `--csl`, the `citation-abbreviations` file, `--epub-embed-font`, `--bibliography`). Weavon reads the same files at the same point and prints the same first line, without the prefix and the backtrace, with the same exit code (`SANDBOX_NAMED_FILES` in `convert.rs`; the `named` cases of `tests/data/resources.json`). | Partial. Deliberate for the backtrace: it names Haskell source files of GHC. 15 units fail (gate run of 2026-11-11). 11 differ only by the prefix and the backtrace: `cli/defaults-types/syntax-definition-string-{json,yaml}`, `cli/sandbox/{bibliography,reference-doc}-missing`, `cli/general-options/{log-file-empty-name,log-in-missing-folder,log-is-a-directory,output-to-existing-directory,sandbox-epub-font-not-read}`, `cli/io/output-below-a-file` and `cli/writer-options/syntax-definition-missing`. The 4 `syntax-definition(s)-list-{json,yaml}` units of `cli/defaults-types` name the same file as Pandoc since I-CLI-27 (Codex cli-R8-12). |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -4298,7 +4256,7 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-JSON-01 | The JSON reader reads an integer field (`Int`) whose exponent of `aeson` wraps to an extreme value. When the exponent of the value is `i64::MIN` after the wrap, Pandoc stops with the internal error `magnitude: with negative argument` of the library `scientific` (exit code 1), for example `1e-9223372036854775808`, `1e9223372036854775808`, `10e-9223372036854775808` and `-10e-9223372036854775808`. When the exponent is near `i64::MAX` or the coefficient has a fraction, Pandoc does not stop (more than 15 s), for example `1.0e-9223372036854775808`, `1.5e-9223372036854775808`, `15e9223372036854775807`, `10e9223372036854775807`, `1.00e-9223372036854775807` and `10.5e-9223372036854775808`. For each of these forms Weavon stops at once with exit code 64 and `parsing Int failed, value is either floating or will cause over or underflow`. | Deliberate. The oracle crashes in the Haskell library `scientific`, and Weavon does not copy a crash or a hang of the oracle. Units `json/numbers/int-36`, `int-42` and `int-43` (CLI), and the server units `http/e2e/json/numbers/int-{36,42,43}#e2e:json/{json,text}`, where the oracle answers `Something went wrong` with status 500. A double field reads these forms as Pandoc does. |",
+      "text": "| I-JSON-01 | The JSON reader reads an integer field (`Int`) whose exponent of `aeson` wraps to an extreme value. When the coefficient is not zero and the exponent is `i64::MIN` after the wrap, Pandoc stops with the internal error `magnitude: with negative argument` of the library `scientific` and a GHC call stack (exit code 1), for example `1e-9223372036854775808`, `1e9223372036854775808`, `10e-9223372036854775808` and `-10e-9223372036854775808`. Compat mode prints the same text, also for the output of a JSON filter. Native mode and the server stop with exit code 64 and `parsing Int failed, value is either floating or will cause over or underflow`. When the exponent is near `i64::MAX` or the coefficient has a fraction, Pandoc does not stop (more than 15 s), for example `1.0e-9223372036854775808`, `1.5e-9223372036854775808`, `15e9223372036854775807`, `10e9223372036854775807`, `1.00e-9223372036854775807` and `10.5e-9223372036854775808`. For these forms Weavon stops at once with the same exit code 64 error in each mode. | Deliberate. Weavon does not copy a hang of the oracle. Native mode does not copy the stop. The server units `http/e2e/json/numbers/int-{36,42,43}#e2e:json/{json,text}` differ, because the oracle server answers `Something went wrong` with status 500. The CLI units `json/numbers/int-36`, `int-42` and `int-43` give the text of the oracle. A double field reads these forms as Pandoc does. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -4322,13 +4280,13 @@
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-MATH-01 | `weavon-math` (scope gap) | Constructs that the crate does not convert. For each one both functions return `MathError::Parse` with a message, so the caller writes the TeX source with a warning (no text is lost); Pandoc converts the formula. `tests/known-differences.txt` lists each formula. The classes, with their smallest inputs: (1) `\\operatorname{...}` and `\\mathop{...}` with content that is not text and not one construct (`\\operatorname{a_b}`, `\\operatorname{\\mathrm{a b}}`, `\\mathop{\\sqrt{x}}`, `a \\mathop{\\frac{a}{b}} b`); (2) `\\mathbin`, `\\mathrel`, `\\mathord`, `\\mathpunct`, `\\mathopen` and `\\mathclose` with an argument that is a script, an accent, a root or a fraction (`\\mathbin{x_1}`, `\\mathbin{\\hat{x}}`, `\\mathord{\\sqrt{x}}`, `\\mathpunct{\\bar{x}}`, `a \\mathbin{\\frac{a}{b}} b`); (3) `\\genfrac` with a thickness other than empty, `0pt`, `1pt` or `2pt` (`\\genfrac{}{}{3pt}{}{a}{b}`, `0.4pt`, `0em`), with delimiters other than `( ) [ ] \\| .`, or with delimiters that have no braces (`\\genfrac(){0pt}{0}{a}{b}`); (4) control sequences that the crate does not know: `\\hspace{...}`, `\\hyperref`, `\\iddots`, `\\underbar`, `\\newenvironment`, `\\nolimits` after the scripts (`\\sum_i\\nolimits + b`), and `\\\\` before a newline; (5) `\\not` before a group, before a Greek character (not a command), or before a symbol that is not a relation, a letter or a digit (`\\not{x}`, `\\not\\|`, `\\notΓ` fails in Pandoc too); (5a) a `\\left` that a closing brace ends with no `\\right` (`{\\left(}`); (6) the environments `flaligned` and `multlined`, and an `array` column description with `*{n}{...}`; (7) a Unicode character that no command of the table stands for (`°`, `√`, `∗`, a letter with U+0301). The text accents and text symbols in math and in text (`\\'e`, `\\text{caf\\'e}`, `\\ss`, `\\euro`, `\\text{a\\quad b}`, `\\char`), and `---` and `%` in text, convert. `tools/math-parity/writer_diff.py` on the 5,278 formulas of `tools/math-parity/text_mode.txt` has 0 differences in 28 targets. Replay of `tests/oracle.tsv` (52,170 formulas): MathML equal 51,248 and inline list equal 51,451; each other difference is a Weavon error of these classes, or a row of I-MATH-03 (a) or I-MATH-06. Further matrices (11,050 new rows: `\\mathop`, `\\operatorname`, class commands, `\\substack`, escaped text characters, math in text, macro definitions, warnings, character references) have 0 wrong conversions. The differential run of `crates/weavon-math/tools/diffrun.py record` (37,126 formulas: 531 symbol commands and 74 constructs, 605 atoms, in 31 argument places, inline and display) has 0 differences after commit `5e71ed3`. The pair run of `crates/weavon-math/tools/diffrun.py pairs` (44 atom classes with 664 atoms, each ordered pair of two classes with 3 atoms of each class, at the top level and in 6 containers, inline and display: 237,006 formulas) has 0 wrong conversions after unit c; its Weavon errors are class (7) (U+0085, U+200B) and formulas where Pandoc fails too. | Open. Continue with `crates/weavon-math/tools/probe.py` and `crates/weavon-math/tools/diffrun.py`. |",
+      "text": "| I-MATH-01 | `weavon-math` (scope gap) | The MathML or inline output differs for some `\\mathop` arguments, such as `\\mathop{\\mathbf{s{up}}}` and `\\mathop\\boxed{x}`. For `\\newenvironment{foo}{a}{b}\\begin{foo}x\\end{foo}`, Pandoc converts the formula. Weavon writes the TeX with a warning. Other cases include unbraced arguments such as `\\sqrt\\hspace{1em}`, `\\genfrac` with a comment after the delimiters, and Greek letters in `\\operatorname{\\mathbf{x \\alpha}}`. The inline output can also differ for an accent on U+200B and for white space in nested `\\text` groups. `tests/known-differences.txt` lists the inputs. The rows of `tests/oracle.tsv` are equal for `\\operatorname` with a script or a style (`\\operatorname{a_b}`), the class commands with a script, an accent, a root or a fraction (`\\mathbin{x_1}`), `\\genfrac` with any thickness, with other delimiters and with delimiters without braces, `\\hspace`, `\\hyperref`, `\\iddots`, `\\underbar`, `\\nolimits` after the scripts, `\\\\` before a newline, `\\not` before a group, a Greek character or a symbol, `{\\left(}`, an `array` column description with `*{n}{...}`, and the characters `°`, `√`, `∗` and U+0301. The text accents and text symbols in math and in text (`\\'e`, `\\text{caf\\'e}`, `\\ss`, `\\euro`, `\\text{a\\quad b}`, `\\char`), and `---` and `%` in text, convert. `tools/math-parity/writer_diff.py` on the 5,278 formulas of `tools/math-parity/text_mode.txt` has 0 differences in 28 targets. Replay of `tests/oracle.tsv` (54,284 formulas) gives the same MathML for 54,221 formulas and the same inline list for 54,233; each other difference is in one of these classes or in I-MATH-03. Further matrices (11,050 new rows: `\\mathop`, `\\operatorname`, class commands, `\\substack`, escaped text characters, math in text, macro definitions, warnings, character references) have 0 wrong conversions. The differential run of `crates/weavon-math/tools/diffrun.py record` (37,126 formulas: 531 symbol commands and 74 constructs, 605 atoms, in 31 argument places, inline and display) has 0 differences after commit `5e71ed3`. The pair run of `crates/weavon-math/tools/diffrun.py pairs` (44 atom classes with 664 atoms, each ordered pair of two classes with 3 atoms of each class, at the top level and in 6 containers, inline and display: 237,006 formulas) has 0 wrong conversions after unit c; its Weavon errors at that unit were the characters U+0085 and U+200B and formulas where Pandoc fails too. | Open. Continue with `crates/weavon-math/tools/probe.py` and `crates/weavon-math/tools/diffrun.py`. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
     {
       "path": "docs/ISSUES.md",
-      "text": "| I-MATH-02 | `weavon-math` | The text of the warning of a parse error is equal for 34,731 of 37,140 warnings of the replay set (`tests/known-differences.txt` lists each one). The detail shows the line of the problem; the column counts from the first character that is not white space, with a tab to the next multiple of 8; the `expecting` line of Parsec is there for the end of the input in a group, in brackets, in a cell, in text, after a script character, after a command that needs an argument and after a style command, and for `}`, `&`, `#` at the top level and in math in text. Open classes: other `expecting` lists (`\\genfrac{a}{b} + y`, `x^` before two line feeds, `\\displaystyle` before white space); the message `expecting text` (`\\text{\\left(x\\right)}`). The warning is also different for each formula of I-MATH-01, where Pandoc gives no warning. A caller rule (not in this crate): the writers of `plain` and `markdown_strict` give inline math with no white space at its ends to the conversion and to the warning (display math keeps it; the HTML writer keeps it for both); `gfm` writes TeX math with no conversion and no warning. Level low (text of a warning for broken input). | Open. |",
+      "text": "| I-MATH-03 | `weavon-math` | Closed: `\\mathrm{H_2O}`, `\\|a\\|` and `\\vert`, `x^2^3` and `\\text{$x$}` are equal to the oracle (rows of `tests/oracle.tsv`). Open, each level low (artificial input): (a) `\\newcommand{\\a}[1]{#1}\\a{\\a{\\a{x}}}`: Pandoc does not expand a macro that is nested 3 times in its own argument and reports `unexpected control sequence \\a`; Weavon expands it and converts the formula. (b) A macro expansion stops at 32 passes or when the text would become larger than 65,536 characters plus 4 times the input (the check comes before each copy, test `substitution_stops_at_the_limit_before_it_copies`); then Weavon reads the text with no expansion, as Pandoc does for a macro that uses itself. Pandoc has no size limit (intended limit against memory exhaustion); for example a body with `#1` 263 times and an argument of 263 characters converts in Pandoc and gives the error in Weavon. (c) At the default limit of 128, 21 commands nested in each other (`\\sqrt{`, `\\frac{`) and 63 groups (`{`) convert; one more level gives `maximum nesting depth exceeded` (test `the_default_limit_permits_21_commands_and_63_groups`). Pandoc has no limit (intended limit against stack overflow). (d) The inline list of `\\hspace` has at most 1,000 em quads; a wider space gives `MathError::Unsupported` (`a\\hspace{1001em}b`, a row of `tests/oracle.tsv`). Pandoc writes each quad, and at 512,409,557,603,043,101 em it exhausts a heap of 3 GB (intended limit against memory exhaustion). As in Pandoc, Weavon counts the quads in a 64-bit integer that wraps, so `a\\hspace{18446744073709551617em}b` gives one quad. | Partial. Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -4347,12 +4305,6 @@
     {
       "path": "docs/ISSUES.md",
       "text": "| I-MD-69 | Markdown reader | Low (Opus R3 L-04). `---\\ntitle: \\u000b t \\u000b\\n---`: Pandoc exits 64 (invalid character U+000B); Weavon exits 0 with empty output. Probably `weavon-yaml`. | Open. |",
-      "class": "not-a-fact",
-      "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| I-MDW-11 | Markdown writer | Random document trees (`crates/weavon-markdown-writer/tools/mdw_tool.py diff --seed 7 --count 200`) still differ in most large trees: 177, 180 and 172 of 200 for `markdown`, `gfm` and `commonmark` at `8464487` (189, 185 and 182 before). The command `reduce` shrinks each tree; the open shapes are spaces in definition terms, the first line of a table in a list item, task items with spaces, tables of empty cells, the wrap of HTML tags, and math in the HTML fallback. | Open. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
     },
@@ -4385,12 +4337,6 @@
       "text": "| I-YAML-07 | YAML (`weavon-yaml`) | A hexadecimal or octal integer with more than 20000 significant digits is an error in Weavon (`the number has more than 20000 digits, quote the value if it is a string`). Pandoc converts it. Below the limit the conversion is quadratic with a small constant (Codex review round 3, YAML-R3-09, CPU seconds for one parse of `a: 0x` or `a: 0o` and n digits, mean of 20 parses): `0x` 5,000 digits 0.002075, 10,000 digits 0.009301, 19,999 digits 0.032689; `0o` 5,000 digits 0.001822, 10,000 digits 0.004752, 19,999 digits 0.018079. 49 numbers of 19999 hexadecimal digits (957 KB) take 4.5 s of wall time in a debug build on a loaded machine. The maintainers set the level of YAML-R3-09 to low. | Open (low): a documented limit. |",
       "class": "not-a-fact",
       "reason": "known-issue specification, parser limit, or deliberate difference breakdown"
-    },
-    {
-      "path": "docs/ISSUES.md",
-      "text": "| L-005 | `tools/corpus/test_corpus.py` | Three tests of `SlowServerTests` compare the download files in the shared temporary folder before and after one download. They fail when a second download process uses the same folder at the same time. The tool itself is correct. Correction: give each test a private temporary folder. | Opus review of corpus, round 6 (R6-01) |",
-      "class": "not-a-fact",
-      "reason": "descriptive prose or specification count (Three tests), not a tracked single-source fact"
     },
     {
       "path": "docs/NATIVE_FEATURES.md",
@@ -4929,12 +4875,6 @@
     {
       "path": "site/bench.js",
       "text": "const dur = animate && !reduce ? 0.28 + 2.1 * s : 0.42;",
-      "class": "not-a-fact",
-      "reason": "static site JavaScript UI constant or layout value"
-    },
-    {
-      "path": "site/physics.js",
-      "text": "// Zero dependencies, 0% idle CPU, GPU-composited transforms only, batched",
       "class": "not-a-fact",
       "reason": "static site JavaScript UI constant or layout value"
     },
@@ -5534,7 +5474,7 @@
     },
     {
       "path": "tools/site/build_site.py",
-      "text": "f\"in {D.BINARY_BYTES['weavon'] / 1e6:.2f} MB of Rust, five folded format sheets, \"",
+      "text": "f\"in {D.BINARY_BYTES['weavon'] / 1e6:.2f} MB of Rust as of v{D.RELEASE_BINARY_VERSION}, five folded format sheets, \"",
       "class": "not-a-fact",
       "reason": "site generator template prose (five folded format)"
     },
@@ -5561,12 +5501,6 @@
       "text": "(\"Can I diff two different formats, like Markdown and DOCX?\", \"Yes. Weavon parses both inputs into the same document tree before computing the block and word diff.\"),",
       "class": "not-a-fact",
       "reason": "site generator template prose (two different formats)"
-    },
-    {
-      "path": "tools/site/site_copy.py",
-      "text": "(\"Does Weavon replace pandoc-server too?\", \"Yes, run `weavon server` or invoke the binary as `pandoc-server` or `pandoc-server.cgi`. [[server_equal]] of [[server_total]] server matrix units matched ([[server_pct]]) when this was recorded for v0.2.0.\"),",
-      "class": "history",
-      "reason": "site generator template or historical benchmark copy"
     },
     {
       "path": "tools/site/site_copy.py",
@@ -5660,12 +5594,6 @@
     },
     {
       "path": "tools/site/site_home.py",
-      "text": "\"\"\"The v0.3.0 release spread: one sentence, a ledger of deltas, the speed jump, and the change index.\"\"\"",
-      "class": "history",
-      "reason": "historical v0.3.0 release-spread module docstring"
-    },
-    {
-      "path": "tools/site/site_home.py",
       "text": "\"<ul>\\n<li>56 native readers</li>\\n<li>83 native writers</li>\\n</ul>\\n<blockquote>\\n<p>PDF without TeX.</p>\\n</blockquote>\\n\"",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
@@ -5684,12 +5612,6 @@
     },
     {
       "path": "tools/site/site_home.py",
-      "text": "(\"formats\", \"56 native readers · 83 native writers\", f'{facts[\"in_total\"]} readers and {facts[\"out_total\"]} writers in Pandoc {D.PANDOC_VERSION} compat mode'),",
-      "class": "not-a-fact",
-      "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "tools/site/site_home.py",
       "text": "SAMPLE_MD = \"# Hello, weavon\\n\\nPandoc **compatible**. Written in *Rust*.\\n\\n- 56 native readers\\n- 83 native writers\\n\\n> PDF without TeX.\"",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
@@ -5699,30 +5621,6 @@
       "text": "_DOCX_W, _DOCX_P, _DOCX_WR, _DOCX_PR = _WALL_BY_NAME[\"DOCX (106 KB) to JSON\"]",
       "class": "not-a-fact",
       "reason": "site generator template or historical benchmark copy"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "memory limit (256 MiB in native `--sandbox` mode). Before, a script that",
-      "class": "not-a-fact",
-      "reason": "code comment, test fixture, or tool constant (256 MiB)"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "book mode and cleans markup in batch mode. It keeps its v0.3.0 behaviour and",
-      "class": "history",
-      "reason": "earlier release behaviour or provenance"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "by v0.3.0 (marked with `.weavon-output` and holding no source files) are",
-      "class": "history",
-      "reason": "earlier release behaviour or provenance"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "  all 61 workspace crates, WebAssembly, and Python and Node.js native",
-      "class": "history",
-      "reason": "crate count of the released v0.3.0 workspace"
     },
     {
       "path": "crates/weavon-asciidoc/tests/table_gaps.rs",
@@ -6013,7 +5911,7 @@
       "reason": "code comment, test fixture, or tool constant (14 tests)"
     },
     {
-      "path": "scripts/gate.py",
+      "path": "tools/changelog/join.py",
       "text": "r\"\\b(zero\\s+bugs|bug[- ]free|100%\\s+(?:compatible|parity)|\"",
       "class": "not-a-fact",
       "reason": "code comment, test fixture, or tool constant (100%)"
@@ -6229,22 +6127,10 @@
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
     },
     {
-      "path": "tools/measure/size_ledger.py",
-      "text": "help=\"Use the recorded v0.3.0 binary size gate for TARGET\",",
-      "class": "history",
-      "reason": "earlier release behaviour or provenance"
-    },
-    {
       "path": "tools/measure/test_ecosystem.py",
       "text": "'weavon --compat \"pandoc-3.13\" doc.md',",
       "class": "record",
       "reason": "Pandoc oracle provenance, compatibility note, or test fixture that names the oracle version"
-    },
-    {
-      "path": "tools/measure/test_installers.py",
-      "text": "tag, target = \"v0.1.0\", \"x86_64-pc-windows-msvc\"",
-      "class": "history",
-      "reason": "earlier release behaviour or provenance"
     },
     {
       "path": "tools/oracle.py",
@@ -6283,12 +6169,6 @@
       "reason": "code comment, test fixture, or tool constant (100%)"
     },
     {
-      "path": "tools/measure/size_ledger.py",
-      "text": "# Stripped dist release binary sizes (bytes) and +3% regression gates.",
-      "class": "not-a-fact",
-      "reason": "size gate tolerance of the binary-size check (3%)"
-    },
-    {
       "path": "scripts/workflow_audit.py",
       "text": "# GitHub stops a hosted job after 360 minutes.",
       "class": "not-a-fact",
@@ -6299,6 +6179,24 @@
       "text": "        self.assertIn(\"gate: FAIL: 2 of 3 checks failed\", err)",
       "class": "not-a-fact",
       "reason": "count of planted checks in a gate unit test, not a Weavon fact"
+    },
+    {
+      "path": "scripts/test_gate.py",
+      "text": "tag = \"v0.3.1\"",
+      "class": "record",
+      "reason": "The release test uses a fixed tag for its sample repository."
+    },
+    {
+      "path": "scripts/test_release_checksums.py",
+      "text": "TAG = \"v0.3.1\"",
+      "class": "record",
+      "reason": "The release test uses a fixed tag for its sample repository."
+    },
+    {
+      "path": "scripts/test_release_checksums.py",
+      "text": "name = \"weavon-v0.2.0-x86_64-unknown-linux-gnu.tar.gz\"",
+      "class": "not-a-fact",
+      "reason": "test fixture release tag"
     },
     {
       "path": "crates/weavon-cli/tools/oracle_tests.py",
@@ -6547,28 +6445,10 @@
       "reason": "expected output of a unit test"
     },
     {
-      "path": "CHANGELOG.md",
-      "text": "- `weavon mcp` converts a long DOCX file that it refused before with \"DOCX XML DOM allocation exceeded limit\". The XML limit is now a memory budget for each document, `Limits::max_xml_memory`, and not a node count for each part. A reader charges each XML element, attribute and text node at its size in memory, and all parts of one document share the budget. The budget is 1 GiB on the command line, 16 MiB in `weavon server` and 4 times `--max-input` in `weavon mcp`.",
-      "class": "not-a-fact",
-      "reason": "XML memory budgets of the three limit profiles, code constants (Limits::max_xml_memory)"
-    },
-    {
       "path": "crates/weavon-server/src/mcp.rs",
       "text": "/// JSON escape, and 1 MiB for the other members.",
       "class": "not-a-fact",
       "reason": "frame room of weavon mcp, a code constant (FRAME_ROOM)"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "text": "- `weavon mcp --max-input MIB` sets the largest input document in mebibytes, for a file path and for inline input. The default value is 64. The output limit is 2 times this value, and a package can unpack to 4 times this value. A message can be 6 times this value and 1 MiB, and a larger message gets an error reply. The library gives this profile as `Limits::local_server`.",
-      "class": "not-a-fact",
-      "reason": "frame room of weavon mcp, a code constant (FRAME_ROOM)"
-    },
-    {
-      "path": "tools/measure/test_site_seo.py",
-      "text": "for caveat in (\"weavon setup --fonts\", deliberate, \"15 other units are deliberate\",",
-      "class": "not-a-fact",
-      "reason": "site or measurement test assertion or fixture"
     },
     {
       "path": "tools/site/site_copy.py",
@@ -6869,6 +6749,54 @@
       "text": "\"run_recipes: 1 of 4 recipes pass\",",
       "class": "not-a-fact",
       "reason": "planted output of a stub program and of stub recipe tests"
+    },
+    {
+      "path": "crates/weavon-pdf/src/embedded.rs",
+      "text": "/// 256 MiB, and the limit is at most `context.limits.max_output_size`.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/src/embedded/image.rs",
+      "text": "// Deflate makes data at most 1032 times smaller, and zlib adds 6 bytes.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "docs/NATIVE_FEATURES.md",
+      "text": "The images of one PDF can store 256 MiB, and the engine decodes at most 4 times the stored limit. Set a different image limit with `-V pdf-max-image-mib=N`, a whole number of MiB from 1 to 4,096. The image limit is never more than the output limit of the conversion, for example 64 MiB on a restricted `weavon server`. An image that does not fit gives the warning `W_PDF_IMAGE_FALLBACK`, and the PDF shows its alt text. A limit never makes an image smaller.",
+      "class": "not-a-fact",
+      "reason": "documentation example, parser/resource limit, or specification note"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/embedded_pdf/image_budget.rs",
+      "text": "// Each image decodes to 24 MiB, so the three images need 72 MiB.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/embedded_pdf/image_budget.rs",
+      "text": "// The image stores 1.2 MiB and decodes to 2.4 MiB with its scanlines,",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/embedded_pdf/image_budget.rs",
+      "text": "// Each file decodes to 32 MiB from 8 MiB of scanlines, and the work",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/embedded_pdf/image_budget.rs",
+      "text": "// limit is 32 MiB, so each file stops before its decode.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
+    },
+    {
+      "path": "crates/weavon-pdf/tests/embedded_pdf/image_budget.rs",
+      "text": "// Each image stores about 270 KiB, so three fit in 1 MiB.",
+      "class": "not-a-fact",
+      "reason": "code comment describing format spec, buffer size, limit, or algorithm constant"
     }
   ],
   "classes": [

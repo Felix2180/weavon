@@ -14,6 +14,7 @@ Run: python3 -B -m unittest tools/measure/test_ecosystem.py
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.util
 import io
@@ -31,7 +32,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "measure"))
+sys.path.insert(0, str(ROOT / "tools" / "site"))
 
+import published_release  # noqa: E402
 from test_installers import Release  # noqa: E402
 
 ACTION = ROOT / "action.yml"
@@ -40,6 +43,7 @@ DOCKERFILE = ROOT / "Dockerfile"
 DOCKERIGNORE = ROOT / ".dockerignore"
 DOCKER_WORKFLOW = ROOT / ".github" / "workflows" / "docker.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+PUBLISH_WORKFLOW = ROOT / ".github" / "workflows" / "publish.yml"
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 INSTALL_PS1 = ROOT / "install.ps1"
 FORMULA = ROOT / "packaging" / "homebrew" / "weavon.rb"
@@ -48,12 +52,13 @@ UPDATE_SCRIPT = ROOT / "packaging" / "update_manifests.py"
 PACKAGING_DIR = ROOT / "packaging"
 CLI_MANIFEST = ROOT / "crates" / "weavon-cli" / "Cargo.toml"
 LINUX_PACKAGE_STEP = "Package the Debian and RPM packages"
-CI_LINUX_PACKAGE_STEP = "Build and inspect the Debian and RPM packages"
+CI_LINUX_PACKAGE_STEP = "Build the Debian and RPM packages"
 VSCODE = ROOT / "plugins" / "vscode"
 NVIM = ROOT / "plugins" / "weavon.nvim"
 VIM = ROOT / "plugins" / "vim-weavon"
 GUIDE = ROOT / "docs" / "INTEGRATIONS.md"
-TAG = "v0.3.0"
+TAG = "v0.3.1"
+NEXT_RELEASE = "8.2.0"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 
@@ -89,6 +94,10 @@ def weavon_program():
     import paths as repo_paths
     built = repo_paths.cargo_binary("weavon", "debug", root=ROOT)
     return str(built) if built.is_file() else None
+
+
+def source_version() -> str:
+    return tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
 
 
 def release_targets() -> list[str]:
@@ -160,15 +169,19 @@ class ActionStructureTest(unittest.TestCase):
             "$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput("
             "[Console]::In.ReadToEnd(), [ref]$null, [ref]$errors); if ($errors) { $errors; exit 1 }"
         )
-        result = subprocess.run(["pwsh", "-NoProfile", "-Command", check], input=script,
-                                capture_output=True, text=True, check=False)
+        with tempfile.TemporaryDirectory(prefix="weavon-pwsh-") as home:
+            env = dict(os.environ, POWERSHELL_TELEMETRY_OPTOUT="1", POWERSHELL_UPDATECHECK="Off")
+            if os.name != "nt":
+                env.update(HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home)
+            result = subprocess.run(["pwsh", "-NoProfile", "-Command", check], input=script, env=env,
+                                    capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 FAKE_WEAVON = b"""#!/bin/sh
 case "$(basename "$0")" in
   pandoc) echo 'pandoc 3.14' ;;
-  *) echo 'weavon 0.3.0' ;;
+  *) echo 'weavon 0.3.1' ;;
 esac
 """
 
@@ -258,12 +271,12 @@ class ActionRunTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         bin_dir = self.runner_temp / "weavon-bin"
         self.assertEqual(outputs["resolve"]["tag"], TAG)
-        self.assertEqual(outputs["check"], {"version": "0.3.0", "path": str(bin_dir / "weavon")})
+        self.assertEqual(outputs["check"], {"version": "0.3.1", "path": str(bin_dir / "weavon")})
         self.assertEqual(paths, [str(bin_dir)])
         self.assertFalse((bin_dir / "pandoc").exists())
 
     def test_install_as_pandoc_and_a_version_without_v(self):
-        outputs, paths, result = self.run_action("0.3.0", "true")
+        outputs, paths, result = self.run_action("0.3.1", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(outputs["resolve"]["tag"], TAG)
         pandoc = self.runner_temp / "weavon-bin" / "pandoc"
@@ -437,39 +450,84 @@ class PackagingTest(unittest.TestCase):
 
     def test_formula_blocks_pick_the_right_archive(self):
         text = FORMULA.read_text(encoding="utf-8")
+        tag = "v" + re.search(r'^  version "([^"]+)"$', text, re.M).group(1)
         blocks = re.findall(r"on_(macos|linux) do\n(.*?)\n  end\n", text, re.S)
         found = {}
         for system, body in blocks:
             for cpu, url in re.findall(r'on_(arm|intel) do\n\s*url "([^"]+)"', body):
                 found[(system, cpu)] = url.rsplit("/", 1)[1]
         self.assertEqual(found, {
-            ("macos", "arm"): f"weavon-{TAG}-aarch64-apple-darwin.tar.gz",
-            ("macos", "intel"): f"weavon-{TAG}-x86_64-apple-darwin.tar.gz",
-            ("linux", "arm"): f"weavon-{TAG}-aarch64-unknown-linux-gnu.tar.gz",
-            ("linux", "intel"): f"weavon-{TAG}-x86_64-unknown-linux-gnu.tar.gz",
+            ("macos", "arm"): f"weavon-{tag}-aarch64-apple-darwin.tar.gz",
+            ("macos", "intel"): f"weavon-{tag}-x86_64-apple-darwin.tar.gz",
+            ("linux", "arm"): f"weavon-{tag}-aarch64-unknown-linux-gnu.tar.gz",
+            ("linux", "intel"): f"weavon-{tag}-x86_64-unknown-linux-gnu.tar.gz",
         })
         self.assertIn('generate_completions_from_executable(bin/"weavon", "completions")', text)
         self.assertIn('license any_of: ["MIT", "Apache-2.0"]', text)
         test_block = text.split("test do", 1)[1]
-        self.assertIn("--version", test_block)
+        self.assertIn('assert_match "weavon #{version}", shell_output("#{bin}/weavon --version")', test_block)
         self.assertIn('<h1 id="hello">Hello</h1>', test_block)
+
+    def formula_release_failures(self, root):
+        release, checks = published_release.load_release(published_release.load_records(root))
+        self.assertIsNotNone(release)
+        return [c for c in [*checks, *published_release.check_homebrew(root, release)] if not c.ok]
+
+    def test_formula_names_the_published_release(self):
+        self.assertEqual(self.formula_release_failures(ROOT), [])
+
+    def test_formula_follows_new_release_assets(self):
+        tag = f"v{NEXT_RELEASE}"
+        for rel in published_release.load_records(ROOT):
+            record = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+            record["release_assets"]["tag"] = tag
+            for entry in record["release_assets"]["targets"]:
+                entry["archive_name"] = self.update.archive_name(tag, entry["target"])
+                entry["archive_sha256"] = hashlib.sha256(entry["archive_name"].encode()).hexdigest()
+            (self.temp / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.temp / rel).write_text(json.dumps(record), encoding="utf-8")
+        self.assertTrue(self.formula_release_failures(self.temp))
+        self.update.update(tag, self.sums(tag), self.packaging)
+        self.assertEqual(self.formula_release_failures(self.temp), [])
 
     @unittest.skipUnless(weavon_program(), "needs the weavon program")
     def test_formula_steps_work_with_the_real_program(self):
-        program = weavon_program()
-        version = re.search(r'^\s*version "([^"]+)"', FORMULA.read_text(), re.M)[1]
-        self.assertIn(f"weavon {version}", subprocess.run([program, "--version"], capture_output=True,
-                                                         text=True, check=True).stdout)
+        self.check_program(weavon_program())
+
+    def check_program(self, *program):
+        banner = subprocess.run([*program, "--version"], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(banner.split()[:2], ["weavon", source_version()])
         for shell in ("bash", "zsh", "fish"):
-            result = subprocess.run([program, "completions", shell], capture_output=True, text=True)
+            result = subprocess.run([*program, "completions", shell], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, shell)
             self.assertIn("weavon", result.stdout)
         with tempfile.TemporaryDirectory() as temp:
             Path(temp, "hello.md").write_text("# Hello\n\nSome *text*.\n")
-            subprocess.run([program, "hello.md", "-o", "hello.html"], cwd=temp, check=True)
+            subprocess.run([*program, "hello.md", "-o", "hello.html"], cwd=temp, check=True)
             html = Path(temp, "hello.html").read_text()
             self.assertIn('<h1 id="hello">Hello</h1>', html)
             self.assertIn("<em>text</em>", html)
+
+    def test_program_check_needs_the_source_version(self):
+        version = source_version()
+        for banner in (version, f"{version}1", f"{version}.0", "0.0.0"):
+            with self.subTest(banner=banner):
+                stand_in = self.temp / "weavon.py"
+                stand_in.write_text(
+                    "import sys\n"
+                    "command = sys.argv[1:]\n"
+                    "if command[0] == '--version':\n"
+                    f"    print('weavon {banner} (stand-in)')\n"
+                    "elif command[0] == 'completions':\n"
+                    "    print('complete weavon', command[1])\n"
+                    "else:\n"
+                    """    open(command[2], 'w').write('<h1 id="hello">Hello</h1>\\n<p>Some <em>text</em>.</p>\\n')\n"""
+                )
+                if banner == version:
+                    self.check_program(sys.executable, str(stand_in))
+                else:
+                    with self.assertRaisesRegex(AssertionError, re.escape(f"'{banner}'")):
+                        self.check_program(sys.executable, str(stand_in))
 
     def test_scoop_manifest(self):
         manifest = json.loads(SCOOP.read_text(encoding="utf-8"))
@@ -485,12 +543,15 @@ class PackagingTest(unittest.TestCase):
 
     def test_update_writes_every_hash_and_the_version(self):
         tag = "v0.4.0"
+        formula_path = self.packaging / "homebrew" / "weavon.rb"
+        old_version = re.search(r'version "([^"]+)"', formula_path.read_text()).group(1)
+        self.assertNotEqual(old_version, "0.4.0")
         sums = self.sums(tag)
         paths = self.update.update(tag, sums, self.packaging)
         self.assertEqual(len(paths), 2)
-        formula = (self.packaging / "homebrew" / "weavon.rb").read_text()
+        formula = formula_path.read_text()
         self.assertIn('version "0.4.0"', formula)
-        self.assertNotIn("v0.3.0", formula)
+        self.assertNotIn(f"v{old_version}", formula)
         for target in self.update.HOMEBREW_TARGETS:
             name = self.update.archive_name(tag, target)
             digest = hashlib.sha256(name.encode()).hexdigest()
@@ -640,7 +701,7 @@ class LinuxPackageTest(unittest.TestCase):
         self.assertIn('cargo deb -p weavon-cli --target "$TARGET" --profile dist --no-build --no-strip', run)
         self.assertIn('cargo generate-rpm -p crates/weavon-cli --target "$TARGET" --profile dist', run)
 
-    def test_ci_builds_and_inspects_both_packages_like_the_release_job(self):
+    def test_ci_builds_both_packages_like_the_release_job(self):
         steps = load_yaml(CI_WORKFLOW)["jobs"]["dist-check"]["steps"]
         names = [step.get("name") for step in steps]
         ci = steps[names.index(CI_LINUX_PACKAGE_STEP)]
@@ -652,11 +713,32 @@ class LinuxPackageTest(unittest.TestCase):
         self.assertEqual(re.findall(install, ci["run"]), re.findall(install, release))
         self.assertEqual(set(re.findall(r'"\$dist/([^"]+)"', ci["run"])) - {"weavon"},
                          set(re.findall(r'"\$dist/([^"]+)"', release)) - {"weavon"})
-        self.assertIn("cargo deb -p weavon-cli --profile dist --no-build --no-strip", ci["run"])
-        self.assertIn("cargo generate-rpm -p crates/weavon-cli --profile dist", ci["run"])
-        for inspect in ("dpkg-deb --info", "dpkg-deb --contents", "edabeedb", "rpm -qpl"):
-            with self.subTest(inspect=inspect):
-                self.assertIn(inspect, ci["run"])
+        self.assertIn('cargo deb -p weavon-cli --profile dist --no-build --no-strip --output "$out/weavon.deb"', ci["run"])
+        self.assertIn('cargo generate-rpm -p crates/weavon-cli --profile dist --output "$out/weavon.rpm"', ci["run"])
+
+    def test_ci_gates_the_packages_that_dist_check_built(self):
+        jobs = load_yaml(CI_WORKFLOW)["jobs"]
+        steps = jobs["dist-check"]["steps"]
+        names = [step.get("name") for step in steps]
+        upload = steps[names.index(CI_LINUX_PACKAGE_STEP) + 1]
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["if"], steps[names.index(CI_LINUX_PACKAGE_STEP)]["if"])
+        self.assertIn("matrix.features == 'default'", upload["if"])
+        self.assertEqual(jobs["dist-check"]["strategy"]["matrix"]["features"].count("default"), 1)
+        uploads = [step for job in jobs.values() for step in job.get("steps", [])
+                   if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+                   and step.get("with", {}).get("name") == upload["with"]["name"]]
+        self.assertEqual(uploads, [upload], "one step of one matrix leg uploads the packages")
+        self.assertEqual(upload["with"]["path"], "target/linux-packages/weavon.*")
+        job = jobs["linux-packages"]
+        self.assertEqual(job["needs"], "dist-check")
+        self.assertNotIn("if", job)
+        self.assertFalse([step for step in job["steps"] if "cargo" in step.get("run", "")], "the job reuses the packages of dist-check")
+        (download,) = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/download-artifact@")]
+        self.assertEqual(download["with"]["name"], upload["with"]["name"])
+        gate = job["steps"][-1]["run"]
+        self.assertIn("--profile linux-packages", gate)
+        self.assertIn(f'--assets {download["with"]["path"]}', gate)
 
     def test_packages_are_checksummed_and_published(self):
         run = self.package_step["run"]
@@ -716,6 +798,18 @@ class VSCodeTest(unittest.TestCase):
         self.assertIn("createDiagnosticCollection", self.source)
         self.assertIn("registerDocumentFormattingEditProvider", self.source)
         self.assertIn("onDidSaveTextDocument", self.source)
+
+    def test_readme_links_work_in_the_package(self):
+        """vsce turns a relative link into a repository link below plugins/vscode, so a link out of the folder breaks."""
+        blob = self.manifest["repository"]["url"].removesuffix(".git") + "/blob/main/"
+        readme = (VSCODE / "README.md").read_text(encoding="utf-8")
+        for link in re.findall(r"\]\(([^)\s]+)\)", readme):
+            with self.subTest(link=link):
+                if link.startswith(blob):
+                    self.assertTrue((ROOT / link.removeprefix(blob).split("#")[0]).is_file())
+                elif not link.startswith(("https://", "#")):
+                    path = (VSCODE / link.split("#")[0]).resolve()
+                    self.assertTrue(path.is_relative_to(VSCODE) and path.is_file())
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_extension_runs(self):
@@ -819,6 +913,7 @@ DEPRECATED_FORM_PATTERNS = (
     re.compile(r"""(?:--compat(?:\s*=|\s+)|WEAVON_COMPAT\s*=\s*)['"]?pandoc-3\."""),
     re.compile(r"(?i)(?:^|[\s`\"'(])-AsPandoc(?:\b|:)"),
     re.compile(r"""--pdf-(?:standard|check)(?:\s*=|\s+)['"]?(?:a-2[bu]|ua-1)\b"""),
+    re.compile(r"weavon setup --(?:as-pandoc|unlink)\b"),
 )
 HISTORY_EXEMPT_DOCS = {
     "CHANGELOG.md",
@@ -864,8 +959,105 @@ def find_deprecated_form_hits(root: Path) -> list[str]:
     return hits
 
 
+C_ABI_BUILD = re.compile(r"^[ \t]*cargo build\b.* -p weavon-c\b.*$", re.M)
+BUILD_VARIABLE = re.compile(r"(RUSTFLAGS|RUSTC\w*|CARGO_(?!TERM_)\w+|CC\w*|CFLAGS\w*|AR_\w+|MACOSX_DEPLOYMENT_TARGET|WEAVON_\w+)=")
+SKIPPED_TARGETS = re.compile(r"^!endsWith\(matrix\.target, '([^']+)'\)$")
+
+
+def c_abi_builds(workflow: dict) -> dict[str, list[tuple[str, dict, str]]]:
+    """Each weavon-c build step of a workflow by target, as (job, variables, script)."""
+    builds: dict[str, list[tuple[str, dict, str]]] = {}
+    for name, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            if not C_ABI_BUILD.search(step.get("run", "")):
+                continue
+            skipped = None
+            if "if" in step:
+                match = SKIPPED_TARGETS.match(step["if"])
+                assert match, f"teach c_abi_builds the condition of {name}: {step['if']}"
+                skipped = match.group(1)
+            for entry in job["strategy"]["matrix"]["include"]:
+                if skipped and entry["target"].endswith(skipped):
+                    continue
+                def expand(match: re.Match) -> str:
+                    key = match.group(1).removeprefix("matrix.")
+                    return str(entry[key]) if match.group(1).startswith("matrix.") else match.group(0)
+                env = {**workflow.get("env", {}), **job.get("env", {}), **step.get("env", {})}
+                env = {key: EXPRESSION.sub(expand, str(value)) for key, value in env.items()}
+                builds.setdefault(entry["target"], []).append((name, env, step["run"]))
+    return builds
+
+
+def c_abi_build(env: dict, script: str) -> list[str]:
+    """Runs a step up to its weavon-c build and returns the cargo arguments and the build variables."""
+    stub = 'cargo() { printf "arg %s\\n" "$@"; env; }\n'
+    script = stub + script[: C_ABI_BUILD.search(script).end()]
+    fixed = {"PATH": os.environ["PATH"], "HOME": "/home/runner", "GITHUB_WORKSPACE": "/work"}
+    result = subprocess.run(["bash", "-e", "-c", script], env={**fixed, **env}, cwd=ROOT, capture_output=True, text=True, check=True)
+    lines = result.stdout.splitlines()
+    return [line for line in lines if line.startswith("arg ")] + sorted(filter(BUILD_VARIABLE.match, lines))
+
+
+def c_abi_differences(release: dict, publish: dict) -> list[str]:
+    """Each wheel library of publish.yml that is not built as the release library of release.yml."""
+    released, published = c_abi_builds(release), c_abi_builds(publish)
+    problems = [] if published else ["publish.yml has no weavon-c build"]
+    for target, builds in sorted(published.items()):
+        if len(released.get(target, [])) != 1:
+            problems.append(f"release.yml has {len(released.get(target, []))} weavon-c builds for {target}, not 1")
+            continue
+        expected = c_abi_build(*released[target][0][1:])
+        for job, env, script in builds:
+            actual = c_abi_build(env, script)
+            if actual != expected:
+                problems.append(f"{target}: publish.yml job {job} builds weavon-c with {actual}, release.yml with {expected}")
+    return problems
+
+
+class CAbiFlagsTest(unittest.TestCase):
+    """The weavon-c library of each wheel gets the features, profile and flags of the release library."""
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("bash") is None:
+            raise unittest.SkipTest("the weavon-c build steps need bash")
+        cls.release = load_yaml(RELEASE_WORKFLOW)
+        cls.publish = load_yaml(PUBLISH_WORKFLOW)
+
+    def test_each_wheel_library_is_built_as_the_release_library(self):
+        self.assertEqual(c_abi_differences(self.release, self.publish), [])
+        self.assertEqual(len(c_abi_builds(self.publish)), 5)
+
+    def test_a_changed_wheel_build_is_a_difference(self):
+        def without_zopfli(workflow):
+            del workflow["env"]["WEAVON_ZOPFLI"]
+
+        def edit_scripts(old, new):
+            def edit(workflow):
+                for job in workflow["jobs"].values():
+                    for step in job.get("steps", []):
+                        if C_ABI_BUILD.search(step.get("run", "")):
+                            step["run"] = step["run"].replace(old, new)
+            return edit
+
+        changes = {
+            "outliner flag": (edit_scripts(" -Cllvm-args=-machine-outliner-reruns=1", ""), "aarch64-apple-darwin"),
+            "feature": (edit_scripts("-p weavon-c", "-p weavon-c --features x"), "x86_64-unknown-linux-gnu"),
+            "profile": (edit_scripts("--profile dist-lib", "--profile dist"), "x86_64-pc-windows-msvc"),
+            "static CRT": (edit_scripts("+crt-static", "-crt-static"), "x86_64-pc-windows-msvc"),
+            "deployment target": (edit_scripts("TARGET=13.0", "TARGET=14.0"), "x86_64-apple-darwin"),
+            "workflow variable": (without_zopfli, "aarch64-unknown-linux-gnu"),
+        }
+        for label, (change, target) in changes.items():
+            with self.subTest(label):
+                publish = copy.deepcopy(self.publish)
+                change(publish)
+                problems = c_abi_differences(self.release, publish)
+                self.assertTrue(any(problem.startswith(f"{target}:") for problem in problems), problems)
+
+
 class CanonicalFormsTest(unittest.TestCase):
-    """User-facing docs and CLI help use canonical `--compat=pandoc` and `weavon setup --as-pandoc`."""
+    """User-facing docs and CLI help use canonical `--compat=pandoc` and `weavon setup pandoc`."""
 
     def test_no_old_compat_or_as_pandoc_forms_in_docs_and_help(self):
         hits = find_deprecated_form_hits(ROOT)
@@ -883,6 +1075,8 @@ class CanonicalFormsTest(unittest.TestCase):
             "weavon --pdf-standard=a-2u doc.md -o doc.pdf",
             "weavon --pdf-standard ua-1 doc.md -o doc.pdf",
             "weavon --pdf-check a-2b doc.md -o doc.pdf",
+            "weavon setup --as-pandoc",
+            "weavon setup --unlink --dir ~/bin",
         ]
         with tempfile.TemporaryDirectory() as tmp:
             temp_root = Path(tmp)

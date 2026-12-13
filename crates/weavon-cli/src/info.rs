@@ -2,7 +2,7 @@
 //! printing of the default files.
 
 use weavon::ast::SortCold as _;
-use weavon::{CompatMode, Result, format_extensions};
+use weavon::{CompatMode, FormatId, Result, format_extensions};
 
 use crate::cli::{HIGHLIGHT_STYLES, InfoCommand, Shell};
 use crate::subsystem;
@@ -181,7 +181,7 @@ pub fn sort_extensions(names: &mut [&str]) {
 /// Returns the output of `--list-extensions` for a format.
 pub fn list_extensions(format: &str) -> Result<String> {
     // PDF output goes through another writer, so Pandoc has no extensions for `pdf`.
-    let (default, supported) = (format != "pdf")
+    let (default, supported) = (format != FormatId::Pdf)
         .then(|| format_extensions(format))
         .flatten()
         .ok_or_else(|| {
@@ -205,20 +205,30 @@ pub fn list_extensions(format: &str) -> Result<String> {
 
 /// Returns the name of the default template of an output format.
 pub(crate) fn template_name(format: &str) -> String {
-    let name = match format {
-        "html" => "html5",
-        "epub" => "epub3",
-        "docx" => "openxml",
-        "odt" | "fodt" => "opendocument",
-        "docbook" => "docbook5",
-        "jats" => "jats_archiving",
-        "gfm" | "commonmark" | "commonmark_x" => "commonmark",
-        "markdown_strict" | "markdown_phpextra" | "markdown_github" | "markdown_mmd" => "markdown",
-        "asciidoctor" | "asciidoc_legacy" => "asciidoc",
-        "beamer" => "beamer",
-        "bbcode_fluxbb" | "bbcode_hubzilla" | "bbcode_phpbb" | "bbcode_steam"
-        | "bbcode_xenforo" => "bbcode",
-        other => other,
+    let name = match FormatId::from_name(format) {
+        Some(FormatId::Html) => "html5",
+        Some(FormatId::Epub) => "epub3",
+        Some(FormatId::Docx) => "openxml",
+        Some(FormatId::Odt | FormatId::Fodt) => "opendocument",
+        Some(FormatId::Docbook) => "docbook5",
+        Some(FormatId::Jats) => "jats_archiving",
+        Some(FormatId::Gfm | FormatId::Commonmark | FormatId::CommonmarkX) => "commonmark",
+        Some(
+            FormatId::MarkdownStrict
+            | FormatId::MarkdownPhpextra
+            | FormatId::MarkdownGithub
+            | FormatId::MarkdownMmd,
+        ) => "markdown",
+        Some(FormatId::Asciidoctor | FormatId::AsciidocLegacy) => "asciidoc",
+        Some(FormatId::Beamer) => "beamer",
+        Some(
+            FormatId::BbcodeFluxbb
+            | FormatId::BbcodeHubzilla
+            | FormatId::BbcodePhpbb
+            | FormatId::BbcodeSteam
+            | FormatId::BbcodeXenforo,
+        ) => "bbcode",
+        _ => format,
     };
     if name.is_empty() {
         return "templates/default".to_owned();

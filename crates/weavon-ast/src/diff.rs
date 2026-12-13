@@ -54,7 +54,7 @@ use std::fmt;
 use std::mem::discriminant;
 
 use crate::align::{
-    Budget, Edit, MIN_SIMILARITY_PERCENT, NoteBodies, SearchLimits, SpacelessTokens,
+    BlockHashes, Budget, Edit, MIN_SIMILARITY_PERCENT, NoteBodies, SearchLimits, SpacelessTokens,
     StructuralHash, contains_spaceless_script, dice_percent, key, myers, word_bag, word_count,
 };
 use crate::walk::Walkable;
@@ -169,6 +169,7 @@ fn run(
     check: &mut dyn FnMut() -> bool,
 ) -> (DiffResult, bool) {
     let mut differ = Differ {
+        hashes: BlockHashes::new(NoteBodies::Hash),
         options,
         words_added: 0,
         words_removed: 0,
@@ -231,21 +232,29 @@ impl<T> Copy for Step<'_, T> {}
 /// Aligns two lists. `pair` tells if an old item and a new item between two
 /// matches are one changed item. Its last argument is `true` when the gap has
 /// exactly one old item and one new item. `unequal` tells that the lists are
-/// known to differ, so that two lists of one item need no comparison.
+/// known to differ, so that two lists of one item need no comparison. With
+/// `hashes`, two items whose hashes differ need no deep comparison.
 fn align<'a, T: PartialEq + StructuralHash>(
     old: &'a [T],
     new: &'a [T],
     pair: &mut dyn FnMut(&T, &T, bool) -> bool,
     budget: &mut Budget<'_>,
+    mut hashes: Option<&mut BlockHashes<'a>>,
     unequal: bool,
 ) -> Vec<Step<'a, T>> {
-    // Comparing or hashing a nested item walks its whole tree, so a known
-    // difference saves a walk at each level of a deep tree.
     let known = unequal && old.len() == 1 && new.len() == 1;
     let shorter = if known { 0 } else { old.len().min(new.len()) };
-    let prefix = (0..shorter).take_while(|&i| old[i] == new[i]).count();
+    let mut equal = |a: &'a T, b: &'a T| {
+        hashes
+            .as_deref_mut()
+            .is_none_or(|hashes| hashes.key(a) == hashes.key(b))
+            && a == b
+    };
+    let prefix = (0..shorter)
+        .take_while(|&i| equal(&old[i], &new[i]))
+        .count();
     let suffix = (0..shorter - prefix)
-        .take_while(|&i| old[old.len() - 1 - i] == new[new.len() - 1 - i])
+        .take_while(|&i| equal(&old[old.len() - 1 - i], &new[new.len() - 1 - i]))
         .count();
     let (n, m) = (old.len() - prefix - suffix, new.len() - prefix - suffix);
     budget.spend(old.len() + new.len());
@@ -262,13 +271,16 @@ fn align<'a, T: PartialEq + StructuralHash>(
     } else if m == 0 {
         vec![Edit::Old; n]
     } else {
-        let keys = |items: &[T]| -> Vec<u64> {
+        let mut keys = |items: &'a [T]| -> Vec<u64> {
             if known {
                 return Vec::new();
             }
             items
                 .iter()
-                .map(|item| key(item, NoteBodies::Hash))
+                .map(|item| match hashes.as_deref_mut() {
+                    Some(hashes) => hashes.key(item),
+                    None => key(item, NoteBodies::Hash),
+                })
                 .collect()
         };
         let (old_keys, new_keys) = (keys(old_mid), keys(new_mid));
@@ -415,7 +427,9 @@ struct Counts {
     modified: usize,
 }
 
-struct Differ<'o, 'c> {
+struct Differ<'d, 'o, 'c> {
+    /// The hashes of the blocks of the two documents.
+    hashes: BlockHashes<'d>,
     options: &'o DiffOptions,
     words_added: usize,
     words_removed: usize,
@@ -424,7 +438,7 @@ struct Differ<'o, 'c> {
     budget: Budget<'c>,
 }
 
-impl Differ<'_, '_> {
+impl<'d> Differ<'d, '_, '_> {
     fn mark(&self, class: &str) -> Attr {
         let mut attributes = Vec::new();
         if let Some(author) = &self.options.author {
@@ -449,16 +463,27 @@ impl Differ<'_, '_> {
     }
 
     /// Diffs two block lists. `unequal` tells that they are known to differ.
-    fn blocks(&mut self, old: &[Block], new: &[Block], unequal: bool) -> (Vec<Block>, Counts) {
+    fn blocks(
+        &mut self,
+        old: &'d [Block],
+        new: &'d [Block],
+        unequal: bool,
+    ) -> (Vec<Block>, Counts) {
         let mut pair = |a: &Block, b: &Block, one_to_one: bool| {
             discriminant(a) == discriminant(b)
                 && (one_to_one || similar(std::slice::from_ref(a), std::slice::from_ref(b)))
         };
         let mut out = Vec::with_capacity(new.len());
         let mut counts = Counts::default();
-        // Two lists of one block pair them only when they differ.
-        let one = old.len() == 1 && new.len() == 1;
-        for step in align(old, new, &mut pair, &mut self.budget, unequal) {
+        let pair_differs = old.len() == 1 && new.len() == 1;
+        for step in align(
+            old,
+            new,
+            &mut pair,
+            &mut self.budget,
+            Some(&mut self.hashes),
+            unequal,
+        ) {
             if !self.budget.spend(1) && self.budget.stopped() {
                 break;
             }
@@ -477,7 +502,7 @@ impl Differ<'_, '_> {
                 }
                 Step::Pair(old_block, new_block) => {
                     let before = self.changes;
-                    self.changed_block(old_block, new_block, &mut out, one);
+                    self.changed_block(old_block, new_block, &mut out, pair_differs);
                     if self.changes > before {
                         counts.modified += 1;
                     } else {
@@ -489,7 +514,13 @@ impl Differ<'_, '_> {
         (out, counts)
     }
 
-    fn changed_block(&mut self, old: &Block, new: &Block, out: &mut Vec<Block>, unequal: bool) {
+    fn changed_block(
+        &mut self,
+        old: &'d Block,
+        new: &'d Block,
+        out: &mut Vec<Block>,
+        unequal: bool,
+    ) {
         let word_level = self.options.word_level;
         let block = match (old, new) {
             (Block::Para(a), Block::Para(b)) if word_level => Block::Para(self.inlines(a, b)),
@@ -521,23 +552,35 @@ impl Differ<'_, '_> {
         out.push(block);
     }
 
-    fn items(&mut self, old: &[Vec<Block>], new: &[Vec<Block>], unequal: bool) -> Vec<Vec<Block>> {
+    fn items(
+        &mut self,
+        old: &'d [Vec<Block>],
+        new: &'d [Vec<Block>],
+        unequal: bool,
+    ) -> Vec<Vec<Block>> {
         let mut pair = |a: &Vec<Block>, b: &Vec<Block>, one_to_one: bool| {
             one_to_one || similar(a.as_slice(), b.as_slice())
         };
-        let one = old.len() == 1 && new.len() == 1;
-        align(old, new, &mut pair, &mut self.budget, unequal)
-            .into_iter()
-            .map(|step| match step {
-                Step::Same(item) => item.clone(),
-                Step::Old(item) => vec![self.removed_blocks(item)],
-                Step::New(item) => vec![self.added_blocks(item)],
-                Step::Pair(a, b) => self.blocks(a, b, one).0,
-            })
-            .collect()
+        let pair_differs = old.len() == 1 && new.len() == 1;
+        align(
+            old,
+            new,
+            &mut pair,
+            &mut self.budget,
+            Some(&mut self.hashes),
+            unequal,
+        )
+        .into_iter()
+        .map(|step| match step {
+            Step::Same(item) => item.clone(),
+            Step::Old(item) => vec![self.removed_blocks(item)],
+            Step::New(item) => vec![self.added_blocks(item)],
+            Step::Pair(a, b) => self.blocks(a, b, pair_differs).0,
+        })
+        .collect()
     }
 
-    fn table(&mut self, old: &Table, new: &Table) -> Table {
+    fn table(&mut self, old: &'d Table, new: &'d Table) -> Table {
         let bodies = old
             .bodies
             .iter()
@@ -570,28 +613,35 @@ impl Differ<'_, '_> {
 
     /// Aligns table rows. A deleted or inserted row keeps its cells, and the
     /// content of each cell is in a mark.
-    fn rows(&mut self, old: &[Row], new: &[Row]) -> Vec<Row> {
+    fn rows(&mut self, old: &'d [Row], new: &'d [Row]) -> Vec<Row> {
         let mut pair = |a: &Row, b: &Row, _: bool| a.cells.len() == b.cells.len();
-        align(old, new, &mut pair, &mut self.budget, false)
-            .into_iter()
-            .map(|step| match step {
-                Step::Same(row) => row.clone(),
-                Step::Old(row) => self.marked_row(row, false),
-                Step::New(row) => self.marked_row(row, true),
-                Step::Pair(a, b) => Row {
-                    attr: b.attr.clone(),
-                    cells: a
-                        .cells
-                        .iter()
-                        .zip(&b.cells)
-                        .map(|(old_cell, cell)| Cell {
-                            content: self.blocks(&old_cell.content, &cell.content, false).0,
-                            ..cell_without_content(cell)
-                        })
-                        .collect(),
-                },
-            })
-            .collect()
+        align(
+            old,
+            new,
+            &mut pair,
+            &mut self.budget,
+            Some(&mut self.hashes),
+            false,
+        )
+        .into_iter()
+        .map(|step| match step {
+            Step::Same(row) => row.clone(),
+            Step::Old(row) => self.marked_row(row, false),
+            Step::New(row) => self.marked_row(row, true),
+            Step::Pair(a, b) => Row {
+                attr: b.attr.clone(),
+                cells: a
+                    .cells
+                    .iter()
+                    .zip(&b.cells)
+                    .map(|(old_cell, cell)| Cell {
+                        content: self.blocks(&old_cell.content, &cell.content, false).0,
+                        ..cell_without_content(cell)
+                    })
+                    .collect(),
+            },
+        })
+        .collect()
     }
 
     fn marked_row(&mut self, row: &Row, added: bool) -> Row {
@@ -633,7 +683,7 @@ impl Differ<'_, '_> {
 
     fn inlines_aligned(&mut self, old: &[Inline], new: &[Inline], merge_strs: bool) -> Vec<Inline> {
         let mut pair = |a: &Inline, b: &Inline, _: bool| same_inline_shape(a, b);
-        let steps = absorb_spaces(align(old, new, &mut pair, &mut self.budget, false));
+        let steps = absorb_spaces(align(old, new, &mut pair, &mut self.budget, None, false));
         let mut out = Vec::with_capacity(new.len());
         let mut deleted: Vec<Inline> = Vec::new();
         let mut inserted: Vec<Inline> = Vec::new();

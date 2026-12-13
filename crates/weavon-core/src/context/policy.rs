@@ -330,6 +330,7 @@ fn fetch_dyn(
     inner: &mut dyn Host,
     policy: &CapabilityPolicy,
     request: &FetchRequest<'_>,
+    idle_timeout: Option<std::time::Duration>,
 ) -> Result<FetchResponse> {
     if !inner.supports_single_hop_fetch() {
         return Err(Error::Http {
@@ -339,7 +340,7 @@ fn fetch_dyn(
     }
     super::net::follow_redirects(
         request,
-        |hop| inner.fetch(hop),
+        |hop| inner.fetch_with_idle(hop, idle_timeout),
         |url| check_url(policy, url),
     )
 }
@@ -569,7 +570,15 @@ impl<H: Host> Host for PolicyHost<H> {
     /// host that cannot give a redirect response without following it
     /// ([`Host::supports_single_hop_fetch`]) gets no request.
     fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
-        fetch_dyn(&mut self.inner, &self.policy, request)
+        self.fetch_with_idle(request, Some(FetchRequest::DEFAULT_IDLE_TIMEOUT))
+    }
+
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        fetch_dyn(&mut self.inner, &self.policy, request, idle_timeout)
     }
 
     fn current_time(&mut self) -> Timestamp {

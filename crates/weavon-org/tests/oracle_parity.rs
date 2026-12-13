@@ -88,11 +88,13 @@ fn write_org_with_wrap(
             &mut |path| Err(io::Error::other(format!("Missing partial {path}."))),
         )?);
     }
-    let mut text = writer.write(doc, &options, &mut Context::pure())?;
-    if !standalone {
+    let mut text = writer
+        .write(doc, &options, &mut Context::pure())?
+        .into_string();
+    if !standalone && !text.ends_with('\n') {
         text.push('\n');
     }
-    Ok(text.into_string())
+    Ok(text)
 }
 
 fn difference(expected: &Value, actual: &Value, path: &str) -> Option<String> {
@@ -396,6 +398,73 @@ fn review_writer_parity() -> TestResult {
     let input = write_org(&read_native(native)?, false)?;
     assert!(check_reader("M3 writer round trip", &input)?.0);
 
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.14 oracle."]
+fn final_line_break_parity() -> TestResult {
+    for native in [
+        "[]",
+        r#"[Para [Str "a"]]"#,
+        r#"[Para [Str "a"],Para [Str "b"]]"#,
+    ] {
+        for standalone in [false, true] {
+            let mut args = vec!["-f", "native", "-t", "org", "--columns=80"];
+            if standalone {
+                args.push("-s");
+            }
+            assert_eq!(
+                write_org(&read_native(native)?, standalone)?,
+                oracle(&args, native)?,
+                "{native} standalone={standalone}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires the sourced Weavon environment and the Pandoc 3.14 oracle."]
+fn heading_edge_parity() -> TestResult {
+    use weavon_core::WrapOption;
+
+    let tag = r#"Span ("",["tag"],[("tag-name","t")]) [SmallCaps [Str "t"]]"#;
+    let mut failures = Vec::new();
+    for heading in [
+        r#"[SoftBreak,Str "a"]"#,
+        r#"[SoftBreak,Str "a",SoftBreak,Str "b"]"#,
+        r#"[Str "a",SoftBreak]"#,
+        r#"[Space,SoftBreak,Str "a"]"#,
+        r#"[SoftBreak,Space,Str "a"]"#,
+        r#"[SoftBreak,SoftBreak,Str "a"]"#,
+        r#"[Str "a",Space,SoftBreak,Str "b"]"#,
+        r#"[SoftBreak]"#,
+        r#"[SoftBreak,Str "a",Space,TAG]"#,
+        r#"[Str "a",SoftBreak,Str "b",Space,TAG]"#,
+    ] {
+        let heading = heading.replace("TAG", tag);
+        let native =
+            format!("[Para [Str \"x\"],Header 2 (\"id\",[],[]) {heading},Para [Str \"y\"]]");
+        let doc = read_native(&native)?;
+        for (name, wrap) in [
+            ("auto", WrapOption::WrapAuto),
+            ("none", WrapOption::WrapNone),
+            ("preserve", WrapOption::WrapPreserve),
+        ] {
+            let expected = oracle(
+                &["-f", "native", "-t", "org", &format!("--wrap={name}")],
+                &native,
+            )?;
+            let actual = write_org_with_wrap(&doc, false, wrap)?;
+            if actual != expected {
+                failures.push(format!(
+                    "{heading} --wrap={name}: {expected:?} != {actual:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
     Ok(())
 }
 

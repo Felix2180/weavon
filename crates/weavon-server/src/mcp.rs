@@ -22,11 +22,12 @@ use weavon::lint::{LintOptions, lint_document};
 use weavon::pipeline::{PipelineOptions, convert_bytes, read_bytes};
 use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
 use weavon::{
-    CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, HtmlMathMethod,
-    LOCAL_SERVER_INPUT, Limits, NetworkPolicy, Output, PolicyHost, Reader, Result as WResult,
-    WrapOption, WriterOptions, formats, render_json,
+    CapabilityPolicy, CompatMode, ConfiguredNativeHost, Context, ConversionLimits, HtmlMathMethod,
+    LOCAL_SERVER_INPUT, NetworkPolicy, Output, PolicyHost, Reader, Result as WResult, WrapOption,
+    WriterOptions, formats, render_json,
 };
 use weavon_archive::media::{base64_decode, base64_encode};
+use weavon_core::FormatId;
 
 use crate::rpc::{self, Call, INVALID_PARAMS, METHOD_NOT_FOUND, quote as q};
 use crate::worker::Isolation;
@@ -64,7 +65,7 @@ pub struct McpConfig {
     pub token: Option<String>,
     /// The time limit of one tool call.
     pub timeout: Duration,
-    /// The largest input file in bytes. [`Limits::local_server`] sets the
+    /// The largest input file in bytes. [`ConversionLimits::local_server`] sets the
     /// other limits of a call from this value.
     pub max_input: u64,
     /// The memory limit of one tool call in a child process. `None` is
@@ -108,10 +109,11 @@ impl McpConfig {
     }
 
     /// Returns the largest response, in bytes. It holds one output of the
-    /// output limit of [`Limits::local_server`] in which each byte has the longest
+    /// output limit of [`ConversionLimits::local_server`] in which each byte has the longest
     /// JSON escape, and 1 MiB for the other members.
     pub fn max_response(&self) -> usize {
-        let bytes = Limits::local_server(self.max_input)
+        let bytes = ConversionLimits::local_server(self.max_input)
+            .limits
             .max_output_size
             .saturating_mul(FRAME_BYTES_PER_INPUT_BYTE)
             .saturating_add(FRAME_ROOM);
@@ -332,7 +334,7 @@ impl McpServer {
             }
         };
         context.set_compat_mode(CompatMode::Native);
-        context.limits = Limits::local_server(self.config.max_input);
+        context.set_conversion_limits(ConversionLimits::local_server(self.config.max_input));
         context.set_deadline(deadline);
         context
     }
@@ -460,7 +462,7 @@ impl McpServer {
         }
         let (bytes, name) = self.source(a, cx)?;
         options.from = Some(input_format(a, &bytes, name.as_deref())?);
-        if to == "pdf" {
+        if to == FormatId::Pdf {
             return pdf(&bytes, name.as_deref().unwrap_or_default(), &options, cx)
                 .map(|(pdf, _)| Out::Blob(pdf, "application/pdf"))
                 .map_err(text);
@@ -478,11 +480,18 @@ impl McpServer {
                 );
             }
         }
-        let to = match a.str("format").unwrap_or("markdown") {
-            "chunks" => return self.chunk(a, cx),
-            "markdown" => "llm-markdown",
-            "json" => "json",
-            other => return Err(weavon_data::concat3("unknown extract format `", other, "`")),
+        let format = a.str("format").unwrap_or("markdown");
+        let to = match FormatId::from_name(format) {
+            Some(FormatId::Markdown) => "llm-markdown",
+            Some(FormatId::Json) => "json",
+            _ if format == "chunks" => return self.chunk(a, cx),
+            _ => {
+                return Err(weavon_data::concat3(
+                    "unknown extract format `",
+                    format,
+                    "`",
+                ));
+            }
         };
         let (bytes, name) = self.source(a, cx)?;
         let mut options = self.options(a, to);
@@ -649,17 +658,18 @@ fn is_http_url(text: &str) -> bool {
 
 fn is_html_format(name: &str) -> bool {
     matches!(
-        name,
-        "html"
-            | "html4"
-            | "html5"
-            | "xhtml"
-            | "revealjs"
-            | "slidy"
-            | "slideous"
-            | "s5"
-            | "dzslides"
-    )
+        FormatId::from_name(name),
+        Some(
+            FormatId::Html
+                | FormatId::Html4
+                | FormatId::Html5
+                | FormatId::Revealjs
+                | FormatId::Slidy
+                | FormatId::Slideous
+                | FormatId::S5
+                | FormatId::Dzslides
+        )
+    ) || name == "xhtml"
 }
 
 fn output(output: Output, to: &str) -> Out {
@@ -671,7 +681,12 @@ fn output_with_standalone(output: Output, to: &str, is_standalone: bool) -> Out 
         Output::Text(text) => {
             let mut text = text.into_string();
             let name = formats::format_spec_with_mode(to, CompatMode::Native).name;
-            if is_standalone && matches!(name.as_str(), "html" | "html4" | "html5" | "xhtml") {
+            if is_standalone
+                && (matches!(
+                    FormatId::from_name(name.as_str()),
+                    Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
+                ) || name.as_str() == "xhtml")
+            {
                 text = crate::convert::fill_empty_html_title(text);
             }
             if !text.is_empty() && !text.ends_with('\n') && is_html_format(&name) {
@@ -681,13 +696,15 @@ fn output_with_standalone(output: Output, to: &str, is_standalone: bool) -> Out 
         }
         Output::Binary(bytes) => Out::Blob(
             bytes,
-            match to {
-                "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "pptx" => {
+            match FormatId::from_name(to) {
+                Some(FormatId::Docx) => {
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                }
+                Some(FormatId::Pptx) => {
                     "application/vnd.openxmlformats-officedocument.presentationml.presentation"
                 }
-                "odt" => "application/vnd.oasis.opendocument.text",
-                "epub" | "epub3" | "epub2" => "application/epub+zip",
+                Some(FormatId::Odt) => "application/vnd.oasis.opendocument.text",
+                Some(FormatId::Epub | FormatId::Epub3 | FormatId::Epub2) => "application/epub+zip",
                 _ => "application/octet-stream",
             },
         ),

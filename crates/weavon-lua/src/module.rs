@@ -22,6 +22,10 @@ use crate::utils;
 use crate::walk::{Filter, Subject, apply_fully, check_node, walk_blocks_and_inlines};
 use crate::{formats, json, path, text};
 
+mod attributes;
+
+use attributes::attributes;
+
 /// The chunk name of the prelude. A traceback leaves out the frames of
 /// this chunk.
 const PRELUDE_NAME: &str = "[weavon]";
@@ -286,12 +290,15 @@ pub(crate) fn name_argument(arguments: &[Value], index: usize) -> Peek<String> {
     }
 }
 
+fn one(value: Value) -> Peek<Vec<Value>> {
+    Ok(vec![value])
+}
+
 /// Runs one operation of the prelude. The first argument is its name.
 fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
     let operation = name_argument(arguments, 0)?;
     let rest = arguments.get(1..).unwrap_or_default();
     let lua = cx.lua;
-    let one = |value: Value| Ok(vec![value]);
     match operation.as_str() {
         "typename" => {
             let value = argument(rest, 0);
@@ -319,28 +326,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             crate::repl::banner_stdout(lua);
             Ok(Vec::new())
         }
-        "error" => {
-            let op = name_argument(rest, 0)?;
-            match op.as_str() {
-                "get" => one(Value::Nil),
-                "set" => Err(PeekError::string_error(
-                    "Cannot set unknown property.".into(),
-                )),
-                "tostring" => match argument(rest, 1) {
-                    Value::UserData(ud) => {
-                        let err = ud
-                            .borrow::<crate::log::LuaError>()
-                            .map_err(|_| mismatch("PandocError", &Value::UserData(ud.clone())))?;
-                        one(Value::String(err.0.clone()))
-                    }
-                    other => Err(mismatch("PandocError", &other)),
-                },
-                other => Err(PeekError::throw(format!(
-                    "internal error: unknown error operation {}",
-                    other
-                ))),
-            }
-        }
+        "error" => error_operation(rest),
         "construct" => {
             let name = name_argument(rest, 0)?;
             let call = Call {
@@ -354,26 +340,7 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             }
             one(value)
         }
-        "get" => {
-            let object = argument(rest, 0);
-            let key = name_argument(rest, 1)?;
-            let cached = match &object {
-                Value::UserData(userdata) => cache_of(userdata).is_some_and(|t| !t.is_empty()),
-                _ => false,
-            };
-            // The getter of Pandoc reads the object with its cached
-            // properties first, so a bad cached value gives its error here.
-            let value = if cached {
-                let type_name = node_type_name(&object).unwrap_or("");
-                let node = cx.object(type_name, &object).map_err(PeekError::thrown)?;
-                get_property(lua, &node, &key)?
-            } else {
-                with_node(&object, |node| get_property(lua, node, &key))
-                    .transpose()?
-                    .unwrap_or(Value::Nil)
-            };
-            one(value)
-        }
+        "get" => get_operation(cx, rest),
         "method" => {
             let type_name = name_argument(rest, 0)?;
             let name = name_argument(rest, 1)?;
@@ -383,109 +350,12 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             let type_name = name_argument(rest, 0)?;
             method(cx, &type_name, "walk", rest.get(1..).unwrap_or_default()).and_then(one)
         }
-        "eq" => {
-            let (first, second) = (argument(rest, 0), argument(rest, 1));
-            let type_name = node_type_name(&first)
-                .or_else(|| node_type_name(&second))
-                .unwrap_or("");
-            let read = |value: &Value| match cx.object(type_name, value) {
-                Ok(node) => Ok(Some(node)),
-                Err(err) if err.is_failure() => Ok(None),
-                Err(thrown) => Err(thrown),
-            };
-            let (first, second) = (read(&first)?, read(&second)?);
-            one(Value::Boolean(first.is_some() && first == second))
-        }
-        "tostring" => {
-            let value = argument(rest, 0);
-            let type_name = node_type_name(&value).unwrap_or("");
-            if type_name == "ListAttributes"
-                && let Value::UserData(ref data) = value
-            {
-                return one(push::text(
-                    lua,
-                    &format!("ListAttributes: {:p}", data.to_pointer()),
-                )?);
-            }
-            if type_name == "Version" {
-                let call = Call {
-                    cx,
-                    name: "",
-                    arguments: rest,
-                };
-                let parts = call.required(0, "version", |v| version(cx, v))?;
-                let text = show_version(&parts);
-                return one(push::text(lua, &text)?);
-            }
-            let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
-            let text = show_node(&node, cx.max_depth)?.unwrap_or_default();
-            one(push::text(lua, &text)?)
-        }
-        "concat" => {
-            let call = Call {
-                cx,
-                name: "",
-                arguments: rest,
-            };
-            let first = call.spandoc(0, "a")?;
-            let second = call.spandoc(1, "b")?;
-            let mut meta = first.data().meta.clone();
-            meta.0.extend(
-                second
-                    .data()
-                    .meta
-                    .0
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone())),
-            );
-            let mut blocks =
-                Vec::with_capacity(first.data().blocks.len() + second.data().blocks.len());
-            blocks.extend(first.data().blocks.iter().cloned());
-            blocks.extend(second.data().blocks.iter().cloned());
-            let merged = SPandoc::new(cx, SPandocData { meta, blocks })?;
-            one(push::spandoc(lua, &merged)?)
-        }
+        "eq" => eq_operation(cx, rest),
+        "tostring" => tostring_operation(cx, rest),
+        "concat" => concat_operation(cx, rest),
         "attributes" => attributes(cx, rest),
         "version" => versions(cx, rest),
-        "list_walk" | "list_clone" | "list_show" => {
-            let kind = name_argument(rest, 0)?;
-            let call = Call {
-                cx,
-                name: "",
-                arguments: rest.get(1..).unwrap_or_default(),
-            };
-            let node = if kind == "Inlines" {
-                ListNode::Inlines(call.sinlines(0, "self")?)
-            } else {
-                ListNode::Blocks(call.sblocks(0, "self")?)
-            };
-            match (operation.as_str(), node) {
-                ("list_show", ListNode::Inlines(items)) => one(push::text(
-                    lua,
-                    &show_inlines(&inlines_to_ast(&items), cx.max_depth),
-                )?),
-                ("list_show", ListNode::Blocks(items)) => one(push::text(
-                    lua,
-                    &show_blocks(&blocks_to_ast(&items), cx.max_depth),
-                )?),
-                ("list_clone", ListNode::Inlines(items)) => one(push::sinlines(lua, &items)?),
-                ("list_clone", ListNode::Blocks(items)) => one(push::sblocks(lua, &items)?),
-                (_, ListNode::Inlines(mut items)) => {
-                    let filter = Filter::peek(&call.argument(1))?;
-                    walking(cx, || {
-                        walk_blocks_and_inlines(cx, &filter, Subject::Inlines(&mut items))
-                    })?;
-                    one(push::sinlines(lua, &items)?)
-                }
-                (_, ListNode::Blocks(mut items)) => {
-                    let filter = Filter::peek(&call.argument(1))?;
-                    walking(cx, || {
-                        walk_blocks_and_inlines(cx, &filter, Subject::Blocks(&mut items))
-                    })?;
-                    one(push::sblocks(lua, &items)?)
-                }
-            }
-        }
+        "list_walk" | "list_clone" | "list_show" => list_operation(cx, &operation, rest),
         "stringify" => one(push::text(lua, &stringify_value(cx, &argument(rest, 0))?)?),
         "utils" => {
             let name = name_argument(rest, 0)?;
@@ -544,6 +414,158 @@ fn dispatch(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
             "internal error: unknown operation {}",
             other
         ))),
+    }
+}
+
+fn error_operation(rest: &[Value]) -> Peek<Vec<Value>> {
+    let op = name_argument(rest, 0)?;
+    match op.as_str() {
+        "get" => one(Value::Nil),
+        "set" => Err(PeekError::string_error(
+            "Cannot set unknown property.".into(),
+        )),
+        "tostring" => match argument(rest, 1) {
+            Value::UserData(ud) => {
+                let err = ud
+                    .borrow::<crate::log::LuaError>()
+                    .map_err(|_| mismatch("PandocError", &Value::UserData(ud.clone())))?;
+                one(Value::String(err.0.clone()))
+            }
+            other => Err(mismatch("PandocError", &other)),
+        },
+        other => Err(PeekError::throw(format!(
+            "internal error: unknown error operation {}",
+            other
+        ))),
+    }
+}
+
+fn get_operation(cx: &Cx, rest: &[Value]) -> Peek<Vec<Value>> {
+    let lua = cx.lua;
+    let object = argument(rest, 0);
+    let key = name_argument(rest, 1)?;
+    let cached = match &object {
+        Value::UserData(userdata) => cache_of(userdata).is_some_and(|t| !t.is_empty()),
+        _ => false,
+    };
+    // The getter of Pandoc reads the object with its cached
+    // properties first, so a bad cached value gives its error here.
+    let value = if cached {
+        let type_name = node_type_name(&object).unwrap_or("");
+        let node = cx.object(type_name, &object).map_err(PeekError::thrown)?;
+        get_property(lua, &node, &key)?
+    } else {
+        with_node(&object, |node| get_property(lua, node, &key))
+            .transpose()?
+            .unwrap_or(Value::Nil)
+    };
+    one(value)
+}
+
+fn eq_operation(cx: &Cx, rest: &[Value]) -> Peek<Vec<Value>> {
+    let (first, second) = (argument(rest, 0), argument(rest, 1));
+    let type_name = node_type_name(&first)
+        .or_else(|| node_type_name(&second))
+        .unwrap_or("");
+    let read = |value: &Value| match cx.object(type_name, value) {
+        Ok(node) => Ok(Some(node)),
+        Err(err) if err.is_failure() => Ok(None),
+        Err(thrown) => Err(thrown),
+    };
+    let (first, second) = (read(&first)?, read(&second)?);
+    one(Value::Boolean(first.is_some() && first == second))
+}
+
+fn tostring_operation(cx: &Cx, rest: &[Value]) -> Peek<Vec<Value>> {
+    let lua = cx.lua;
+    let value = argument(rest, 0);
+    let type_name = node_type_name(&value).unwrap_or("");
+    if type_name == "ListAttributes"
+        && let Value::UserData(ref data) = value
+    {
+        return one(push::text(
+            lua,
+            &format!("ListAttributes: {:p}", data.to_pointer()),
+        )?);
+    }
+    if type_name == "Version" {
+        let call = Call {
+            cx,
+            name: "",
+            arguments: rest,
+        };
+        let parts = call.required(0, "version", |v| version(cx, v))?;
+        let text = show_version(&parts);
+        return one(push::text(lua, &text)?);
+    }
+    let node = cx.object(type_name, &value).map_err(PeekError::thrown)?;
+    let text = show_node(&node, cx.max_depth)?.unwrap_or_default();
+    one(push::text(lua, &text)?)
+}
+
+fn concat_operation(cx: &Cx, rest: &[Value]) -> Peek<Vec<Value>> {
+    let lua = cx.lua;
+    let call = Call {
+        cx,
+        name: "",
+        arguments: rest,
+    };
+    let first = call.spandoc(0, "a")?;
+    let second = call.spandoc(1, "b")?;
+    let mut meta = first.data().meta.clone();
+    meta.0.extend(
+        second
+            .data()
+            .meta
+            .0
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let mut blocks = Vec::with_capacity(first.data().blocks.len() + second.data().blocks.len());
+    blocks.extend(first.data().blocks.iter().cloned());
+    blocks.extend(second.data().blocks.iter().cloned());
+    let merged = SPandoc::new(cx, SPandocData { meta, blocks })?;
+    one(push::spandoc(lua, &merged)?)
+}
+
+fn list_operation(cx: &Cx, operation: &str, rest: &[Value]) -> Peek<Vec<Value>> {
+    let lua = cx.lua;
+    let kind = name_argument(rest, 0)?;
+    let call = Call {
+        cx,
+        name: "",
+        arguments: rest.get(1..).unwrap_or_default(),
+    };
+    let node = if kind == "Inlines" {
+        ListNode::Inlines(call.sinlines(0, "self")?)
+    } else {
+        ListNode::Blocks(call.sblocks(0, "self")?)
+    };
+    match (operation, node) {
+        ("list_show", ListNode::Inlines(items)) => one(push::text(
+            lua,
+            &show_inlines(&inlines_to_ast(&items), cx.max_depth),
+        )?),
+        ("list_show", ListNode::Blocks(items)) => one(push::text(
+            lua,
+            &show_blocks(&blocks_to_ast(&items), cx.max_depth),
+        )?),
+        ("list_clone", ListNode::Inlines(items)) => one(push::sinlines(lua, &items)?),
+        ("list_clone", ListNode::Blocks(items)) => one(push::sblocks(lua, &items)?),
+        (_, ListNode::Inlines(mut items)) => {
+            let filter = Filter::peek(&call.argument(1))?;
+            walking(cx, || {
+                walk_blocks_and_inlines(cx, &filter, Subject::Inlines(&mut items))
+            })?;
+            one(push::sinlines(lua, &items)?)
+        }
+        (_, ListNode::Blocks(mut items)) => {
+            let filter = Filter::peek(&call.argument(1))?;
+            walking(cx, || {
+                walk_blocks_and_inlines(cx, &filter, Subject::Blocks(&mut items))
+            })?;
+            one(push::sblocks(lua, &items)?)
+        }
     }
 }
 
@@ -649,153 +671,6 @@ fn method(cx: &Cx, type_name: &str, name: &str, arguments: &[Value]) -> Peek<Val
         }
     }
     Ok(new_object(lua, node)?)
-}
-
-/// The operations of an `AttributeList` object.
-fn attributes(cx: &Cx, arguments: &[Value]) -> Peek<Vec<Value>> {
-    let lua = cx.lua;
-    let operation = name_argument(arguments, 0)?;
-    let object = argument(arguments, 1);
-    let Some(pairs) = attribute_list_pairs(&object) else {
-        return Err(mismatch("AttributeList", &object).thrown());
-    };
-    let key = argument(arguments, 2);
-    let pair_value = |pair: &(Text, Text)| -> Peek<Value> {
-        let items = vec![push::text(lua, &pair.0)?, push::text(lua, &pair.1)?];
-        Ok(Value::Table(push::seq(lua, items)?))
-    };
-    match operation.as_str() {
-        "len" => Ok(vec![Value::Integer(pairs.len() as i64)]),
-        "pairs" => {
-            let mut items = Vec::with_capacity(pairs.len());
-            for pair in &pairs {
-                items.push(pair_value(pair)?);
-            }
-            Ok(vec![Value::Table(push::seq(lua, items)?)])
-        }
-        "index" => match &key {
-            Value::String(name) => {
-                let name = name.text();
-                match pairs.iter().find(|(k, _)| *k == name) {
-                    Some((_, value)) => Ok(vec![push::text(lua, value)?]),
-                    None => Ok(vec![Value::Nil]),
-                }
-            }
-            Value::Integer(_) | Value::Number(_) => {
-                let index = cx.integral(&key).map_err(PeekError::thrown)?;
-                let item = usize::try_from(index.wrapping_sub(1))
-                    .ok()
-                    .and_then(|index| pairs.get(index));
-                match item {
-                    Some(pair) => Ok(vec![pair_value(pair)?]),
-                    None => Ok(vec![Value::Nil]),
-                }
-            }
-            _ => Ok(vec![Value::Nil]),
-        },
-        "newindex" => {
-            let value = argument(arguments, 3);
-            let updated = set_attribute(cx, pairs, &key, &value)?;
-            set_attribute_list(&object, SAttributeList::new(cx, updated)?);
-            Ok(Vec::new())
-        }
-        other => Err(PeekError::throw(format!(
-            "internal error: unknown operation {}",
-            other
-        ))),
-    }
-}
-
-/// The new value of an attribute: a string, or a pair of a key and a value.
-enum Attribute {
-    Value(Text),
-    Pair(Text, Text),
-}
-
-/// Sets, replaces or removes one attribute, as the `__newindex` function
-/// of `AttributeList` in `pandoc-lua-marshal` does.
-fn set_attribute(
-    cx: &Cx,
-    mut pairs: Vec<(Text, Text)>,
-    key: &Value,
-    value: &Value,
-) -> Peek<Vec<(Text, Text)>> {
-    let call = Call {
-        cx,
-        name: "",
-        arguments: std::slice::from_ref(value),
-    };
-    let new = call.optional(0, "value", |v| match cx.text(v) {
-        Ok(text) => Ok(Attribute::Value(text)),
-        Err(err) if err.is_failure() => {
-            let table = match v {
-                Value::Table(table) => table,
-                other => return Err(mismatch("table", other).thrown()),
-            };
-            let key = cx.text(&push::raw_get_index(table, 1)?)?;
-            let item = cx.text(&push::raw_get_index(table, 2)?)?;
-            Ok(Attribute::Pair(key, item))
-        }
-        Err(thrown) => Err(thrown),
-    })?;
-    let fail = |message: &str| Err(PeekError::throw(message.to_string()));
-    match key {
-        Value::String(name) => {
-            let name = name.text();
-            let position = pairs.iter().position(|(k, _)| *k == name);
-            match (position, new) {
-                (Some(index), None) => {
-                    pairs.remove(index);
-                }
-                (Some(index), Some(Attribute::Value(text))) => {
-                    if let Some(pair) = pairs.get_mut(index) {
-                        pair.1 = text;
-                    }
-                }
-                (None, None) => {}
-                (None, Some(Attribute::Value(text))) => pairs.push((name, text)),
-                (_, Some(Attribute::Pair(..))) => return fail("invalid attribute value"),
-            }
-        }
-        Value::Integer(_) | Value::Number(_) => {
-            let index = cx.integral(key).map_err(PeekError::thrown)?;
-            // The index wraps around as an `Int` of Haskell does, and an
-            // index below 1 means the first pair.
-            let position = usize::try_from(index.wrapping_sub(1).max(0))
-                .ok()
-                .filter(|index| *index < pairs.len());
-            if let Some(index) = position {
-                match new {
-                    None => {
-                        pairs.remove(index);
-                    }
-                    Some(Attribute::Pair(k, v)) => {
-                        if let Some(pair) = pairs.get_mut(index) {
-                            *pair = (k, v);
-                        }
-                    }
-                    Some(Attribute::Value(text)) => {
-                        if let Some(pair) = pairs.get_mut(index) {
-                            pair.1 = text;
-                        }
-                    }
-                }
-            } else {
-                match new {
-                    None => {}
-                    Some(Attribute::Pair(k, v)) => pairs.push((k, v)),
-                    Some(Attribute::Value(_)) => {
-                        return fail(
-                            "trying to set an attribute key-value pair, \
-                             but got a single string instead.",
-                        );
-                    }
-                }
-            }
-        }
-        _ => return fail("invalid attribute key"),
-    }
-    Ok(pairs)
 }
 
 /// The operations of a `Version` object.

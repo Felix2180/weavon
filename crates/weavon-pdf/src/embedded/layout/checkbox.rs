@@ -48,19 +48,8 @@ pub(super) fn measure_text_with_checkboxes(
     font: Font,
     size: f64,
 ) -> f64 {
-    measure_text_with_checkboxes_in(fonts, text, font, size, None)
-}
-
-/// [`measure_text_with_checkboxes`] with the face `family` when it is set.
-pub(super) fn measure_text_with_checkboxes_in(
-    fonts: &mut Fonts,
-    text: &str,
-    font: Font,
-    size: f64,
-    family: Option<usize>,
-) -> f64 {
     if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
-        return fonts.measure_face(text, family, font) * size;
+        return fonts.measure(text, font) * size;
     }
     let mut total = 0.0;
     let mut start = 0;
@@ -97,51 +86,10 @@ pub(super) fn draw_text_with_checkboxes(
     artifact: bool,
     base_dir: Direction,
 ) {
-    draw_text_with_checkboxes_in(
-        fonts,
-        out,
-        text,
-        font,
-        size,
-        color,
-        (x, y),
-        artifact,
-        base_dir,
-        None,
-    )
-}
-
-/// [`draw_text_with_checkboxes`] with the face `family` when it is set.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one text object needs each value"
-)]
-pub(super) fn draw_text_with_checkboxes_in(
-    fonts: &mut Fonts,
-    out: &mut String,
-    text: &str,
-    font: Font,
-    size: f64,
-    color: Rgb,
-    (x, y): (f64, f64),
-    artifact: bool,
-    base_dir: Direction,
-    family: Option<usize>,
-) {
     let has_rtl = base_dir == Direction::Rtl || text.chars().any(is_rtl);
     if !text.chars().any(|c| Checkbox::from_char(c).is_some()) {
         if !has_rtl {
-            fonts.show_in_family(
-                out,
-                text,
-                font,
-                size,
-                color,
-                (x, y),
-                Direction::Ltr,
-                1.0,
-                family,
-            );
+            fonts.show(out, text, font, size, color, (x, y), Direction::Ltr, 1.0);
             return;
         }
         let mut cursor = x;

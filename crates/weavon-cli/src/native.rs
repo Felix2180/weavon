@@ -34,6 +34,11 @@ pub fn offline_env_enabled(value: Option<&str>) -> bool {
     })
 }
 
+/// Returns `true` when `WEAVON_OFFLINE` requests offline mode.
+pub(crate) fn offline_from_env() -> bool {
+    offline_env_enabled(std::env::var(OFFLINE_VARIABLE).ok().as_deref())
+}
+
 /// The Pandoc JSON API version written to external JSON filters in native mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterApiVersion {

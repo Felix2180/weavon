@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use weavon_core::CancelToken;
 
-use crate::http::{Request, Response};
+use crate::http::{Cors, Request, Response};
 
 const HEALTH_TYPE: &str = "application/json; charset=utf-8";
 const METRICS_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -27,13 +27,13 @@ pub(crate) struct ServerMetrics {
 impl ServerMetrics {
     /// Counts a request that a connection worker serves until the guard
     /// drops. A panic or an early return also drops the guard.
-    pub fn enter(&self) -> InFlight<'_> {
+    pub(crate) fn enter(&self) -> InFlight<'_> {
         self.in_flight.fetch_add(1, Ordering::Relaxed);
         InFlight(&self.in_flight)
     }
 
     /// Counts a response with status `status`.
-    pub fn respond(&self, status: u16) {
+    pub(crate) fn respond(&self, status: u16) {
         self.requests.fetch_add(1, Ordering::Relaxed);
         if status >= 400 {
             self.errors.fetch_add(1, Ordering::Relaxed);
@@ -41,22 +41,22 @@ impl ServerMetrics {
     }
 
     /// Counts a job that the conversion pool completed.
-    pub fn convert(&self) {
+    pub(crate) fn convert(&self) {
         self.conversions.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Counts a request that passed its deadline.
-    pub fn timeout(&self) {
+    pub(crate) fn timeout(&self) {
         self.timeouts.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Counts a request that got 503 because a queue was full.
-    pub fn reject(&self) {
+    pub(crate) fn reject(&self) {
         self.rejected.fetch_add(1, Ordering::Relaxed);
     }
 
     #[cfg(test)]
-    pub fn timeouts(&self) -> u64 {
+    pub(crate) fn timeouts(&self) -> u64 {
         self.timeouts.load(Ordering::Relaxed)
     }
 
@@ -136,7 +136,7 @@ struct Jobs {
 
 impl ActiveJobs {
     /// Records `token` until the guard drops.
-    pub fn register(&self, token: &CancelToken) -> Registration<'_> {
+    pub(crate) fn register(&self, token: &CancelToken) -> Registration<'_> {
         let mut jobs = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if jobs.stopped {
             token.cancel();
@@ -148,7 +148,7 @@ impl ActiveJobs {
     }
 
     /// Cancels each recorded token and each token that registers later.
-    pub fn cancel_all(&self) {
+    pub(crate) fn cancel_all(&self) {
         let mut jobs = self.state.lock().unwrap_or_else(|error| error.into_inner());
         jobs.stopped = true;
         for (_, token) in &jobs.tokens {
@@ -182,6 +182,7 @@ pub(crate) fn route(
     request: &Request,
     metrics: &ServerMetrics,
     ready: impl FnOnce() -> bool,
+    cors: Cors<'_>,
 ) -> Option<Response> {
     // The router answers a CORS preflight request.
     if request.method == "OPTIONS" {
@@ -214,9 +215,7 @@ pub(crate) fn route(
         }
         _ => return None,
     };
-    if request.header("origin").is_some() {
-        response.allow_origin();
-    }
+    response.cors(cors);
     Some(response)
 }
 
@@ -263,8 +262,8 @@ mod tests {
             http_1_1: true,
         };
         let metrics = ServerMetrics::default();
-        let ready = route(&request, &metrics, || true).unwrap();
-        let unready = route(&request, &metrics, || false).unwrap();
+        let ready = route(&request, &metrics, || true, Cors::default()).unwrap();
+        let unready = route(&request, &metrics, || false, Cors::default()).unwrap();
         assert_eq!((ready.status, unready.status), (200, 503));
         assert_eq!(
             String::from_utf8_lossy(&unready.body),
@@ -272,6 +271,46 @@ mod tests {
                 r#"{{"status":"unavailable","version":"{}","mode":"native"}}"#,
                 weavon::WEAVON_VERSION
             )
+        );
+    }
+
+    #[test]
+    fn health_and_metrics_cors_headers_follow_allowed_origin() {
+        let request = Request {
+            method: "GET".into(),
+            target: "/healthz".into(),
+            headers: vec![("origin".into(), "https://app.example".into())],
+            body: Vec::new(),
+            keep_alive: false,
+            http_1_1: true,
+        };
+        let metrics = ServerMetrics::default();
+        let blocked = route(&request, &metrics, || true, Cors::default()).unwrap();
+        assert!(
+            blocked
+                .headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("Access-Control-Allow-Origin"))
+        );
+        let allowed = route(
+            &request,
+            &metrics,
+            || true,
+            Cors {
+                origin: Some(crate::http::AllowedOrigin::Exact("https://app.example")),
+                vary: true,
+            },
+        )
+        .unwrap();
+        assert!(allowed.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("Access-Control-Allow-Origin")
+                && value == "https://app.example"
+        }));
+        assert!(
+            allowed
+                .headers
+                .iter()
+                .any(|(name, value)| { name.eq_ignore_ascii_case("Vary") && value == "Origin" })
         );
     }
 

@@ -48,7 +48,7 @@ fn list_with_kind(items: &[Exp], display: bool) -> Result<(String, Option<Kind>)
             kind = Kind::Symbol;
         }
         if value.is_empty() {
-            if matches!(item, Exp::Space(space) if !matches!(space.width, "-0.167em" | "0.333em"))
+            if matches!(item, Exp::Space(space) if !matches!(space.width.as_str(), "-0.167em" | "0.333em"))
                 && !out.is_empty()
             {
                 forced = true;
@@ -204,7 +204,7 @@ fn expression(item: &Exp, display: bool) -> Result<String, Unsupported> {
         Exp::Middle(text) => Ok(format!("mline {}", delimiter(text, true))),
         Exp::Accent { body, mark } => accented(body, mark.mathml, display),
         Exp::Stack { base, under, over } => stack(base, under.as_deref(), over.as_deref(), display),
-        Exp::Space(space) => Ok(match space.width {
+        Exp::Space(space) => Ok(match space.width.as_str() {
             "1.0em" => "~",
             "2.0em" => "~~",
             _ => "",
@@ -228,7 +228,7 @@ fn group(items: &[Exp], display: bool) -> Result<String, Unsupported> {
     // A group that starts with a space, as `\pmod` and `\bmod` give, keeps a
     // space after its brace.
     if let [Exp::Space(space), tail @ ..] = items
-        && !matches!(space.width, "1.0em" | "2.0em" | "-0.167em")
+        && !matches!(space.width.as_str(), "1.0em" | "2.0em" | "-0.167em")
     {
         Ok(format!("{{ {}}}", group_list(tail, display)?))
     } else {
@@ -547,6 +547,7 @@ fn scripts(
             }
         }
     } else {
+        out.truncate(out.trim_end().len());
         script_suffix(&mut out, sub, sup, display)?;
     }
     Ok(out)

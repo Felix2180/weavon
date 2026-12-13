@@ -208,6 +208,15 @@ impl Host for GuardedHost {
         self.host.fetch(request)
     }
 
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        self.check_fetch(request.url)?;
+        self.host.fetch_with_idle(request, idle_timeout)
+    }
+
     fn current_time(&mut self) -> Timestamp {
         self.host.current_time()
     }

@@ -7,7 +7,7 @@ use std::time::Instant;
 use weavon_core::CancelToken;
 
 use crate::channel::{self, Sender as SyncSender};
-use crate::http::{Deadline, ReadError, Request, RequestReader, Response, write_response};
+use crate::http::{Deadline, ReadError, Refusal, Request, RequestReader, Response, write_response};
 use crate::metrics;
 use crate::routes;
 use crate::v1;
@@ -20,18 +20,19 @@ use super::{
 
 pub(super) fn run_conversion(
     job: ConversionJob,
+    timed_out: u16,
     run: impl FnOnce(Request, Deadline, &CancelToken) -> Response,
 ) {
     let cancelled = || job.deadline.remaining().is_zero() || job.cancel.is_cancelled();
     let response = if cancelled() {
-        Response::empty(504)
+        Response::empty(timed_out)
     } else {
         let response = catch_unwind(AssertUnwindSafe(|| {
             run(job.request, job.deadline, &job.cancel)
         }))
         .unwrap_or_else(|_| Response::empty(500));
         if job.cancel.is_cancelled() {
-            Response::empty(504)
+            Response::empty(timed_out)
         } else {
             response
         }
@@ -47,6 +48,18 @@ fn read_error(status: u16, structured: bool) -> Response {
     } else {
         Response::empty(status)
     }
+}
+
+/// Returns the `403 Forbidden` response to a refused request, with the
+/// CORS headers of `request`.
+fn refused(refusal: Refusal, request: &Request, structured: bool, shared: &Shared) -> Response {
+    let mut response = match (refusal, structured) {
+        (Refusal::Host, true) => v1::forbidden_host(),
+        (Refusal::Origin, true) => v1::forbidden_origin(),
+        (_, false) => Response::empty(403),
+    };
+    response.cors(shared.cors(request));
+    response
 }
 
 /// Returns the `503 Service Unavailable` response when a server queue or
@@ -85,12 +98,21 @@ pub(super) fn serve_health_connection(connection: Connection, shared: &Shared) {
         return;
     };
     let is_head = request.method == "HEAD";
-    if let Some(response) = metrics::route(&request, &shared.metrics, || shared.ready()) {
+    let structured = shared.compat.is_native() && v1::handles(&request.target);
+    let response = match shared.refusal(&request) {
+        Some(refusal) => Some(refused(refusal, &request, structured, shared)),
+        None => metrics::route(
+            &request,
+            &shared.metrics,
+            || shared.ready(),
+            shared.cors(&request),
+        ),
+    };
+    if let Some(response) = response {
         shared.metrics.respond(response.status);
         send(&stream, response, is_head, short, conn_deadline, false);
         return;
     }
-    let structured = shared.compat.is_native() && v1::handles(&request.target);
     shared.metrics.reject();
     shared.metrics.respond(503);
     send(
@@ -129,9 +151,10 @@ pub(super) fn serve_connection(
         let wait = first_byte.saturating_duration_since(Instant::now());
         if !reader.wait_for_request(wait, &shared.stopping) {
             if Instant::now() >= first_byte {
+                let status = shared.timeout_status();
                 shared.metrics.timeout();
-                shared.metrics.respond(504);
-                reject_timeout(&stream);
+                shared.metrics.respond(status);
+                reject_timeout(&stream, status);
             }
             return;
         }
@@ -216,22 +239,23 @@ fn serve_request<'a>(
     let deadline = budgets.request;
     let conn_deadline = budgets.conn_deadline;
     let _in_flight = shared.metrics.enter();
+    let native = shared.compat.is_native();
+    let timed_out = shared.timeout_status();
     let respond = |status: u16| {
-        if status == 504 {
+        if status == timed_out {
             shared.metrics.timeout();
         }
         shared.metrics.respond(status);
     };
     if deadline.remaining().is_zero() {
-        respond(504);
-        send_timeout(stream, conn_deadline, true);
+        respond(timed_out);
+        send_timeout(stream, conn_deadline, timed_out);
         return false;
     }
-    let native = shared.compat.is_native();
     let mut request = match reader.head(shared.allow_inline_lua) {
         Ok(request) => request,
         Err(error) => {
-            if let Some(status) = error.status() {
+            if let Some(status) = error.status(native) {
                 respond(status);
                 let response = if error == ReadError::LuaHeaderLimit {
                     v1::lua_header_too_large()
@@ -245,13 +269,19 @@ fn serve_request<'a>(
     };
     let is_head = request.method == "HEAD";
     let structured = native && v1::handles(&request.target);
+    if let Some(refusal) = shared.refusal(&request) {
+        respond(403);
+        let response = refused(refusal, &request, structured, shared);
+        send(stream, response, is_head, deadline, conn_deadline, true);
+        return false;
+    }
     request.body = match reader.body(&request, shared.limits.max_body_bytes) {
         Ok(body) => body,
         Err(error) => {
-            if let Some(status) = error.status() {
+            if let Some(status) = error.status(native) {
                 let mut response = read_error(status, structured);
-                if status == 400 && request.header("origin").is_some() {
-                    response.allow_origin();
+                if status == 400 {
+                    response.cors(shared.cors(&request));
                 }
                 respond(status);
                 send(stream, response, is_head, deadline, conn_deadline, true);
@@ -264,7 +294,14 @@ fn serve_request<'a>(
             *place = shared.reserve_keep_alive();
             place.is_some()
         };
-    if native && let Some(response) = metrics::route(&request, &shared.metrics, || shared.ready()) {
+    if native
+        && let Some(response) = metrics::route(
+            &request,
+            &shared.metrics,
+            || shared.ready(),
+            shared.cors(&request),
+        )
+    {
         respond(response.status);
         return send_reply(
             stream,
@@ -292,8 +329,8 @@ fn serve_request<'a>(
                     shared.metrics.convert();
                 }
                 // A job that stops in the queue or by a cancel gives an empty
-                // 504, and a panic gives an empty 500. A `/v1/` request
-                // always gets a JSON error body.
+                // timeout response, and a panic gives an empty 500. A `/v1/`
+                // request always gets a JSON error body.
                 if structured && response.status >= 400 && response.body.is_empty() {
                     read_error(response.status, structured)
                 } else {
@@ -304,7 +341,7 @@ fn serve_request<'a>(
                 // Stop the conversion at its next check, so that the worker
                 // does not run past the deadline.
                 cancel.cancel();
-                read_error(504, structured)
+                read_error(timed_out, structured)
             }
         },
         Err(_) => {
@@ -416,21 +453,21 @@ pub(super) fn reject_busy(mut stream: &TcpStream) {
     let _ = stream.shutdown(Shutdown::Write);
 }
 
-pub(super) fn reject_timeout(mut stream: &TcpStream) {
+pub(super) fn reject_timeout(mut stream: &TcpStream, status: u16) {
     if stream.set_nonblocking(true).is_ok() {
-        let _ = stream.write(Response::empty(504).head().as_bytes());
+        let _ = stream.write(Response::empty(status).head().as_bytes());
     }
     let _ = stream.shutdown(Shutdown::Write);
 }
 
-fn send_timeout(stream: &TcpStream, conn_deadline: Instant, drain: bool) {
+fn send_timeout(stream: &TcpStream, conn_deadline: Instant, status: u16) {
     let now = Instant::now();
     let end = (now + WRITE_GRACE).min(conn_deadline);
     let Some(limit) = Deadline::until_from(now, end) else {
         let _ = stream.shutdown(Shutdown::Write);
         return;
     };
-    finish_response(stream, Response::empty(504), false, limit, drain);
+    finish_response(stream, Response::empty(status), false, limit, true);
 }
 
 fn finish_response(

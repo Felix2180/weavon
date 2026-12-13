@@ -21,18 +21,18 @@ const MSGH_KEY: &str = "weavon.msgh";
 
 #[allow(unsafe_code, reason = "declares the C functions of `src/bridge.c`")]
 mod ffi {
+    use mlua_sys::lua_State;
+
     unsafe extern "C-unwind" {
-        pub(super) fn weavon_c_wrap(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_c_slot_wrap(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_make_msgh(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_make_getmetatable(state: *mut mlua::ffi::lua_State)
-        -> std::ffi::c_int;
-        pub(super) fn weavon_make_getenv(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_install_ctrl(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_refuse_finalizers(state: *mut mlua::ffi::lua_State)
-        -> std::ffi::c_int;
-        pub(super) fn weavon_track_files(state: *mut mlua::ffi::lua_State) -> std::ffi::c_int;
-        pub(super) fn weavon_close_finalizers(state: *mut mlua::ffi::lua_State);
+        pub(super) fn weavon_c_wrap(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_c_slot_wrap(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_make_msgh(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_make_getmetatable(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_make_getenv(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_install_ctrl(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_refuse_finalizers(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_track_files(state: *mut lua_State) -> std::ffi::c_int;
+        pub(super) fn weavon_close_finalizers(state: *mut lua_State);
     }
 
     unsafe extern "C" {
@@ -67,7 +67,7 @@ unsafe fn write_to_c_buf(msg: &str, buf: *mut c_char, cap: usize) -> usize {
     reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
 )]
 #[unsafe(no_mangle)]
-pub extern "C" fn weavon_check_interrupt_rs(
+pub(crate) extern "C" fn weavon_check_interrupt_rs(
     ctrl: *mut c_void,
     steps: u64,
     buf: *mut c_char,
@@ -94,7 +94,7 @@ pub extern "C" fn weavon_check_interrupt_rs(
     reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
 )]
 #[unsafe(no_mangle)]
-pub extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
+pub(crate) extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
     if ctrl.is_null() {
         return 0;
     }
@@ -114,7 +114,7 @@ pub extern "C" fn weavon_is_stopped_rs(ctrl: *mut c_void) -> std::ffi::c_int {
     reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
 )]
 #[unsafe(no_mangle)]
-pub extern "C" fn weavon_stopped_message_rs(
+pub(crate) extern "C" fn weavon_stopped_message_rs(
     ctrl: *mut c_void,
     buf: *mut c_char,
     cap: usize,
@@ -141,7 +141,7 @@ pub extern "C" fn weavon_stopped_message_rs(
     reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
 )]
 #[unsafe(no_mangle)]
-pub extern "C" fn weavon_check_alloc_rs(
+pub(crate) extern "C" fn weavon_check_alloc_rs(
     ctrl: *mut c_void,
     lua_used: usize,
     extra_bytes: usize,
@@ -164,7 +164,7 @@ pub extern "C" fn weavon_check_alloc_rs(
     reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
 )]
 #[unsafe(no_mangle)]
-pub extern "C" fn weavon_taint_rs(ctrl: *mut c_void) {
+pub(crate) extern "C" fn weavon_taint_rs(ctrl: *mut c_void) {
     if ctrl.is_null() {
         return;
     }
@@ -182,7 +182,7 @@ pub extern "C" fn weavon_taint_rs(ctrl: *mut c_void) {
     reason = "exports an unmangled C symbol that `src/bridge.c` calls with a raw control pointer"
 )]
 #[unsafe(no_mangle)]
-pub extern "C" fn weavon_ctrl_drop_rs(ctrl: *mut c_void) {
+pub(crate) extern "C" fn weavon_ctrl_drop_rs(ctrl: *mut c_void) {
     if ctrl.is_null() {
         return;
     }

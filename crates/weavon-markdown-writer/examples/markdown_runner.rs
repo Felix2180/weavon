@@ -13,13 +13,14 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 use weavon_core::{
-    Context, FormatSpec, LogMessage, ReferenceLocation, TopLevelDivision, WrapOption, WriterOptions,
+    Context, FormatId, FormatSpec, LogMessage, ReferenceLocation, TopLevelDivision, WrapOption,
+    WriterOptions,
 };
 
 fn default_template_name(format: &str) -> &str {
-    match format {
-        "gfm" | "commonmark" | "commonmark_x" => "commonmark",
-        "plain" | "markua" => format,
+    match FormatId::from_name(format) {
+        Some(FormatId::Gfm | FormatId::Commonmark | FormatId::CommonmarkX) => "commonmark",
+        Some(FormatId::Plain | FormatId::Markua) => format,
         _ => "markdown",
     }
 }

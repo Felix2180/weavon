@@ -8,26 +8,17 @@ pub(super) fn node_key(inline: &Inline) -> usize {
     std::ptr::from_ref(inline).addr()
 }
 
-/// Returns the recorded source span of each math node of `blocks`, by the
-/// address of the node.
-pub(super) fn math_spans(blocks: &[Block], context: &Context) -> HashMap<usize, ByteSpan> {
-    let mut spans = HashMap::new();
-    if context.span_table().is_empty() {
-        return spans;
-    }
+/// Returns the path of each math node of `blocks`, by the address of the
+/// node.
+fn math_paths(blocks: &[Block]) -> HashMap<usize, NodePath> {
+    let mut paths = HashMap::new();
     for_each_node(blocks, &mut |path, node| {
-        if let NodeRef::Inline(inline @ Inline::Math(..)) = node
-            && let Some(span) = context
-                .span_table()
-                .entry(path)
-                .filter(|entry| entry.kind.matches(NodeKind::Math))
-                .and_then(|entry| context.source_map().map_reader_span(entry.span))
-        {
-            spans.insert(node_key(inline), span);
+        if let NodeRef::Inline(inline @ Inline::Math(..)) = node {
+            paths.insert(node_key(inline), path.clone());
         }
         true
     });
-    spans
+    paths
 }
 
 /// Returns a short form of a formula for a message.
@@ -43,15 +34,17 @@ pub(super) fn short(tex: &str) -> String {
 
 impl<'d> Layout<'d, '_> {
     /// Lays out a formula with the embedded fonts. Returns `None` and
-    /// gives the warning `W_PDF_MATH_FALLBACK` at `span` when the formula
-    /// does not lay out, so the caller writes its text form.
+    /// gives the warning `W_PDF_MATH_FALLBACK` when the formula does not
+    /// lay out, so the caller writes its text form. `node` is the address
+    /// of the math node (see [`node_key`]). The warning names the path of
+    /// that node, and its recorded source span when there is one.
     pub(super) fn formula(
         &mut self,
         tex: &str,
         display: bool,
         style: &RunStyle,
         measure: bool,
-        span: Option<ByteSpan>,
+        node: usize,
     ) -> Result<Option<MathPiece>> {
         let expanded = self.s.macros.expand(tex);
         let depth = self.ctx.limits.max_nesting_depth.clamp(8, 256);
@@ -89,7 +82,22 @@ impl<'d> Layout<'d, '_> {
                     ]),
                 )
                 .with_help("Check the TeX syntax of the formula.");
-                diagnostic.primary = span;
+                let blocks = self.blocks;
+                let path = self
+                    .math_paths
+                    .get_or_insert_with(|| math_paths(blocks))
+                    .get(&node)
+                    .map(|path| self.s.html.original_path(path));
+                if let Some(path) = path {
+                    diagnostic.primary = self
+                        .ctx
+                        .span_table()
+                        .entry(&path)
+                        .filter(|entry| entry.kind.matches(NodeKind::Math))
+                        .and_then(|entry| self.ctx.source_map().map_reader_span(entry.span));
+                    self.pending_nodes
+                        .insert(self.pending_diagnostics.len(), path);
+                }
                 self.pending_diagnostics.push(diagnostic);
                 Ok(None)
             }

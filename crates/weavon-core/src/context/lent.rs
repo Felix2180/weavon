@@ -122,6 +122,14 @@ impl Host for LentHost {
         self.inner.fetch(request)
     }
 
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        self.inner.fetch_with_idle(request, idle_timeout)
+    }
+
     fn current_time(&mut self) -> Timestamp {
         self.inner.current_time()
     }

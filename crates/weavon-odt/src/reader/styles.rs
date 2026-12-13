@@ -10,7 +10,7 @@ use crate::ns::{FO, OFFICE, STYLE, TEXT, is_el};
 
 /// Vertical script position from `style:text-position`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VerticalPos {
+pub(super) enum VerticalPos {
     /// Normal baseline.
     Normal,
     /// Superscript.
@@ -21,7 +21,7 @@ pub enum VerticalPos {
 
 /// Text formatting properties parsed from `<style:text-properties>`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TextProps {
+pub(super) struct TextProps {
     /// Bold (`fo:font-weight="bold"` or numeric >= 600).
     pub bold: bool,
     /// Italic (`fo:font-style="italic"` or `"oblique"`).
@@ -36,7 +36,7 @@ pub struct TextProps {
 
 /// One `<style:style>` definition.
 #[derive(Debug, Clone, Default)]
-pub struct StyleDef {
+pub(super) struct StyleDef {
     /// Parent style name (`style:parent-style-name`).
     pub parent: Option<String>,
     /// Optional human-readable display name (`style:display-name`).
@@ -55,7 +55,7 @@ pub struct StyleDef {
 
 /// One level of a `<text:list-style>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListLevelKind {
+pub(super) enum ListLevelKind {
     /// Bullet list (`<text:list-level-style-bullet>` or image).
     Bullet,
     /// Numbered list (`<text:list-level-style-number>`).
@@ -71,7 +71,7 @@ pub enum ListLevelKind {
 
 /// A `<text:list-style>` mapping 1-based `text:level` to its level kind.
 #[derive(Debug, Clone, Default)]
-pub struct ListStyle {
+pub(super) struct ListStyle {
     /// Level definitions keyed by 1-based level (kept sorted by level).
     pub levels: Vec<(usize, ListLevelKind)>,
 }
@@ -87,7 +87,7 @@ impl ListStyle {
 
 /// Collected named and automatic styles for an ODF document.
 #[derive(Debug, Clone, Default)]
-pub struct StyleTable {
+pub(super) struct StyleTable {
     /// Paragraph and text styles keyed by `style:name`.
     styles: Vec<(String, StyleDef)>,
     /// List styles keyed by `style:name`.
@@ -99,14 +99,14 @@ pub struct StyleTable {
 const BLOCKQUOTE_MARGIN_MM: f64 = 5.5;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ParagraphFlags {
+pub(super) struct ParagraphFlags {
     pub preformatted: bool,
     pub blockquote: bool,
 }
 
 impl StyleTable {
     /// Loads named and automatic styles, then resolves paragraph properties.
-    pub fn from_roots<'a>(
+    pub(super) fn from_roots<'a>(
         roots: impl IntoIterator<Item = &'a XmlElement>,
         max_depth: usize,
     ) -> Self {
@@ -163,18 +163,18 @@ impl StyleTable {
     /// Returns the direct text formatting properties of `name` (Pandoc's ODT
     /// reader does not inherit `style:text-properties` across parent styles,
     /// except when checking paragraph/span direct properties).
-    pub fn direct_text_props(&self, name: &str) -> TextProps {
+    pub(super) fn direct_text_props(&self, name: &str) -> TextProps {
         self.style_def(name).map(|s| s.text).unwrap_or_default()
     }
 
     /// Returns `true` if `name` is an inline code style (`Source_20_Text` or `Source_Text`).
-    pub fn is_inline_code(&self, name: &str) -> bool {
+    pub(super) fn is_inline_code(&self, name: &str) -> bool {
         matches!(name, "Source_20_Text" | "Source_Text")
     }
 
     /// Returns the named style for `custom-style` under `+styles`, resolving
     /// through automatic styles to the first named style (skipping `Standard`).
-    pub fn custom_style_name(&self, name: &str, max_depth: usize) -> Option<String> {
+    pub(super) fn custom_style_name(&self, name: &str, max_depth: usize) -> Option<String> {
         let mut seen = Vec::new();
         let mut current = name;
         for _ in 0..=max_depth.max(1) {
@@ -200,7 +200,7 @@ impl StyleTable {
     }
 
     /// Returns the cached properties of a paragraph style.
-    pub fn paragraph_flags(&self, name: &str) -> ParagraphFlags {
+    pub(super) fn paragraph_flags(&self, name: &str) -> ParagraphFlags {
         self.paragraph_flags
             .iter()
             .find(|(k, _)| k == name)
@@ -244,7 +244,7 @@ impl StyleTable {
     }
 
     /// Looks up the list level definition for `list_style_name` at 1-based `level`.
-    pub fn list_level(&self, list_style_name: &str, level: usize) -> Option<ListLevelKind> {
+    pub(super) fn list_level(&self, list_style_name: &str, level: usize) -> Option<ListLevelKind> {
         let ls = self
             .list_styles
             .iter()
@@ -400,7 +400,7 @@ fn parse_list_style(el: &XmlElement) -> ListStyle {
 
 /// Parses an ODF/CSS length string (e.g. `"1cm"`, `"0.5in"`, `"15.9pt"`, `"5.5mm"`)
 /// into millimeters.
-pub fn parse_length_mm(raw: &str) -> Option<f64> {
+pub(super) fn parse_length_mm(raw: &str) -> Option<f64> {
     let s = raw.trim();
     let (num_str, factor) = if let Some(n) = s.strip_suffix("mm") {
         (n, 1.0)

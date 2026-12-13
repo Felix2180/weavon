@@ -1,7 +1,7 @@
 use super::*;
 
 impl<'a, 's> ColdInl<'_, 'a, 's> {
-    pub fn caret(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn caret(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.s.byte(self.i + 1) == Some(b'[') && self.ext(Extension::InlineNotes) {
             let open = self.i + 1;
             let Some(close) = self.matching_bracket(open) else {
@@ -71,7 +71,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         false
     }
 
-    pub fn tilde(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn tilde(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.starts_with("~~")
             && self.ext(Extension::Strikeout)
             && self.peek(2) != Some('~')

@@ -13,8 +13,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_versions  # noqa: E402
 
+FIXTURE_VERSION = "9.9.9"
+FIXTURE_TAG = f"v{FIXTURE_VERSION}"
 
-def make_workspace(base: Path, version: str = "0.3.0") -> Path:
+
+def make_workspace(base: Path, version: str = FIXTURE_VERSION) -> Path:
     (base / "bindings/python/native").mkdir(parents=True)
     (base / "bindings/node/native").mkdir(parents=True)
     (base / "plugins/vscode").mkdir(parents=True)
@@ -66,44 +69,44 @@ class VerifyVersionsTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def test_valid_workspace_passes(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
-        version, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
-        self.assertEqual(version, "0.3.0")
+        root = make_workspace(self.tmp)
+        version, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
+        self.assertEqual(version, FIXTURE_VERSION)
         self.assertEqual(errors, [])
 
     def test_planted_wrong_workspace_dependency_pin_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         cargo = root / "Cargo.toml"
         cargo.write_text(
             cargo.read_text(encoding="utf-8").replace(
-                'weavon-ast = { path = "crates/weavon-ast", version = "0.3.0" }',
+                f'weavon-ast = {{ path = "crates/weavon-ast", version = "{FIXTURE_VERSION}" }}',
                 'weavon-ast = { path = "crates/weavon-ast", version = "0.2.0" }',
             ),
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(any("workspace.dependencies.weavon-ast" in e for e in errors), errors)
 
     def test_planted_missing_exact_pin_on_split_crate_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         cargo = root / "Cargo.toml"
         cargo.write_text(
             cargo.read_text(encoding="utf-8").replace(
-                'weavon-ast-core = { path = "crates/weavon-ast-core", version = "=0.3.0" }',
-                'weavon-ast-core = { path = "crates/weavon-ast-core", version = "0.3.0" }',
+                f'weavon-ast-core = {{ path = "crates/weavon-ast-core", version = "={FIXTURE_VERSION}" }}',
+                f'weavon-ast-core = {{ path = "crates/weavon-ast-core", version = "{FIXTURE_VERSION}" }}',
             ),
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(any("workspace.dependencies.weavon-ast-core" in e for e in errors), errors)
 
     def test_planted_wrong_binding_version_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         (root / "bindings/node/package.json").write_text(
             json.dumps({"name": "weavon", "version": "0.2.9"}),
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(any("bindings/node/package.json" in e for e in errors), errors)
 
     def test_planted_prerelease_disallowed_when_publishing(self) -> None:
@@ -112,48 +115,48 @@ class VerifyVersionsTests(unittest.TestCase):
         self.assertTrue(any("prerelease manifest version" in e for e in errors), errors)
 
     def test_planted_plain_string_dep_version_in_crate_manifest_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         (root / "crates/weavon-ast/Cargo.toml").write_text(
             '[package]\nname = "weavon-ast"\nversion.workspace = true\n\n'
             '[dependencies]\nweavon-core = "0.1.0"\n',
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(any("crates/weavon-ast/Cargo.toml [dependencies.weavon-core]" in e for e in errors), errors)
 
     def test_planted_target_dev_dependency_pin_in_crate_manifest_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         (root / "crates/weavon-ast/Cargo.toml").write_text(
             '[package]\nname = "weavon-ast"\nversion.workspace = true\n\n'
             "[target.'cfg(windows)'.dev-dependencies]\n"
             'weavon-core = { path = "../weavon-core", version = "0.1.0" }\n',
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(
             any("target.cfg(windows).dev-dependencies.weavon-core" in e for e in errors),
             errors,
         )
 
     def test_planted_renamed_dependency_in_member_manifest_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         (root / "crates/weavon-ast/Cargo.toml").write_text(
             '[package]\nname = "weavon-ast"\nversion.workspace = true\n\n'
             '[dependencies]\nast = { package = "weavon-ast", path = "../weavon-ast", version = "0.1.0" }\n',
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(any("weavon-ast" in e for e in errors), errors)
 
     def test_planted_renamed_dependency_in_workspace_dependencies_fails(self) -> None:
-        root = make_workspace(self.tmp, "0.3.0")
+        root = make_workspace(self.tmp)
         cargo = root / "Cargo.toml"
         cargo.write_text(
             cargo.read_text(encoding="utf-8")
             + 'ast = { package = "weavon-ast", path = "crates/weavon-ast", version = "0.1.0" }\n',
             encoding="utf-8",
         )
-        _, errors = verify_versions.check_manifests_and_pins(root, expected="0.3.0", tag="v0.3.0")
+        _, errors = verify_versions.check_manifests_and_pins(root, expected=FIXTURE_VERSION, tag=FIXTURE_TAG)
         self.assertTrue(any("weavon-ast" in e for e in errors), errors)
 
     def test_real_repository_passes(self) -> None:

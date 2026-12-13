@@ -1,3 +1,6 @@
+mod elements;
+mod table;
+
 use std::rc::Rc;
 
 use weavon_core::Term;
@@ -19,27 +22,27 @@ pub(super) enum Item {
 }
 
 impl Flow {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::default()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    pub fn depth(&self) -> usize {
+    pub(super) fn depth(&self) -> usize {
         self.shape.depth
     }
 
-    pub fn weight(&self) -> usize {
+    pub(super) fn weight(&self) -> usize {
         self.shape.weight
     }
 
-    pub fn as_slice(&self) -> &[Item] {
+    pub(super) fn as_slice(&self) -> &[Item] {
         &self.items
     }
 
-    pub fn push(&mut self, item: Item) {
+    pub(super) fn push(&mut self, item: Item) {
         let shape = match &item {
             Item::Inline(inline) => inline_shape(inline),
             Item::Block(block) => block_shape(block),
@@ -49,21 +52,21 @@ impl Flow {
         self.items.push(item);
     }
 
-    pub fn append(&mut self, mut flow: Self) {
+    pub(super) fn append(&mut self, mut flow: Self) {
         self.shape.add(flow.shape);
         self.items.append(&mut flow.items);
     }
 
-    pub fn last(&self) -> Option<&Item> {
+    pub(super) fn last(&self) -> Option<&Item> {
         self.items.last()
     }
 
-    pub fn pop(&mut self) -> Option<Item> {
+    pub(super) fn pop(&mut self) -> Option<Item> {
         // The recorded weight and depth remain upper bounds.
         self.items.pop()
     }
 
-    pub fn attach_label(&mut self, id: &str) -> bool {
+    pub(super) fn attach_label(&mut self, id: &str) -> bool {
         let attr = match self.items.last_mut() {
             Some(Item::Block(Block::Header(b))) => &mut b.1,
             Some(Item::Block(Block::Figure(b))) => &mut b.0,
@@ -75,7 +78,7 @@ impl Flow {
         true
     }
 
-    pub fn definition(&mut self, term: Vec<Inline>, definition: Vec<Block>) {
+    pub(super) fn definition(&mut self, term: Vec<Inline>, definition: Vec<Block>) {
         if let Some(Item::Block(Block::DefinitionList(items))) = self.items.last_mut() {
             let mut shape = shapes(term.iter().map(inline_shape));
             shape.add(shapes(definition.iter().map(block_shape)));
@@ -553,6 +556,34 @@ pub(super) fn remove_east_asian_breaks(flow: &mut Flow) {
     });
 }
 
+fn first<'a>(element: &Element<'a>) -> Value<'a> {
+    element.pos.first().cloned().unwrap_or(Value::None)
+}
+
+fn body<'a>(element: &Element<'a>) -> Value<'a> {
+    element.pos.last().cloned().unwrap_or(Value::None)
+}
+
+fn setting<'a>(
+    element: &Element<'a>,
+    defaults: Option<&Scope<'a>>,
+    key: &str,
+) -> Option<Value<'a>> {
+    element
+        .named
+        .get(key)
+        .or_else(|| defaults?.get(key))
+        .cloned()
+}
+
+fn inline(x: Inline) -> Flow {
+    Flow::from([Item::Inline(x)])
+}
+
+fn block(x: Block) -> Flow {
+    Flow::from([Item::Block(x)])
+}
+
 impl<'a> Evaluator<'a, '_> {
     pub(super) fn content(&mut self, value: Value<'a>, depth: usize, pos: usize) -> Result<Flow> {
         if depth == 0 {
@@ -654,18 +685,8 @@ impl<'a> Evaluator<'a, '_> {
 
     fn element_other(&mut self, element: &Element<'a>, depth: usize, pos: usize) -> Result<Flow> {
         let name = element.name.as_str();
-        let first = || element.pos.first().cloned().unwrap_or(Value::None);
-        let body = || element.pos.last().cloned().unwrap_or(Value::None);
-        let defaults = self.settings.get(name).cloned();
-        let setting = |key: &str| {
-            element
-                .named
-                .get(key)
-                .or_else(|| defaults.as_ref()?.get(key))
-                .cloned()
-        };
-        let inline = |x| Flow::from([Item::Inline(x)]);
-        let block = |x| Flow::from([Item::Block(x)]);
+        let settings = self.settings.get(name).cloned();
+        let defaults = settings.as_deref();
         Ok(match name {
             "parbreak" => Flow::from([Item::Paragraph]),
             "linebreak" => inline(Inline::LineBreak),
@@ -682,17 +703,21 @@ impl<'a> Evaluator<'a, '_> {
                 vec![Block::HorizontalRule],
             )),
             "heading" => {
-                let level = setting("level").and_then(|v| v.number()).unwrap_or(1.);
-                let offset = setting("offset").and_then(|v| v.number()).unwrap_or(0.);
+                let level = setting(element, defaults, "level")
+                    .and_then(|v| v.number())
+                    .unwrap_or(1.);
+                let offset = setting(element, defaults, "offset")
+                    .and_then(|v| v.number())
+                    .unwrap_or(0.);
                 block(Block::header(
                     (level + offset) as i64,
                     Attr::default(),
-                    inlines(self.content(body(), depth, pos)?, true),
+                    inlines(self.content(body(element), depth, pos)?, true),
                 ))
             }
             "title" => {
                 if !element.pos.is_empty() {
-                    let title = inlines(self.content(body(), depth, pos)?, true);
+                    let title = inlines(self.content(body(element), depth, pos)?, true);
                     self.meta.0.insert(
                         weavon_core::shared::text_from("title"),
                         MetaValue::MetaInlines(title),
@@ -700,297 +725,58 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 Flow::new()
             }
-            "text" => {
-                let weight = setting("weight").map(|v| self.text(&v, pos)).transpose()?;
-                let style_value = setting("style").map(|v| self.text(&v, pos)).transpose()?;
-                let mut body = self.content(body(), depth, pos)?;
-                if weight.as_deref() == Some("bold") {
-                    body = wrap(body, Inline::Strong);
-                }
-                if style_value.as_deref() == Some("italic") {
-                    body = wrap(body, Inline::Emph);
-                }
-                body
-            }
-            "link" => {
-                let dest = first();
-                let mut url = self.text(&dest, pos)?;
-                if matches!(dest, Value::Label(_)) {
-                    url.insert(0, '#');
-                }
-                let target = Target::new(url.clone(), "");
-                if element.pos.len() <= 1 {
-                    inline(Inline::link(
-                        Attr::default(),
-                        vec![Inline::Str(weavon_core::shared::text_owned(url))],
-                        target,
-                    ))
-                } else {
-                    let mut body = self.content(body(), depth, pos)?;
-                    let trailing = if matches!(body.last(), Some(Item::Inline(Inline::SoftBreak))) {
-                        body.pop()
-                    } else {
-                        None
-                    };
-                    let mut result =
-                        wrap(body, |xs| Inline::link(Attr::default(), xs, target.clone()));
-                    if let Some(trailing) = trailing {
-                        result.push(trailing);
-                    }
-                    result
-                }
-            }
+            "text" => self.text_element(element, defaults, depth, pos)?,
+            "link" => self.link_element(element, depth, pos)?,
             "ref" => {
-                let supp = setting("supplement").unwrap_or(Value::None);
+                let supp = setting(element, defaults, "supplement").unwrap_or(Value::None);
                 inline(reference(
-                    &self.text(&first(), pos)?,
+                    &self.text(&first(element), pos)?,
                     inlines(self.content(supp, depth, pos)?, true),
                 ))
             }
-            "cite" => {
-                let mode = match setting("form")
-                    .map(|v| self.text(&v, pos))
-                    .transpose()?
-                    .as_deref()
-                {
-                    Some("prose") => CitationMode::AuthorInText,
-                    Some("year") => CitationMode::SuppressAuthor,
-                    _ => CitationMode::NormalCitation,
-                };
-                inline(citation(&self.text(&first(), pos)?, mode, vec![]))
-            }
-            "bibliography" => {
-                let path = first();
-                let value = match path {
-                    Value::Array(paths) => {
-                        let mut out = Vec::with_capacity(paths.len());
-                        for path in paths.iter() {
-                            out.push(MetaValue::MetaString(weavon_core::shared::text_owned(
-                                self.text(path, pos)?,
-                            )));
-                        }
-                        MetaValue::MetaList(out)
-                    }
-                    path => MetaValue::MetaString(weavon_core::shared::text_owned(
-                        self.text(&path, pos)?,
-                    )),
-                };
-                self.meta
-                    .0
-                    .insert(weavon_core::shared::text_from("bibliography"), value);
-                let title = setting("title");
-                let title = title
-                    .unwrap_or_else(|| Value::Text(self.context.term(Term::References).into()));
-                Flow::from([
-                    Item::Block(Block::header(
-                        1,
-                        Attr::default(),
-                        inlines(self.content(title, depth, pos)?, true),
-                    )),
-                    Item::Block(Block::div(Attr::new("refs", vec![], vec![]), vec![])),
-                ])
-            }
+            "cite" => self.cite_element(element, defaults, pos)?,
+            "bibliography" => self.bibliography_element(element, defaults, depth, pos)?,
             "raw" => {
-                let lang = setting("lang")
+                let lang = setting(element, defaults, "lang")
                     .map(|v| self.text(&v, pos))
                     .transpose()?
                     .unwrap_or_default();
-                let block = matches!(setting("block"), Some(Value::Bool(true)));
-                Flow::from([raw(&lang, &self.text(&first(), pos)?, block)])
+                let block = matches!(setting(element, defaults, "block"), Some(Value::Bool(true)));
+                Flow::from([raw(&lang, &self.text(&first(element), pos)?, block)])
             }
-            "quote" => {
-                let block_quote = matches!(setting("block"), Some(Value::Bool(true)));
-                let author = setting("attribution");
-                let text = self.content(body(), depth, pos)?;
-                if block_quote {
-                    let mut blocks = finish(text);
-                    if let Some(author) = author {
-                        let mut text = vec![Inline::Str(weavon_core::shared::text_from("—\u{a0}"))];
-                        text.extend(inlines(self.content(author, depth, pos)?, true));
-                        blocks.push(Block::Para(normalize(text, true)));
-                    }
-                    block(Block::BlockQuote(blocks))
-                } else {
-                    wrap(text, |xs| {
-                        Inline::Quoted(QuoteType::DoubleQuote, normalize(xs, true))
-                    })
-                }
-            }
-            "footnote" => inline(Inline::Note(finish(self.content(body(), depth, pos)?))),
-            "image" => {
-                let mut attrs = Vec::new();
-                let alt = setting("alt").unwrap_or(Value::None);
-                for key in ["width", "height"] {
-                    if let Some(Value::Number(size, unit)) = setting(key) {
-                        let value = if unit == "%" {
-                            format!("{size}%")
-                        } else {
-                            format!("{size:?}{unit}")
-                        };
-                        attrs.push((
-                            weavon_core::shared::text_from(key),
-                            weavon_core::shared::text_owned(value),
-                        ));
-                    }
-                }
-                let mut path = self.text(&first(), pos)?;
-                if !path.starts_with('/')
-                    && let Some((directory, _)) = self.path.rsplit_once('/')
-                {
-                    path = weavon_data::concat3(directory, "/", &path);
-                }
-                inline(Inline::image(
-                    Attr::new("", vec![], attrs),
-                    inlines(self.content(alt, depth, pos)?, true),
-                    Target::new(path, ""),
-                ))
-            }
-            "figure" => {
-                let caption = setting("caption").unwrap_or(Value::None);
-                let content = finish(self.content(first(), depth, pos)?);
-                let caption = Caption {
-                    short: None,
-                    long: finish(self.content(caption, depth, pos)?),
-                };
-                if let [Block::Table(_)] = content.as_slice() {
-                    let mut content = content;
-                    if let Some(Block::Table(mut table)) = content.pop() {
-                        table.caption = caption;
-                        block(Block::Table(table))
-                    } else {
-                        Flow::new()
-                    }
-                } else {
-                    block(Block::figure(Attr::default(), caption, content))
-                }
-            }
-            "box" | "align" | "rotate" => {
-                let attr = match name {
-                    "box" => Attr::new("", vec![weavon_core::shared::text_from("box")], vec![]),
-                    "align" => Attr::new(
-                        "",
-                        vec![],
-                        vec![(
-                            weavon_core::shared::text_from("align"),
-                            weavon_ast::Text::from(self.text(&first(), pos)?),
-                        )],
-                    ),
-                    _ => {
-                        let angle = match setting("angle").unwrap_or_else(first) {
-                            Value::Number(angle, "deg") => Some(angle),
-                            Value::Number(angle, "rad") => Some(angle.to_degrees()),
-                            _ => None,
-                        };
-                        let attrs = angle
-                            .map(|angle| {
-                                (
-                                    weavon_core::shared::text_from("angle"),
-                                    weavon_core::shared::text_owned(weavon_ast::json::show_double(
-                                        angle,
-                                    )),
-                                )
-                            })
-                            .into_iter()
-                            .collect();
-                        Attr::new("", vec![weavon_core::shared::text_from("rotate")], attrs)
-                    }
-                };
-                let value = if name == "rotate" {
-                    match setting("body").unwrap_or_else(body) {
-                        value @ (Value::Content(_)
-                        | Value::Element(_)
-                        | Value::Text(_)
-                        | Value::Builtin(_)) => value,
-                        _ => Value::None,
-                    }
-                } else {
-                    body()
-                };
-                let body = self.content(value, depth, pos)?;
-                if body.as_slice().iter().any(|i| matches!(i, Item::Block(_))) {
-                    block(Block::div(attr, finish(body)))
-                } else if name == "rotate" && body.as_slice().is_empty() {
-                    inline(Inline::span(attr, vec![]))
-                } else {
-                    wrap(body, |xs| Inline::span(attr.clone(), xs))
-                }
-            }
+            "quote" => self.quote_element(element, defaults, depth, pos)?,
+            "footnote" => inline(Inline::Note(finish(self.content(
+                body(element),
+                depth,
+                pos,
+            )?))),
+            "image" => self.image_element(element, defaults, depth, pos)?,
+            "figure" => self.figure_element(element, defaults, depth, pos)?,
+            "box" | "align" | "rotate" => self.box_element(element, defaults, depth, pos)?,
             "block" => {
                 let mut result = Flow::from([Item::Paragraph]);
-                result.append(self.content(body(), depth, pos)?);
+                result.append(self.content(body(element), depth, pos)?);
                 result.push(Item::Paragraph);
                 result
             }
             "columns" | "rect" | "circle" | "square" => {
-                let attr = if name == "columns" {
-                    Attr::new(
-                        "",
-                        vec![weavon_core::shared::text_from("columns-flow")],
-                        vec![(
-                            weavon_core::shared::text_from("count"),
-                            weavon_ast::Text::from(self.text(&first(), pos)?),
-                        )],
-                    )
-                } else {
-                    Attr::new("", vec![weavon_core::shared::text_from(name)], vec![])
-                };
-                block(Block::div(attr, finish(self.content(body(), depth, pos)?)))
+                self.columns_element(element, depth, pos)?
             }
-            "lower" | "upper" => {
-                let mut text = self.content(body(), depth, pos)?;
-                for item in &mut text.items {
-                    if let Item::Inline(Inline::Str(s)) = item {
-                        let previous = s.len();
-                        *s = if name == "lower" {
-                            s.to_lowercase()
-                        } else {
-                            s.to_uppercase()
-                        };
-                        text.shape.weight = text
-                            .shape
-                            .weight
-                            .saturating_add(s.len().saturating_sub(previous));
-                    }
-                }
-                text
-            }
+            "lower" | "upper" => self.case_element(element, depth, pos)?,
             "label" => inline(Inline::span(
-                Attr::new(self.text(&first(), pos)?, vec![], vec![]),
+                Attr::new(self.text(&first(element), pos)?, vec![], vec![]),
                 vec![],
             )),
             "table" | "grid" => {
-                let cols = setting("columns");
-                let align = setting("align");
+                let cols = setting(element, defaults, "columns");
+                let align = setting(element, defaults, "align");
                 block(Block::Table(Box::new(
                     self.table(element, cols, align, depth, pos)?,
                 )))
             }
-            "list" | "enum" => {
-                let mut items = Vec::new();
-                for value in &element.pos {
-                    items.push(finish(self.content(value.clone(), depth, pos)?));
-                }
-                if name == "list" {
-                    block(Block::BulletList(items))
-                } else {
-                    let attr = self.list_attr(Some(&element.named), defaults.as_deref(), pos)?;
-                    block(Block::ordered_list(attr, items))
-                }
-            }
-            "terms" => {
-                let mut entries = Vec::new();
-                for value in &element.pos {
-                    if let Value::Array(pair) = value
-                        && let [term, body] = pair.as_slice()
-                    {
-                        let term = inlines(self.content(term.clone(), depth, pos)?, true);
-                        let body = finish(self.content(body.clone(), depth, pos)?);
-                        entries.push((term, vec![body]));
-                    }
-                }
-                block(Block::DefinitionList(entries))
-            }
-            "pad" | "place" | "par" => self.content(body(), depth, pos)?,
+            "list" | "enum" => self.list_element(element, defaults, depth, pos)?,
+            "terms" => self.terms_element(element, depth, pos)?,
+            "pad" | "place" | "par" => self.content(body(element), depth, pos)?,
             _ => Flow::new(),
         })
     }
@@ -1032,339 +818,5 @@ impl<'a> Evaluator<'a, '_> {
             }
         }
         Ok(attr)
-    }
-
-    fn table(
-        &mut self,
-        element: &Element<'a>,
-        cols: Option<Value<'a>>,
-        align: Option<Value<'a>>,
-        depth: usize,
-        pos: usize,
-    ) -> Result<Table> {
-        let count = match &cols {
-            Some(Value::Array(widths)) => widths.len(),
-            Some(value) => value.number().unwrap_or(1.) as usize,
-            None => 1,
-        }
-        .max(1);
-        let mut body = Vec::new();
-        let mut head = Vec::new();
-        let mut foot = Vec::new();
-        for value in &element.pos {
-            if let Value::Element(item) = value
-                && let Some((_, name)) = item.name.split_once('.')
-            {
-                match name {
-                    "header" => {
-                        head.extend(item.pos.iter().cloned());
-                        continue;
-                    }
-                    "footer" => {
-                        foot.extend(item.pos.iter().cloned());
-                        continue;
-                    }
-                    "hline" | "vline" => continue,
-                    _ => {}
-                }
-            }
-            body.push(value.clone());
-        }
-        let limit = self.context.limits.max_table_cells;
-        let real_cells = head
-            .len()
-            .saturating_add(body.len())
-            .saturating_add(foot.len());
-        let extra_columns = count.saturating_sub(real_cells);
-        if real_cells > 0 && extra_columns > limit {
-            return Err(crate::BoxError::from(
-                self.fail(pos, "The Typst table exceeds the cell limit."),
-            ));
-        }
-        self.spend(
-            extra_columns.saturating_mul(std::mem::size_of::<ColSpec>()),
-            pos,
-        )?;
-        let mut specs = vec![ColSpec::default(); count];
-        if let Some(Value::Array(widths)) = cols {
-            let total: f64 = widths
-                .iter()
-                .filter_map(|w| match w {
-                    Value::Number(n, "fr") => Some(n),
-                    _ => None,
-                })
-                .sum();
-            if total > 0. && widths.iter().all(|w| matches!(w, Value::Number(_, "fr"))) {
-                for (col, w) in specs.iter_mut().zip(widths.iter()) {
-                    col.width = ColWidth::ColWidth(w.number().unwrap_or(0.) / total);
-                }
-            }
-        }
-        if let Some(align) = align {
-            if let Value::Array(aligns) = align {
-                for (col, value) in specs.iter_mut().zip(aligns.iter()) {
-                    col.align = alignment(&self.text(value, pos)?);
-                }
-            } else {
-                let align = alignment(&self.text(&align, pos)?);
-                for col in &mut specs {
-                    col.align = align;
-                }
-            }
-        }
-        let mut remaining = limit;
-        let mut head = self.table_rows(head, count, 0, &mut remaining, depth, pos)?;
-        let mut body = self.table_rows(body, count, head.len(), &mut remaining, depth, pos)?;
-        let mut foot = self.table_rows(
-            foot,
-            count,
-            head.len() + body.len(),
-            &mut remaining,
-            depth,
-            pos,
-        )?;
-        let all_plain = [&head, &body, &foot].iter().all(|sec| {
-            sec.iter().all(|row| {
-                row.cells
-                    .iter()
-                    .all(|cell| matches!(cell.content.as_slice(), [] | [Block::Para(_)]))
-            })
-        });
-        if all_plain {
-            for sec in [&mut head, &mut body, &mut foot] {
-                for row in sec.iter_mut() {
-                    for cell in &mut row.cells {
-                        if let [Block::Para(xs)] = cell.content.as_mut_slice() {
-                            cell.content = vec![Block::Plain(std::mem::take(xs))];
-                        }
-                    }
-                }
-            }
-        }
-        Ok(Table {
-            col_specs: specs,
-            head: TableHead {
-                rows: head,
-                ..TableHead::default()
-            },
-            bodies: vec![TableBody {
-                body,
-                ..TableBody::default()
-            }],
-            foot: TableFoot {
-                rows: foot,
-                ..TableFoot::default()
-            },
-            ..Table::default()
-        })
-    }
-
-    fn table_cell(&mut self, value: Value<'a>, origin: usize) -> Result<TableCell<'a>> {
-        let Value::Element(cell) = &value else {
-            return Ok(TableCell::automatic(value, origin));
-        };
-        if !matches!(cell.name.as_str(), "table.cell" | "grid.cell") {
-            return Ok(TableCell::automatic(value, origin));
-        }
-        let origin = cell.origin;
-        let integer = |key, span: bool| match cell.named.get(key) {
-            None => Ok(None),
-            Some(Value::Builtin(name)) if !span && name == "auto" => Ok(None),
-            Some(Value::Number(n, ""))
-                if *n >= f64::from(u8::from(span))
-                    && *n < usize::MAX as f64
-                    && n.fract() == 0.0 =>
-            {
-                Ok(Some(*n as usize))
-            }
-            _ => Err(self.fail(
-                origin,
-                &weavon_data::concat3("Invalid Typst cell ", key, "."),
-            )),
-        };
-        Ok(TableCell {
-            x: integer("x", false)?,
-            y: integer("y", false)?,
-            width: integer("colspan", true)?.unwrap_or(1),
-            height: integer("rowspan", true)?.unwrap_or(1),
-            align: match cell.named.get("align") {
-                Some(value) => alignment(&self.text(value, origin)?),
-                None => Alignment::AlignDefault,
-            },
-            value: cell.pos.last().cloned().unwrap_or(Value::None),
-            origin,
-        })
-    }
-
-    fn table_rows(
-        &mut self,
-        items: Vec<Value<'a>>,
-        cols: usize,
-        top: usize,
-        remaining: &mut usize,
-        depth: usize,
-        pos: usize,
-    ) -> Result<Vec<Row>> {
-        // Each slot is empty, covered by a span, or the start of a cell.
-        const COVERED: usize = usize::MAX;
-        let max_rows = remaining.saturating_add(items.len()) / cols;
-        let mut slots = Vec::new();
-        let mut cells = Vec::with_capacity(items.len());
-        for value in items {
-            cells.push(self.table_cell(value, pos)?);
-        }
-        let mut next = 0;
-        // Reserve exact positions, then cells with one coordinate, then automatic cells.
-        for coordinates in [2, 1, 0] {
-            for (index, cell) in cells.iter().enumerate() {
-                if usize::from(cell.x.is_some()) + usize::from(cell.y.is_some()) != coordinates {
-                    continue;
-                }
-                let TableCell {
-                    x,
-                    y,
-                    width,
-                    height,
-                    origin,
-                    ..
-                } = *cell;
-                let too_large = || self.fail(origin, "The Typst table exceeds the cell limit.");
-                if width > cols || x.is_some_and(|x| x > cols - width) {
-                    return Err(crate::BoxError::from(self.fail(
-                        origin,
-                        "The Typst cell column and span exceed the table width.",
-                    )));
-                }
-                let last_row = max_rows.checked_sub(height).ok_or_else(too_large)?;
-                let y = y
-                    .map(|row| {
-                        row.checked_sub(top).ok_or_else(|| {
-                            self.fail(origin, "The Typst cell row is before its table section.")
-                        })
-                    })
-                    .transpose()?;
-                if y.is_some_and(|row| row > last_row) {
-                    return Err(crate::BoxError::from(too_large()));
-                }
-                let limit = (last_row + 1) * cols;
-                let (start, end, step) = match (x, y) {
-                    (Some(x), Some(y)) => (y * cols + x, y * cols + x + 1, 1),
-                    (Some(x), None) => (x, limit, cols),
-                    (None, Some(y)) => (y * cols, (y + 1) * cols, 1),
-                    (None, None) => (next, limit, 1),
-                };
-                let mut location = None;
-                for slot in (start..end).step_by(step) {
-                    if slot % cols > cols - width {
-                        continue;
-                    }
-                    self.work(1, origin)?;
-                    let bottom = slot + (height - 1) * cols;
-                    let mut free = true;
-                    let column = slot % cols;
-                    let row = slot / cols;
-                    for row in row..(row + height).min(slots.len() / cols) {
-                        let offset = row * cols + column;
-                        self.work(width.div_ceil(16), origin)?;
-                        if slots
-                            .get(offset..offset + width)
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|&slot| slot != 0)
-                        {
-                            free = false;
-                            break;
-                        }
-                    }
-                    if free {
-                        location = Some((slot, bottom));
-                        break;
-                    }
-                }
-                let Some((slot, bottom)) = location else {
-                    return Err(if y.is_some() {
-                        crate::BoxError::from(
-                            self.fail(origin, "The requested Typst cell position is occupied."),
-                        )
-                    } else {
-                        crate::BoxError::from(
-                            self.fail(origin, "The Typst table exceeds the cell limit."),
-                        )
-                    });
-                };
-                slots.resize(slots.len().max((bottom / cols + 1) * cols), 0);
-                for offset in (slot..=bottom).step_by(cols) {
-                    slots
-                        .get_mut(offset..offset + width)
-                        .unwrap_or_default()
-                        .fill(COVERED);
-                }
-                slots[slot] = index + 1;
-                if coordinates == 0 {
-                    next = slot + width;
-                }
-            }
-        }
-        // Source cells already use the input budget. Charge gaps and span extensions here.
-        *remaining -= slots.len() - cells.len();
-        let mut rows = Vec::with_capacity(slots.len() / cols);
-        for slots in slots.chunks_exact(cols) {
-            let mut row = Row::default();
-            for &slot in slots {
-                match slot {
-                    COVERED => {}
-                    0 => row.cells.push(Cell::default()),
-                    _ => {
-                        let cell = &mut cells[slot - 1];
-                        let value = std::mem::replace(&mut cell.value, Value::None);
-                        row.cells.push(Cell {
-                            content: finish(self.content(value, depth, cell.origin)?),
-                            align: cell.align,
-                            row_span: cell.height as i64,
-                            col_span: cell.width as i64,
-                            ..Cell::default()
-                        });
-                    }
-                }
-            }
-            rows.push(row);
-        }
-        Ok(rows)
-    }
-}
-
-struct TableCell<'a> {
-    value: Value<'a>,
-    x: Option<usize>,
-    y: Option<usize>,
-    width: usize,
-    height: usize,
-    align: Alignment,
-    origin: usize,
-}
-
-impl<'a> TableCell<'a> {
-    fn automatic(value: Value<'a>, origin: usize) -> Self {
-        Self {
-            value,
-            x: None,
-            y: None,
-            width: 1,
-            height: 1,
-            align: Alignment::AlignDefault,
-            origin,
-        }
-    }
-}
-
-fn alignment(text: &str) -> Alignment {
-    match text
-        .split(" + ")
-        .find(|s| matches!(*s, "left" | "right" | "center"))
-    {
-        Some("left") => Alignment::AlignLeft,
-        Some("right") => Alignment::AlignRight,
-        Some("center") => Alignment::AlignCenter,
-        _ => Alignment::AlignDefault,
     }
 }

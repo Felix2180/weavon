@@ -80,7 +80,7 @@ impl RichText<'_> {
     /// list item. When `list_default` is set (a body placeholder), a
     /// paragraph without `a:buNone` is a bullet item too: it inherits the
     /// bullet of the layout, as in the files of Pandoc and PowerPoint.
-    pub fn body(&self, body: &XmlElement, list_default: bool, output: &mut Vec<Block>) {
+    pub(super) fn body(&self, body: &XmlElement, list_default: bool, output: &mut Vec<Block>) {
         let mut open: Vec<OpenList> = Vec::new();
         for para in body.children_ns(A, "p") {
             let inlines = self.paragraph(para);
@@ -117,7 +117,7 @@ impl RichText<'_> {
 
     /// Returns the blocks of a table cell: one `Plain` for one paragraph,
     /// else one `Para` for each paragraph with content.
-    pub fn cell(&self, body: &XmlElement) -> Vec<Block> {
+    pub(super) fn cell(&self, body: &XmlElement) -> Vec<Block> {
         let mut paragraphs: Vec<_> = body
             .children_ns(A, "p")
             .map(|para| without_end_space(self.paragraph(para)))
@@ -132,7 +132,7 @@ impl RichText<'_> {
 
     /// Returns the inlines of all the paragraphs of `body`, separated by
     /// spaces (for a slide title).
-    pub fn line(&self, body: &XmlElement) -> Vec<Inline> {
+    pub(super) fn line(&self, body: &XmlElement) -> Vec<Inline> {
         let mut inlines = Vec::new();
         for para in body.children_ns(A, "p") {
             let content = self.paragraph(para);

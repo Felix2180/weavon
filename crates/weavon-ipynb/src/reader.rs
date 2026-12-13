@@ -12,7 +12,9 @@ use weavon_ast::{
     json::{JsonKind, JsonValue, parse_value},
     walk::walk_inlines_mut,
 };
-use weavon_core::{Context, Extension, IpynbOutput, MediaItem, ReaderOptions, Result, Sources};
+use weavon_core::{
+    Context, Extension, FormatId, IpynbOutput, MediaItem, ReaderOptions, Result, Sources,
+};
 
 fn required<'a>(map: &Object<'a>, key: &str) -> Result<JsonValue<'a>> {
     map.get(key).copied().ok_or_else(invalid)
@@ -286,7 +288,7 @@ impl Notebook<'_> {
             _ => kind,
         };
         let all = self.options.ipynb_output == IpynbOutput::All
-            || self.options.output_format.as_deref() == Some("ipynb");
+            || self.options.output_format.as_deref() == Some(FormatId::Ipynb.as_str());
         let none = self.options.ipynb_output == IpynbOutput::None;
         let mut attr = Attr::new("", vec!["output".into(), kind.into()], vec![]);
         let blocks = match kind {
@@ -362,13 +364,24 @@ impl Notebook<'_> {
                 if none {
                     data.clear();
                 } else if !all {
-                    let preferred = match self.options.output_format.as_deref() {
+                    let preferred = match self
+                        .options
+                        .output_format
+                        .as_deref()
+                        .and_then(FormatId::from_name)
+                    {
                         Some(
-                            "html" | "html4" | "html5" | "revealjs" | "s5" | "slideous" | "slidy"
-                            | "dzslides",
+                            FormatId::Html
+                            | FormatId::Html4
+                            | FormatId::Html5
+                            | FormatId::Revealjs
+                            | FormatId::S5
+                            | FormatId::Slideous
+                            | FormatId::Slidy
+                            | FormatId::Dzslides,
                         ) => "text/html",
-                        Some("latex" | "beamer") => "text/latex",
-                        Some("markdown") => "text/markdown",
+                        Some(FormatId::Latex | FormatId::Beamer) => "text/latex",
+                        Some(FormatId::Markdown) => "text/markdown",
                         _ => "",
                     };
                     let best = data

@@ -93,9 +93,6 @@ pub struct FetchRequest<'a> {
     pub max_bytes: u64,
     /// The longest permitted time for the full request. `None` sets no limit.
     pub timeout: Option<std::time::Duration>,
-    /// The longest permitted time without receiving data from the server
-    /// (and the connection timeout cap). `None` sets no idle limit.
-    pub idle_timeout: Option<std::time::Duration>,
     /// The largest number of redirects that the host follows. With 0, a
     /// redirect response is the result, with its `Location` in
     /// [`FetchResponse::location`].
@@ -113,33 +110,25 @@ impl<'a> FetchRequest<'a> {
     /// [`Limits::max_resource_size`](super::Limits::max_resource_size).
     pub const DEFAULT_MAX_BYTES: u64 = 1 << 30;
 
-    /// Default idle/no-data timeout matching <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->'s 30-second response
-    /// timeout.
+    /// The idle timeout of [`Host::fetch`] on a host that sends requests to
+    /// the network. It matches the 30-second response timeout of
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
     pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-    /// Default idle/no-data timeout for interactive native-mode CLI requests.
+    /// The idle timeout of [`Host::fetch_with_idle`] for interactive
+    /// native-mode command-line requests.
     pub const NATIVE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
     /// Makes a request with the default limits: 1 GiB, a time limit of
-    /// 300 seconds, a 30-second idle timeout, and 10 redirects.
+    /// 300 seconds, and 10 redirects.
     pub fn new(url: &'a str, headers: &'a [(Text, Text)]) -> Self {
         FetchRequest {
             url,
             headers,
             max_bytes: Self::DEFAULT_MAX_BYTES,
             timeout: Some(std::time::Duration::from_secs(300)),
-            idle_timeout: Some(Self::DEFAULT_IDLE_TIMEOUT),
             max_redirects: Self::DEFAULT_MAX_REDIRECTS,
             addresses: AddressPolicy::Any,
-        }
-    }
-
-    /// Returns the same request with the idle timeout `idle_timeout`.
-    #[must_use]
-    pub fn with_idle_timeout(self, idle_timeout: Option<std::time::Duration>) -> Self {
-        FetchRequest {
-            idle_timeout,
-            ..self
         }
     }
 
@@ -333,6 +322,22 @@ pub trait Host: Send {
             final_url: crate::shared::text_from(request.url),
             location: None,
         })
+    }
+
+    /// [`Host::fetch`] that stops the request when no data arrives for
+    /// `idle_timeout`. The idle timeout also limits the connection time.
+    /// `None` sets no idle limit. A host that sends requests to the network
+    /// uses [`FetchRequest::DEFAULT_IDLE_TIMEOUT`] in [`Host::fetch`].
+    ///
+    /// The default calls [`Host::fetch`]. A host that wraps another host
+    /// gives `idle_timeout` to it.
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        let _ = idle_timeout;
+        self.fetch(request)
     }
 
     /// Returns the current time.

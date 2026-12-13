@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
 use serde::{Deserialize, Serialize};
+use weavon_core::FormatId;
 
 use crate::cases::{Outcome, OutputDigest, Stdout, Unit, UnitKind};
 use crate::files::{FileChanges, FileState};
@@ -27,7 +28,7 @@ const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 
 /// The result of one comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Verdict {
+pub(crate) struct Verdict {
     /// The exit codes are equal.
     pub exit_ok: bool,
     /// The standard error outputs are equal.
@@ -220,7 +221,8 @@ fn same_content(unit: &Unit, expected: &[u8], actual: &[u8]) -> bool {
     if expected == actual {
         return true;
     }
-    let is_json = unit.kind == UnitKind::Read || unit.to.as_deref() == Some("json");
+    let is_json =
+        unit.kind == UnitKind::Read || unit.to.as_deref() == Some(FormatId::Json.as_str());
     if is_json {
         let parse = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).ok();
         return matches!((parse(expected), parse(actual)), (Some(a), Some(b)) if a == b);
@@ -363,7 +365,7 @@ fn compare_stdout_digests(
 }
 
 /// Compares the outcome of Weavon with the outcome of the oracle.
-pub fn compare(unit: &Unit, expected: &Outcome, actual: &Outcome) -> Verdict {
+pub(crate) fn compare(unit: &Unit, expected: &Outcome, actual: &Outcome) -> Verdict {
     let expected_err = expected.stderr_bytes();
     let actual_err_raw = actual.stderr_bytes();
     let actual_err = if cfg!(windows) && !expected_err.contains(&b'\r') {

@@ -17,9 +17,9 @@ use weavon::templates::{CompileError, Template};
 use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::{Pandoc, drop_deep};
 use weavon_core::{
-    CancelToken, CompatMode, Context, Diagnostic, DiagnosticFormat, Error, Extension,
-    HtmlMathMethod, Limits, MediaItem, Output, ProgressEvent, ProgressSink, PureHost, Reader,
-    ReaderOptions, SniffConfidence, Source, SourceMap, Sources, Stage, WriterOptions,
+    CancelToken, CompatMode, Context, ConversionLimits, Diagnostic, DiagnosticFormat, Error,
+    Extension, HtmlMathMethod, Limits, MediaItem, Output, ProgressEvent, ProgressSink, PureHost,
+    Reader, ReaderOptions, SniffConfidence, Source, SourceMap, Sources, Stage, WriterOptions,
     default_extensions, is_safe_media_segment, render_human, render_sarif, sniff_format,
     templates::Val,
 };
@@ -111,7 +111,7 @@ pub fn build_context(
     media: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<Context, EngineError> {
     let mut ctx = Context::new(Box::new(PureHost::sandboxed()));
-    ctx.limits = Limits::restricted();
+    ctx.set_conversion_limits(ConversionLimits::restricted());
     ctx.limits.max_nesting_depth = MAX_NESTING_DEPTH;
     ctx.set_compat_mode(mode);
     if let Some(token) = cancel_token {

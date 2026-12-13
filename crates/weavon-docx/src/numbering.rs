@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use weavon_archive::xml::{XmlError, XmlLimits};
+use weavon_archive::xml::{XmlBudget, XmlParseError};
 use weavon_ast::{ListNumberDelim, ListNumberStyle, Text};
 
 use crate::ns::DocxNs;
@@ -29,7 +29,7 @@ const MAX_DENSE_NUM_IDS: usize = 16_384;
 
 /// Definition of a single numbering level (`w:lvl`).
 #[derive(Debug, Clone)]
-pub struct LevelDef {
+pub(crate) struct LevelDef {
     /// Starting number (`w:start/@w:val`, default `1`).
     pub start: i64,
     /// Number format (`w:numFmt/@w:val`, e.g. `bullet`, `decimal`, `lowerRoman`).
@@ -46,7 +46,7 @@ pub struct LevelDef {
 
 /// Concrete list marker kind resolved from `numbering.xml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListKind {
+pub(crate) enum ListKind {
     /// Unordered bullet list (with optional task-list checkbox prefix `☐` / `☒`).
     Bullet {
         /// Optional task-list checkbox string (`☐` or `☒`).
@@ -356,7 +356,7 @@ enum NumberingInner {
 
 /// Parsed `word/numbering.xml` definitions.
 #[derive(Debug, Default)]
-pub struct Numbering {
+pub(crate) struct Numbering {
     inner: NumberingInner,
 }
 
@@ -364,13 +364,13 @@ impl Numbering {
     /// Parses `word/numbering.xml` directly from UTF-8 XML bytes using a lazy
     /// byte-range index for `<w:num>` entries, falling back to full DOM parsing
     /// for DTDs, entities, tight budgets, or non-standard namespace prefixes.
-    pub fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> Result<Self, XmlError> {
+    pub(crate) fn parse_bytes(bytes: Vec<u8>, limits: &XmlBudget) -> Result<Self, XmlParseError> {
         let (source, start_offset) = decode_owned_utf8(bytes)?;
         let content = &source[start_offset..];
         let fast = source.len() <= MAX_INDEX
             && first_invalid_xml_char(content).is_none()
             && !prolog_has_doctype(content)
-            && content.len() <= limits.max_attr_bytes
+            && content.len() <= limits.limits.max_attr_bytes
             && content.len().saturating_mul(FULL_PARSE_COST_PER_BYTE) <= limits.remaining();
         let source = if fast {
             let size = source.len();
@@ -388,7 +388,7 @@ impl Numbering {
     }
 
     /// Parses `numbering.xml` from an already-parsed [`CompactDoc`].
-    pub fn parse(doc: &CompactDoc) -> Self {
+    pub(crate) fn parse(doc: &CompactDoc) -> Self {
         let ns = DocxNs::from_doc(doc);
         let root = doc.root();
         let mut out = EagerNumbering::default();
@@ -488,7 +488,7 @@ impl Numbering {
 
     /// Looks up a `(numId, ilvl)` linked to a paragraph style via `w:lvl/w:pStyle`.
     #[inline]
-    pub fn by_style_id(&self, style_id: &str) -> Option<(&str, i64)> {
+    pub(crate) fn by_style_id(&self, style_id: &str) -> Option<(&str, i64)> {
         let map = match &self.inner {
             NumberingInner::Empty => return None,
             NumberingInner::Eager(e) => &e.style_to_num,
@@ -502,7 +502,7 @@ impl Numbering {
 
     /// Returns the left indent of the level `(num_id, ilvl)`, in twips.
     #[cfg(test)]
-    pub fn indent(&self, num_id: &str, ilvl: i64) -> Option<i64> {
+    pub(crate) fn indent(&self, num_id: &str, ilvl: i64) -> Option<i64> {
         match &self.inner {
             NumberingInner::Empty => None,
             NumberingInner::Eager(e) => e.level(num_id, ilvl)?.0.indent,
@@ -543,13 +543,13 @@ impl Numbering {
     /// Resolves `(num_id, ilvl)` to a [`ListKind`]. Returns `None` if `num_id`
     /// is `"0"` (explicitly no list), unknown, or has `numFmt="none"`.
     #[cfg(test)]
-    pub fn resolve(&self, num_id: &str, ilvl: i64) -> Option<ListKind> {
+    pub(crate) fn resolve(&self, num_id: &str, ilvl: i64) -> Option<ListKind> {
         self.resolve_full(num_id, ilvl).map(|r| r.kind)
     }
 
     /// Returns `true` if `(num_id, ilvl)` has an explicit `startOverride`.
     #[cfg(test)]
-    pub fn has_start_override(&self, num_id: &str, ilvl: i64) -> bool {
+    pub(crate) fn has_start_override(&self, num_id: &str, ilvl: i64) -> bool {
         match &self.inner {
             NumberingInner::Empty => false,
             NumberingInner::Eager(e) => e
@@ -563,7 +563,7 @@ impl Numbering {
 
     /// Returns the shared numbering definition for a numbering instance.
     #[cfg(test)]
-    pub fn abstract_id(&self, num_id: &str) -> Option<&str> {
+    pub(crate) fn abstract_id(&self, num_id: &str) -> Option<&str> {
         match &self.inner {
             NumberingInner::Empty => None,
             NumberingInner::Eager(e) => e.nums.get(num_id).map(|n| n.abstract_num_id.as_str()),
@@ -725,7 +725,6 @@ fn parse_delimiter(lvl_text: &str) -> ListNumberDelim {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -762,7 +761,7 @@ mod tests {
     </w:lvlOverride>
   </w:num>
 </w:numbering>"#;
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
         let doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &limits).expect("doc");
         let eager = Numbering::parse(&doc);
         let lazy = Numbering::parse_bytes(xml.as_bytes().to_vec(), &limits).expect("lazy");
@@ -803,7 +802,7 @@ mod tests {
     </w:lvlOverride>
   </w:num>
 </w:numbering>"#;
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
         let doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &limits).expect("doc");
         let eager = Numbering::parse(&doc);
         let lazy = Numbering::parse_bytes(xml.as_bytes().to_vec(), &limits).expect("lazy");
@@ -821,7 +820,7 @@ mod tests {
 
     #[test]
     fn lazy_numbering_rejects_duplicate_xml_attributes() {
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
         let cases = [
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -858,7 +857,7 @@ mod tests {
 
     #[test]
     fn lazy_numbering_preserves_overrides_with_text_or_deep_siblings_and_rejects_mismatched_tags() {
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
         let make_xml = |num_body: &str| {
             format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>

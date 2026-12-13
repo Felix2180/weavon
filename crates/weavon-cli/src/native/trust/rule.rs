@@ -17,7 +17,7 @@ use super::{PathStyle, Root};
 
 /// The first entry of the path of a program that fails the rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
+pub(super) struct Refusal {
     /// The entry: the program, a folder of its path, or a symbolic link.
     pub entry: String,
     /// Why another person can change the entry.
@@ -26,7 +26,7 @@ pub struct Refusal {
 
 /// Why another person can change an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Cause {
+pub(super) enum Cause {
     /// Another account owns the entry.
     Owner(String),
     /// Each user can write the entry.
@@ -48,7 +48,7 @@ pub enum Cause {
 const MAX_LINKS: usize = 40;
 
 impl Refusal {
-    pub fn fact(&self) -> String {
+    pub(super) fn fact(&self) -> String {
         let entry = &self.entry;
         match &self.cause {
             Cause::Owner(owner) => format!("{entry} is owned by {owner}"),
@@ -244,7 +244,7 @@ fn windows_grants(entry: &WindowsEntry, accounts: &WindowsAccounts, change: u32)
 /// # Errors
 ///
 /// The refusal names the entry and the cause.
-pub fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
+pub(super) fn check(file: &str, host: &mut dyn Host) -> Result<(), Refusal> {
     let cwd = host
         .working_directory()
         .map_err(|error| unknown(file, &error))?;

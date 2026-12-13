@@ -17,6 +17,23 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
+    /// True when the `\begin` at the cursor starts an environment that an
+    /// inline group cannot hold.
+    fn block_environment_ahead(&self) -> bool {
+        name_in_cow(self.ahead().skip(1).take(64), self.input, &self.pool)
+            .is_none_or(|environment| !(self.cold.is_inline_environment)(&environment))
+    }
+
+    /// True when native mode ends a group or an argument before the word
+    /// `name`, as LaTeX does. Pandoc stops with an error there.
+    pub(super) fn native_group_ends_at(&self, name: &str, until: Until) -> bool {
+        self.native_features
+            && matches!(until, Until::Close | Until::Argument | Until::Bracket)
+            && (name == "end"
+                || name == "begin" && self.block_environment_ahead()
+                || until != Until::Close && self.fast_is_latex_block_only(name))
+    }
+
     #[inline]
     pub(super) fn inline_word(
         &mut self,
@@ -34,6 +51,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.commit_body();
         }
         self.check_argument(name, 1)?;
+        if name == "begin"
+            && matches!(until, Until::Close | Until::Argument | Until::Bracket)
+            && self.block_environment_ahead()
+        {
+            return Err(self.error_at(&tok, "unexpected \\begin"));
+        }
         let depth = self.next_depth();
         if !self.finished
             && self.pending.is_empty()
@@ -42,6 +65,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             && self.spans.is_none()
         {
             self.last_origin = None;
+            self.last_depth = 0;
             self.position += 1;
             self.expansion_call = None;
             self.bumps += 1;
@@ -50,14 +74,6 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         if name == "end" {
             return Err(self.error_at(&tok, "unexpected \\end"));
-        }
-        if name == "begin"
-            && matches!(until, Until::Close | Until::Argument | Until::Bracket)
-            && self
-                .environment_name_ahead_of_argument()
-                .is_none_or(|environment| !(self.cold.is_inline_environment)(&environment))
-        {
-            return Err(self.error_at(&tok, "unexpected \\begin"));
         }
         self.skip_overlay(true);
         if self.fast_is_active_definition(name) {
@@ -106,11 +122,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                         Ok(())
                     }
                     "url"
-                        if parser.peek_raw().is_some_and(|t| t.kind() == Kind::Open)
+                        if parser
+                            .peek_raw()
+                            .is_some_and(|t| t.literal_kind() == Kind::Open)
                             && parser.next_group_has_no_backslash() =>
                     {
                         let url = parser.argument_text()?;
-                        let url = unescape_owned(url);
+                        let url = unescape(&url, URL_ESCAPES);
                         out.push(Inline::link(
                             Attr::new("", vec!["uri".into()], vec![]),
                             vec![Inline::Str(url.clone())],
@@ -119,11 +137,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                         Ok(())
                     }
                     "href"
-                        if parser.peek_raw().is_some_and(|t| t.kind() == Kind::Open)
+                        if parser
+                            .peek_raw()
+                            .is_some_and(|t| t.literal_kind() == Kind::Open)
                             && parser.next_group_has_no_backslash() =>
                     {
                         let url = parser.argument_text()?;
-                        let url = unescape_owned(url);
+                        let url = unescape(&url, URL_ESCAPES);
                         parser.require_link_text()?;
                         let text = parser.argument_inlines_untrimmed()?;
                         out.push(Inline::link(
@@ -182,10 +202,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.unexpected());
             }
         }
+        let unclosed_group_word = self.unclosed_group_word_ahead();
         let Some(tok) = self.bump() else {
             return Ok(());
         };
         match tok.kind() {
+            Kind::Open if unclosed_group_word => {}
             Kind::Letters => out.push_str(self.tok_text(&tok)),
             Kind::Space => out.push(Inline::Space),
             Kind::Newline | Kind::Par => out.push(Inline::SoftBreak),
@@ -236,18 +258,16 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.recycle_inlines(inner_buf);
                     if self.tok_text(&tok).starts_with("\\begingroup") {
                         self.star();
-                        (self.cold.raw_inline_suffix)(self, false)?;
+                        (self.cold.raw_inline_suffix)(self)?;
                     }
                 }
             }
             Kind::Dollar => self.dollar_math(out)?,
             Kind::Tab => {
                 if self.field.is_none() {
-                    let (line, column) = self.tok_position(&tok);
-                    self.context.report(LogMessage::ParsingUnescaped(
-                        "&".into(),
-                        SourcePos::new(self.source_name.as_str(), line, column),
-                    ));
+                    let pos = self.tok_source_pos(&tok);
+                    self.context
+                        .report(LogMessage::ParsingUnescaped("&".into(), pos));
                 }
                 out.push_char('&');
             }
@@ -317,4 +337,20 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         self.unexpected_word()
     }
+}
+
+/// The characters that Pandoc reads without their `\` in a URL.
+pub const URL_ESCAPES: &str = "#$%&\\^_~{}";
+
+/// The text without the `\` before each character of `escaped`.
+pub fn unescape(text: &str, escaped: &str) -> Text {
+    let mut out = Text::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.next_if(|next| c == '\\' && escaped.contains(*next)) {
+            Some(next) => out.push(next),
+            None => out.push(c),
+        }
+    }
+    out
 }

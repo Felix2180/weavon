@@ -495,7 +495,7 @@ impl<'a> Value<'a> {
         Self::Element(Rc::new(Measured { data, depth }))
     }
 
-    pub fn number(&self) -> Option<f64> {
+    pub(super) fn number(&self) -> Option<f64> {
         self.numeric().map(|(number, _, _)| number)
     }
 
@@ -572,7 +572,7 @@ impl<'a> Evaluator<'a, '_> {
         Ok(None)
     }
 
-    pub fn fail(&self, pos: usize, message: &str) -> Error {
+    pub(super) fn fail(&self, pos: usize, message: &str) -> Error {
         parser::with_source_name(parser::error(self.source, pos, message), self.path)
     }
 
@@ -584,7 +584,7 @@ impl<'a> Evaluator<'a, '_> {
         Ok(())
     }
 
-    pub fn spend(&mut self, value: usize, pos: usize) -> Result<()> {
+    pub(super) fn spend(&mut self, value: usize, pos: usize) -> Result<()> {
         self.budget.expansion = self
             .budget
             .expansion

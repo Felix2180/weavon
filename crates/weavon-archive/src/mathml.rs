@@ -913,7 +913,7 @@ mod tests {
                     source,
                     &XmlLimits {
                         max_depth: 2,
-                        ..limits.clone()
+                        ..limits
                     },
                     false
                 ),

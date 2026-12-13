@@ -153,7 +153,7 @@ html = pypandoc.convert_text("# Hello", "html", format="md")
 pypandoc.convert_file("report.md", "pdf", outputfile="report.pdf")
 ```
 
-`convert_text`, `convert_file`, `get_pandoc_formats`, `get_pandoc_path`, and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A PDF comes from the built-in engine, so it needs no TeX. `extra_args` accepts `-s`, `--standalone`, `--toc`, `--table-of-contents`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`, and `--pdf-engine=embedded`. Any other CLI-only option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc. When `convert_file` writes DOCX, PDF, or other packaged outputs, local images referenced from the input file are embedded from the input directory automatically.
+`convert_text`, `convert_file`, `get_pandoc_formats`, `get_pandoc_path`, and `get_pandoc_version` take the same arguments as in pypandoc, and the output matches <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. A PDF comes from the built-in engine, so it needs no TeX. `extra_args` accepts `-s`, `--standalone`, `--toc`, `--table-of-contents`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`, `--reference-doc=FILE` for DOCX, ODT, or PPTX, and `--pdf-engine=embedded`. Any other CLI-only option raises `weavon.compat.CompatError`, which is a `RuntimeError` like the errors of pypandoc. When `convert_file` writes DOCX, PDF, or other packaged outputs, local images referenced from the input file are embedded from the input directory automatically.
 
 ## Errors
 

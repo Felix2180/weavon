@@ -803,6 +803,19 @@ class SlowServerTests(unittest.TestCase):
 
     TOTAL = 0.5
 
+    def setUp(self):
+        # A private temporary folder for each test (L-005): a download of another
+        # process in the shared folder cannot change the files that a test sees.
+        folder = tempfile.TemporaryDirectory(prefix="weavon-corpus-test-")
+        self.addCleanup(folder.cleanup)
+        self.temp = Path(folder.name)
+        private = mock.patch.object(tempfile, "tempdir", folder.name)
+        private.start()
+        self.addCleanup(private.stop)
+
+    def download_files(self):
+        return list(self.temp.glob("weavon-corpus-download-*"))
+
     def assert_stops_near_the_limit(self, head, body):
         server = SlowServer(head, body)
         started = time.monotonic()
@@ -825,28 +838,25 @@ class SlowServerTests(unittest.TestCase):
         self.assert_stops_near_the_limit(b"", b"HTTP/1.1 200 OK\r\n" + b"X-Slow: " + b"y" * 200)
 
     def test_a_normal_server_gives_the_document_and_leaves_no_temporary_file(self):
-        before = set(Path(tempfile.gettempdir()).glob("weavon-corpus-download-*"))
         server = SlowServer(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nalpha", b"", pause=0)
         try:
             self.assertEqual(fetch.download(server.url, total=10), b"alpha")
         finally:
             server.close()
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("weavon-corpus-download-*")), before)
+        self.assertEqual(self.download_files(), [])
 
     def test_a_timeout_removes_the_temporary_file(self):
-        before = set(Path(tempfile.gettempdir()).glob("weavon-corpus-download-*"))
         self.assert_stops_near_the_limit(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n", b"x" * 200)
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("weavon-corpus-download-*")), before)
+        self.assertEqual(self.download_files(), [])
 
     def assert_cut_download_fails(self, head, body):
-        before = set(Path(tempfile.gettempdir()).glob("weavon-corpus-download-*"))
         server = SlowServer(head, body, pause=0)
         try:
             with self.assertRaisesRegex(OSError, "IncompleteRead"):
                 fetch.download(server.url, total=10)
         finally:
             server.close()
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("weavon-corpus-download-*")), before)
+        self.assertEqual(self.download_files(), [])
 
     def test_r5_01_a_download_cut_before_content_length_fails(self):
         self.assert_cut_download_fails(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", b"x" * 10)

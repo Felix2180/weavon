@@ -17,8 +17,9 @@ use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams_with_cache
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::rag::{clean_ast_for_llm, resolve_relative_urls};
 use weavon::{
-    Context, Diagnostic, DiagnosticFormat, Error, Extension, LogMessage, ReaderOptions, Result,
-    Severity, SourceMap, Verbosity, WEAVON_VERSION, render_json, render_sarif, render_terminal,
+    Context, Diagnostic, DiagnosticFormat, Error, Extension, FormatId, LogMessage, ReaderOptions,
+    Result, Severity, SourceMap, Verbosity, WEAVON_VERSION, render_json, render_sarif,
+    render_terminal,
 };
 
 use crate::native::NativeSettings;
@@ -57,7 +58,10 @@ pub(super) fn expand(
         };
         expand_includes(doc, &include, context)?;
     }
-    let diagram_output = if matches!(writer, "latex" | "beamer") {
+    let diagram_output = if matches!(
+        FormatId::from_name(writer),
+        Some(FormatId::Latex | FormatId::Beamer)
+    ) {
         Some(DiagramOutput::MediaBagSvg)
     } else {
         DiagramOutput::for_writer(writer)
@@ -302,7 +306,7 @@ pub(super) fn apply_native_variables(
 /// Cleans the tree for a language model (`--clean` or `-t llm-markdown`),
 /// or resolves the relative URLs of `--base-url`.
 pub(super) fn clean(doc: &mut Pandoc, native: &NativeSettings, writer: &str) {
-    if native.clean || writer == "llm-markdown" {
+    if native.clean || writer == FormatId::LlmMarkdown {
         clean_ast_for_llm(doc, native.base_url.as_deref());
     } else if let Some(base) = &native.base_url {
         resolve_relative_urls(doc, base);
@@ -347,7 +351,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
             let text = render_terminal(
                 &shown,
                 context.source_map(),
-                crate::memory::child::stderr_is_terminal(),
+                crate::terminal::stderr_surface().styled(),
             );
             let _ = crate::stderr::styled(&text);
             return;
@@ -364,7 +368,7 @@ pub(super) fn print_diagnostics(native: &NativeSettings, context: &Context, erro
         let text = render_terminal(
             diagnostics,
             context.source_map(),
-            crate::memory::child::stderr_is_terminal(),
+            crate::terminal::stderr_surface().styled(),
         );
         let _ = crate::stderr::styled(&text);
         return;

@@ -37,7 +37,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     .peek_raw()
                     .is_some_and(|tok| tok.kind() == Kind::Other('['))
             {
-                self.bracket_inlines()?.unwrap_or_default()
+                self.inlines_until_bracket(true)?.unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -149,22 +149,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     .next_if(|tok| tok.kind() == Kind::Other('['))
                     .is_some()
                 {
-                    let mut nesting = 0usize;
-                    let closed = tokens.by_ref().any(|tok| match tok.kind() {
-                        Kind::Open => {
-                            nesting += 1;
-                            false
-                        }
-                        Kind::Close => {
-                            nesting = nesting.saturating_sub(1);
-                            false
-                        }
-                        Kind::Other(']') => nesting == 0,
-                        _ => false,
-                    });
-                    if !closed {
+                    let Some(end) = option_end(tokens.clone()) else {
                         return false;
-                    }
+                    };
+                    tokens.nth(end);
                     while tokens
                         .peek()
                         .is_some_and(|tok| matches!(tok.kind(), Kind::Space))

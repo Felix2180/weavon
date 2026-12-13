@@ -3,7 +3,7 @@ use super::*;
 pub(super) const MAX_TABLE_COLUMNS: usize = 512;
 
 pub(super) struct BuiltTableFlows {
-    pub(super) flows: Vec<(bool, Vec<CellFlow>, Vec<SpannedGap>)>,
+    pub(super) flows: Vec<(Vec<CellFlow>, Vec<SpannedGap>)>,
     pub(super) columns: usize,
     pub(super) truncated_columns: bool,
     pub(super) natural: Vec<f64>,
@@ -11,26 +11,29 @@ pub(super) struct BuiltTableFlows {
     pub(super) spanned_metrics: Vec<(usize, usize, f64, f64)>,
 }
 
-pub(super) fn collect_table_sections(table: &Table) -> Vec<Vec<(&Row, bool)>> {
-    let mut sections: Vec<Vec<(&Row, bool)>> = Vec::new();
+pub(super) fn collect_table_sections(table: &Table) -> Vec<Vec<(&Row, RowHeads)>> {
+    let mut sections: Vec<Vec<(&Row, RowHeads)>> = Vec::new();
     if !table.head.rows.is_empty() {
-        sections.push(table.head.rows.iter().map(|row| (row, true)).collect());
+        let heads = RowHeads::All;
+        sections.push(table.head.rows.iter().map(|row| (row, heads)).collect());
     }
     for body in &table.bodies {
-        let mut sec: Vec<(&Row, bool)> = Vec::with_capacity(body.head.len() + body.body.len());
-        sec.extend(body.head.iter().map(|row| (row, true)));
-        sec.extend(body.body.iter().map(|row| (row, false)));
+        let heads = RowHeads::Leading(usize::try_from(body.row_head_columns).unwrap_or(0));
+        let mut sec: Vec<(&Row, RowHeads)> = Vec::with_capacity(body.head.len() + body.body.len());
+        sec.extend(body.head.iter().map(|row| (row, RowHeads::All)));
+        sec.extend(body.body.iter().map(|row| (row, heads)));
         if !sec.is_empty() {
             sections.push(sec);
         }
     }
     if !table.foot.rows.is_empty() {
-        sections.push(table.foot.rows.iter().map(|row| (row, false)).collect());
+        let heads = RowHeads::Leading(0);
+        sections.push(table.foot.rows.iter().map(|row| (row, heads)).collect());
     }
     sections
 }
 
-pub(super) fn estimate_table_columns(table: &Table, sections: &[Vec<(&Row, bool)>]) -> usize {
+pub(super) fn estimate_table_columns(table: &Table, sections: &[Vec<(&Row, RowHeads)>]) -> usize {
     sections
         .iter()
         .flat_map(|sec| sec.iter())
@@ -155,7 +158,7 @@ pub(super) fn select_table_density(
 pub(super) fn plan_table_bands(
     columns: usize,
     minimum: &[f64],
-    flows: &[(bool, Vec<CellFlow>, Vec<SpannedGap>)],
+    flows: &[(Vec<CellFlow>, Vec<SpannedGap>)],
     available: f64,
     pad: f64,
     size: f64,
@@ -165,7 +168,7 @@ pub(super) fn plan_table_bands(
     }
     // A boundary `c` in `1..columns` is span-safe when no non-banner cell crosses it.
     let mut span_safe = vec![true; columns + 1];
-    for (_, cells, _) in flows {
+    for (cells, _) in flows {
         for cell in cells {
             if cell.col_span > 1 && !(cell.col == 0 && cell.col_span == columns) {
                 let end = (cell.col + cell.col_span).min(columns);

@@ -34,7 +34,8 @@ pub struct LuaFilter<'a> {
 }
 
 /// Runs the citation filter with the conversion's resource lookup and reader options.
-pub type Citeproc = fn(&mut Context, &mut Pandoc, &FilterEnvironment) -> weavon_core::Result<()>;
+pub(crate) type Citeproc =
+    fn(&mut Context, &mut Pandoc, &FilterEnvironment) -> weavon_core::Result<()>;
 
 /// Runs a JSON filter program with its arguments and input document.
 pub type JsonFilter =
@@ -245,24 +246,15 @@ pub(crate) fn version_hint() -> String {
     )
 }
 
-/// The GHC `HasCallStack` trailer that Pandoc 3.14 prints after uncaught IO
-/// exceptions (such as a missing `pandoc.system.command` executable).
-const GHC_IO_BACKTRACE: &str = "\nHasCallStack backtrace:\n\
-  \x20\x20collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n\
-  \x20\x20toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/IO.hs:260:11 in ghc-internal:GHC.Internal.IO\n\
-  \x20\x20throwIO, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:315:19 in ghc-internal:GHC.Internal.IO.Exception\n\
-  \x20\x20ioException, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:319:20 in ghc-internal:GHC.Internal.IO.Exception\n\n";
-
 /// Returns [`Error::Fatal`] when `error` is a fatal OS/process error, else
 /// [`Error::Cancelled`] / timeout when stopped, else `fallback`.
 pub(crate) fn fatal_or(error: &PeekError, context: &Context, fallback: Error) -> Error {
     if error.is_fatal() {
-        let message = if context.compat_mode().is_compat() {
-            format!("pandoc: {}{GHC_IO_BACKTRACE}", error.text())
+        return if context.compat_mode().is_compat() {
+            Error::uncaught(&error.text(), weavon_core::Uncaught::Io)
         } else {
-            error.text()
+            Error::Fatal(weavon_core::shared::text_owned(error.text()))
         };
-        return Error::Fatal(weavon_core::shared::text_owned(message));
     }
     stopped_or(context, fallback)
 }

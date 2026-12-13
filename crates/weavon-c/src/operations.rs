@@ -14,8 +14,8 @@ use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::drop_deep;
 use weavon_core::{
     CancelToken, CompatMode, Context, DiagnosticFormat, Error, Extension, FORMAT_EXTENSIONS,
-    HtmlMathMethod, Output, PANDOC_VERSION, WriterOptions, compile_default_template, render_human,
-    render_json, render_sarif, templates::Val,
+    FormatId, HtmlMathMethod, Output, PANDOC_VERSION, WriterOptions, compile_default_template,
+    render_human, render_json, render_sarif, templates::Val,
 };
 
 use crate::call::{Failure, sandboxed_context};
@@ -87,6 +87,7 @@ pub(super) struct ConvertRequest<'a> {
     pub(super) standalone: bool,
     pub(super) math_method: Option<&'a str>,
     pub(super) table_of_contents: bool,
+    pub(super) reference_doc: Option<&'a [u8]>,
 }
 
 fn attach_control(context: &mut Context, request: &ConvertRequest<'_>) {
@@ -95,19 +96,9 @@ fn attach_control(context: &mut Context, request: &ConvertRequest<'_>) {
 }
 
 pub(super) fn check_control(context: &Context) -> Result<(), Failure> {
-    if context.is_cancelled() {
-        return Err(Failure::Cancelled(Error::Cancelled.to_string()));
-    }
-    if context
-        .deadline()
-        .is_some_and(|deadline| Instant::now() >= deadline)
-    {
-        if context.is_cancelled() {
-            return Err(Failure::Cancelled(Error::Cancelled.to_string()));
-        }
-        return Err(Failure::Timeout(Error::Timeout.to_string()));
-    }
-    Ok(())
+    context
+        .check_deadline()
+        .map_err(|error| map_convert_error(error, context))
 }
 
 pub(super) fn map_convert_error(error: Error, context: &Context) -> Failure {
@@ -144,7 +135,7 @@ fn parse_math_method(name: &str, mode: CompatMode) -> Result<HtmlMathMethod, Fai
 pub(super) fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<u8>, Failure> {
     // PDF is a native output. In compat mode, `pdf` is an unknown writer.
     if request.mode.is_native()
-        && formats::format_spec_with_mode(request.to, CompatMode::Native).name == "pdf"
+        && formats::format_spec_with_mode(request.to, CompatMode::Native).name == FormatId::Pdf
     {
         return convert_pdf(input, request);
     }
@@ -157,6 +148,13 @@ pub(super) fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<
     options.clean = request.clean;
     options.base_url = request.base_url.map(str::to_owned);
     options.writer_options.table_of_contents = request.table_of_contents;
+    if let Some(reference) = request.reference_doc {
+        context
+            .host()
+            .write_file("reference", reference)
+            .map_err(|err| Failure::Convert(err.to_string()))?;
+        options.writer_options.reference_doc = Some("reference".into());
+    }
     if let Some(math_name) = request.math_method {
         options.writer_options.html_math_method = parse_math_method(math_name, request.mode)?;
     }
@@ -167,12 +165,15 @@ pub(super) fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<
         let renders = formats::writer_with_mode(&to_spec.name, request.mode)
             .is_some_and(|writer| writer.renders_template());
         if renders {
-            let template_fmt = match to_spec.name.as_str() {
-                "html" => "html5",
-                "epub" => "epub3",
-                "docbook" => "docbook4",
-                "jats" => "jats_archiving",
-                other => other,
+            let template_fmt = match (
+                FormatId::from_name(to_spec.name.as_str()),
+                to_spec.name.as_str(),
+            ) {
+                (Some(FormatId::Html), _) => "html5",
+                (Some(FormatId::Epub), _) => "epub3",
+                (Some(FormatId::Docbook), _) => "docbook4",
+                (Some(FormatId::Jats), _) => "jats_archiving",
+                (_, other) => other,
             };
             options.writer_options.template =
                 compile_default_template(template_fmt, context.limits.max_nesting_depth)
@@ -189,7 +190,10 @@ pub(super) fn convert(input: &[u8], request: &ConvertRequest<'_>) -> Result<Vec<
                     .insert("pandoc-version", Val::text(PANDOC_VERSION));
             }
             rewrite_native_html_generator = request.mode.is_native()
-                && matches!(to_spec.name.as_str(), "html" | "html5" | "html4");
+                && matches!(
+                    FormatId::from_name(to_spec.name.as_str()),
+                    Some(FormatId::Html | FormatId::Html5 | FormatId::Html4)
+                );
         }
     }
     let PipelineResult {
@@ -291,13 +295,15 @@ pub(super) fn diff(
     to: &str,
     author: Option<&str>,
 ) -> Result<Vec<u8>, Failure> {
-    let (writer, extra) = match to {
-        "criticmarkup" => (None, None),
-        "html" | "html5" => (Some("html"), None),
-        "markdown" | "md" => (Some("markdown"), Some(Extension::XCriticmarkup)),
-        "docx" => (Some("docx"), None),
-        "json" => (Some("json"), None),
-        "pdf" => (Some("pdf"), None),
+    let (writer, extra) = match (FormatId::from_name(to), to) {
+        (_, "criticmarkup") => (None, None),
+        (Some(FormatId::Html | FormatId::Html5), _) => (Some("html"), None),
+        (Some(FormatId::Markdown), _) | (_, "md") => {
+            (Some("markdown"), Some(Extension::XCriticmarkup))
+        }
+        (Some(FormatId::Docx), _) => (Some("docx"), None),
+        (Some(FormatId::Json), _) => (Some("json"), None),
+        (Some(FormatId::Pdf), _) => (Some("pdf"), None),
         _ => {
             return Err(Failure::InvalidArg(format!(
                 "unknown diff format '{to}'. The formats are criticmarkup, html, markdown, docx, json and pdf."
@@ -318,7 +324,7 @@ pub(super) fn diff(
     // colored, underlined and struck-through text.
     let output = match writer {
         None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
-        Some("pdf") => write_pdf(&document, false, &mut context)
+        Some(name) if name == FormatId::Pdf => write_pdf(&document, false, &mut context)
             .map(Output::Binary)
             .map_err(Failure::from),
         Some(name) => {

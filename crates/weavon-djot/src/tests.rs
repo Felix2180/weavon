@@ -796,6 +796,107 @@ fn writer_puts_empty_braces_before_a_space_after_a_preserved_soft_break() {
 }
 
 #[test]
+fn writer_puts_the_spaces_of_headings_and_line_blocks_like_pandoc() {
+    // Each output is from <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+    let s = |text: &str| Inline::Str(text.into());
+    let (space, soft) = (Inline::Space, Inline::SoftBreak);
+    let heading = |inlines| vec![Block::Header(Box::new((1, Attr::default(), inlines)))];
+    let lines = |lines| vec![Block::LineBlock(lines)];
+    let cases = [
+        (heading(vec![soft.clone(), s("x")]), "# x\n"),
+        (heading(vec![soft.clone(), soft.clone(), s("x")]), "# x\n"),
+        (heading(vec![soft.clone(), space.clone(), s("x")]), "#  x\n"),
+        (heading(vec![space.clone(), soft.clone(), s("x")]), "#  x\n"),
+        (heading(vec![soft.clone()]), "#\n"),
+        (
+            heading(vec![s("x"), space.clone(), soft.clone(), s("y")]),
+            "# x y\n",
+        ),
+        (
+            heading(vec![s("x"), soft.clone(), space.clone(), s("y")]),
+            "# x  y\n",
+        ),
+        (
+            heading(vec![s("x"), soft.clone(), soft.clone(), s("y")]),
+            "# x y\n",
+        ),
+        (
+            heading(vec![Inline::Emph(vec![
+                s("x"),
+                space.clone(),
+                soft.clone(),
+                s("y"),
+            ])]),
+            "# _x y_\n",
+        ),
+        (
+            lines(vec![vec![s("x"), space.clone()], vec![s("b")]]),
+            "x\\\nb\n",
+        ),
+        (
+            lines(vec![
+                vec![s("x"), space.clone(), space.clone()],
+                vec![s("b")],
+            ]),
+            "x\\\nb\n",
+        ),
+        (lines(vec![vec![s("x  ")], vec![s("b")]]), "x\\\nb\n"),
+        (lines(vec![vec![s("x\t")], vec![s("b")]]), "x\\\nb\n"),
+        (
+            lines(vec![vec![s("x"), space.clone(), s("")], vec![s("b")]]),
+            "x\\\nb\n",
+        ),
+        (
+            lines(vec![
+                vec![s("x"), soft.clone(), space.clone()],
+                vec![s("b")],
+            ]),
+            "x \\\nb\n",
+        ),
+        (
+            lines(vec![vec![s("x"), space.clone()], vec![], vec![s("b")]]),
+            "x\\\n\\\nb\n",
+        ),
+        (lines(vec![vec![s("x$")], vec![s("b")]]), "x\\$\\\nb\n"),
+        (
+            vec![Block::Para(vec![s("x$"), Inline::LineBreak, s("b")])],
+            "x\\$\\\nb\n",
+        ),
+        (
+            vec![Block::Para(vec![s("x$"), soft.clone(), s("b")])],
+            "x\\$ b\n",
+        ),
+        (
+            vec![Block::Para(vec![s("x$"), space.clone(), s("b")])],
+            "x$ b\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        let doc = Pandoc {
+            blocks,
+            ..Pandoc::default()
+        };
+        assert_eq!(write(&doc, &mut Context::pure()).unwrap(), expected);
+    }
+    let mut options = WriterOptions::default();
+    options.wrap_text = WrapOption::WrapPreserve;
+    for (inlines, expected) in [
+        (vec![soft.clone(), s("x")], "#\nx\n"),
+        (
+            vec![s("x"), space.clone(), soft.clone(), s("y")],
+            "# x\ny\n",
+        ),
+    ] {
+        let doc = Pandoc {
+            blocks: heading(inlines),
+            ..Pandoc::default()
+        };
+        let out = super::writer::write(&doc, &options, &mut Context::pure()).unwrap();
+        assert_eq!(out, expected);
+    }
+}
+
+#[test]
 fn writer_matches_pandoc_block_blank_lines_and_chomp() {
     let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
     let figure = |blocks| {

@@ -100,8 +100,9 @@ class CheckTest(unittest.TestCase):
         w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
         cell = "<w:tc><w:p/></w:tc>"
         bare = "<w:tc><w:tcPr/></w:tc>"
-        nested = "<w:tc><w:p/><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:tc>"
-        document = f"<w:document {w}><w:body><w:tbl><w:tr>{cell}{bare}{nested}</w:tr></w:tbl></w:body></w:document>"
+        nested = "<w:tc><w:p/><w:tbl><w:tblGrid/><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:tc>"
+        table = f"<w:tbl><w:tblGrid/><w:tr>{cell}{bare}{nested}</w:tr></w:tbl>"
+        document = f"<w:document {w}><w:body>{table}</w:body></w:document>"
         faults = self.faults(package({"word/document.xml": document}))
         self.assertEqual(faults, ["word/document.xml: 2 table cells do not end with a paragraph"])
 
@@ -110,7 +111,8 @@ class CheckTest(unittest.TestCase):
         marks = '<w:p/><w:bookmarkEnd w:id="0"/><w:commentRangeEnd w:id="1"/><w:proofErr/>'
         content = "<w:sdt><w:sdtContent><w:p/></w:sdtContent></w:sdt>"
         cells = f"<w:tc>{marks}</w:tc><w:tc>{content}</w:tc>"
-        document = f"<w:document {w}><w:body><w:tbl><w:tr>{cells}</w:tr></w:tbl></w:body></w:document>"
+        table = f"<w:tbl><w:tblGrid/><w:tr>{cells}</w:tr></w:tbl>"
+        document = f"<w:document {w}><w:body>{table}</w:body></w:document>"
         self.assertEqual(self.faults(package({"word/document.xml": document})), [])
 
     def test_a_percent_encoded_target_resolves(self) -> None:
@@ -216,6 +218,71 @@ class CheckTest(unittest.TestCase):
     def test_two_entries_whose_names_differ_only_in_case_fail(self) -> None:
         parts = package({"word/DOCUMENT.XML": DOCUMENT})
         self.assertEqual(self.faults(parts), ["word/DOCUMENT.XML: 2 ZIP entries have this name"])
+
+    def body(self, content: str, rels: str = IMAGE_REL + LINK_REL) -> list[str]:
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        r = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        document = f"<w:document {w} {r}><w:body>{content}</w:body></w:document>"
+        return self.faults(
+            package({"word/document.xml": document, "word/_rels/document.xml.rels": RELS.format(rels=rels)})
+        )
+
+    def test_word_content_in_schema_order_passes(self) -> None:
+        content = (
+            '<w:p><w:pPr><w:pStyle w:val="A"/><w:spacing w:after="0"/><w:jc w:val="left"/>'
+            '<w:rPr><w:ins w:id="1" w:author="A"/><w:b/></w:rPr></w:pPr>'
+            '<w:ins w:id="2" w:author="A"><w:r><w:rPr><w:b/><w:sz w:val="20"/></w:rPr><w:t>x</w:t></w:r></w:ins>'
+            '<w:hyperlink r:id="rId6"><w:r><w:t>y</w:t></w:r></w:hyperlink></w:p>'
+            "<w:tbl><w:tblPr><w:tblW/><w:tblLook/></w:tblPr><w:tblGrid/><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+            '<w:sectPr><w:headerReference w:type="default" r:id="rId5"/><w:pgSz/><w:pgMar/></w:sectPr>'
+        )
+        self.assertEqual(self.body(content), [])
+
+    def test_word_property_order_and_first_children_fail(self) -> None:
+        content = (
+            "<w:p><w:r><w:t>x</w:t><w:rPr><w:sz/><w:b/></w:rPr></w:r>"
+            "<w:pPr><w:jc/><w:spacing/></w:pPr></w:p>"
+            "<w:sectPr><w:pgMar/><w:pgSz/></w:sectPr>"
+        )
+        self.assertEqual(
+            self.body(content),
+            [
+                "word/document.xml: w:b after w:sz in w:rPr",
+                "word/document.xml: w:pPr is not the first child of w:p",
+                "word/document.xml: w:pgSz after w:pgMar in w:sectPr",
+                "word/document.xml: w:rPr is not the first child of w:r",
+                "word/document.xml: w:spacing after w:jc in w:pPr",
+            ],
+        )
+
+    def test_word_tables_changes_and_section_place_fail(self) -> None:
+        content = (
+            '<w:sectPr/><w:p><w:ins w:id="1"><w:hyperlink r:id="rId6"><w:r/></w:hyperlink></w:ins></w:p>'
+            "<w:tbl><w:tr/></w:tbl>"
+        )
+        self.assertEqual(
+            self.body(content),
+            [
+                "word/document.xml: w:hyperlink in w:ins",
+                "word/document.xml: w:ins has no w:author",
+                "word/document.xml: w:sectPr is not the last child of w:body (2 times)",
+                "word/document.xml: w:tbl has no w:tblGrid",
+                "word/document.xml: w:tr has no w:tc",
+            ],
+        )
+
+    def test_a_reference_with_no_target_fails(self) -> None:
+        content = (
+            '<w:p><w:hyperlink r:id="rId9"><w:r><w:t>x</w:t></w:r></w:hyperlink>'
+            '<w:r><w:footnoteReference w:id="2"/></w:r></w:p>'
+        )
+        self.assertEqual(
+            self.body(content),
+            [
+                "word/document.xml: relationship rId9 is not in the relationships of the part",
+                "word/document.xml: a footnote reference names footnote 2, which is not defined",
+            ],
+        )
 
     def test_the_cell_check_keeps_no_finished_element(self) -> None:
         w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'

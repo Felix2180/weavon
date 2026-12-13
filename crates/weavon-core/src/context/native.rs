@@ -4,6 +4,7 @@
 )]
 
 use std::io;
+use std::sync::OnceLock;
 
 use weavon_ast::Text;
 
@@ -23,6 +24,32 @@ use super::{
     Accounts, EntryAccess, FetchRequest, FetchResponse, Host, PathKind, PathTimes, ProcessOutput,
     ProcessRequest, StandardStream, Timestamp,
 };
+
+static STREAM_WRITER: OnceLock<fn(StandardStream, &[u8])> = OnceLock::new();
+
+/// Sends each later write of [`NativeHost`] to a standard stream through
+/// `writer`: the log messages, the standard error of a child process, and
+/// the output of a script. A program that draws on its terminal, for
+/// example a progress line, sets the writer once, so that it can clear its
+/// drawing before the bytes. Returns `false` when a writer is already set.
+pub fn set_stream_writer(writer: fn(StandardStream, &[u8])) -> bool {
+    STREAM_WRITER.set(writer).is_ok()
+}
+
+fn write_stream(stream: StandardStream, bytes: &[u8]) {
+    use std::io::Write;
+    if let Some(writer) = STREAM_WRITER.get() {
+        return writer(stream, bytes);
+    }
+    // A failure to write must not stop the conversion.
+    let _ = match stream {
+        StandardStream::Output => {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(bytes).and_then(|()| stdout.flush())
+        }
+        StandardStream::Error => io::stderr().write_all(bytes),
+    };
+}
 
 fn timestamp(time: std::time::SystemTime) -> Timestamp {
     match time.duration_since(std::time::UNIX_EPOCH) {
@@ -139,6 +166,7 @@ fn native_fetch(
     network: NetworkPolicy,
     guard: &NetworkGuard,
     request: &FetchRequest<'_>,
+    idle_timeout: Option<std::time::Duration>,
 ) -> Result<FetchResponse> {
     if network == NetworkPolicy::Disabled {
         return Err(http_error(request.url, "network access is not available"));
@@ -148,7 +176,7 @@ fn native_fetch(
         |hop| {
             let addresses = effective_address_policy(guard, hop.addresses, hop.url);
             let guarded = hop.with_addresses(addresses);
-            curl_fetch_once(&mut NativeHost, &guarded)
+            curl_fetch_once(&mut NativeHost, &guarded, idle_timeout)
         },
         |url| match http_scheme(url) {
             Some(_) => check_native_url_guard(guard, url),
@@ -278,7 +306,12 @@ impl Host for NativeHost {
     }
 
     fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
-        native_fetch(NetworkPolicy::Disabled, &NetworkGuard::AllowAny, request)
+        native_fetch(
+            NetworkPolicy::Disabled,
+            &NetworkGuard::AllowAny,
+            request,
+            None,
+        )
     }
 
     fn fetch_url(
@@ -306,25 +339,22 @@ impl Host for NativeHost {
     }
 
     fn show_log_message(&mut self, message: &LogMessage) {
-        use std::io::Write;
-        // A failure to write a log message must not stop the conversion.
-        let _ = io::stderr().write_all(crate::terminal_text(&message.render()).as_bytes());
+        let rendered = message.render();
+        write_stream(
+            StandardStream::Error,
+            crate::terminal_text(&rendered).as_bytes(),
+        );
     }
 
     fn show_process_stderr(&mut self, bytes: &[u8]) {
-        use std::io::Write;
-        let _ = io::stderr().write_all(bytes);
+        write_stream(StandardStream::Error, bytes);
     }
 
     fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
-        use std::io::Write;
-        let _ = match stream {
-            StandardStream::Output => {
-                let mut stdout = io::stdout().lock();
-                stdout.write_all(bytes).and_then(|()| stdout.flush())
-            }
-            StandardStream::Error => io::stderr().write_all(&crate::terminal_bytes(bytes)),
-        };
+        match stream {
+            StandardStream::Output => write_stream(stream, bytes),
+            StandardStream::Error => write_stream(stream, &crate::terminal_bytes(bytes)),
+        }
     }
 
     fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>> {
@@ -755,7 +785,8 @@ pub(super) fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// Each conversion gets its own host, so two conversions in one process
 /// can have different policies. With [`NetworkPolicy::Enabled`], a fetch
 /// starts `curl` without a shell, and the host follows each redirect
-/// itself. Each other access is the access of [`NativeHost`].
+/// itself. A fetch can reach each address. [`GuardedNativeHost`] also
+/// checks the addresses. Each other access is the access of [`NativeHost`].
 ///
 /// ```
 /// use weavon_core::{ConfiguredNativeHost, FetchRequest, Host, NetworkPolicy};
@@ -764,35 +795,15 @@ pub(super) fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// assert_eq!(host.network(), NetworkPolicy::Disabled);
 /// assert!(host.fetch(&FetchRequest::new("https://example.org/", &[])).is_err());
 /// ```
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct ConfiguredNativeHost {
     network: NetworkPolicy,
-    guard: NetworkGuard,
 }
 
 impl ConfiguredNativeHost {
     /// Makes a host with the network policy `network`.
     pub fn new(network: NetworkPolicy) -> Self {
-        ConfiguredNativeHost {
-            network,
-            guard: NetworkGuard::AllowAny,
-        }
-    }
-
-    /// Makes a host for a conversion in `mode` with command-line `inputs`,
-    /// enforcing the native SSRF guard on every hop in native mode.
-    pub fn for_mode(mode: CompatMode, offline: bool, inputs: &[String]) -> Self {
-        ConfiguredNativeHost {
-            network: NetworkPolicy::for_mode(mode, offline),
-            guard: NetworkGuard::for_mode(mode, inputs),
-        }
-    }
-
-    /// Returns the same host with the address guard `guard`.
-    #[must_use]
-    pub fn with_guard(mut self, guard: NetworkGuard) -> Self {
-        self.guard = guard;
-        self
+        ConfiguredNativeHost { network }
     }
 
     /// Returns the network policy of the host.
@@ -800,9 +811,51 @@ impl ConfiguredNativeHost {
         self.network
     }
 
-    /// Returns the address guard of the host.
-    pub fn guard(&self) -> &NetworkGuard {
-        &self.guard
+    fn fetch_hops(
+        &self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        native_fetch(self.network, &NetworkGuard::AllowAny, request, idle_timeout)
+    }
+}
+
+/// A [`ConfiguredNativeHost`] that checks each fetch hop against a
+/// [`NetworkGuard`].
+///
+/// ```
+/// use weavon_core::{CompatMode, GuardedNativeHost, NetworkPolicy};
+///
+/// let host = GuardedNativeHost::for_mode(CompatMode::Native, true, &[]);
+/// assert_eq!(host.network(), NetworkPolicy::Disabled);
+/// ```
+#[derive(Debug, Default, Clone)]
+pub struct GuardedNativeHost {
+    network: NetworkPolicy,
+    guard: NetworkGuard,
+}
+
+impl GuardedNativeHost {
+    /// Makes a host for a conversion in `mode` with command-line `inputs`,
+    /// enforcing the native SSRF guard on every hop in native mode.
+    pub fn for_mode(mode: CompatMode, offline: bool, inputs: &[String]) -> Self {
+        GuardedNativeHost {
+            network: NetworkPolicy::for_mode(mode, offline),
+            guard: NetworkGuard::for_mode(mode, inputs),
+        }
+    }
+
+    /// Returns the network policy of the host.
+    pub fn network(&self) -> NetworkPolicy {
+        self.network
+    }
+
+    fn fetch_hops(
+        &self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        native_fetch(self.network, &self.guard, request, idle_timeout)
     }
 }
 
@@ -816,72 +869,89 @@ macro_rules! native_methods {
     };
 }
 
-impl Host for ConfiguredNativeHost {
-    fn supports_single_hop_fetch(&self) -> bool {
-        true
-    }
+/// Implements [`Host`] for a host whose `fetch_hops` sends each fetch.
+/// Each other access is the access of [`NativeHost`].
+macro_rules! configured_native_host {
+    ($host:ty) => {
+        impl Host for $host {
+            fn supports_single_hop_fetch(&self) -> bool {
+                true
+            }
 
-    fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
-        native_fetch(self.network, &self.guard, request)
-    }
+            fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
+                self.fetch_hops(request, Some(FetchRequest::DEFAULT_IDLE_TIMEOUT))
+            }
 
-    fn fetch_url(
-        &mut self,
-        url: &str,
-        headers: &[(Text, Text)],
-    ) -> Result<(Vec<u8>, Option<Text>)> {
-        let response = self.fetch(&FetchRequest::new(url, headers))?;
-        success_body(url, response)
-    }
+            fn fetch_with_idle(
+                &mut self,
+                request: &FetchRequest<'_>,
+                idle_timeout: Option<std::time::Duration>,
+            ) -> Result<FetchResponse> {
+                self.fetch_hops(request, idle_timeout)
+            }
 
-    fn show_log_message(&mut self, message: &LogMessage) {
-        NativeHost.show_log_message(message);
-    }
+            fn fetch_url(
+                &mut self,
+                url: &str,
+                headers: &[(Text, Text)],
+            ) -> Result<(Vec<u8>, Option<Text>)> {
+                let response = self.fetch(&FetchRequest::new(url, headers))?;
+                success_body(url, response)
+            }
 
-    fn show_process_stderr(&mut self, bytes: &[u8]) {
-        NativeHost.show_process_stderr(bytes);
-    }
+            fn show_log_message(&mut self, message: &LogMessage) {
+                NativeHost.show_log_message(message);
+            }
 
-    fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
-        NativeHost.write_standard_stream(stream, bytes);
-    }
+            fn show_process_stderr(&mut self, bytes: &[u8]) {
+                NativeHost.show_process_stderr(bytes);
+            }
 
-    native_methods! {
-        fn random_bytes(&mut self, count: usize) -> Vec<u8>;
-        fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>>;
-        fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>>;
-        fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>>;
-        fn file_exists(&mut self, path: &str) -> bool;
-        fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()>;
-        fn write_media_file(&mut self, root_dir: &str, rel_path: &str, contents: &[u8]) -> io::Result<()>;
-        fn current_time(&mut self) -> Timestamp;
-        fn processor_time(&mut self) -> io::Result<std::time::Duration>;
-        fn environment_variable(&mut self, name: &str) -> Option<Text>;
-        fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>>;
-        fn create_directory(&mut self, path: &str, parents: bool) -> io::Result<()>;
-        fn remove_file(&mut self, path: &str) -> io::Result<()>;
-        fn remove_directory(&mut self, path: &str, recursive: bool) -> io::Result<()>;
-        fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
-        fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()>;
-        fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind>;
-        fn is_regular_file(&mut self, path: &str) -> io::Result<bool>;
-        fn path_times(&mut self, path: &str) -> io::Result<PathTimes>;
-        fn working_directory(&mut self) -> io::Result<Text>;
-        fn canonical_path(&mut self, path: &str) -> io::Result<Text>;
-        fn read_link(&mut self, path: &str) -> io::Result<Text>;
-        fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>>;
-        fn accounts(&mut self) -> io::Result<Accounts>;
-        fn user_id(&mut self) -> io::Result<u32>;
-        fn set_working_directory(&mut self, path: &str) -> io::Result<()>;
-        fn environment(&mut self) -> io::Result<Vec<(Text, Text)>>;
-        fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;
-        fn run_process(&mut self, program: &str, arguments: &[Text], input: &[u8]) -> io::Result<ProcessOutput>;
-        fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput>;
-        fn run_process_until(&mut self, request: &ProcessRequest<'_>, deadline: Option<std::time::Instant>, cancel: Option<&crate::CancelToken>) -> io::Result<ProcessOutput>;
-        fn run_process_with_idle(&mut self, request: &ProcessRequest<'_>, idle_timeout: Option<std::time::Duration>) -> io::Result<ProcessOutput>;
-        fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text>;
-    }
+            fn write_standard_stream(&mut self, stream: StandardStream, bytes: &[u8]) {
+                NativeHost.write_standard_stream(stream, bytes);
+            }
+
+            native_methods! {
+                fn random_bytes(&mut self, count: usize) -> Vec<u8>;
+                fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>>;
+                fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>>;
+                fn read_regular_file(&mut self, path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>>;
+                fn file_exists(&mut self, path: &str) -> bool;
+                fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()>;
+                fn write_media_file(&mut self, root_dir: &str, rel_path: &str, contents: &[u8]) -> io::Result<()>;
+                fn current_time(&mut self) -> Timestamp;
+                fn processor_time(&mut self) -> io::Result<std::time::Duration>;
+                fn environment_variable(&mut self, name: &str) -> Option<Text>;
+                fn list_directory(&mut self, path: &str) -> io::Result<Vec<Text>>;
+                fn create_directory(&mut self, path: &str, parents: bool) -> io::Result<()>;
+                fn remove_file(&mut self, path: &str) -> io::Result<()>;
+                fn remove_directory(&mut self, path: &str, recursive: bool) -> io::Result<()>;
+                fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
+                fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()>;
+                fn path_kind(&mut self, path: &str, follow_links: bool) -> io::Result<PathKind>;
+                fn is_regular_file(&mut self, path: &str) -> io::Result<bool>;
+                fn path_times(&mut self, path: &str) -> io::Result<PathTimes>;
+                fn working_directory(&mut self) -> io::Result<Text>;
+                fn canonical_path(&mut self, path: &str) -> io::Result<Text>;
+                fn read_link(&mut self, path: &str) -> io::Result<Text>;
+                fn entry_access(&mut self, paths: &[&str]) -> io::Result<Vec<EntryAccess>>;
+                fn accounts(&mut self) -> io::Result<Accounts>;
+                fn user_id(&mut self) -> io::Result<u32>;
+                fn set_working_directory(&mut self, path: &str) -> io::Result<()>;
+                fn environment(&mut self) -> io::Result<Vec<(Text, Text)>>;
+                fn set_environment_variable(&mut self, name: &str, value: Option<&str>) -> io::Result<()>;
+                fn run_process(&mut self, program: &str, arguments: &[Text], input: &[u8]) -> io::Result<ProcessOutput>;
+                fn run_process_with(&mut self, request: &ProcessRequest<'_>) -> io::Result<ProcessOutput>;
+                fn run_process_until(&mut self, request: &ProcessRequest<'_>, deadline: Option<std::time::Instant>, cancel: Option<&crate::CancelToken>) -> io::Result<ProcessOutput>;
+                fn run_process_with_idle(&mut self, request: &ProcessRequest<'_>, idle_timeout: Option<std::time::Duration>) -> io::Result<ProcessOutput>;
+                fn create_temporary_directory(&mut self, parent: &str, template: &str) -> io::Result<Text>;
+            }
+        }
+    };
 }
+
+configured_native_host!(ConfiguredNativeHost);
+configured_native_host!(GuardedNativeHost);
 
 #[cfg(test)]
 mod tests {

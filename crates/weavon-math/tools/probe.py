@@ -766,9 +766,8 @@ def write_packed_tables(f, entries, pairs, chars, negations, accents, delimiters
     for i, rng in enumerate(variant_ranges):
         f.write("    (%s, %s),\n" % (span(spans[var_start + i]), span(rng)))
     f.write("];\n\n"
-            "/// The class of each character that a command of `SYMBOLS` stands for,\n"
-            "/// when the formula holds the character itself (the result of `a C b`),\n"
-            "/// sorted by the character.\n"
+            "/// The class of each non-ASCII character that the oracle results hold as\n"
+            "/// `a C b`, sorted by the character.\n"
             "pub(crate) static CHARS: [(char, Class); %d] = [\n" % len(chars))
     for c in sorted(chars):
         f.write("    ('\\u{%x}', Class::%s),\n" % (ord(c), chars[c]))
@@ -799,9 +798,12 @@ def table(tsv, out):
     entries = symbol_entries(rows)
     pairs = variants(rows)
     chars = {}
-    for c in symbol_chars(entries):
-        row = rows.get(("I", "a %s b" % c))
-        found = classify(*row) if row else None
+    for (kind, tex), row in rows.items():
+        mt = re.fullmatch(r"a (.) b", tex, flags=re.S)
+        if kind != "I" or not mt or ord(mt.group(1)) < 128:
+            continue
+        c = mt.group(1)
+        found = classify(*row)
         if found and found[1] == c:
             chars[c] = found[0]
     delimiters = sorted(name for name in entries
@@ -833,6 +835,7 @@ def table(tsv, out):
 
 
 def html_unescape(s):
+    s = re.sub(r"&#([0-9]+);", lambda m: chr(int(m.group(1))), s)
     return s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 

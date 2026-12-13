@@ -77,6 +77,7 @@ impl Work {
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.path(".home"))
+            .env("LOCALAPPDATA", self.path(".home"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -940,4 +941,27 @@ fn a_message_that_a_document_causes_shows_no_control_character() {
         };
         shows_without_controls(&run, message);
     }
+}
+
+#[test]
+fn only_trusted_variables_set_the_pdf_image_limit() {
+    let work = Work::new(
+        "pdf-max-image-mib",
+        "to: pdf\nvariables:\n  pdf-max-image-mib: 0\n",
+    );
+    let args = ["sub/doc.md", "-o", "out.pdf"];
+    let untrusted = work.run("proj", &args);
+    assert_eq!(untrusted.code, 0, "{}", untrusted.stderr);
+    assert_skipped(&untrusted, "variables");
+    let trust = work.run("proj", &["trust"]);
+    assert_eq!(trust.code, 0, "{}", trust.stderr);
+    let trusted = work.run("proj", &args);
+    assert_ne!(trusted.code, 0, "{}", trusted.stderr);
+    assert!(
+        trusted
+            .stderr
+            .contains("Invalid pdf-max-image-mib value '0'"),
+        "{}",
+        trusted.stderr
+    );
 }

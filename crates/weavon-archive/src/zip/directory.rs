@@ -3,9 +3,10 @@
 use weavon_ast::sort::SortCold;
 
 use super::{
-    ArchiveError, CENTRAL_LEN, CENTRAL_SIG, EOCD_LEN, EOCD_SIG, FLAG_UTF8, Fields, LOCAL_SIG,
-    MAX_COMMENT_LEN, SENTINEL32, UNICODE_PATH_EXTRA_ID, ZIP64_EOCD_LEN, ZIP64_EOCD_SIG,
-    ZIP64_EXTRA_ID, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIG, crc32_bytes, le_u16, le_u32, le_u64,
+    ArchiveError, ArchiveOpenError, CENTRAL_LEN, CENTRAL_SIG, EOCD_LEN, EOCD_SIG, FLAG_UTF8,
+    Fields, LOCAL_SIG, MAX_COMMENT_LEN, SENTINEL32, UNICODE_PATH_EXTRA_ID, ZIP64_EOCD_LEN,
+    ZIP64_EOCD_SIG, ZIP64_EXTRA_ID, ZIP64_LOCATOR_LEN, ZIP64_LOCATOR_SIG, crc32_bytes, le_u16,
+    le_u32, le_u64,
 };
 
 /// Returns the data of the first extra field with header `id`.
@@ -223,11 +224,11 @@ pub(super) fn orphans_data(bytes: &[u8], dir: &Directory<'_>) -> bool {
     dir.entries.is_empty() && le_u32(bytes, 0) == Some(LOCAL_SIG)
 }
 
-pub(super) fn missing_directory(bytes: &[u8], saw_eocd: bool) -> ArchiveError {
+pub(super) fn missing_directory(bytes: &[u8], saw_eocd: bool) -> ArchiveOpenError {
     if !saw_eocd && le_u32(bytes, 0) == Some(LOCAL_SIG) {
-        return ArchiveError::Truncated;
+        return ArchiveOpenError::Truncated;
     }
-    ArchiveError::NoCentralDirectory
+    ArchiveError::NoCentralDirectory.into()
 }
 
 /// Sets each entry end to the next local header start or to the directory

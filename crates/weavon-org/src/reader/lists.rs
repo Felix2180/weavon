@@ -80,6 +80,33 @@ fn keep_gap(child: &mut Vec<&str>, blank: &mut usize, pending_blank: &mut bool) 
     (*blank, *pending_blank) = (0, false);
 }
 
+struct ItemLines<'a> {
+    child: Vec<&'a str>,
+    blank: usize,
+    pending_blank: bool,
+    position: usize,
+}
+
+fn checkbox_item(blocks: &mut Vec<Block>, checkbox: &str) {
+    if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
+        text.splice(
+            0..0,
+            [
+                Inline::Str(weavon_core::shared::text_from(checkbox)),
+                Inline::Space,
+            ],
+        );
+    } else {
+        blocks.insert(
+            0,
+            Block::Para(vec![
+                Inline::Str(weavon_core::shared::text_from(checkbox)),
+                Inline::Space,
+            ]),
+        );
+    }
+}
+
 impl Parser<'_> {
     /// Reads the list that starts at `lines[start]` and returns it with its
     /// number of lines and whether two blank lines ended it. `boundaries`
@@ -140,88 +167,19 @@ impl Parser<'_> {
                 .map_or(marker_column + 1, |(parent, threshold)| {
                     threshold.max(marker_column.saturating_sub(parent))
                 });
-            let mut child = vec![body];
-            let mut blank = 0;
-            let mut pending_blank = false;
-            while let Some(&line) = lines.get(position) {
-                let bytes = line.as_bytes();
-                let indent = bytes
-                    .iter()
-                    .position(|&b| b != b' ' && b != b'\t')
-                    .unwrap_or(bytes.len());
-                let text = weavon_core::shared::str_from(line, indent).trim_start();
-                if text.trim_end().is_empty() {
-                    blank += 1;
-                    position += 1;
-                    // Two blank lines end an item only while it is still its
-                    // marker line alone.
-                    if blank == 2 && child.len() == 1 {
-                        break;
-                    }
-                    continue;
-                }
-                let outdented = |line: &str| {
-                    line.len() - line.trim_start_matches([' ', '\t']).len() <= item.indent
-                };
-                let rest = lines.get(position..).unwrap_or_default();
-                let owned = if indent <= item.indent {
-                    self.owned_block(rest, offset + position, boundaries, threshold)
-                } else if text.starts_with("#+")
-                    && position
-                        .checked_sub(1)
-                        .and_then(|previous| lines.get(previous))
-                        .is_some_and(|previous| !Affiliated::default().read(previous))
-                {
-                    // A keyword inside the item takes along a block that starts
-                    // left of the item's text. Checking only the first keyword of
-                    // a run keeps the time linear.
-                    self.owned_block(rest, offset + position, boundaries, 0)
-                        .filter(|&(count, _)| {
-                            count > 1 && rest.get(count - 1).is_some_and(|line| outdented(line))
-                        })
-                } else {
-                    None
-                };
-                if let Some((count, emits_block)) = owned {
-                    if emits_block {
-                        keep_gap(&mut child, &mut blank, &mut pending_blank);
-                    } else {
-                        pending_blank |= blank > 0;
-                        blank = 0;
-                    }
-                    // The keywords and the first line of the block move to the
-                    // start of the item's lines. Their columns are kept aside.
-                    for &line in rest.get(..count).unwrap_or_default() {
-                        if indent > item.indent && !outdented(line) {
-                            child.push(weavon_core::shared::str_from(line, item.indent + 1));
-                            continue;
-                        }
-                        let column = self.column(line);
-                        let text = line.trim_start_matches([' ', '\t']);
-                        self.moved_columns.insert(text.as_ptr().addr(), column);
-                        child.push(text);
-                    }
-                    position += count - 1;
-                    if let Some(end) = boundaries.block_end(offset + position) {
-                        child.extend(&lines[position + 1..=end - offset]);
-                        position = end - offset;
-                    }
-                    position += 1;
-                    continue;
-                }
-                if indent <= item.indent {
-                    break;
-                }
-                keep_gap(&mut child, &mut blank, &mut pending_blank);
-                child.push(weavon_core::shared::str_from(line, item.indent + 1));
-                // A block belongs to the item when its first line does. Its other
-                // lines keep their indentation.
-                if let Some(end) = boundaries.block_end(offset + position) {
-                    child.extend(&lines[position + 1..=end - offset]);
-                    position = end - offset;
-                }
-                position += 1;
-            }
+            let start = ItemLines {
+                child: vec![body],
+                blank: 0,
+                pending_blank: false,
+                position,
+            };
+            let ItemLines {
+                child,
+                blank,
+                pending_blank,
+                position: end,
+            } = self.item_lines(lines, offset, boundaries, item, threshold, start);
+            position = end;
             // Two blank lines after the marker line end the whole list.
             ended = blank >= 2 && child.len() == 1;
             let blank_or_end_after =
@@ -245,23 +203,7 @@ impl Parser<'_> {
             }
             let mut blocks = blocks?;
             if let Some(checkbox) = checkbox {
-                if let Some(Block::Para(text) | Block::Plain(text)) = blocks.first_mut() {
-                    text.splice(
-                        0..0,
-                        [
-                            Inline::Str(weavon_core::shared::text_from(checkbox)),
-                            Inline::Space,
-                        ],
-                    );
-                } else {
-                    blocks.insert(
-                        0,
-                        Block::Para(vec![
-                            Inline::Str(weavon_core::shared::text_from(checkbox)),
-                            Inline::Space,
-                        ]),
-                    );
-                }
+                checkbox_item(&mut blocks, checkbox);
             }
             let next_item = !ended
                 && lines
@@ -325,6 +267,107 @@ impl Parser<'_> {
             position,
             ended,
         ))
+    }
+
+    fn item_lines<'a>(
+        &mut self,
+        lines: &[&'a str],
+        offset: usize,
+        boundaries: &Boundaries,
+        item: Marker<'_>,
+        threshold: usize,
+        start: ItemLines<'a>,
+    ) -> ItemLines<'a> {
+        let ItemLines {
+            mut child,
+            mut blank,
+            mut pending_blank,
+            mut position,
+        } = start;
+        while let Some(&line) = lines.get(position) {
+            let bytes = line.as_bytes();
+            let indent = bytes
+                .iter()
+                .position(|&b| b != b' ' && b != b'\t')
+                .unwrap_or(bytes.len());
+            let text = weavon_core::shared::str_from(line, indent).trim_start();
+            if text.trim_end().is_empty() {
+                blank += 1;
+                position += 1;
+                // Two blank lines end an item only while it is still its
+                // marker line alone.
+                if blank == 2 && child.len() == 1 {
+                    break;
+                }
+                continue;
+            }
+            let outdented =
+                |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len() <= item.indent;
+            let rest = lines.get(position..).unwrap_or_default();
+            let owned = if indent <= item.indent {
+                self.owned_block(rest, offset + position, boundaries, threshold)
+            } else if text.starts_with("#+")
+                && position
+                    .checked_sub(1)
+                    .and_then(|previous| lines.get(previous))
+                    .is_some_and(|previous| !Affiliated::default().read(previous))
+            {
+                // A keyword inside the item takes along a block that starts
+                // left of the item's text. Checking only the first keyword of
+                // a run keeps the time linear.
+                self.owned_block(rest, offset + position, boundaries, 0)
+                    .filter(|&(count, _)| {
+                        count > 1 && rest.get(count - 1).is_some_and(|line| outdented(line))
+                    })
+            } else {
+                None
+            };
+            if let Some((count, emits_block)) = owned {
+                if emits_block {
+                    keep_gap(&mut child, &mut blank, &mut pending_blank);
+                } else {
+                    pending_blank |= blank > 0;
+                    blank = 0;
+                }
+                // The keywords and the first line of the block move to the
+                // start of the item's lines. Their columns are kept aside.
+                for &line in rest.get(..count).unwrap_or_default() {
+                    if indent > item.indent && !outdented(line) {
+                        child.push(weavon_core::shared::str_from(line, item.indent + 1));
+                        continue;
+                    }
+                    let column = self.column(line);
+                    let text = line.trim_start_matches([' ', '\t']);
+                    self.moved_columns.insert(text.as_ptr().addr(), column);
+                    child.push(text);
+                }
+                position += count - 1;
+                if let Some(end) = boundaries.block_end(offset + position) {
+                    child.extend(&lines[position + 1..=end - offset]);
+                    position = end - offset;
+                }
+                position += 1;
+                continue;
+            }
+            if indent <= item.indent {
+                break;
+            }
+            keep_gap(&mut child, &mut blank, &mut pending_blank);
+            child.push(weavon_core::shared::str_from(line, item.indent + 1));
+            // A block belongs to the item when its first line does. Its other
+            // lines keep their indentation.
+            if let Some(end) = boundaries.block_end(offset + position) {
+                child.extend(&lines[position + 1..=end - offset]);
+                position = end - offset;
+            }
+            position += 1;
+        }
+        ItemLines {
+            child,
+            blank,
+            pending_blank,
+            position,
+        }
     }
 }
 

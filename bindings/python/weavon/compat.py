@@ -12,7 +12,7 @@ program and no subprocess.
 The functions write output that matches Pandoc 3.14. A PDF comes from the
 built-in PDF engine, so it needs no TeX. ``extra_args`` supports the in-process
 options in ``SUPPORTED_EXTRA_ARGS`` (including ``-s`` / ``--standalone``,
-``--toc``, and HTML math flags). CLI-only options raise ``CompatError``, which
+``--toc``, ``--reference-doc=FILE``, and HTML math flags). CLI-only options raise ``CompatError``, which
 is a ``RuntimeError``, like the conversion errors of pypandoc.
 """
 
@@ -55,6 +55,7 @@ SUPPORTED_EXTRA_ARGS = (
     "--katex",
     "--math-svg",
     "--pdf-engine=embedded",
+    "--reference-doc=FILE",
 )
 """The options that ``extra_args`` accepts."""
 
@@ -162,6 +163,7 @@ class _CompatOptions:
     standalone: bool = False
     toc: bool = False
     math: Optional[str] = None
+    reference_doc: Optional[str] = None
 
 
 def get_pandoc_version() -> str:
@@ -230,6 +232,7 @@ def _parse_options(extra_args: Sequence[str], filters: Optional[Iterable[str]]) 
     standalone = False
     toc = False
     math: Optional[str] = None
+    reference_doc: Optional[str] = None
     args = list(extra_args)
     index = 0
     while index < len(args):
@@ -246,6 +249,14 @@ def _parse_options(extra_args: Sequence[str], filters: Optional[Iterable[str]]) 
             math = "katex"
         elif arg == "--math-svg":
             math = "svg"
+        elif arg == "--reference-doc" or arg.startswith("--reference-doc="):
+            if arg == "--reference-doc":
+                index += 1
+                reference_doc = args[index] if index < len(args) else ""
+            else:
+                reference_doc = arg.split("=", 1)[1]
+            if not reference_doc:
+                raise CompatError("--reference-doc requires a file name.")
         elif arg == "--pdf-engine" or arg.startswith("--pdf-engine="):
             if arg == "--pdf-engine":
                 index += 1
@@ -264,7 +275,22 @@ def _parse_options(extra_args: Sequence[str], filters: Optional[Iterable[str]]) 
                 + ". Run the weavon program for the other Pandoc options."
             )
         index += 1
-    return _CompatOptions(standalone=standalone, toc=toc, math=math)
+    return _CompatOptions(standalone=standalone, toc=toc, math=math, reference_doc=reference_doc)
+
+
+def _read_reference_doc(name: str) -> bytes:
+    limit = 64 * 1024 * 1024
+    path = Path(name)
+    try:
+        if not path.is_file():
+            raise CompatError(f"--reference-doc requires a regular file. Check {name!r}.")
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+    except (OSError, ValueError) as error:
+        raise CompatError(f"Cannot read --reference-doc file {name!r}. {error}") from error
+    if len(data) > limit:
+        raise CompatError(f"The --reference-doc file exceeds {limit} bytes.")
+    return data
 
 
 def _resolve_local_image(url: str, search_dirs: Sequence[Path]) -> Optional[Path]:
@@ -403,6 +429,8 @@ def _convert(
         }
         if options.math is not None:
             kwargs["math"] = options.math
+        if options.reference_doc is not None and base_to in ("docx", "odt", "pptx"):
+            kwargs["reference_doc"] = _read_reference_doc(options.reference_doc)
         data = _pkg_convert_bytes(effective_source, to, effective_format, **kwargs)
     except WeavonLibraryNotFoundError:
         raise

@@ -94,6 +94,9 @@ impl<'d> Layout<'d, '_> {
         // between the text before it and the text after it.
         let mut start = 0;
         for (index, piece) in pieces.iter().enumerate() {
+            if index.is_multiple_of(256) {
+                self.ctx.check_deadline()?;
+            }
             if let Piece::Image(image) = piece
                 && image.height > image.inline_cap()
             {
@@ -177,7 +180,9 @@ impl<'d> Layout<'d, '_> {
                 spacing_trim: self.s.text_spacing_trim,
                 line_break: self.s.line_break,
                 word_break: self.s.word_break,
-                text_indent: self.s.text_indent,
+                text_indent: self
+                    .drawn_para_format
+                    .map_or(self.s.text_indent, |format| format.first_line),
             },
             &mut self.ts,
         );
@@ -344,12 +349,16 @@ impl<'d> Layout<'d, '_> {
                 lines = self.wrap_prose_with_dir(pieces, x, cur_w, base, align, base_dir);
             }
         }
-        let mut idx = 0;
+        let mut idx = 0usize;
         while let Some(cur_line) = lines.get(idx) {
+            if idx.is_multiple_of(32) {
+                self.ctx.check_deadline()?;
+            }
             let (above, below) = cur_line.line_vertical_extra(base, lh, &self.ts);
             let (above, below) = (above.max(0.0), below.max(0.0));
             let page_before = self.page;
             self.ensure(lh + above + below)?;
+            let admitted = self.admit_notes(cur_line, lh + above + below)?;
             if self.page != page_before {
                 let next_w = self.effective_width(x, w);
                 if (next_w - cur_w).abs() >= 0.5 {
@@ -360,11 +369,11 @@ impl<'d> Layout<'d, '_> {
                     continue;
                 }
             }
-            let top = self.y - above;
-            let baseline = self.draw_line(cur_line, x, cur_w, top, lh, base, align);
-            if let Some(marker) = self.marker.take() {
-                self.draw_marker(&marker, baseline);
+            if !admitted {
+                continue;
             }
+            let top = self.y - above;
+            self.draw_marked_line(cur_line, x, cur_w, top, lh, base, align);
             self.y -= lh + above + below;
             self.check_size()?;
             idx += 1;

@@ -22,7 +22,7 @@ use crate::ns::{DRAW, OFFICE, TABLE, TEXT, is_el};
 use crate::reader::styles::StyleTable;
 
 /// Converts an already-parsed `<office:text>` element + [`StyleTable`] into a [`Pandoc`] document.
-pub fn convert_office_text(
+pub(super) fn convert_office_text(
     office_text: &XmlElement,
     styles: &StyleTable,
     archive: Option<&mut Archive<'_>>,

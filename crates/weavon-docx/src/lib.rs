@@ -29,26 +29,29 @@ mod symbol;
 mod table_look_tests;
 mod xml;
 
+mod fonts;
+pub use fonts::{WordFonts, word_fonts};
+
 /// DOCX writer implementation.
 pub mod writer;
 
 use std::sync::Arc;
 
 use weavon_ast::Pandoc;
-use weavon_core::{BinaryReader, Context, Reader, ReaderOptions, Result, Writer};
+use weavon_core::{BinaryReader, Context, FormatId, Reader, ReaderOptions, Result, Writer};
 
 /// Returns the DOCX reader when `format == "docx"`.
 pub fn reader(format: &str) -> Option<Reader> {
-    match format {
-        "docx" => Some(Reader::Binary(Arc::new(DocxReader))),
+    match FormatId::from_name(format) {
+        Some(FormatId::Docx) => Some(Reader::Binary(Arc::new(DocxReader))),
         _ => None,
     }
 }
 
 /// Returns the DOCX writer when the format is supported.
 pub fn writer(format: &str) -> Option<Writer> {
-    match format {
-        "docx" => Some(Writer::Binary(Arc::new(writer::DocxWriter))),
+    match FormatId::from_name(format) {
+        Some(FormatId::Docx) => Some(Writer::Binary(Arc::new(writer::DocxWriter))),
         _ => None,
     }
 }
@@ -62,11 +65,10 @@ impl BinaryReader for DocxReader {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use weavon_archive::zip::ArchiveWriter;
     use weavon_ast::{Block, Inline, MathType};
-    use weavon_core::{Context, Error, Extension, Limits, ReaderOptions, TrackChanges};
+    use weavon_core::{Context, ConversionLimits, Error, Extension, ReaderOptions, TrackChanges};
 
     use super::*;
 
@@ -222,7 +224,7 @@ mod tests {
                     ("word/document.xml", xml.as_bytes()),
                 ]);
                 let mut ctx = Context::pure();
-                ctx.limits = Limits::restricted();
+                ctx.set_conversion_limits(ConversionLimits::restricted());
                 assert!(matches!(
                     convert::read_docx(&bytes, &ReaderOptions::default(), &mut ctx),
                     Err(Error::Parse(_))
@@ -295,7 +297,7 @@ mod tests {
             ("word/document.xml", xml.as_bytes()),
         ]);
         let mut ctx = Context::pure();
-        ctx.limits = Limits::restricted();
+        ctx.set_conversion_limits(ConversionLimits::restricted());
         assert!(matches!(
             convert::read_docx(&bytes, &ReaderOptions::default(), &mut ctx),
             Err(Error::Parse(_))
@@ -339,7 +341,7 @@ mod tests {
                     ("word/document.xml", doc.as_bytes()),
                 ]);
                 let mut ctx = Context::pure();
-                ctx.limits = Limits::restricted();
+                ctx.set_conversion_limits(ConversionLimits::restricted());
                 assert!(matches!(
                     convert::read_docx(&bytes, &ReaderOptions::default(), &mut ctx),
                     Err(Error::Parse(_))
@@ -367,7 +369,7 @@ mod tests {
                 doc.push_str("</w:p></w:body></w:document>");
                 let bytes = build_docx(&[("_rels/.rels", ROOT_RELS), ("word/document.xml", doc.as_bytes())]);
                 let mut ctx = Context::pure();
-                ctx.limits = Limits::restricted();
+                ctx.set_conversion_limits(ConversionLimits::restricted());
                 assert!(matches!(
                     convert::read_docx(&bytes, &ReaderOptions::default(), &mut ctx),
                     Err(Error::Parse(_))
@@ -426,7 +428,7 @@ mod tests {
             ("word/document.xml", dag_doc),
         ]);
         let mut ctx = Context::pure();
-        ctx.limits = Limits::restricted();
+        ctx.set_conversion_limits(ConversionLimits::restricted());
         assert!(matches!(
             convert::read_docx(&dag_bytes, &ReaderOptions::default(), &mut ctx),
             Err(Error::Parse(_))

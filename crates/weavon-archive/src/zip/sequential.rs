@@ -11,8 +11,8 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 use super::directory::{Entry, addressable_name};
 use super::{
-    ArchiveError, ArchiveLimits, CENTRAL_SIG, DEFLATED, EOCD_LEN, EOCD_SIG, FLAG_DESCRIPTOR,
-    Fields, LOCAL_SIG, Malformed, STORED, corrupt, le_u32,
+    ArchiveError, ArchiveLimits, ArchiveOpenError, CENTRAL_SIG, DEFLATED, EOCD_LEN, EOCD_SIG,
+    FLAG_DESCRIPTOR, Fields, LOCAL_SIG, Malformed, STORED, corrupt, le_u32,
 };
 
 const LOCAL_LEN: usize = 30;
@@ -31,7 +31,7 @@ struct Local {
 pub(super) fn entries<'a>(
     bytes: &'a [u8],
     limits: &ArchiveLimits,
-) -> Result<Vec<Entry<'a>>, ArchiveError> {
+) -> Result<Vec<Entry<'a>>, ArchiveOpenError> {
     let mut pos = 0;
     let mut locals = Vec::new();
     while signature(bytes, pos)? == LOCAL_SIG {
@@ -46,11 +46,11 @@ pub(super) fn entries<'a>(
         count_entry(entries.len(), limits)?;
     }
     if signature(bytes, pos)? != EOCD_SIG {
-        return Err(ArchiveError::NoCentralDirectory);
+        return Err(ArchiveError::NoCentralDirectory.into());
     }
     let comment = usize::from(super::le_u16(bytes, pos + EOCD_LEN - 2).ok_or(not_enough())?);
     if bytes.len() < pos + EOCD_LEN + comment {
-        return Err(not_enough());
+        return Err(not_enough().into());
     }
     for entry in &mut entries {
         let offset = entry.header_start;
@@ -60,7 +60,9 @@ pub(super) fn entries<'a>(
                 let found = locals.binary_search_by_key(&offset, |local| local.offset);
                 found.ok().map(|idx| &locals[idx])
             })
-            .ok_or(ArchiveError::Malformed(Malformed::NoDataAtOffset(offset)))?;
+            .ok_or(ArchiveOpenError::Malformed(Malformed::NoDataAtOffset(
+                offset,
+            )))?;
         entry.header_start = local.data.start as u64;
         entry.end = local.data.end as u64;
         entry.compressed = local.data.len() as u64;
@@ -86,10 +88,12 @@ fn count_entry(count: usize, limits: &ArchiveLimits) -> Result<(), ArchiveError>
     Ok(())
 }
 
-fn check_method(method: u16) -> Result<(), ArchiveError> {
+fn check_method(method: u16) -> Result<(), ArchiveOpenError> {
     match method {
         STORED | DEFLATED => Ok(()),
-        _ => Err(ArchiveError::Malformed(Malformed::UnknownMethod(method))),
+        _ => Err(ArchiveOpenError::Malformed(Malformed::UnknownMethod(
+            method,
+        ))),
     }
 }
 
@@ -99,7 +103,7 @@ fn local_entry(
     bytes: &[u8],
     pos: usize,
     limits: &ArchiveLimits,
-) -> Result<(std::ops::Range<usize>, usize), ArchiveError> {
+) -> Result<(std::ops::Range<usize>, usize), ArchiveOpenError> {
     let mut fields = Fields::at(bytes, pos + 6).ok_or(not_enough())?;
     let mut header = || -> Option<_> {
         let flags = fields.u16()?;
@@ -114,7 +118,7 @@ fn local_entry(
     let (flags, method, compressed, names) = header().ok_or(not_enough())?;
     check_method(method)?;
     if compressed == ZIP64_SIZE {
-        return Err(ArchiveError::Malformed(Malformed::Zip64));
+        return Err(ArchiveOpenError::Malformed(Malformed::Zip64));
     }
     let start = pos + LOCAL_LEN + names;
     let rest = bytes.get(start..).ok_or(not_enough())?;
@@ -124,7 +128,9 @@ fn local_entry(
         (true, STORED) => rest
             .windows(4)
             .position(|window| window == DESCRIPTOR_SIG)
-            .ok_or(ArchiveError::Malformed(Malformed::NoDescriptorSignature))?,
+            .ok_or(ArchiveOpenError::Malformed(
+                Malformed::NoDescriptorSignature,
+            ))?,
         (true, _) => deflate_len(rest, limits)?,
     };
     let end = start.checked_add(len).filter(|&end| end <= bytes.len());
@@ -138,10 +144,10 @@ fn local_entry(
     }
     let declared = le_u32(bytes, next + 4).ok_or(not_enough())?;
     if bytes.len() < next + 12 {
-        return Err(not_enough());
+        return Err(not_enough().into());
     }
     if declared as usize != len {
-        return Err(ArchiveError::Malformed(Malformed::DescriptorSize {
+        return Err(ArchiveOpenError::Malformed(Malformed::DescriptorSize {
             expected: declared,
             got: len as u64,
         }));
@@ -183,7 +189,7 @@ fn deflate_len(data: &[u8], limits: &ArchiveLimits) -> Result<usize, ArchiveErro
 
 /// Reads the central entry at `pos` and moves `pos` past it. The
 /// `header_start` of the entry holds the offset of its local entry.
-fn central_entry<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Entry<'a>, ArchiveError> {
+fn central_entry<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<Entry<'a>, ArchiveOpenError> {
     let mut fields = Fields::at(bytes, *pos + 8).ok_or(not_enough())?;
     let mut header = || -> Option<_> {
         let flags = fields.u16()?;

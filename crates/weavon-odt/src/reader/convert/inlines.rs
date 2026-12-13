@@ -1,7 +1,7 @@
 use crate::CrateResult as Result;
 use weavon_archive::mathml::mathml_to_tex;
 use weavon_archive::media::{base64_decode, image_size_and_mime, is_safe_media_path};
-use weavon_archive::xml::{self, XmlElement, XmlLimits, XmlNode, XmlOptions};
+use weavon_archive::xml::{self, XmlBudget, XmlElement, XmlNode, XmlOptions};
 use weavon_ast::{Attr, Citation, CitationMode, Inline, MathType, Target};
 use weavon_core::shared::{auto_identifier, stringify};
 use weavon_core::{Error, Extensions, MediaItem};
@@ -339,8 +339,7 @@ impl<'a, 'b> Converter<'a, 'b> {
         let Ok(text) = xml::decode_utf8(&bytes) else {
             return Ok(FrameFormula::Fallback);
         };
-        let xml_limits = XmlLimits::for_document(self.context);
-        let doc = match xml::parse(text, &xml_limits, XmlOptions::default()) {
+        let doc = match XmlBudget::for_document(self.context).parse(text, XmlOptions::default()) {
             Ok(doc) => doc,
             Err(error) => {
                 return match error.native_refusal("ODT") {
@@ -694,12 +693,9 @@ mod tests {
             ));
         }
         content.push_str("</office:text>");
-        let content = xml::parse(
-            &content,
-            &XmlLimits::for_document(&context),
-            XmlOptions::default(),
-        )
-        .map_err(|error| Error::Parse(error.to_string().into()))?;
+        let content = XmlBudget::for_document(&context)
+            .parse(&content, XmlOptions::default())
+            .map_err(|error| Error::Parse(error.to_string().into()))?;
         let doc = convert_office_text(
             &content.root,
             &StyleTable::default(),

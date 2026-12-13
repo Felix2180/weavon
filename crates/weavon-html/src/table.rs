@@ -1,7 +1,7 @@
 //! Tables: the normalization of rows and spans, and the HTML form.
 
 use weavon_ast::{Alignment, Attr, Block, Cell, ColSpec, ColWidth, Inline, Row, Table};
-use weavon_core::{Context, Error, Result};
+use weavon_core::{Error, Result};
 
 use crate::html::{Attrs, Html};
 
@@ -490,7 +490,7 @@ impl Html<'_> {
         attr: &Attr,
         body: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
-        Context::check_deadline_at(self.deadline)?;
+        self.check_deadline()?;
         self.out.cr();
         let later = if attr.is_empty() {
             self.out.text_sized("<tr>", 4);
@@ -872,6 +872,7 @@ pub(crate) mod steps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weavon_core::Context;
 
     /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes an aligned cell with these styles as
     /// `style="text-align: right;"` (no declaration), `"text-align: right; a: b;"`

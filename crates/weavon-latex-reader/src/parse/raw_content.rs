@@ -28,48 +28,58 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(self.stop_record())
     }
 
-    /// Consumes an unknown command and keeps its tokens in `consumed`.
+    /// Consumes an unknown command and keeps its tokens in `consumed`. As in
+    /// Pandoc, a star comes first. Then overlays such as `<2>` and options
+    /// in brackets come in any order, then a dimension, then groups.
     pub(super) fn unknown_command_tokens(&mut self, consumed: &mut Vec<Tok>) {
-        if let Some(tok) = self.bump() {
-            consumed.push(tok);
+        self.take_raw(consumed);
+        let (space, holds_spaces) = consumed.last().map_or((false, false), |tok| {
+            let text = self.tok_text_cow(tok);
+            (
+                self.space_after_expanded(&text),
+                text.ends_with([' ', '\t']),
+            )
+        });
+        if space {
+            self.recorders.push_str(" ");
         }
-        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Space)) {
-            if let Some(tok) = self.bump() {
-                consumed.push(tok);
-            }
+        // A word such as `\bgroup ` that holds its spaces takes no more.
+        if !holds_spaces {
+            self.take_raw_while(consumed, |tok| tok.kind() == Kind::Space);
         }
-        if matches!(
-            self.peek_raw().map(|tok| tok.kind()),
-            Some(Kind::Other('*'))
-        ) && let Some(tok) = self.bump()
+        if self
+            .peek_raw()
+            .is_some_and(|tok| tok.kind() == Kind::Other('*'))
         {
-            consumed.push(tok);
+            self.take_raw_star(consumed);
         }
+        loop {
+            if let Some(len) = self.overlay_len(0, false) {
+                for _ in 0..len {
+                    self.take_raw(consumed);
+                }
+                continue;
+            }
+            let Some((gap, _)) = self.bracket_gap() else {
+                break;
+            };
+            if self.option_end_ahead(gap).is_none() {
+                break;
+            }
+            for _ in 0..gap {
+                self.take_raw(consumed);
+            }
+            self.take_option(|tok| consumed.push(tok));
+            self.take_raw_while(consumed, |tok| is_option_space(tok.tag()));
+        }
+        self.consume_raw_dimension(Some(consumed));
         while matches!(
-            self.peek_raw().map(|tok| tok.kind()),
-            Some(Kind::Other('['))
+            self.peek_raw().map(|tok| tok.literal_kind()),
+            Some(Kind::Open)
         ) {
             let mut nesting = 0usize;
             while let Some(tok) = self.peek_raw() {
-                let kind = tok.kind();
-                if let Some(tok) = self.bump() {
-                    consumed.push(tok);
-                }
-                match kind {
-                    Kind::Open => nesting += 1,
-                    Kind::Close => nesting = nesting.saturating_sub(1),
-                    _ => {}
-                }
-                if kind == Kind::Other(']') && nesting == 0 {
-                    break;
-                }
-            }
-        }
-        self.consume_raw_dimension(Some(consumed));
-        while matches!(self.peek_raw().map(|tok| tok.kind()), Some(Kind::Open)) {
-            let mut nesting = 0usize;
-            while let Some(tok) = self.peek_raw() {
-                let kind = tok.kind();
+                let kind = tok.literal_kind();
                 if let Some(tok) = self.bump() {
                     consumed.push(tok);
                 }
@@ -85,6 +95,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
     }
 
+    pub(super) fn take_raw_flag(&mut self, consumed: &mut Vec<Tok>) -> Option<Text> {
+        let (current, value) = self.flag_assignment(self.tok_word(self.peek_raw()?)?)?;
+        self.take_raw(consumed);
+        self.take_raw_while(consumed, |tok| tok.kind() == Kind::Space);
+        Some(Text::from(format!(r"\def\if{current}{{\if{value}}}")))
+    }
+
     /// A macro definition as raw TeX, when `latex_macros` is off.
     pub(super) fn definition_raw(&mut self) -> Text {
         self.start_record();
@@ -95,7 +112,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         if is_def {
             self.bump();
             while let Some(tok) = self.peek_raw() {
-                if tok.kind() == Kind::Open {
+                if tok.literal_kind() == Kind::Open {
                     break;
                 }
                 self.bump();
@@ -153,40 +170,39 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(true)
     }
 
-    pub(super) fn raw_inline_suffix(&mut self, spaces_after_option: bool) -> R<()> {
+    /// The arguments of an unknown command, as Pandoc reads them. Overlays
+    /// such as `<2>` and options in brackets come in any order. Spaces, one
+    /// line end and comments before and after an option belong to it.
+    pub(super) fn raw_inline_suffix(&mut self) -> R<()> {
         let mut rounds = Rounds::default();
         let raw_tex = self.raw_tex();
-        let initial_gap = if raw_tex {
-            self.bracket_gap().map_or(0, |(gap, _)| gap)
-        } else {
-            0
-        };
-        if initial_gap > 0 && self.closed_raw_option(initial_gap) {
-            for _ in 0..initial_gap {
-                self.bump();
-            }
-        }
         loop {
             self.round(&mut rounds)?;
-            if self
-                .peek_raw()
-                .is_some_and(|tok| tok.kind() == Kind::Other('['))
-            {
-                if raw_tex && !self.closed_raw_option(0) {
-                    break;
-                }
-                if self.skip_bracket_tokens() && spaces_after_option {
-                    self.skip_spaces();
-                }
+            if self.skip_overlay(false) {
+                continue;
+            }
+            let Some((gap, _)) = self.bracket_gap() else {
+                break;
+            };
+            let closed = if raw_tex || gap > 0 {
+                self.closed_raw_option(gap)
             } else {
+                self.option_end_ahead(gap).is_some()
+            };
+            if !closed {
                 break;
             }
+            self.skip_bracket_tokens();
+            self.skip_spaces();
         }
         self.consume_raw_dimension(None);
         let mut group_rounds = Rounds::default();
         loop {
             self.round(&mut group_rounds)?;
-            if self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open) {
+            if self
+                .peek_raw()
+                .is_some_and(|tok| tok.literal_kind() == Kind::Open)
+            {
                 self.bump();
                 if raw_tex {
                     let recorded = self.recorders.mark();
@@ -211,6 +227,117 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
         }
         Ok(())
+    }
+
+    /// Pandoc's attempt to read a command that it does not know as a raw
+    /// block. The unknown commands and group words after it join the
+    /// attempt. The attempt makes raw blocks when a line end or a block
+    /// command follows, and else the commands go to a paragraph. Pandoc
+    /// reports each skipped command, also in an attempt that fails.
+    pub(super) fn unknown_block_command(&mut self, blocks: &mut Vec<Block>) -> R<bool> {
+        let raw_tex = self.raw_tex();
+        let report = !raw_tex && self.field.is_none() && self.context.records_info();
+        let mut consumed = Vec::new();
+        let mut raw_blocks = Vec::new();
+        // A rewind keeps the tokens in the input, where the caches of the
+        // scans ahead stay valid.
+        let snapshot = self.snapshot();
+        let origins = self.pending_origins.clone();
+        let flags = self.flags.clone();
+        let toggles = self.toggles.clone();
+        loop {
+            let first = consumed.len();
+            if raw_tex || report {
+                self.start_record();
+            }
+            self.unknown_command_tokens(&mut consumed);
+            if raw_tex {
+                let raw = self.stop_record();
+                let command = &consumed[first..];
+                let raw = if command
+                    .iter()
+                    .skip(1)
+                    .any(|tok| self.expands_raw_token(tok))
+                {
+                    let expanded = self.expand_tokens(command.to_vec())?;
+                    self.tokens_text(&expanded)
+                } else {
+                    raw
+                };
+                raw_blocks.push(Block::raw_block(Format::new("latex"), raw));
+            } else if report {
+                let raw = self.stop_record();
+                let pos = self.position_of_next();
+                self.context.report(LogMessage::SkippedContent(raw, pos));
+            }
+            if !self.native_features && !self.flags.is_empty() {
+                while let Some(raw) = self.take_raw_flag(&mut consumed) {
+                    if raw_tex {
+                        raw_blocks.push(Block::raw_block(Format::new("latex"), raw));
+                    } else if report {
+                        let pos = self.position_of_next();
+                        self.context.report(LogMessage::SkippedContent(raw, pos));
+                    }
+                }
+            }
+            if !self.raw_block_command_ahead()? {
+                break;
+            }
+        }
+        // Pandoc reads a flag command here as raw text, and a rewind drops toggles.
+        self.flags = flags;
+        if self.raw_blocks_end_ahead() {
+            blocks.append(&mut raw_blocks);
+            return Ok(true);
+        }
+        self.toggles = toggles;
+        if let Some(snapshot) = snapshot {
+            self.restore(snapshot);
+            return Ok(false);
+        }
+        self.unread(consumed);
+        // The tokens that come back keep the position of their macro call,
+        // when the attempt expanded no macro.
+        if self.pending_origins.len() <= origins.len()
+            && (self.pending_origins.iter().zip(&origins)).all(|(now, then)| now.0 == then.0)
+        {
+            self.pending_origins = origins;
+        }
+        Ok(false)
+    }
+
+    /// True when the next command joins Pandoc's attempt to read raw blocks.
+    fn raw_block_command_ahead(&mut self) -> R<bool> {
+        Ok(match self.peek_kind()? {
+            Some(Kind::Word) => self
+                .peek_raw()
+                .and_then(|tok| self.tok_word(tok))
+                .is_some_and(|name| {
+                    (!self.native_features && name == "global")
+                        || (is_latex_unknown_command(name, self.native_features)
+                            && !self.is_active_definition(name)
+                            && !name.starts_with("start"))
+                }),
+            Some(Kind::Open | Kind::Close) => {
+                !self.native_features && self.peek_raw().is_some_and(Tok::is_group_word)
+            }
+            _ => false,
+        })
+    }
+
+    /// True when Pandoc's attempt to read raw blocks succeeds: a line end
+    /// follows after spaces, or a command such as `\startdata`, or a block
+    /// command.
+    fn raw_blocks_end_ahead(&self) -> bool {
+        let mut ahead = self.scan().skip_while(|tok| tok.kind() == Kind::Space);
+        ahead.next().is_some_and(|tok| match tok.kind() {
+            Kind::Par | Kind::Newline => true,
+            Kind::Word => self.tok_word(tok).is_some_and(|name| {
+                name.starts_with("start")
+                    || (is_latex_block_only(name) && !matches!(name, "begin" | "end"))
+            }),
+            _ => false,
+        })
     }
 }
 

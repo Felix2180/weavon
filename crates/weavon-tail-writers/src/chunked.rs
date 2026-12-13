@@ -5,7 +5,8 @@ use weavon_archive::{
 };
 use weavon_ast::walk::{query_inlines, walk_inlines_mut};
 use weavon_ast::{Block, Inline, Pandoc};
-use weavon_core::shared::{auto_identifier, chunks::split_into_chunks, stringify, stringify_meta};
+use weavon_core::shared::chunks::{Chunk, split_into_chunks};
+use weavon_core::shared::{auto_identifier, stringify, stringify_meta};
 use weavon_core::{BinaryWriter, Context, Error, WriterOptions};
 use weavon_html::shared::{escape_attribute, escape_text};
 use weavon_templates::{Context as TemplateContext, Val};
@@ -69,10 +70,135 @@ fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> 
         true,
         depth.min(128),
     )?;
+    let path_changes = rename_chunk_paths(&mut chunks, options, &title_slug, &title);
+    let (mut pages, sections, media_order) = index_chunks(chunks, title, &path_changes, options);
+
+    let limits = context.limits;
+    if pages
+        .len()
+        .saturating_add(1)
+        .saturating_add(media_order.len())
+        > limits.max_archive_entries
+    {
+        return Err(crate::BoxError::from(crate::app_err(
+            "The ZIP archive has too many entries.",
+        )));
+    }
+    let sitemap = sitemap(&sections);
+    let mut remaining = limits.max_input_size;
+    super::charge_output(&mut remaining, sitemap.len())?;
+    let timestamp = context
+        .host()
+        .environment_variable("SOURCE_DATE_EPOCH")
+        .and_then(|time| time.parse().ok())
+        .unwrap_or_else(|| context.host().current_time().unix_seconds);
+    let mut archive = ArchiveWriter::with_input_limit(limits.max_archive_size);
+    let mut used: Vec<String> = Vec::new();
+    add(
+        &mut archive,
+        &mut used,
+        "sitemap.json",
+        sitemap.as_bytes(),
+        timestamp,
+        limits.max_archive_entries,
+    )?;
+    let toc = options.table_of_contents.then(|| toc(&sections, options));
+    let mut page_options = options.clone();
+    page_options.template = Some(template);
+    page_options.table_of_contents = false;
+    page_options.number_sections = false;
+    page_options.section_divs = false;
+    if page_options.variables.get("lang").is_none() && doc.meta.get("lang").is_none() {
+        page_options.variables.insert("lang", Val::text(""));
+    }
+    let media = collect_media(media_order, context, limits.max_archive_size)?;
+    let mut bodies = Vec::new();
+    for page in &mut pages {
+        bodies.push(std::mem::take(&mut page.blocks));
+    }
+    for (index, blocks) in bodies.into_iter().enumerate() {
+        let page = &pages[index];
+        if used.contains(&page.path) {
+            continue;
+        }
+        let mut current = page_options.clone();
+        let title = if page.title.is_empty() {
+            "-"
+        } else {
+            &page.title
+        };
+        current
+            .variables
+            .insert("pagetitle", Val::text(escape_attribute(title, false)));
+        if index > 0 {
+            current.variables.insert("up", nav(&pages[page.up]));
+            current.variables.insert("top", nav(&pages[0]));
+            current.variables.insert("previous", nav(&pages[index - 1]));
+        } else if let Some(toc) = &toc {
+            current.variables.insert("toc", Val::Bool(true));
+            current
+                .variables
+                .insert("table-of-contents", Val::text(toc));
+        }
+        if let Some(next) = pages.get(index + 1) {
+            current.variables.insert("next", nav(next));
+        }
+        if remaining == 0 {
+            return Err(crate::BoxError::from(super::output_limit_error()));
+        }
+        let page_doc = Pandoc {
+            meta: doc.meta.clone(),
+            blocks,
+        };
+        context.limits.max_nesting_depth = depth.saturating_add(1);
+        context.limits.max_input_size = remaining;
+        let rendered = writer.write(&page_doc, &current, context);
+        context.limits = limits;
+        let mut html = rendered?.into_bytes();
+        if options.template.is_none() && !html.ends_with(b"\n") {
+            html.push(b'\n');
+        }
+        super::charge_output(&mut remaining, html.len())?;
+        add(
+            &mut archive,
+            &mut used,
+            &page.path,
+            &html,
+            timestamp,
+            limits.max_archive_entries,
+        )?;
+    }
+    for (path, bytes) in media {
+        add(
+            &mut archive,
+            &mut used,
+            &path,
+            &bytes,
+            timestamp,
+            limits.max_archive_entries,
+        )?;
+    }
+    let result = archive
+        .finish()
+        .map_err(|error| Error::App(error.to_string().into()))?;
+    if result.len() as u64 > limits.max_archive_size {
+        return Err(crate::BoxError::from(crate::app_err(
+            "The ZIP archive exceeds the size limit.",
+        )));
+    }
+    Ok(result)
+}
+
+fn rename_chunk_paths(
+    chunks: &mut [Chunk],
+    options: &WriterOptions,
+    title_slug: &str,
+    title: &str,
+) -> Vec<(weavon_ast::Text, String)> {
     let mut path_changes: Vec<(weavon_ast::Text, String)> = Vec::new();
-    for chunk in &mut chunks {
+    for chunk in chunks {
         let path = if chunk.level == 0 {
-            preamble_path(&options.chunk_template, &title_slug, &title)
+            preamble_path(&options.chunk_template, title_slug, title)
         } else {
             safe_path(&chunk.path)
         };
@@ -81,7 +207,15 @@ fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> 
         }
         chunk.path = path.into();
     }
+    path_changes
+}
 
+fn index_chunks(
+    chunks: Vec<Chunk>,
+    title: String,
+    path_changes: &[(weavon_ast::Text, String)],
+    options: &WriterOptions,
+) -> (Vec<Page>, Vec<Section>, Vec<weavon_ast::Text>) {
     let mut pages = vec![Page {
         path: "index.html".into(),
         title: title.clone(),
@@ -169,130 +303,25 @@ fn write_inner(doc: &Pandoc, options: &WriterOptions, context: &mut Context) -> 
             blocks,
         });
     }
+    (pages, sections, media_order)
+}
 
-    let limits = context.limits;
-    if pages
-        .len()
-        .saturating_add(1)
-        .saturating_add(media_order.len())
-        > limits.max_archive_entries
-    {
-        return Err(crate::BoxError::from(crate::app_err(
-            "The ZIP archive has too many entries.",
-        )));
-    }
-    let sitemap = sitemap(&sections);
-    let mut remaining = limits.max_input_size;
-    super::charge_output(&mut remaining, sitemap.len())?;
-    let timestamp = context
-        .host()
-        .environment_variable("SOURCE_DATE_EPOCH")
-        .and_then(|time| time.parse().ok())
-        .unwrap_or_else(|| context.host().current_time().unix_seconds);
-    let mut archive = ArchiveWriter::with_input_limit(limits.max_archive_size);
-    let mut used: Vec<String> = Vec::new();
-    add(
-        &mut archive,
-        &mut used,
-        "sitemap.json",
-        sitemap.as_bytes(),
-        timestamp,
-        limits.max_archive_entries,
-    )?;
-    let toc = options.table_of_contents.then(|| toc(&sections, options));
-    let mut page_options = options.clone();
-    page_options.template = Some(template);
-    page_options.table_of_contents = false;
-    page_options.number_sections = false;
-    page_options.section_divs = false;
-    if page_options.variables.get("lang").is_none() && doc.meta.get("lang").is_none() {
-        page_options.variables.insert("lang", Val::text(""));
-    }
+fn collect_media(
+    media_order: Vec<weavon_ast::Text>,
+    context: &mut Context,
+    max_size: u64,
+) -> Result<Vec<(weavon_ast::Text, Vec<u8>)>> {
     let mut media = Vec::new();
     let mut media_bytes = 0u64;
     for source in media_order {
         let bytes = super::resource::fetch(&source, context)?;
         media_bytes = media_bytes
             .checked_add(bytes.len() as u64)
-            .filter(|&total| total <= limits.max_archive_size)
+            .filter(|&total| total <= max_size)
             .ok_or_else(|| crate::app_err("The ZIP resources exceed the size limit."))?;
         media.push((source, bytes));
     }
-    let mut bodies = Vec::new();
-    for page in &mut pages {
-        bodies.push(std::mem::take(&mut page.blocks));
-    }
-    for (index, blocks) in bodies.into_iter().enumerate() {
-        let page = &pages[index];
-        if used.contains(&page.path) {
-            continue;
-        }
-        let mut current = page_options.clone();
-        let title = if page.title.is_empty() {
-            "-"
-        } else {
-            &page.title
-        };
-        current
-            .variables
-            .insert("pagetitle", Val::text(escape_attribute(title, false)));
-        if index > 0 {
-            current.variables.insert("up", nav(&pages[page.up]));
-            current.variables.insert("top", nav(&pages[0]));
-            current.variables.insert("previous", nav(&pages[index - 1]));
-        } else if let Some(toc) = &toc {
-            current.variables.insert("toc", Val::Bool(true));
-            current
-                .variables
-                .insert("table-of-contents", Val::text(toc));
-        }
-        if let Some(next) = pages.get(index + 1) {
-            current.variables.insert("next", nav(next));
-        }
-        if remaining == 0 {
-            return Err(crate::BoxError::from(super::output_limit_error()));
-        }
-        let page_doc = Pandoc {
-            meta: doc.meta.clone(),
-            blocks,
-        };
-        context.limits.max_nesting_depth = depth.saturating_add(1);
-        context.limits.max_input_size = remaining;
-        let rendered = writer.write(&page_doc, &current, context);
-        context.limits = limits;
-        let mut html = rendered?.into_bytes();
-        if options.template.is_none() && !html.ends_with(b"\n") {
-            html.push(b'\n');
-        }
-        super::charge_output(&mut remaining, html.len())?;
-        add(
-            &mut archive,
-            &mut used,
-            &page.path,
-            &html,
-            timestamp,
-            limits.max_archive_entries,
-        )?;
-    }
-    for (path, bytes) in media {
-        add(
-            &mut archive,
-            &mut used,
-            &path,
-            &bytes,
-            timestamp,
-            limits.max_archive_entries,
-        )?;
-    }
-    let result = archive
-        .finish()
-        .map_err(|error| Error::App(error.to_string().into()))?;
-    if result.len() as u64 > limits.max_archive_size {
-        return Err(crate::BoxError::from(crate::app_err(
-            "The ZIP archive exceeds the size limit.",
-        )));
-    }
-    Ok(result)
+    Ok(media)
 }
 
 fn add(

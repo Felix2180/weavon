@@ -182,6 +182,18 @@ class RepoHygieneTests(unittest.TestCase):
         for where in ("docs/GUIDE.md:3:", "docs/GUIDE.md:4:", "docs/GUIDE.md:5:", "crates/weavon-demo/src/lib.rs:2:"):
             self.assertTrue(any(where in f for f in findings), (where, findings))
 
+    def test_closed_issue_row_is_history_only_when_it_names_its_release(self) -> None:
+        root = make_clean_repo(self.tmp)
+        issues = root / "docs/ISSUES.md"
+        issues.write_text(
+            issues.read_text(encoding="utf-8")
+            + "| I-DEMO-03 | Demo | Matches Pandoc 3.13 widths. | Closed in v0.1.0. |\n"
+            + "| I-DEMO-04 | Demo | Matches Pandoc 3.13 widths. | Closed. |\n",
+            encoding="utf-8",
+        )
+        findings = hygiene.check_pandoc_version(root)
+        self.assertEqual([f.split(" ", 1)[0] for f in findings], ["docs/ISSUES.md:15:"], findings)
+
     def test_facts_history_block_permits_lines_inside_and_flags_lines_after(self) -> None:
         root = make_clean_repo(self.tmp)
         (root / "docs/GUIDE.md").write_text(
@@ -478,6 +490,23 @@ class RustCountTests(unittest.TestCase):
         self.assertEqual(self.counts("fn-lines"), {"weavon-demo": 1})
         self.assertEqual(self.counts("flat-match"), {})
 
+    def test_code_that_also_builds_without_cfg_test_counts(self) -> None:
+        cfgs = {
+            "any.rs": '#[cfg(any(test, feature = "test-hooks"))]\n',
+            "not_any.rs": '#[cfg(not(any(test, feature = "test-hooks")))]\n',
+            "inner_any.rs": '#![cfg(any(test, feature = "test-hooks"))]\n',
+            "all.rs": '#[cfg(all(test, feature = "test-hooks"))]\n',
+            "not_not.rs": "#[cfg(not(not(test)))]\n",
+            "inner_all.rs": "#![cfg(all(unix, test))]\n",
+        }
+        for name, cfg in cfgs.items():
+            write(self.root, f"crates/weavon-demo/src/{name}", cfg + self.function_of(201))
+        hits = hygiene.collect_findings(self.root, ["fn-lines"])["fn-lines"]
+        self.assertEqual(
+            sorted(text.split(":", 1)[0] for _, text in hits),
+            ["crates/weavon-demo/src/any.rs", "crates/weavon-demo/src/inner_any.rs", "crates/weavon-demo/src/not_any.rs"],
+        )
+
     def test_flat_match_function_moves_from_fn_lines_to_flat_match(self) -> None:
         arms = "".join(f"        Kind::K{i} => handle_{i}(x),\n" for i in range(210))
         flat = f"fn dispatch(x: u8) -> u8 {{\n    match kind(x) {{\n{arms}    }}\n}}\n"
@@ -598,6 +627,62 @@ class RustCountTests(unittest.TestCase):
         )
         self.assertEqual(self.counts("format-string"), {"weavon-demo": 2})
 
+    def write_formats(self, demo: str) -> None:
+        write(
+            self.root,
+            "crates/weavon-core/src/format_id.rs",
+            'format_ids! {\n    Html => "html",\n    Json => "json",\n    Markdown => "markdown",\n    Pdf => "pdf",\n}\n',
+        )
+        write(self.root, "crates/weavon-demo/src/lib.rs", demo)
+
+    def format_hit_lines(self) -> list[str]:
+        hits = hygiene.collect_findings(self.root, ["format-string"])["format-string"]
+        return [text.split(": ", 1)[0] for _, text in hits]
+
+    def test_format_name_in_a_pattern_or_an_equality_call_counts(self) -> None:
+        self.write_formats(
+            'fn a(f: &str) -> bool { matches!(f, "html" | "md") }\n'
+            'fn b(f: Option<&str>) -> u8 { match f { Some("pdf" | "htm") => 1, _ => 0 } }\n'
+            'fn c(f: &str, x: bool) -> u8 { match f { "markdown" if x => 1, _ => 0 } }\n'
+            'fn d(f: Option<&str>) -> bool { f == Some("json") }\n'
+            'fn e(f: &str) -> bool { f.eq_ignore_ascii_case("pdf") }\n'
+            'fn g(f: &str) -> bool { f.contains("html") || f.starts_with("markdown") }\n'
+            'fn h(f: u8) -> Option<&\'static str> { match f { 1 => Some("html"),\n _ => None } }\n'
+            'fn i(f: (&str, &str)) -> bool { matches!(f, (_, "json")) }\n'
+            'fn j(f: &str) -> u8 { match f { x if x.contains("pdf") => 1, _ => 0 } }\n'
+            'fn k(f: Option<&str>) -> bool { if let Some("markdown") = f { true } else { false } }\n'
+            'fn l() -> [(&\'static str, bool); 1] { [("html", true)] }\n'
+        )
+        self.assertEqual(
+            self.format_hit_lines(),
+            [f"crates/weavon-demo/src/lib.rs:{line}" for line in (1, 2, 3, 4, 5, 9, 11)],
+        )
+
+    def write_format_allow(self, entries: list[dict[str, str]]) -> None:
+        write(self.root, "tools/repo-hygiene-baseline.json", json.dumps({"allow": {"format-string": entries}}))
+
+    def test_format_string_allow_entry_with_a_reason_removes_the_compares_of_its_function(self) -> None:
+        self.write_formats('fn tag(f: &str) -> bool { f == "html" || f == "html" }\nfn format(f: &str) -> bool { f == "html" }\n')
+        self.write_format_allow([{"path": "crates/weavon-demo/src/lib.rs", "fn": "tag", "name": "html", "reason": "an HTML element name"}])
+        self.assertEqual(self.format_hit_lines(), ["crates/weavon-demo/src/lib.rs:2"])
+
+    def test_format_string_allow_entry_with_no_reason_or_no_compare_counts(self) -> None:
+        self.write_formats('fn tag(f: &str) -> bool { f == "html" }\n')
+        self.write_format_allow(
+            [
+                {"path": "crates/weavon-demo/src/lib.rs", "fn": "tag", "name": "html", "reason": " "},
+                {"path": "crates/weavon-demo/src/lib.rs", "fn": "tag", "name": "pdf", "reason": "a file extension"},
+            ]
+        )
+        hits = hygiene.collect_findings(self.root, ["format-string"])["format-string"]
+        self.assertEqual(
+            hits,
+            [
+                (hygiene_rust.REPO_CRATE, "tools/repo-hygiene-baseline.json: format-string allow entry crates/weavon-demo/src/lib.rs tag html has no reason"),
+                (hygiene_rust.REPO_CRATE, "tools/repo-hygiene-baseline.json: format-string allow entry crates/weavon-demo/src/lib.rs tag pdf matches no compare"),
+            ],
+        )
+
     def test_format_names_are_the_format_id_names_and_not_cargo_features(self) -> None:
         write(self.root, "crates/weavon-data/data/cold/cli_info_input_formats.txt", "html\n")
         write(
@@ -696,12 +781,11 @@ class RustCountTests(unittest.TestCase):
         write(self.root, "crates/weavon-demo/build.rs", "fn main() { eprintln!(\"x\"); }\n")
         write(
             self.root,
-            "crates/weavon-cli/src/stderr.rs",
-            "pub(crate) fn text(t: &str) { let _ = io::stderr().write_all(t.as_bytes()); }\n"
-            "pub(crate) fn styled(t: &TerminalText) { let _ = io::stderr().write_all(t.as_bytes()); }\n",
+            "crates/weavon-cli/src/terminal/live.rs",
+            "pub(crate) fn write_stderr(b: &[u8]) { let _ = io::stderr().write_all(b); }\n",
         )
         write(self.root, "crates/weavon-core/src/context/native.rs", "fn other() {}\n")
-        self.assertEqual(self.counts("stderr-write"), {"weavon-demo": 3, "weavon-core": 3})
+        self.assertEqual(self.counts("stderr-write"), {"weavon-demo": 3, "weavon-core": 1})
 
     def test_planted_stderr_write_fails_the_ratchet(self) -> None:
         self.write_baseline({"checks": {}, "counts": {"stderr-write": {}}})

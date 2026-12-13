@@ -78,8 +78,23 @@ impl<'a, 'c> Parser<'a, 'c> {
                 Kind::Par | Kind::Space | Kind::Newline | Kind::Comment => {
                     self.bump();
                 }
+                // Pandoc reads a group word such as `\bgroup` at the start of
+                // a block as a command, and not as a group.
+                Kind::Open | Kind::Close
+                    if !self.native_features
+                        && (kind == Kind::Open || end != End::Close)
+                        && self.peek_raw().is_some_and(Tok::is_group_word) =>
+                {
+                    if !(self.cold.raw_block_command)(self, blocks)? {
+                        self.paragraph(blocks)?;
+                    }
+                }
                 Kind::Close => match end {
                     End::Close => break,
+                    // LaTeX goes on after a `}` that closes no group.
+                    _ if self.native_features => {
+                        self.bump();
+                    }
                     End::Environment(name) | End::Item(name) => {
                         let message = format!("unexpected }}\nexpecting \\end{{{name}}}");
                         return Err(self
@@ -88,11 +103,18 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 self.error_at(tok, &message)
                             }));
                     }
-                    _ if self.depth == self.top_depth => return Err(self.unexpected()),
+                    _ if self.depth == self.top_depth
+                        && !self.peek_raw().is_some_and(Tok::is_group_word) =>
+                    {
+                        return Err(self.unexpected());
+                    }
                     _ => {
                         self.bump();
                     }
                 },
+                Kind::Open if self.unclosed_group_word_ahead() => {
+                    self.bump();
+                }
                 Kind::Open if (self.cold.group_holds_block)(self) => {
                     let control_group = self
                         .bump()
@@ -126,6 +148,17 @@ impl<'a, 'c> Parser<'a, 'c> {
             let ahead = self.environment_name_ahead_cow();
             if matches!(end, End::Environment(n) | End::Item(n) if Some(n) == ahead.as_deref()) {
                 return Ok(LoopStep::Break);
+            }
+            if self.native_features {
+                // In native mode, `\end` closes each open group, and
+                // `\end{document}` each open environment. Other `\end`
+                // commands that close no environment are skipped.
+                if end == End::Close || end != End::Input && ahead.as_deref() == Some("document") {
+                    return Ok(LoopStep::Break);
+                }
+                self.bump();
+                self.skip_argument_tokens();
+                return Ok(LoopStep::Continue);
             }
             return Err(self.stray_end(end));
         }
@@ -351,8 +384,16 @@ impl<'a, 'c> Parser<'a, 'c> {
         let Some(len) = self.overlay_len(0, after_word) else {
             return false;
         };
+        self.overlay_spaces.clear();
+        let mut before = after_word;
         for _ in 0..len {
-            self.bump();
+            match self.bump() {
+                Some(tok) if before && tok.kind() == Kind::Space => {
+                    let text = self.tok_text_cow(&tok);
+                    self.overlay_spaces.push_str(&text);
+                }
+                _ => before = false,
+            }
         }
         self.overlay_end = self.bumps;
         true

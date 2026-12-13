@@ -20,9 +20,9 @@ pub(in super::super) struct RunStyle {
     pub(in super::super) bold: bool,
     pub(in super::super) italic: bool,
     pub(in super::super) mono: bool,
-    /// The face that a CSS `font-family` name selected, or `None` for the
-    /// bundled faces. See [`Fonts::resolve_family`].
-    pub(in super::super) family: Option<usize>,
+    /// The `font-family` list of the run, or `None` for the bundled
+    /// faces. See [`Fonts::resolve_family`].
+    pub(in super::super) family: Option<FamilyId>,
     pub(in super::super) caps: bool,
     pub(in super::super) color: Rgb,
     pub(in super::super) underline: bool,
@@ -44,11 +44,18 @@ pub(in super::super) struct RunStyle {
 }
 
 impl RunStyle {
-    /// The bundled font of this style. A style with a `font-family` face
-    /// keeps its bundled font for the fallback and for the CJK chains; see
-    /// [`Fonts::family_face`] for the face itself.
+    /// The font of this style, with its `font-family` list.
     pub(in super::super) fn font(&self) -> Font {
-        Font::pick(self.bold, self.italic, self.mono).with_cjk(self.cjk)
+        Font::pick(self.bold, self.italic, self.mono)
+            .with_cjk(self.cjk)
+            .with_family(self.family)
+    }
+
+    /// Sets the `font-family` list. The first choice of the list decides
+    /// the monospaced spacing; without a choice the names decide it.
+    pub(in super::super) fn set_family(&mut self, fonts: &mut Fonts, family: &FontFamily) {
+        self.family = fonts.resolve_family(&family.names);
+        self.mono = self.family.map_or(family.mono, |id| fonts.family_mono(id));
     }
 
     pub(in super::super) fn font_size(&self) -> f64 {
@@ -56,15 +63,14 @@ impl RunStyle {
     }
 
     /// The bits of each field, for the intern table.
-    pub(super) fn key(&self) -> [u64; 22] {
+    pub(super) fn key(&self) -> [u64; 23] {
         let flags = u64::from(self.bold)
             | u64::from(self.italic) << 1
             | u64::from(self.mono) << 2
             | u64::from(self.caps) << 3
             | u64::from(self.underline) << 4
             | u64::from(self.strike) << 5
-            | u64::from(self.cjk) << 6
-            | u64::from(self.family.unwrap_or(u16::MAX as usize) as u16) << 22;
+            | u64::from(self.cjk) << 6;
         let bg = self.bg.map_or([u64::MAX; 3], |c| c.map(f64::to_bits));
         let em = EmphasisStyle::key_words(self.emphasis);
         let code = self.code_box.map_or([u64::MAX; 7], |b| {
@@ -105,6 +111,7 @@ impl RunStyle {
             code[4],
             code[5],
             code[6],
+            self.family.map_or(u64::MAX, FamilyId::key),
         ]
     }
 }
@@ -117,7 +124,7 @@ pub(in super::super) struct StyleId(pub(super) u16);
 pub(in super::super) struct Typeset {
     pub(super) fonts: Fonts,
     pub(super) styles: Vec<RunStyle>,
-    pub(super) index: Vec<([u64; 22], StyleId)>,
+    pub(super) index: Vec<([u64; 23], StyleId)>,
 }
 
 impl Typeset {
@@ -138,6 +145,7 @@ impl Typeset {
                 let id = u16::try_from(self.styles.len())
                     .map(StyleId)
                     .map_err(|_| pdf_err("The document has too many different text styles."))?;
+                self.fonts.prepare_stack(style.font())?;
                 self.styles.push(style.clone());
                 self.index.insert(i, (key, id));
                 Ok(id)
@@ -155,8 +163,7 @@ impl Typeset {
         let Some(style) = self.styles.get(usize::from(id.0)) else {
             return 0.0;
         };
-        let (font, size, family) = (style.font(), style.font_size(), style.family);
-        self.fonts.measure_face(text, family, font) * size
+        self.fonts.measure(text, style.font()) * style.font_size()
     }
 
     #[inline(never)]
@@ -164,8 +171,7 @@ impl Typeset {
         let Some(style) = self.styles.get(usize::from(id.0)) else {
             return 0.0;
         };
-        let (font, size, family) = (style.font(), style.font_size(), style.family);
-        self.fonts.measure_face_prefer_cjk(text, family, font) * size
+        self.fonts.measure_prefer_cjk(text, style.font()) * style.font_size()
     }
 
     #[inline(never)]
@@ -255,12 +261,21 @@ pub(in super::super) enum Piece {
     TocPage(String, StyleId, LeaderKind),
 }
 
+/// The alternate text of an image.
+#[derive(Clone, Debug, PartialEq)]
+pub(in super::super) enum ImageAlt {
+    /// The text of the image. An empty text is missing alternate text.
+    Text(String),
+    /// The image is decoration, so the PDF draws it as artifact content.
+    Decorative,
+}
+
 /// An image in a text flow, at the size that its attributes ask for.
 pub(in super::super) struct ImagePiece {
     pub(in super::super) index: usize,
     pub(in super::super) width: f64,
     pub(in super::super) height: f64,
-    pub(in super::super) alt: String,
+    pub(in super::super) alt: ImageAlt,
     pub(in super::super) style: StyleId,
     /// The font size of the text around the image.
     pub(in super::super) size: f64,
@@ -342,7 +357,7 @@ pub(super) struct Formula {
 pub(in super::super) struct SegImage {
     pub(in super::super) index: usize,
     pub(in super::super) height: f64,
-    pub(in super::super) alt: String,
+    pub(in super::super) alt: ImageAlt,
     pub(in super::super) align: Option<VerticalAlign>,
     /// The baseline that the image states for itself, in points above its
     /// bottom edge.

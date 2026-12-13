@@ -57,35 +57,46 @@ impl<T: decode::Decode> FromJson for T {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonError {
     message: String,
-    too_deep: bool,
-    too_many_values: bool,
+    kind: JsonErrorKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonErrorKind {
+    Text,
+    TooDeep,
+    TooManyValues,
+    StopsScientific,
 }
 
 impl JsonError {
     pub(super) fn syntax(message: String) -> JsonError {
         JsonError {
             message,
-            too_deep: false,
-            too_many_values: false,
+            kind: JsonErrorKind::Text,
         }
     }
 
     pub(super) fn from_parse(error: ParseError) -> JsonError {
         match error {
-            ParseError::Syntax(message) => JsonError {
-                message,
-                too_deep: false,
-                too_many_values: false,
-            },
+            ParseError::Syntax(message) => JsonError::syntax(message),
             ParseError::TooDeep => JsonError {
                 message: "the document is nested too deeply".to_owned(),
-                too_deep: true,
-                too_many_values: false,
+                kind: JsonErrorKind::TooDeep,
             },
             ParseError::TooManyValues => JsonError {
                 message: "The JSON request has too many values.".to_owned(),
-                too_deep: false,
-                too_many_values: true,
+                kind: JsonErrorKind::TooManyValues,
+            },
+        }
+    }
+
+    fn from_decode(error: &decode::DecodeError) -> JsonError {
+        JsonError {
+            message: error.render(),
+            kind: if error.stops_scientific() {
+                JsonErrorKind::StopsScientific
+            } else {
+                JsonErrorKind::Text
             },
         }
     }
@@ -93,12 +104,18 @@ impl JsonError {
     /// Returns `true` when the text has more levels than the depth limit.
     /// Pandoc has no such limit.
     pub fn is_too_deep(&self) -> bool {
-        self.too_deep
+        self.kind == JsonErrorKind::TooDeep
     }
 
     /// Returns `true` when the text exceeded a configured value-count limit.
     pub fn is_too_many_values(&self) -> bool {
-        self.too_many_values
+        self.kind == JsonErrorKind::TooManyValues
+    }
+
+    /// Returns `true` when Pandoc stops in place of this error, because the
+    /// Haskell library `scientific` cannot convert a number of an `Int` field.
+    pub fn stops_scientific(&self) -> bool {
+        self.kind == JsonErrorKind::StopsScientific
     }
 }
 
@@ -155,11 +172,7 @@ fn value_from_json_with_limit_cold<T: FromJson>(
     max_depth: usize,
 ) -> Result<T, JsonError> {
     let (tree, end) = parse::parse(text, max_depth).map_err(JsonError::from_parse)?;
-    let value = T::decode(tree.root()).map_err(|error| JsonError {
-        message: error.render(),
-        too_deep: false,
-        too_many_values: false,
-    })?;
+    let value = T::decode(tree.root()).map_err(|error| JsonError::from_decode(&error))?;
     check_rest(text, end)?;
     Ok(value)
 }
@@ -212,11 +225,7 @@ fn check_rest(text: &str, end: usize) -> Result<(), JsonError> {
     {
         Ok(())
     } else {
-        Err(JsonError {
-            message: "Trailing garbage".to_owned(),
-            too_deep: false,
-            too_many_values: false,
-        })
+        Err(JsonError::syntax("Trailing garbage".to_owned()))
     }
 }
 
@@ -521,6 +530,43 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(error(&text), expected, "input {text}");
         }
+    }
+
+    #[test]
+    fn an_int_exponent_that_wraps_to_the_minimum_stops_pandoc() {
+        // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> exits with `magnitude: with negative argument`
+        // for each input of `stops`. It reads zero. For the other inputs it
+        // gives the error of `aeson` or it does not stop.
+        let int = |number: &str| format!(r#"{H}[{{"t":"Header","c":[{number},["",[],[]],[]]}}]}}"#);
+        let stops = [
+            int("1e-9223372036854775808"),
+            int("1e9223372036854775808"),
+            int("1e27670116110564327424"),
+            int("-10e-9223372036854775808"),
+            int("100e-9223372036854775808"),
+            int("1.5e-9223372036854775807"),
+            int("0.1e-9223372036854775807"),
+            r#"{"pandoc-api-version":[1e-9223372036854775808,23,1,2],"meta":{},"blocks":[]}"#
+                .to_owned(),
+            format!(
+                r#"{H}[{{"t":"OrderedList","c":[[1e-9223372036854775808,{{"t":"Decimal"}},{{"t":"Period"}}],[]]}}]}}"#
+            ),
+        ];
+        for text in stops {
+            let error = from_json(&text).unwrap_err();
+            assert!(error.stops_scientific(), "{text}");
+            assert!(error.to_string().contains("parsing Int failed"), "{text}");
+        }
+        for number in [
+            "1e-9223372036854775807",
+            "2e-9223372036854775807",
+            "1.0e-9223372036854775808",
+            "10e9223372036854775807",
+        ] {
+            let error = from_json(&int(number)).unwrap_err();
+            assert!(!error.stops_scientific(), "{number}");
+        }
+        assert!(from_json(&int("0e-9223372036854775808")).is_ok());
     }
 
     #[test]

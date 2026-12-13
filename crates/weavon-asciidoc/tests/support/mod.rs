@@ -18,10 +18,10 @@ use weavon_core::{
     Context, FormatSpec, Output, Reader, ReaderOptions, Sources, WrapOption, WriterOptions,
 };
 
-pub const DIALECTS: [&str; 3] = ["asciidoc", "asciidoctor", "asciidoc_legacy"];
+pub(crate) const DIALECTS: [&str; 3] = ["asciidoc", "asciidoctor", "asciidoc_legacy"];
 
 /// Reads HTML as `-f html+raw_html` does.
-pub fn from_html(html: &str) -> Pandoc {
+pub(crate) fn from_html(html: &str) -> Pandoc {
     let Some(Reader::Text(read)) = weavon_html_reader::reader("html") else {
         panic!("Expected a text reader.");
     };
@@ -32,7 +32,7 @@ pub fn from_html(html: &str) -> Pandoc {
 }
 
 /// Builds a document with one paragraph from Pandoc's native inline syntax.
-pub fn from_native(inlines: &str) -> Pandoc {
+pub(crate) fn from_native(inlines: &str) -> Pandoc {
     let block = weavon_native::read_block(&format!("Para [{inlines}]"), 64).unwrap();
     Pandoc {
         blocks: vec![block],
@@ -40,7 +40,7 @@ pub fn from_native(inlines: &str) -> Pandoc {
     }
 }
 
-pub fn from_native_block(block: &str) -> Pandoc {
+pub(crate) fn from_native_block(block: &str) -> Pandoc {
     Pandoc {
         blocks: vec![weavon_native::read_block(block, 64).unwrap()],
         ..Pandoc::default()
@@ -49,7 +49,7 @@ pub fn from_native_block(block: &str) -> Pandoc {
 
 /// Writes `doc` with `--columns=20`, ending with the newline the command
 /// line adds.
-pub fn write(doc: &Pandoc, format: &str, wrap: WrapOption, native: bool) -> String {
+pub(crate) fn write(doc: &Pandoc, format: &str, wrap: WrapOption, native: bool) -> String {
     let mut options = WriterOptions::default();
     options.extensions = FormatSpec::parse(format).extensions().unwrap();
     options.wrap_text = wrap;
@@ -70,7 +70,7 @@ pub fn write(doc: &Pandoc, format: &str, wrap: WrapOption, native: bool) -> Stri
 }
 
 /// Checks every dialect, in both Pandoc mode and native mode.
-pub fn check(doc: &Pandoc, wrap: WrapOption, expected: &str) {
+pub(crate) fn check(doc: &Pandoc, wrap: WrapOption, expected: &str) {
     for format in DIALECTS {
         for native in [false, true] {
             assert_eq!(

@@ -1,8 +1,9 @@
 use super::*;
 
 impl<'d> Layout<'d, '_> {
-    pub(super) fn endnotes(&mut self) -> Result<()> {
-        if self.notes.is_empty() {
+    /// Draws the end section with the notes from index `first` on.
+    pub(super) fn endnotes(&mut self, first: usize) -> Result<()> {
+        if self.notes.len() <= first {
             return Ok(());
         }
         let size = self.s.font_size;
@@ -25,7 +26,7 @@ impl<'d> Layout<'d, '_> {
             layout.paragraph(&pieces, x, w, size, lh, Align::Left, size * 0.4)
         })?;
         let gutter = 22.0;
-        let mut index = 0;
+        let mut index = first;
         while index < self.notes.len() {
             let blocks = self.notes[index];
             self.flush_gap();
@@ -90,8 +91,15 @@ impl<'d> Layout<'d, '_> {
     /// Font missing-glyph and complex-script diagnostics are reported by the
     /// caller after watermark/Bates stamps have also shaped their text.
     pub(super) fn report(&mut self) {
-        for diagnostic in std::mem::take(&mut self.pending_diagnostics) {
-            self.ctx.emit_diagnostic(diagnostic);
+        let mut nodes = std::mem::take(&mut self.pending_nodes);
+        for (index, diagnostic) in std::mem::take(&mut self.pending_diagnostics)
+            .into_iter()
+            .enumerate()
+        {
+            match nodes.remove(&index) {
+                Some(node) => self.ctx.emit_node_diagnostic(diagnostic, node),
+                None => self.ctx.emit_diagnostic(diagnostic),
+            }
         }
         if let Some((original, replacement)) = self.math_alphabet_fallback {
             let install = if super::super::pack_coverage::covers("math", original) {
@@ -139,7 +147,7 @@ impl<'d> Layout<'d, '_> {
         index: usize,
         count: usize,
         counters: &PageCounter,
-        family_faces: &[(Vec<String>, Option<usize>)],
+        family_faces: &[MarginFamily],
     ) -> String {
         let mut out = String::new();
         let geom = self.page_geom(index);
@@ -314,17 +322,17 @@ impl<'d> Layout<'d, '_> {
             .font_size
             .map_or(page.default_size, |sz| sz.resolve(self.s.font_size))
             .clamp(4.0, 48.0);
-        let family = mbox.family.as_ref().and_then(|family| {
-            page.family_faces
-                .iter()
-                .find(|(names, _)| names == &family.names)
-                .and_then(|(_, face)| *face)
-        });
+        let (css, mono) = mbox
+            .family
+            .as_ref()
+            .and_then(|family| page.family_faces.iter().find(|(known, ..)| known == family))
+            .map_or((None, false), |&(_, css, mono)| (css, mono));
         let font = Font::pick(
             mbox.bold.unwrap_or(false),
             mbox.italic.unwrap_or(false),
-            mbox.family.as_ref().is_some_and(|family| family.mono),
-        );
+            mono,
+        )
+        .with_family(css);
         let color = mbox.color.unwrap_or(MUTED);
         let text_align = mbox.text_align.unwrap_or(slot_align);
         Some(BoxEntry {
@@ -332,7 +340,6 @@ impl<'d> Layout<'d, '_> {
             slot_align,
             text_align,
             font,
-            family,
             size,
             color,
             border_top,
@@ -359,13 +366,7 @@ impl<'d> Layout<'d, '_> {
             let width = if item.text.is_empty() {
                 0.0
             } else {
-                measure_text_with_checkboxes_in(
-                    &mut self.ts.fonts,
-                    &item.text,
-                    item.font,
-                    item.size,
-                    item.family,
-                )
+                measure_text_with_checkboxes(&mut self.ts.fonts, &item.text, item.font, item.size)
             };
             let (box_x1, box_x2) = if single {
                 (left_x, right_x)
@@ -406,7 +407,7 @@ impl<'d> Layout<'d, '_> {
                         push_pdf_op(out, &[box_x1, clip_y, box_w, clip_h], "re W n");
                     }
                 }
-                draw_text_with_checkboxes_in(
+                draw_text_with_checkboxes(
                     &mut self.ts.fonts,
                     out,
                     &item.text,
@@ -416,7 +417,6 @@ impl<'d> Layout<'d, '_> {
                     (x, y),
                     true,
                     box_dir,
-                    item.family,
                 );
                 if clip {
                     out.push_str("Q\n");
@@ -443,7 +443,7 @@ impl<'d> Layout<'d, '_> {
         // The margin boxes resolve each `font-family` list once, before the
         // pages borrow the layout.
         let rules = &self.s.sheet.page;
-        let mut names: Vec<Vec<String>> = rules
+        let mut families: Vec<FontFamily> = rules
             .named
             .iter()
             .flat_map(|(_, named)| {
@@ -454,17 +454,20 @@ impl<'d> Layout<'d, '_> {
             .chain(rules.nth.iter().map(|(_, _, rule)| rule))
             .chain([&rules.default, &rules.first, &rules.left, &rules.right])
             .flat_map(|rule| rule.boxes.iter().flatten())
-            .filter_map(|mbox| mbox.family.as_ref().map(|family| family.names.clone()))
+            .filter_map(|mbox| mbox.family.clone())
             .collect();
-        names.sort();
-        names.dedup();
-        let family_faces: Vec<(Vec<String>, Option<usize>)> = names
-            .into_iter()
-            .map(|names| {
-                let face = self.ts.fonts_mut().resolve_family(&names);
-                (names, face)
-            })
-            .collect();
+        families.sort();
+        families.dedup();
+        let mut family_faces: Vec<MarginFamily> = Vec::with_capacity(families.len());
+        for family in families {
+            let fonts = self.ts.fonts_mut();
+            let css = fonts.resolve_family(&family.names);
+            let mono = css.map_or(family.mono, |id| fonts.family_mono(id));
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                fonts.prepare_stack(Font::pick(bold, italic, mono).with_family(css))?;
+            }
+            family_faces.push((family, css, mono));
+        }
         let mut pages = Vec::with_capacity(count);
         let mut total_bytes = 0usize;
         for (index, mut page) in std::mem::take(&mut self.pages).into_iter().enumerate() {
@@ -503,7 +506,7 @@ impl<'d> Layout<'d, '_> {
             }
             pages.push(content);
         }
-        let mut images = std::mem::take(&mut self.images).into_images();
+        let mut images = self.images.take_images();
         for image in &mut images {
             if let Some(Form::Svg {
                 data,
@@ -623,13 +626,15 @@ struct BoxEntry {
     slot_align: Align,
     text_align: Align,
     font: Font,
-    /// The face that a `font-family` name selected, if any.
-    family: Option<usize>,
     size: f64,
     color: Rgb,
     border_top: Option<(Rgb, f64)>,
     border_bottom: Option<(Rgb, f64)>,
 }
+
+/// A `font-family` list of a margin box, its interned list and its
+/// monospaced spacing.
+type MarginFamily = (FontFamily, Option<FamilyId>, bool);
 
 struct PageText<'a> {
     index: usize,
@@ -637,7 +642,7 @@ struct PageText<'a> {
     counter_value: u64,
     pages_str: String,
     default_size: f64,
-    family_faces: &'a [(Vec<String>, Option<usize>)],
+    family_faces: &'a [MarginFamily],
 }
 
 impl PageText<'_> {
@@ -664,7 +669,6 @@ fn fallback_box_entry(
         slot_align,
         text_align: slot_align,
         font: Font::REGULAR,
-        family: None,
         size: page.default_size,
         color: MUTED,
         border_top: None,

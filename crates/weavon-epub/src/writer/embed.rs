@@ -8,7 +8,7 @@
 
 use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
 use weavon_ast::{Attr, Block, Format, Inline, MathType, Pandoc, Target, Text};
-use weavon_core::{Context, HtmlMathMethod};
+use weavon_core::{Context, FormatId, HtmlMathMethod};
 use weavon_html::EpubVersion;
 use weavon_html::shared::url_encode;
 use weavon_tagsoup::{PANDOC, TokenKind, render, tokenize};
@@ -94,7 +94,10 @@ fn is_html(format: &Format, version: EpubVersion) -> bool {
         EpubVersion::Epub2 => "epub2",
         EpubVersion::Epub3 => "epub3",
     };
-    matches!(format.as_str(), "html" | "html4" | "html5" | "epub") || format.as_str() == own
+    matches!(
+        FormatId::from_name(format.as_str()),
+        Some(FormatId::Html | FormatId::Html4 | FormatId::Html5 | FormatId::Epub)
+    ) || format.as_str() == own
 }
 
 /// Rewrites the media attributes of raw HTML and writes the tags again with

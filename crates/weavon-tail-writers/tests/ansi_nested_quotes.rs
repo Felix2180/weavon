@@ -6,7 +6,6 @@ use weavon_core::{Context, Output, WriterOptions};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Wraps a block in one level of nesting.
 type Level = fn(Block) -> Block;
 
 fn write(blocks: Vec<Block>) -> TestResult<String> {

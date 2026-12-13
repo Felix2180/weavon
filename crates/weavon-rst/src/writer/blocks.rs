@@ -3,6 +3,7 @@ use weavon_ast::{
     Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Target,
 };
 use weavon_core::Extension;
+use weavon_core::FormatId;
 use weavon_core::shared::auto_identifier;
 use weavon_layout::{
     Doc, Parts, blankline, hang, literal, nest, nestle, nowrap, prefixed, real_length, space, vcat,
@@ -303,7 +304,7 @@ impl Writer<'_> {
             } else {
                 None
             };
-            let opts = image_options(a, Some(attr), title, None);
+            let (opts, _) = image_options(a, Some(attr), title, None);
             let head =
                 literal(crate::concat_slices(&[".. figure:: ", &target.url])).above(vcat(opts));
             return Ok(head.above_blank(nest(3, self.blocks(&caption.long, depth)?)));
@@ -329,7 +330,7 @@ pub(super) fn code_language(attr: &Attr) -> Option<&str> {
 
 /// Whether a raw block in `format` goes into the output as it is.
 fn is_rst(format: &Format) -> bool {
-    format == "rst"
+    format == FormatId::Rst
 }
 
 fn joins_with_blank(prev: Option<&Block>, block: &Block) -> bool {
@@ -350,6 +351,13 @@ pub(super) fn leads_with_blank(block: &Block) -> bool {
         Block::BlockQuote(_) => false,
         _ => false,
     }
+}
+
+/// Returns `true` when <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> ends the text of `blocks` with no line end:
+/// the last block is raw reStructuredText with no line end of its own.
+pub(super) fn ends_open(blocks: &[Block]) -> bool {
+    matches!(blocks.last(), Some(Block::RawBlock(b))
+        if is_rst(&b.0) && !b.1.is_empty() && !b.1.ends_with('\n'))
 }
 
 pub(super) fn ends_with_blank(block: &Block) -> bool {

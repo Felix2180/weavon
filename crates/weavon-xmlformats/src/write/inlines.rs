@@ -1,4 +1,5 @@
 use super::*;
+use weavon_core::FormatId;
 use weavon_core::shared::Dimension;
 
 impl Write<'_> {
@@ -197,11 +198,11 @@ impl Write<'_> {
 
     pub(super) fn raw(&self, format: &Format, inline: bool) -> bool {
         match self.dialect {
-            Dialect::DocBook4 => format == "docbook" || format == "html",
-            Dialect::DocBook5 => format == "docbook" || inline && format == "html",
-            Dialect::Tei => format == "tei",
+            Dialect::DocBook4 => format == FormatId::Docbook || format == FormatId::Html,
+            Dialect::DocBook5 => format == FormatId::Docbook || inline && format == FormatId::Html,
+            Dialect::Tei => format == FormatId::Tei,
             Dialect::Fb2 => false,
-            _ => format == "jats",
+            _ => format == FormatId::Jats,
         }
     }
 

@@ -1,7 +1,7 @@
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim};
-use weavon_core::{Error, Extension, LogMessage};
-use weavon_layout::{Doc, Parts, blankline, chomp, cr, hang, literal, nest, real_length};
+use weavon_core::{Error, Extension, FormatId, LogMessage};
+use weavon_layout::{Doc, Parts, blankline, chomp, cr, hang, literal, nest, nowrap, real_length};
 
 use super::Render;
 use crate::shared::{code_line, raw_format};
@@ -43,7 +43,7 @@ impl Render<'_> {
                 code_block(attr, code, "") + blankline()
             }
             Block::RawBlock(b) if raw_format(&b.0) => literal(&b.1) + cr(),
-            Block::RawBlock(b) if b.0 == "html" => {
+            Block::RawBlock(b) if b.0 == FormatId::Html => {
                 blankline()
                     + literal("#+begin_export html")
                     + cr()
@@ -71,8 +71,8 @@ impl Render<'_> {
                     .unwrap_or_default()
                 {
                     if !line.is_empty() {
-                        body.push_str("  ");
-                        body.push_str(&self.inlines(line, depth + 1)?.render(None));
+                        let text = nest(2, nowrap(self.inlines(line, depth + 1)?)).render(None);
+                        body.push_str(text.strip_suffix('\n').unwrap_or(&text));
                     }
                     body.push('\n');
                 }
@@ -123,23 +123,28 @@ impl Render<'_> {
                 end -= 1;
             }
         }
-        if !tags.is_empty() && end > 0 && matches!(content[end - 1], Inline::Space) {
+        while end > 0 && matches!(content[end - 1], Inline::Space) {
             end -= 1;
         }
-        let text = self
-            .inlines(content.get(..end).unwrap_or_default(), depth + 1)?
-            .render(None);
-        let mut title = weavon_data::concat3(&"*".repeat(level), " ", &text);
+        // Pandoc drops the spaces at the end of a heading. It keeps each
+        // other space and soft break, also at either end.
+        let text = self.inlines(content.get(..end).unwrap_or_default(), depth + 1)?;
+        let mut title =
+            nowrap(literal(weavon_data::concat2(&"*".repeat(level), " ")) + text).render(None);
         if !tags.is_empty() {
             tags.reverse();
             let tags = weavon_data::concat3(":", &tags.join(":"), ":");
-            let width = real_length(&title).saturating_add(real_length(&tags));
+            let widest = title.lines().map(real_length).max().unwrap_or(0);
+            let width = widest.saturating_add(real_length(&tags));
             let columns = usize::try_from(self.options.columns).unwrap_or(0);
             title.push_str(&" ".repeat(columns.saturating_sub(width).max(1)));
             title.push_str(&tags);
         }
         if !attr.is_empty() {
-            title.push_str("\n:PROPERTIES:");
+            if !title.ends_with('\n') {
+                title.push('\n');
+            }
+            title.push_str(":PROPERTIES:");
             if !attr.id.is_empty() {
                 title.push_str(&weavon_data::concat2("\n:CUSTOM_ID: ", &attr.id));
             }

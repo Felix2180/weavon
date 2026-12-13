@@ -3,7 +3,7 @@
 
 use std::io::Read;
 
-use weavon_core::{Context, FormatSpec, WrapOption, WriterOptions};
+use weavon_core::{Context, FormatId, FormatSpec, WrapOption, WriterOptions};
 
 fn main() {
     let mut format = String::from("latex");
@@ -32,7 +32,7 @@ fn main() {
         std::process::exit(1);
     };
     let mut context = Context::pure();
-    let result = if spec.name == "beamer" {
+    let result = if spec.name == FormatId::Beamer {
         weavon_latex::write_beamer(&doc, &options, &mut context)
     } else {
         weavon_latex::write_latex(&doc, &options, &mut context)

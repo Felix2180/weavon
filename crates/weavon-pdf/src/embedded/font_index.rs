@@ -21,7 +21,6 @@ use weavon_font::{
 
 use super::font::{
     CjkLang, FontClass, FontFile, Role, classify_font_name, language_score, normalize_font_key,
-    style_distance_regular,
 };
 
 mod cache_format;
@@ -788,43 +787,67 @@ impl FontIndex {
             .map(|(_, hit)| hit)
     }
 
-    /// Returns the file and face index of the regular face of the family
-    /// that `name` names, or `None` when no indexed family matches. A name
-    /// matches a face's family name or its PostScript name after
-    /// normalization, and the face closest to the regular style wins.
-    pub(super) fn family_file(&self, name: &str) -> Option<FontFile> {
+    /// Returns the faces of the family that `name` names. Each style
+    /// (regular, bold, italic and bold italic) gets the face that matches it
+    /// best. The regular face comes first, and each face comes once. A name
+    /// that matches only the PostScript name of a face selects that face
+    /// alone. Names match after normalization.
+    pub(super) fn family_files(&self, name: &str) -> Vec<FontFile> {
         let target = normalize_font_key(name);
         if target.is_empty() {
-            return None;
+            return Vec::new();
         }
-        self.faces
-            .iter()
-            .filter_map(|face| {
-                let rank = if normalize_font_key(&face.family) == target {
-                    0
-                } else if normalize_font_key(&face.postscript) == target {
-                    1
-                } else {
-                    return None;
-                };
-                let path = self.paths.get(face.path_id as usize)?;
-                Some((
-                    (
-                        rank,
-                        style_distance_regular(face.style),
-                        path.as_str(),
-                        face.face_index,
-                    ),
-                    FontFile {
-                        path: path.clone(),
-                        index: Some(usize::from(face.face_index)),
-                        lang: None,
-                    },
-                ))
-            })
-            .min_by(|a, b| a.0.cmp(&b.0))
-            .map(|(_, file)| file)
+        let matches = |key: fn(&IndexedFace) -> &str| -> Vec<&IndexedFace> {
+            self.faces
+                .iter()
+                .filter(|face| normalize_font_key(key(face)) == target)
+                .collect()
+        };
+        let mut faces = matches(|face| &face.family);
+        let pinned = faces.is_empty();
+        if pinned {
+            faces = matches(|face| &face.postscript);
+        }
+        let wanted = [
+            FaceStyle::REGULAR,
+            FaceStyle::BOLD,
+            FaceStyle::ITALIC,
+            FaceStyle::BOLD_ITALIC,
+        ];
+        let styles = if pinned { &wanted[..1] } else { &wanted[..] };
+        let mut out: Vec<FontFile> = Vec::new();
+        for want in styles {
+            let best = faces
+                .iter()
+                .filter_map(|face| {
+                    let path = self.paths.get(face.path_id as usize)?;
+                    Some((style_distance(face.style, *want), path, face.face_index))
+                })
+                .min();
+            let Some((_, path, face_index)) = best else {
+                continue;
+            };
+            let file = FontFile {
+                path: path.clone(),
+                index: Some(usize::from(face_index)),
+                lang: None,
+            };
+            if !out.contains(&file) {
+                out.push(file);
+            }
+        }
+        out
     }
+}
+
+/// Orders the faces of a family for a wanted style. The slope comes first,
+/// then the width, then the weight.
+fn style_distance(style: FaceStyle, want: FaceStyle) -> (bool, u16, u16) {
+    (
+        style.italic != want.italic,
+        style.width.abs_diff(want.width),
+        style.weight.abs_diff(want.weight),
+    )
 }
 
 #[cfg(test)]
@@ -929,10 +952,31 @@ mod tests {
             lang: None,
         };
         assert_eq!(
-            index.family_file("WeavonTestSerif Regular"),
-            Some(expected.clone())
+            index.family_files("WeavonTestSerif Regular"),
+            std::slice::from_ref(&expected)
         );
-        assert_eq!(index.family_file("weavontestserif-regular"), Some(expected));
-        assert_eq!(index.family_file("No Such Family"), None);
+        assert_eq!(index.family_files("weavontestserif-regular"), [expected]);
+        assert_eq!(index.family_files("No Such Family"), []);
+    }
+
+    #[test]
+    fn a_family_name_finds_each_style_and_a_postscript_name_one_face() {
+        let mut host = PureHost::default();
+        host.files
+            .insert("/fonts/b.ttf".into(), arimo_bold().to_vec());
+        host.files
+            .insert("/fonts/r.ttf".into(), arimo_regular().to_vec());
+        let mut ctx = Context::new(Box::new(host));
+        let (index, _) = load_or_build_in(&mut ctx, &[("/fonts".to_owned(), 1)], None);
+        let file = |path: &str| FontFile {
+            path: path.into(),
+            index: Some(0),
+            lang: None,
+        };
+        assert_eq!(
+            index.family_files("Arimo"),
+            [file("/fonts/r.ttf"), file("/fonts/b.ttf")]
+        );
+        assert_eq!(index.family_files("Arimo-Bold"), [file("/fonts/b.ttf")]);
     }
 }

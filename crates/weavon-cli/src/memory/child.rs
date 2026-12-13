@@ -25,14 +25,23 @@ const UNFORWARDED_STDERR_BYTES: usize = 4096;
 #[cfg(unix)]
 const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// Lines of standard error that start with this mark carry a stage of the
+/// conversion from the child to the parent, which draws it.
+const STAGE_MARK: &[u8] = b"\0weavon-stage\0";
+
+/// What the standard error of the parent is, as the child sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stream {
+    Pipe,
+    Terminal,
+    /// A terminal with a progress drawing of the parent. The child sends
+    /// its stages to the parent.
+    Drawing,
+}
+
 enum Role {
-    Parent {
-        args: Vec<String>,
-    },
-    Child {
-        stderr_terminal: bool,
-        record: PathBuf,
-    },
+    Parent { args: Vec<String> },
+    Child { stream: Stream, record: PathBuf },
 }
 
 static ROLE: OnceLock<Role> = OnceLock::new();
@@ -43,16 +52,10 @@ static ROLE: OnceLock<Role> = OnceLock::new();
 pub fn enter(args: Vec<String>) -> Vec<String> {
     let record = std::env::var_os(RECORD_VARIABLE).map(PathBuf::from);
     let (role, args) = match record.and_then(|record| Some((record, child_args(&args)?))) {
-        Some((record, (stderr_terminal, child_args))) => {
+        Some((record, (stream, child_args))) => {
             super::count_from_now();
             end_with_parent();
-            (
-                Role::Child {
-                    stderr_terminal,
-                    record,
-                },
-                child_args,
-            )
+            (Role::Child { stream, record }, child_args)
         }
         None => (Role::Parent { args: args.clone() }, args),
     };
@@ -60,13 +63,18 @@ pub fn enter(args: Vec<String>) -> Vec<String> {
     args
 }
 
-fn child_args(args: &[String]) -> Option<(bool, Vec<String>)> {
+fn child_args(args: &[String]) -> Option<(Stream, Vec<String>)> {
     let [_, marker, program, stderr, rest @ ..] = args else {
         return None;
     };
     (marker == CHILD_ARGUMENT).then(|| {
         let args = std::iter::once(program).chain(rest).cloned().collect();
-        (stderr == "tty", args)
+        let stream = match stderr.as_str() {
+            "tty" => Stream::Terminal,
+            "drawing" => Stream::Drawing,
+            _ => Stream::Pipe,
+        };
+        (stream, args)
     })
 }
 
@@ -87,11 +95,33 @@ pub(crate) fn in_child() -> bool {
 
 pub(crate) fn stderr_is_terminal() -> bool {
     match ROLE.get() {
-        Some(Role::Child {
-            stderr_terminal, ..
-        }) => *stderr_terminal,
+        Some(Role::Child { stream, .. }) => *stream != Stream::Pipe,
         _ => io::stderr().is_terminal(),
     }
+}
+
+/// Returns `true` in a child whose parent draws the stages of the
+/// conversion.
+pub(crate) fn sends_stages() -> bool {
+    matches!(
+        ROLE.get(),
+        Some(Role::Child {
+            stream: Stream::Drawing,
+            ..
+        })
+    )
+}
+
+/// Sends the start of a stage to the parent as one line of standard error.
+pub(crate) fn send_stage(stage: &str, message: Option<&str>) {
+    let mut line = STAGE_MARK.to_vec();
+    line.extend_from_slice(stage.as_bytes());
+    if let Some(message) = message {
+        line.push(0);
+        line.extend_from_slice(message.replace(['\n', '\r', '\0'], " ").as_bytes());
+    }
+    line.push(b'\n');
+    let _ = io::stderr().lock().write_all(&line);
 }
 
 pub(crate) fn record_output(path: &Path) {
@@ -132,7 +162,10 @@ fn remove_recorded(record: &Path) {
 
 fn run_child(args: &[String], report: &str) -> io::Result<i32> {
     let program = args.first().map_or("weavon", String::as_str);
-    let stderr = if io::stderr().is_terminal() {
+    let drawing = crate::terminal::draws_stages();
+    let stderr = if drawing {
+        "drawing"
+    } else if io::stderr().is_terminal() {
         "tty"
     } else {
         "pipe"
@@ -150,7 +183,11 @@ fn run_child(args: &[String], report: &str) -> io::Result<i32> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stderr = child.stderr.take().map(forward).unwrap_or_default();
+    let stderr = child
+        .stderr
+        .take()
+        .map(|stderr| forward(stderr, drawing))
+        .unwrap_or_default();
     let code = child.wait().map(|status| {
         if memory_stop(status, &stderr) {
             remove_recorded(&record);
@@ -170,16 +207,24 @@ struct Unforwarded {
     stop_marked: bool,
 }
 
-fn forward(stderr: ChildStderr) -> Unforwarded {
+/// Copies the standard error of the child to the standard error of this
+/// process. When this process draws, the lines with [`STAGE_MARK`] name the
+/// stages of the drawing and are not copied.
+fn forward(stderr: ChildStderr, drawing: bool) -> Unforwarded {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
     let mut unforwarded = Unforwarded::default();
     while matches!(reader.read_until(b'\n', &mut line), Ok(1..)) {
-        if line
-            .windows(STOP_MARK.len())
-            .any(|window| window == STOP_MARK)
-        {
+        let stage = (drawing && unforwarded.from_allocation_failure.is_empty())
+            .then(|| find(&line, STAGE_MARK))
+            .flatten();
+        if find(&line, STOP_MARK).is_some() {
             unforwarded.stop_marked = true;
+        } else if let Some(at) = stage {
+            if at > 0 {
+                crate::stderr::child(&line[..at]);
+            }
+            relay(&line[at + STAGE_MARK.len()..]);
         } else if unforwarded.from_allocation_failure.is_empty()
             && !line.starts_with(ALLOCATION_FAILURE.as_bytes())
         {
@@ -190,6 +235,20 @@ fn forward(stderr: ChildStderr) -> Unforwarded {
         line.clear();
     }
     unforwarded
+}
+
+fn find(line: &[u8], mark: &[u8]) -> Option<usize> {
+    line.windows(mark.len()).position(|window| window == mark)
+}
+
+/// Draws a stage that the child sent after [`STAGE_MARK`].
+fn relay(fields: &[u8]) {
+    let fields = String::from_utf8_lossy(fields.strip_suffix(b"\n").unwrap_or(fields));
+    let (stage, message) = match fields.split_once('\0') {
+        Some((stage, message)) => (stage, Some(message)),
+        None => (fields.as_ref(), None),
+    };
+    crate::terminal::relay_stage(stage, message);
 }
 
 fn memory_stop(status: ExitStatus, unforwarded: &Unforwarded) -> bool {
@@ -289,11 +348,15 @@ mod tests {
                 "-t",
                 "html"
             ])),
-            Some((true, args(&["pandoc", "-t", "html"])))
+            Some((Stream::Terminal, args(&["pandoc", "-t", "html"])))
         );
         assert_eq!(
             child_args(&args(&["/bin/weavon", CHILD_ARGUMENT, "weavon", "pipe"])),
-            Some((false, args(&["weavon"])))
+            Some((Stream::Pipe, args(&["weavon"])))
+        );
+        assert_eq!(
+            child_args(&args(&["/bin/weavon", CHILD_ARGUMENT, "weavon", "drawing"])),
+            Some((Stream::Drawing, args(&["weavon"])))
         );
         assert_eq!(
             child_args(&args(&["/bin/weavon", "-t", "html", "in.md"])),

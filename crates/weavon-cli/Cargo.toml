@@ -77,6 +77,7 @@ assets = [
 default = ["lua", "server"]
 lua = ["dep:weavon-lua", "weavon-server?/lua"]
 server = ["dep:weavon-server"]
+next = ["weavon/next"]
 
 [dependencies]
 weavon-alloc = { workspace = true }
@@ -87,6 +88,7 @@ weavon-archive = { workspace = true }
 weavon-bibtex = { workspace = true }
 weavon-citeproc = { workspace = true }
 weavon-data = { workspace = true }
+weavon-docx = { workspace = true }
 weavon-highlight = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-native = { workspace = true }
@@ -104,6 +106,8 @@ weavon-lua = { workspace = true, optional = true }
 # The owner check of trust records needs the 'user' feature.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
+# The size of the terminal, so that a progress line never wraps.
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 
 [build-dependencies]
 weavon-buildutil.workspace = true
@@ -114,9 +118,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 weavon-harness = { path = "../weavon-harness" }
 
-# The peak memory of a child process in `tests/latex_reader_memory.rs`.
+# The peak memory of a child process in `tests/latex_reader_memory.rs`, and
+# the pseudo terminal of `tests/terminal_art.rs`.
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.31", default-features = false, features = ["resource"] }
+nix = { version = "0.31", default-features = false, features = ["resource", "signal", "term"] }
 
 [lints]
 workspace = true

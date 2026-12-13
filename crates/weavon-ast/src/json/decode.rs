@@ -18,7 +18,7 @@ use weavon_ast_core::json::decimal::{Decimal, small_int};
 
 /// One item of an error path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PathItem {
+pub(super) enum PathItem {
     /// A key of an object.
     Key(String),
     /// An index of an array.
@@ -38,6 +38,8 @@ struct ErrorData {
     reverse_path: Vec<PathItem>,
     /// The message of `aeson`.
     message: String,
+    /// Pandoc stops in the library `scientific` in place of this error.
+    stops_scientific: bool,
 }
 
 impl DecodeError {
@@ -45,7 +47,12 @@ impl DecodeError {
         DecodeError(Box::new(ErrorData {
             reverse_path: Vec::new(),
             message: message.into(),
+            stops_scientific: false,
         }))
+    }
+
+    pub fn stops_scientific(&self) -> bool {
+        self.0.stops_scientific
     }
 
     fn within(mut self, item: PathItem) -> DecodeError {
@@ -94,7 +101,7 @@ fn is_identifier(key: &str) -> bool {
 }
 
 /// The result of a decoder.
-pub type Decoded<T> = Result<T, DecodeError>;
+pub(super) type Decoded<T> = Result<T, DecodeError>;
 
 /// A type that the decoder can read from a value on the tape.
 pub trait Decode: Sized {
@@ -138,10 +145,12 @@ impl Decode for i64 {
                 }
                 let number = Decimal::parse(text);
                 number.to_i64().ok_or_else(|| {
-                    DecodeError::new(format!(
+                    let mut error = DecodeError::new(format!(
                         "parsing Int failed, value is either floating or will cause over or underflow {}",
                         number.show()
-                    ))
+                    ));
+                    error.0.stops_scientific = number.stops_int_conversion();
+                    error
                 })
             }
             _ => Err(DecodeError::new(format!(

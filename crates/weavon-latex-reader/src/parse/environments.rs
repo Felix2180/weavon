@@ -5,9 +5,10 @@ use weavon_core::shared::read_as_int as decimal_wrapping;
 /// fallback copies, so that the copies stay linear in the input.
 const MAX_SNAPSHOT_PENDING: usize = 4096;
 
-/// The parser state at the `\begin` of an environment with a fallback.
+/// The parser state before a rule with a fallback, such as an environment
+/// or an attempt to read raw blocks.
 #[derive(Clone)]
-struct Snapshot {
+pub(super) struct Snapshot {
     pub(super) position: usize,
     pub(super) pending: Vec<Tok>,
     pub(super) pending_origins: Vec<(usize, Origin)>,
@@ -24,6 +25,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// The tokens up to the `\end{NAME}` that closes the environment, which
     /// it consumes, and false when the input ends before that `\end`.
     pub(super) fn environment_body_tokens(&mut self, name: &str) -> (Vec<Tok>, bool) {
+        let (body, end) = self.environment_body_and_end(name);
+        (body, end.is_some())
+    }
+
+    /// The tokens up to the `\end{NAME}` that closes the environment, which
+    /// it consumes, and the origin of that `\end`. No origin when the input
+    /// ends before the `\end`.
+    pub(super) fn environment_body_and_end(&mut self, name: &str) -> (Vec<Tok>, Option<Origin>) {
         let mut nesting = 0usize;
         let mut body = Vec::new();
         while let Some(tok) = self.peek_raw() {
@@ -33,9 +42,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 let ahead = self.environment_name_ahead_cow();
                 if ahead.as_deref() == Some(name) {
                     if ends && nesting == 0 {
+                        let origin = self.tok_origin(tok);
                         self.bump();
                         self.skip_argument_tokens();
-                        return (body, true);
+                        return (body, Some(origin));
                     }
                     if begins {
                         nesting += 1;
@@ -48,7 +58,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 body.push(tok);
             }
         }
-        (body, false)
+        (body, None)
     }
 
     /// The tokens of a math environment up to its `\end{NAME}`, which it
@@ -201,7 +211,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
 
     /// The state that a failed environment must give back, or `None` when
     /// it is too large to copy (a long macro expansion is pending).
-    fn snapshot(&self) -> Option<Snapshot> {
+    pub(super) fn snapshot(&self) -> Option<Snapshot> {
         if self.pending.len() > MAX_SNAPSHOT_PENDING {
             return None;
         }
@@ -220,7 +230,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         })
     }
 
-    fn restore(&mut self, snapshot: Snapshot) {
+    pub(super) fn restore(&mut self, snapshot: Snapshot) {
         self.position = snapshot.position;
         self.pending = snapshot.pending;
         self.pending_origins = snapshot.pending_origins;
@@ -917,6 +927,9 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
     /// For the input, two indexes give the answer without a scan: the end
     /// of each group and the next block token. So deep groups are linear.
     pub(super) fn group_holds_block(&self) -> bool {
+        if self.group_word_unclosed_in_input() && self.group_close_in_expansion().is_some() {
+            return false;
+        }
         if !self.finished && self.pending.is_empty() && self.skips.is_empty() && !plain_scans() {
             let base = self.position;
             if self
@@ -933,6 +946,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                 let ends = self.group_ends.get_or_init(|| match_groups(&self.tokens));
                 return match ends.get(&base) {
                     Some(&end) => (next_block as usize) < end,
+                    None if self.native_features => self.tokens_hold_block(self.scan()),
                     None => next_block != u32::MAX,
                 };
             }
@@ -976,7 +990,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
     fn tokens_hold_block<'t>(&self, mut tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
         let mut nesting = 0usize;
         while let Some(tok) = tokens.next() {
-            match tok.kind() {
+            match self.group_kind(tok) {
                 Kind::Open => nesting += 1,
                 Kind::Close => {
                     nesting = nesting.saturating_sub(1);
@@ -985,6 +999,10 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                     }
                 }
                 _ if self.is_block_token(tok, tokens.clone()) => return true,
+                // In native mode, `\end` ends a group that is still open.
+                Kind::Word if self.native_features && self.tok_word(tok) == Some("end") => {
+                    return false;
+                }
                 _ => {}
             }
         }
@@ -998,21 +1016,10 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             .next_if(|tok| tok.kind() == Kind::Other('['))
             .is_some()
         {
-            let mut groups = 0usize;
-            if !tokens.by_ref().any(|tok| match tok.kind() {
-                Kind::Open => {
-                    groups += 1;
-                    false
-                }
-                Kind::Close => {
-                    groups = groups.saturating_sub(1);
-                    false
-                }
-                Kind::Other(']') => groups == 0,
-                _ => false,
-            }) {
+            let Some(end) = option_end(tokens.clone()) else {
                 return false;
-            }
+            };
+            tokens.nth(end);
             skip_option_gap(&mut tokens, usize::MAX);
         }
         if tokens.peek().is_none_or(|tok| tok.kind() != Kind::Open) {

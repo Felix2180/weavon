@@ -42,7 +42,11 @@ TESTSUITE_RUN = (
     '--oracle "$WEAVON_ORACLE_PANDOC" --suite "$WEAVON_PANDOC_SRC/test" --out spec/pandoc-testsuite.json'
 )
 CORPUS_RUN = 'python3 tools/corpus/run.py --pandoc target/debug/weavon --oracle "$WEAVON_ORACLE_PANDOC" --out spec/corpus.json'
-SERVER_RUN = "python3 tools/server/summary.py --report EVIDENCE/server-report.json --measured-by TEXT"
+SERVER_RUN = (
+    'python3 tools/server/server.py --oracle "$WEAVON_ORACLE_PANDOC" --weavon target/release/weavon '
+    f"--timeout {D._REPO['server']['conversionTimeout']} --evidence EVIDENCE "
+    "&& python3 tools/server/summary.py --report EVIDENCE/server-report.json --measured-by TEXT"
+)
 
 
 @dataclass(frozen=True)
@@ -216,11 +220,10 @@ def conformance_section(r: Receipts) -> str:
         if c.unsupported_pointer:
             result += f" run, and {r.link(c.path, c.unsupported_pointer)} unsupported"
         rows.append([escape(c.label), result, file_link(c.path), code(c.command)])
-    server = "spec/server-summary.json"
     oracle = "spec/inventory/oracle.json"
     return f"""<section id="conformance" aria-labelledby="conformance-title">
 <h2 id="conformance-title">Conformance against the Pandoc oracle</h2>
-<p class="prose">Each count except the server row compares Weavon with the output of {r.link(oracle, "/version")} as a black-box oracle. The server row is the result of {r.link(server, "/recordedFor")} against {r.link(server, "/oracle")} until the next full server run.</p>
+<p class="prose">Each count compares Weavon with the output of {r.link(oracle, "/version")} as a black-box oracle.</p>
 {table("proof-conformance", "Conformance counts with their result files and commands.", [("Measure", False), ("Result", True), ("Result file", False), ("Command", False)], rows)}
 </section>"""
 
@@ -260,7 +263,7 @@ def platform_block(r: Receipts, platform: str, path: str) -> str:
     )
     opened = " open" if platform == D.HEADLINE_PLATFORM else ""
     return f"""<details class="fold"{opened}><summary>{escape(name)}</summary>
-<p class="prose small">Commit {code(str(resolve(doc, "/weavon/short_commit")))} ran on a GitHub Actions {r.link(path, "/machine/ci_runner")} runner on {r.link(path, "/measured_utc", excerpt=str(resolve(doc, "/measured_utc"))[:10])}.</p>
+<p class="prose small">The program {r.link(path, "/tools/weavon/version")} at commit {code(str(resolve(doc, "/weavon/short_commit")))} ran on a GitHub Actions {r.link(path, "/machine/ci_runner")} runner on {r.link(path, "/measured_utc", excerpt=str(resolve(doc, "/measured_utc"))[:10])}.</p>
 <p class="prose small">Each median comes from {r.link(path, "/settings/conversion_runs")} interleaved runs after {r.link(path, "/settings/conversion_warmup")} warm-up runs, and the range gives the fastest and the slowest Weavon run. The stripped binary has {r.link(path, "/weavon/binary_bytes")} bytes.</p>
 {speed}
 {pdf}

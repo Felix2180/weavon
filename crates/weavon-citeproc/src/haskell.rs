@@ -3,7 +3,7 @@
 
 /// Haskell `isSpace`: tab to carriage return and the category Zs. Rust
 /// `char::is_whitespace` also takes U+0085, U+2028 and U+2029.
-pub fn is_space(c: char) -> bool {
+pub(crate) fn is_space(c: char) -> bool {
     matches!(
         c,
         '\t'..='\r'
@@ -18,7 +18,7 @@ pub fn is_space(c: char) -> bool {
 }
 
 /// `Data.Text.strip`.
-pub fn strip(text: &str) -> &str {
+pub(crate) fn strip(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
@@ -26,7 +26,7 @@ pub fn strip(text: &str) -> &str {
 /// number, parentheses around it, a minus sign with optional space, and
 /// decimal, `0x` or `0o` digits. A plus sign, an exponent or a fraction
 /// fails. A number outside 64 bits wraps, as `fromInteger` does.
-pub fn read_int(text: &str) -> Option<i64> {
+pub(crate) fn read_int(text: &str) -> Option<i64> {
     let mut text = strip(text);
     while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
         text = strip(inner);

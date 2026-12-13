@@ -11,8 +11,8 @@ use mlua::{Lua, Table, Value};
 use weavon_ast::SortCold as _;
 use weavon_ast::Text;
 use weavon_core::{
-    Context, Error, Extension, Extensions, FormatSpec, PathKind, PureHost, Reader, Source, Sources,
-    Writer,
+    Context, Error, Extension, Extensions, FormatId, FormatSpec, PathKind, PureHost, Reader,
+    Source, Sources, Writer,
 };
 
 use crate::runtime::Mode;
@@ -61,7 +61,7 @@ pub(crate) fn without_system_access<T>(
         ..PureHost::default()
     }));
     inner.state = context.state.clone();
-    inner.limits = context.limits;
+    inner.set_conversion_limits(context.conversion_limits());
     inner.media = std::mem::take(&mut context.media);
     let result = convert(&mut inner);
     context.media = std::mem::take(&mut inner.media);
@@ -191,7 +191,7 @@ fn with_read_env<T>(
         ..PureHost::default()
     }));
     inner.state = context.state.clone();
-    inner.limits = context.limits;
+    inner.set_conversion_limits(context.conversion_limits());
     inner.media = std::mem::take(&mut context.media);
     let result = convert(&mut inner);
     context.media = std::mem::take(&mut inner.media);
@@ -208,7 +208,10 @@ fn with_read_env<T>(
 /// becomes a heading followed by a paragraph), whereas other readers
 /// concatenate items directly.
 fn build_text_sources(call: &Call, format_name: &str, markup: &[Vec<u8>]) -> Peek<Sources> {
-    let is_commonmark = matches!(format_name, "commonmark" | "commonmark_x" | "gfm");
+    let is_commonmark = matches!(
+        FormatId::from_name(format_name),
+        Some(FormatId::Commonmark | FormatId::CommonmarkX | FormatId::Gfm)
+    );
     if let Value::Table(table) = call.argument(0)
         && crate::peek::metatable_name(&table).as_deref() == Some("Sources")
     {

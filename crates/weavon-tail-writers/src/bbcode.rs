@@ -5,7 +5,7 @@ use weavon_ast::{
     Attr, Block, Inline, ListNumberStyle, MathType, Pandoc, QuoteType, Table, Target,
 };
 use weavon_core::shared::stringify;
-use weavon_core::{Context, WriterOptions};
+use weavon_core::{Context, FormatId, WriterOptions};
 use weavon_layout::{Doc, Parts, blankline, chomp, cr, empty, hcat, literal, space, vcat};
 
 use super::{append_output, charge_output, check_layout, check_output};
@@ -22,13 +22,13 @@ pub(super) enum Dialect {
 
 impl Dialect {
     pub(super) fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "bbcode" => Self::Base,
-            "bbcode_fluxbb" => Self::Fluxbb,
-            "bbcode_hubzilla" => Self::Hubzilla,
-            "bbcode_phpbb" => Self::Phpbb,
-            "bbcode_steam" => Self::Steam,
-            "bbcode_xenforo" => Self::Xenforo,
+        Some(match FormatId::from_name(name) {
+            Some(FormatId::Bbcode) => Self::Base,
+            Some(FormatId::BbcodeFluxbb) => Self::Fluxbb,
+            Some(FormatId::BbcodeHubzilla) => Self::Hubzilla,
+            Some(FormatId::BbcodePhpbb) => Self::Phpbb,
+            Some(FormatId::BbcodeSteam) => Self::Steam,
+            Some(FormatId::BbcodeXenforo) => Self::Xenforo,
             _ => return None,
         })
     }
@@ -247,7 +247,7 @@ impl Renderer {
                 return Ok(doc);
             }
             Block::Table(table) => return self.table(table),
-            Block::RawBlock(b) if b.0 == "bbcode" => {
+            Block::RawBlock(b) if b.0 == FormatId::Bbcode => {
                 let (_, text) = &**b;
                 check_output(text.len(), self.limit)?;
                 literal(text.as_str())
@@ -420,7 +420,7 @@ impl Renderer {
                 }
                 literal(weavon_data::wrap_u64("(", (index + 1) as u64, ")"))
             }
-            Inline::RawInline(b) if b.0 == "bbcode" => {
+            Inline::RawInline(b) if b.0 == FormatId::Bbcode => {
                 let (_, text) = &**b;
                 check_output(text.len(), self.limit)?;
                 literal(text.as_str())
@@ -457,7 +457,7 @@ impl Renderer {
         Ok(output)
     }
 
-    fn image(&mut self, _attr: &Attr, items: &[Inline], target: &Target) -> Result<Doc> {
+    fn image(&mut self, attr: &Attr, items: &[Inline], target: &Target) -> Result<Doc> {
         if self.dialect == Dialect::Steam {
             return Ok(empty());
         }
@@ -481,6 +481,15 @@ impl Renderer {
                         )?;
                     }
                 }
+                if self.dialect == Dialect::Xenforo
+                    && let Some(width) = percent_width(attr)
+                {
+                    append_output(
+                        &mut open,
+                        &weavon_data::concat2(" width=", width),
+                        self.limit,
+                    )?;
+                }
                 open
             }
         };
@@ -492,6 +501,18 @@ impl Renderer {
         )?;
         Ok(pair(&open, "img", literal(target.url.as_str())))
     }
+}
+
+/// Returns the last `width` of `attr` when it is a whole percent.
+fn percent_width(attr: &Attr) -> Option<&str> {
+    let (_, width) = attr
+        .attributes
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "width")?;
+    let digits = width.strip_suffix('%')?;
+    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(width.as_str())
 }
 
 fn unsmart(text: &str, limit: u64) -> Result<String> {

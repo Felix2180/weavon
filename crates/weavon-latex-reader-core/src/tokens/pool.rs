@@ -92,7 +92,35 @@ impl TextSpan {
 pub struct TextPool {
     pub(super) arena: String,
     pub(super) inline_codes: Vec<(Option<Text>, TextSpan)>,
+    included: Vec<IncludedText>,
     max_arena_bytes: usize,
+}
+
+/// The text of an included file in the arena, with the file name and the
+/// line and column of its first byte.
+#[derive(Debug, Clone)]
+struct IncludedText {
+    arena_start: usize,
+    len: usize,
+    name: Text,
+    line: u32,
+    column: u32,
+}
+
+/// The line and the column of the end of `text` after a start at `line`
+/// and `column`. A column counts characters.
+fn advance_position(text: &str, line: u32, column: u32) -> (u32, u32) {
+    match text.rsplit_once('\n') {
+        Some((before, after)) => {
+            let lines = u32::try_from(before.matches('\n').count() + 1).unwrap_or(u32::MAX);
+            let column = u32::try_from(after.chars().count() + 1).unwrap_or(u32::MAX);
+            (line.saturating_add(lines), column)
+        }
+        None => {
+            let width = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            (line, column.saturating_add(width))
+        }
+    }
 }
 
 impl Default for TextPool {
@@ -106,6 +134,7 @@ impl TextPool {
         Self {
             arena: String::new(),
             inline_codes: Vec::new(),
+            included: Vec::new(),
             max_arena_bytes: max_bytes.min(MAX_SPAN_BYTES),
         }
     }
@@ -182,9 +211,11 @@ impl TextPool {
 
     /// Commits a subset of source-backed `tokens` (e.g. an included file after
     /// truncating at `\endinput` or slicing a subfile) into `self`, copying
-    /// only the active byte range of `source` referenced by `tokens`.
+    /// only the active byte range of `source` referenced by `tokens`. The
+    /// pool keeps `name` for the positions of the tokens.
     pub fn commit_source_tokens(
         &mut self,
+        name: &str,
         source: &str,
         temp_pool: &TextPool,
         tokens: &mut [Tok],
@@ -224,6 +255,14 @@ impl TextPool {
         let arena_base = self.arena.len();
         TextSpan::try_arena(arena_base, kept.len())?;
         self.arena.push_str(kept);
+        let (line, column) = advance_position(&source[..min_start], 1, 1);
+        self.included.push(IncludedText {
+            arena_start: arena_base,
+            len: kept.len(),
+            name: name.into(),
+            line,
+            column,
+        });
         for tok in tokens.iter_mut() {
             let rel_start = tok.span.byte_start() - min_start;
             tok.span = TextSpan::try_arena(arena_base + rel_start, tok.span.len())?;
@@ -236,6 +275,34 @@ impl TextPool {
             }
         }
         Ok(())
+    }
+
+    fn included_text(&self, span: TextSpan) -> Option<&IncludedText> {
+        if span.is_source() {
+            return None;
+        }
+        let offset = span.byte_start();
+        let index = self
+            .included
+            .partition_point(|text| text.arena_start <= offset)
+            .checked_sub(1)?;
+        let text = &self.included[index];
+        (offset < text.arena_start + text.len).then_some(text)
+    }
+
+    /// True for an arena span from an included file.
+    pub fn is_included(&self, span: TextSpan) -> bool {
+        self.included_text(span).is_some()
+    }
+
+    /// The file name, line and column of an arena span from an included
+    /// file, or `None` for each other span.
+    pub fn included_position(&self, span: TextSpan) -> Option<(&str, u32, u32)> {
+        let text = self.included_text(span)?;
+        let offset = span.byte_start();
+        let before = self.arena.get(text.arena_start..offset)?;
+        let (line, column) = advance_position(before, text.line, text.column);
+        Some((&text.name, line, column))
     }
 
     /// Merges `other` into `self` and returns `(arena_delta, inline_code_delta)`
@@ -262,8 +329,14 @@ impl TextPool {
         for (lang, span) in other.inline_codes {
             remapped.push((lang, span.try_offset_arena(arena_delta)?));
         }
+        let arena_base = self.arena.len();
         self.arena.push_str(&other.arena);
         self.inline_codes.extend(remapped);
+        self.included
+            .extend(other.included.into_iter().map(|text| IncludedText {
+                arena_start: arena_base + text.arena_start,
+                ..text
+            }));
         Ok((arena_delta, code_delta))
     }
 

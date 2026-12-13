@@ -2,8 +2,8 @@ use weavon_ast::{
     Alignment, Attr, Block, ColSpec, Inline, MathType, Pandoc, Row, Table, TableBody,
 };
 use weavon_core::{
-    Context, Error, Host, LogMessage, Output, PureHost, Reader, ReaderOptions, Source, Sources,
-    WriterOptions, default_extensions,
+    CompatMode, Context, Error, Host, LogMessage, Output, PureHost, Reader, ReaderOptions, Source,
+    Sources, WriterOptions, default_extensions,
 };
 use weavon_templates::Template;
 
@@ -100,6 +100,23 @@ fn man_reports_a_missing_include_at_its_source() {
     assert!(
         matches!(ctx.log(), [LogMessage::CouldNotLoadIncludeFile(file, pos)]
         if file == "missing.1" && pos.source == "main.1" && pos.line == 3)
+    );
+}
+
+#[test]
+fn man_reports_an_include_that_is_not_utf8_as_not_loaded() {
+    let mut host = PureHost::default();
+    host.files.insert("docs/bad.1".into(), b"a\xff\n".to_vec());
+    let mut ctx = Context::new(Box::new(host));
+    ctx.state.resource_path = vec!["docs".into()];
+    let sources = Sources(vec![Source {
+        name: "main.1".into(),
+        text: ".TH FILE\n.so bad.1\nbody\n".into(),
+    }]);
+    read("man", &sources, &mut ctx).unwrap();
+    assert!(
+        matches!(ctx.log(), [LogMessage::CouldNotLoadIncludeFile(file, pos)]
+        if file == "bad.1" && pos.source == "main.1" && pos.line == 3)
     );
 }
 
@@ -542,15 +559,46 @@ fn ms_uses_plain_code_for_an_unknown_language() {
 }
 
 #[test]
-fn mdoc_accepts_a_final_synopsis() {
+fn mdoc_keeps_a_final_synopsis_only_in_native_mode() {
     for body in ["", ".Nm x\n", ".Nm x\n.Bl -bullet\n.It\nitem\n.El\n"] {
         let input = format!(".Sh SYNOPSIS\n{body}");
-        let at_end = parse("mdoc", &input);
+        let mut native = Context::pure();
+        native.set_compat_mode(CompatMode::Native);
+        let at_end = read("mdoc", &Sources::from_text(input.as_str()), &mut native).unwrap();
         let followed = parse("mdoc", &format!("{input}.Sh DESCRIPTION\n"));
         assert_eq!(at_end.blocks, followed.blocks[..followed.blocks.len() - 1]);
         if body.starts_with(".Nm") {
             assert!(matches!(at_end.blocks.get(1), Some(Block::LineBlock(_))));
         }
+    }
+}
+
+#[test]
+fn mdoc_stops_like_pandoc_when_a_synopsis_section_reaches_the_end_in_compat_mode() {
+    // Each input and its exit code are from <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+    let stops = [
+        ".Sh SYNOPSIS\n",
+        ".Sh SYNOPSIS\n.Nm a\n.Bl -tag -width x\n.It x\ny\n.El\nmore text\n",
+        ".Sh \"SYNOPSIS\"\n.Nm pump\n",
+        ".Sh SYNOPSIS\n.Nm a\n.Sh X\n.Sh SYNOPSIS\n.Nm b\n",
+    ];
+    for input in stops {
+        let error = read("mdoc", &Sources::from_text(input), &mut Context::pure()).unwrap_err();
+        assert_eq!(error.exit_code(), 1, "{input}");
+        assert!(
+            error.to_string().starts_with(
+                "pandoc: Text.ParserCombinators.Parsec.Prim.many: combinator 'many' is applied to a parser that accepts an empty string.\nCallStack (from HasCallStack):\n"
+            ),
+            "{input}"
+        );
+    }
+    for input in [
+        ".Sh SYNOPSIS\n.Nm a\n.Sh\n",
+        ".Sh SYNOPSIS X\n.Nm pump\n",
+        ".Sh Synopsis\n.Nm pump\n",
+        ".Sh SYNOPSIS\n.Nm pump\n.Op Fl v\n.Sh DESCRIPTION\n",
+    ] {
+        parse("mdoc", input);
     }
 }
 

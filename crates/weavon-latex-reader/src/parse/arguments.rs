@@ -25,8 +25,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
 }
 
 impl<'a, 'c> ColdRef<'_, 'a, 'c> {
+    /// True for the line end at the end of the input.
+    fn ends_input(&self, tok: &Tok) -> bool {
+        tok.kind() == Kind::Par && self.tok_text(tok) == "\n"
+    }
+
     pub(super) fn check_argument_slow(&self, name: &str, skip: usize) -> R<()> {
-        if name == "label" && self.raw_tex() {
+        if self.native_features || name == "label" && self.raw_tex() {
             return Ok(());
         }
         let Some(grammar) = argument_grammar(name) else {
@@ -98,28 +103,34 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
                     }
                     return Err(self.error_at(open, "unexpected ["));
                 }
-                let mut nesting = 0usize;
-                let closed = tokens
-                    .by_ref()
-                    .take(MAX_OPTION_TOKENS)
-                    .any(|tok| match tok.kind() {
-                        Kind::Open => {
-                            nesting += 1;
-                            false
+                if grammar.options == ArgumentOptions::Graphics && self.expansion_call.is_none() {
+                    match graphics_option_misfit(tokens.clone(), |tok| self.ends_input(tok)) {
+                        Some(Misfit::Token(tok)) => {
+                            let shown = self.tok_first_text(tok);
+                            return Err(self.error_at(tok, &format!("unexpected {shown}")));
                         }
-                        Kind::Close => {
-                            nesting = nesting.saturating_sub(1);
-                            false
+                        Some(Misfit::KeyStart(tok)) => {
+                            let (line, column) = self.tok_position(tok);
+                            let message = format!(
+                                "unexpected Tok (line {line}, column {column}) Symbol \"=\""
+                            );
+                            return self.stop_at(line, column + 1, &message);
                         }
-                        Kind::Other(']') => nesting == 0,
-                        _ => false,
-                    });
-                if !closed {
+                        Some(Misfit::BlankLine(tok)) => {
+                            let (line, _) = self.tok_position(tok);
+                            return self.stop_at(line + 2, 1, "unexpected ()");
+                        }
+                        Some(Misfit::End(message)) => return self.ends_inside(message),
+                        None => {}
+                    }
+                }
+                let Some(end) = option_end(tokens.clone().take(MAX_OPTION_TOKENS)) else {
                     if grammar.options == ArgumentOptions::MultiCitation {
                         return self.ends_inside("unexpected end of input");
                     }
                     return Ok(());
-                }
+                };
+                tokens.nth(end);
                 if grammar.spaces_only {
                     skip_option_gap(&mut tokens, 1);
                 } else {
@@ -131,14 +142,14 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             if let Some((call, origin, with_note)) = &self.expansion_call {
                 return Err(self.macro_not_found(call, *origin, false, *with_note));
             }
-            return self.ends_inside("unexpected ()");
+            return self.ends_inside(grammar.at_end);
         };
         if tok.kind() == Kind::Par
             && (!grammar.spaces_only
                 || (grammar.options == ArgumentOptions::Graphics && options > 0))
         {
             if !self.tok_text(tok).contains("\n\n") && tokens.next().is_none() {
-                return self.ends_inside("unexpected ()");
+                return self.ends_inside(grammar.at_end);
             }
             if let Some((call, origin, with_note)) = &self.expansion_call {
                 return Err(self.macro_not_found(call, *origin, true, *with_note));
@@ -148,26 +159,41 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             return self.stop_at(line + 2, 1, "unexpected ()");
         }
         let is_name = |tok: &Tok| matches!(tok.kind(), Kind::Word | Kind::Symbol(_));
+        let kind = |tok: &Tok| {
+            if grammar.braced {
+                tok.literal_kind()
+            } else {
+                tok.kind()
+            }
+        };
         match grammar.required {
-            ArgumentRule::Group if tok.kind() == Kind::Open => return Ok(()),
+            ArgumentRule::Group if kind(tok) == Kind::Open => {
+                if grammar.options == ArgumentOptions::Graphics
+                    && self.expansion_call.is_none()
+                    && group_ends_open(tokens)
+                {
+                    return self.ends_inside("unexpected end of input");
+                }
+                return Ok(());
+            }
             ArgumentRule::Name if is_name(tok) => return Ok(()),
             ArgumentRule::NameOrGroup if is_name(tok) => return Ok(()),
             ArgumentRule::NameOrGroup if tok.kind() == Kind::Open => {
+                let blank = |tok: &&Tok| {
+                    matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment)
+                        || self.ends_input(tok)
+                };
                 while tokens.next_if(blank).is_some() {}
                 let Some(inner) = tokens.next() else {
                     return Ok(());
                 };
                 tok = inner;
-                // A name with `@` is one name after `\makeatletter`.
-                if tok.kind() == Kind::Symbol('@') {
-                    return Ok(());
-                }
                 if is_name(tok) {
                     while tokens.next_if(blank).is_some() {}
                     let Some(after) = tokens.next() else {
                         return Ok(());
                     };
-                    if matches!(after.kind(), Kind::Close | Kind::Other('@')) {
+                    if after.kind() == Kind::Close {
                         return Ok(());
                     }
                     tok = after;
@@ -187,7 +213,7 @@ impl<'a, 'c> ColdRef<'_, 'a, 'c> {
             Kind::Comment => tok_text.trim_end_matches('\n').into(),
             _ => weavon_ast::Text::new(tok_text),
         };
-        if tok.kind() == Kind::Word
+        if kind(tok) == Kind::Word
             && let Some(space) = tokens.next().filter(|next| next.kind() == Kind::Space)
         {
             shown.push_str(self.tok_text(space));
@@ -306,6 +332,11 @@ struct ArgumentGrammar {
     spaces_only: bool,
     pub(super) star: bool,
     pub(super) options: ArgumentOptions,
+    /// The error when the input ends before the argument.
+    at_end: &'static str,
+    /// True when Pandoc reads the argument as text. Then only a `{` opens
+    /// it, and a group word such as `\begingroup` is an error.
+    braced: bool,
 }
 
 #[inline]
@@ -321,47 +352,72 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
         spaces_only: false,
         star: true,
         options: Options::Brackets,
+        at_end: "unexpected ()",
+        braced: false,
+    };
+    let text = ArgumentGrammar {
+        braced: true,
+        ..group
     };
     let no_options = ArgumentGrammar {
         options: Options::None,
         ..group
     };
+    // Pandoc reads the name of a definition after spaces only.
+    let definition = ArgumentGrammar {
+        required: ArgumentRule::NameOrGroup,
+        spaces_only: true,
+        at_end: "unexpected end of input",
+        ..no_options
+    };
     Some(match name {
         "def" | "gdef" | "edef" | "xdef" | "let" => ArgumentGrammar {
             required: ArgumentRule::Name,
             star: false,
-            ..no_options
+            ..definition
         },
-        "newcommand" | "renewcommand" | "providecommand" | "DeclareMathOperator" => {
-            ArgumentGrammar {
-                required: ArgumentRule::NameOrGroup,
-                ..no_options
-            }
-        }
+        "newcommand"
+        | "renewcommand"
+        | "providecommand"
+        | "DeclareMathOperator"
+        | "DeclareRobustCommand" => definition,
+        "newenvironment" => ArgumentGrammar {
+            required: ArgumentRule::Group,
+            spaces_only: false,
+            braced: true,
+            ..definition
+        },
         "begin" => ArgumentGrammar {
             star: false,
+            braced: true,
             ..no_options
         },
         "includegraphics" => ArgumentGrammar {
             spaces_only: true,
             options: Options::Graphics,
-            ..group
+            ..text
         },
         "hyperref" => ArgumentGrammar {
             options: Options::Hyperref,
-            ..group
+            ..text
         },
         "label" | "ref" | "eqref" | "autoref" | "cref" | "Cref" | "url" | "href" | "nolinkurl"
         | "hyperlink" | "hypertarget" | "foreignquote" | "ensuremath" => ArgumentGrammar {
             spaces_only: true,
+            braced: true,
             ..no_options
         },
-        "newenvironment" | "newtheorem" | "theoremstyle" | "gls" | "Gls" | "glspl" | "ac"
-        | "graphicspath" | "addtocounter" => no_options,
-        "vref" | "nocite" | "usepackage" | "footnote" | "footnotetext" | "documentclass"
-        | "title" | "author" | "thanks" | "bibliography" | "addbibresource" | "input"
+        "newtheorem" | "theoremstyle" | "gls" | "Gls" | "glspl" | "ac" | "addtocounter" => {
+            ArgumentGrammar {
+                braced: true,
+                ..no_options
+            }
+        }
+        "graphicspath" => no_options,
+        "vref" | "usepackage" | "documentclass" | "bibliography" | "addbibresource" | "input"
         | "include" | "textcolor" | "colorbox" | "SI" | "SIrange" | "SIlist" | "qtyrange"
-        | "qtylist" | "num" | "numlist" | "numrange" | "qty" | "ang" | "parbox" | "footcite"
+        | "qtylist" | "num" | "numlist" | "numrange" | "qty" | "ang" | "parbox" => text,
+        "nocite" | "footnote" | "footnotetext" | "title" | "author" | "thanks" | "footcite"
         | "part" | "chapter" | "section" | "subsection" | "subsubsection" | "paragraph"
         | "subparagraph" => group,
         _ if multi_citation_mode(name).is_some() => ArgumentGrammar {
@@ -371,6 +427,132 @@ fn argument_grammar(name: &str) -> Option<ArgumentGrammar> {
         _ if citation_mode(name).is_some() => group,
         _ => return None,
     })
+}
+
+/// Where the options of `\includegraphics` stop to fit the list of
+/// `key=value` items that Pandoc reads.
+enum Misfit<'t> {
+    /// A token that cannot be there.
+    Token(&'t Tok),
+    /// A `=` where a key starts. Pandoc shows the token itself.
+    KeyStart(&'t Tok),
+    /// A blank line where a key, or the end of a braced value, must be.
+    BlankLine(&'t Tok),
+    /// The end of the input, with the message of Pandoc.
+    End(&'static str),
+}
+
+/// The first misfit in the options of `\includegraphics`. A key holds
+/// letters, digits, `-` and `_`. A value is not empty, and it ends at `,`
+/// or `]`. A value that starts with a group holds no other group. Blanks
+/// before the first item make the item required. `ends_input` is true for
+/// the line end at the end of the input.
+fn graphics_option_misfit<'t>(
+    tokens: impl Iterator<Item = &'t Tok> + Clone,
+    ends_input: impl Fn(&Tok) -> bool,
+) -> Option<Misfit<'t>> {
+    let end = |message| {
+        let input_ends = tokens.clone().nth(MAX_OPTION_TOKENS).is_none();
+        input_ends.then_some(Misfit::End(message))
+    };
+    let blank = |tok: &&Tok| matches!(tok.kind(), Kind::Space | Kind::Newline | Kind::Comment);
+    let is_key = |tok: &&Tok| matches!(tok.kind(), Kind::Letters | Kind::Other('-') | Kind::Sub);
+    let mut tokens = tokens.clone().take(MAX_OPTION_TOKENS).peekable();
+    let at_end = |rest: &std::iter::Peekable<_>| {
+        rest.clone().all(|tok: &Tok| blank(&tok) || ends_input(tok))
+    };
+    let mut key_needed = tokens.peek().is_some_and(blank);
+    loop {
+        while tokens.next_if(blank).is_some() {}
+        if at_end(&tokens) {
+            return end("unexpected ()");
+        }
+        let tok = tokens.next()?;
+        match tok.kind() {
+            Kind::Other(']') if !key_needed => return None,
+            Kind::Other('=') => return Some(Misfit::KeyStart(tok)),
+            Kind::Par => return Some(Misfit::BlankLine(tok)),
+            _ if !is_key(&tok) => return Some(Misfit::Token(tok)),
+            _ => {}
+        }
+        while tokens.next_if(is_key).is_some() {}
+        while tokens.next_if(blank).is_some() {}
+        if tokens
+            .next_if(|tok| tok.kind() == Kind::Other('='))
+            .is_some()
+        {
+            while tokens.next_if(blank).is_some() {}
+            let braced = tokens.peek().is_some_and(|tok| tok.kind() == Kind::Open);
+            let mut empty = true;
+            loop {
+                if at_end(&tokens) {
+                    return end(if braced && !empty {
+                        "unexpected ()"
+                    } else {
+                        "unexpected end of input"
+                    });
+                }
+                match tokens.peek()?.kind() {
+                    Kind::Other(',' | ']') => break,
+                    Kind::Close => return tokens.next().map(Misfit::Token),
+                    Kind::Par if braced && !empty => return tokens.next().map(Misfit::BlankLine),
+                    Kind::Open if braced && !empty => return tokens.next().map(Misfit::Token),
+                    Kind::Open => {
+                        let mut depth = 0usize;
+                        for tok in tokens.by_ref() {
+                            match tok.kind() {
+                                Kind::Open => depth += 1,
+                                Kind::Close => depth -= 1,
+                                _ => {}
+                            }
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        if depth > 0 {
+                            return end("unexpected end of input");
+                        }
+                    }
+                    _ => {
+                        tokens.next();
+                    }
+                }
+                empty = false;
+            }
+            if empty {
+                return tokens.next().map(Misfit::Token);
+            }
+        }
+        key_needed = false;
+        if tokens
+            .next_if(|tok| tok.kind() == Kind::Other(','))
+            .is_some()
+        {
+            while tokens.next_if(blank).is_some() {}
+        }
+    }
+}
+
+/// True when the input ends inside the group that the `{` before `tokens`
+/// opens.
+fn group_ends_open<'t>(tokens: impl Iterator<Item = &'t Tok> + Clone) -> bool {
+    if tokens.clone().nth(MAX_OPTION_TOKENS).is_some() {
+        return false;
+    }
+    let mut depth = 1usize;
+    for tok in tokens {
+        match tok.literal_kind() {
+            Kind::Open => depth += 1,
+            Kind::Close => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -480,7 +662,16 @@ mod tests {
         );
         let spaced = read_blocks(r"Before \vskip 1 cm after.", false)
             .expect("\\vskip with space before unit should parse");
-        assert_eq!(spaced, para);
+        assert_eq!(
+            spaced,
+            vec![Block::Para(vec![
+                Inline::Str("Before".into()),
+                Inline::Space,
+                Inline::Str("cm".into()),
+                Inline::Space,
+                Inline::Str("after.".into()),
+            ])]
+        );
         let kern = read_blocks(r"Before \kern 1pt after.", false)
             .expect("\\kern followed by ASCII prose should parse");
         assert_eq!(kern, para);

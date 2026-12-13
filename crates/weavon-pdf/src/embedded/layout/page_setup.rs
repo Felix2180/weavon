@@ -27,6 +27,9 @@ pub(in super::super) struct Settings {
     pub(in super::super) preamble: String,
     /// PDF/A is active, so the images must fit the sRGB output intent.
     pub(in super::super) pdfa: bool,
+    /// The image limit in MiB from `-V pdf-max-image-mib`, if the caller
+    /// gives one.
+    pub(in super::super) image_mib: Option<u64>,
     /// Horizontal alignment of body paragraphs.
     pub(in super::super) text_align: Align,
     /// Explicit document base direction (`dir: rtl` / `dir: ltr` or CSS `direction`).
@@ -37,6 +40,8 @@ pub(in super::super) struct Settings {
     pub(in super::super) lang: Option<HyphenLang>,
     /// Localized heading for the endnotes section (`None` defaults to `"Notes"`).
     pub(in super::super) notes_title: Option<String>,
+    /// Where the notes go: at the foot of each page or in the end section.
+    pub(in super::super) notes: NotePlacement,
     /// Optical margin alignment (hanging punctuation).
     pub(in super::super) protrusion: bool,
     /// Bounded subtle horizontal glyph expansion (`Tz` in 98..=102).
@@ -82,6 +87,9 @@ pub(in super::super) struct Settings {
     /// Custom syntax registry when `--syntax-definition` files are provided;
     /// `None` uses [`HighlightRegistry::embedded`] lazily.
     pub(in super::super) highlight_registry: Option<HighlightRegistry>,
+    pub(in super::super) source: SourceLayout,
+    /// The side tables of the raw HTML that the engine made native nodes of.
+    pub(in super::super) html: HtmlTables,
 }
 
 /// Resolved dimensions and four-sided margins of one page.

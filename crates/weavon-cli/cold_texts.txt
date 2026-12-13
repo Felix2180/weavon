@@ -98,7 +98,7 @@ Quick start:
   weavon notes.md -o notes.pdf                   Make a PDF (style with --css or -V pdf-css=...)
   weavon build docs --output-dir site            Convert a folder or book in parallel
   weavon diff old.docx new.docx -o redline.docx  Semantic diff with tracked changes
-  weavon setup --as-pandoc                       Use Weavon as a drop-in pandoc 3.14
+  weavon setup pandoc                            Use Weavon as a drop-in pandoc 3.14
 
 Commands:
 Pandoc drop-in mode: invoke as 'pandoc' or pass '--compat=pandoc' (turns off native options and subcommands).

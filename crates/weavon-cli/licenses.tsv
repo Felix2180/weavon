@@ -1,0 +1,63 @@
+targets	aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-msvc
+crate	bitflags	2.13.2	MIT OR Apache-2.0	aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+crate	bstr	1.13.1	MIT OR Apache-2.0	
+crate	castaway	0.2.4	MIT	
+crate	cfg-if	1.0.5	MIT OR Apache-2.0	
+crate	compact_str	0.10.0	MIT	
+crate	cpu-time	1.0.0	MIT OR Apache-2.0	x86_64-pc-windows-msvc
+crate	either	1.19.0	MIT OR Apache-2.0	
+crate	errno	0.3.15	MIT OR Apache-2.0	aarch64-apple-darwin,x86_64-apple-darwin
+crate	exacl	0.13.0	MIT	aarch64-apple-darwin,x86_64-apple-darwin
+crate	flate2	1.1.11	MIT OR Apache-2.0	
+crate	itoa	1.0.19	MIT OR Apache-2.0	
+crate	libc	0.2.191	MIT OR Apache-2.0	
+crate	linux-raw-sys	0.12.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+crate	lock_api	0.4.14	MIT OR Apache-2.0	
+crate	log	0.4.35	MIT OR Apache-2.0	aarch64-apple-darwin,x86_64-apple-darwin
+crate	memchr	2.8.3	Unlicense OR MIT	
+crate	mlua	0.12.2	MIT	
+crate	mlua-sys	0.13.0	MIT	
+crate	nix	0.31.3	MIT	aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+crate	num-traits	0.2.19	MIT OR Apache-2.0	
+crate	parking_lot	0.12.5	MIT OR Apache-2.0	
+crate	parking_lot_core	0.9.12	MIT OR Apache-2.0	
+crate	rustc-hash	2.1.3	Apache-2.0 OR MIT	
+crate	rustix	1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+crate	scopeguard	1.2.0	MIT OR Apache-2.0	
+crate	smallvec	1.16.5	MIT OR Apache-2.0	
+crate	static_assertions	1.1.0	MIT OR Apache-2.0	
+crate	unicode-bidi	0.3.18	MIT OR Apache-2.0	
+crate	unicode-linebreak	0.1.5	Apache-2.0	
+crate	uuid	1.26.1	Apache-2.0 OR MIT	aarch64-apple-darwin,x86_64-apple-darwin
+crate	winapi	0.3.9	MIT OR Apache-2.0	x86_64-pc-windows-msvc
+crate	windows-link	0.2.1	MIT OR Apache-2.0	x86_64-pc-windows-msvc
+crate	zlib-rs	0.6.8	Zlib	
+crate	zmij	1.0.23	MIT	
+work	citeproc		BSD-2-Clause	
+work	commonmark-hs		BSD-3-Clause	
+work	commonmark-js		BSD-2-Clause	
+work	croscore-apache2		Apache-2.0	
+work	doclayout		BSD-3-Clause	
+work	doctemplates		BSD-3-Clause	
+work	dzslides		WTFPL	
+work	emojis		BSD-3-Clause	
+work	filepath		BSD-3-Clause	
+work	gemoji		MIT	
+work	GHC-base		BSD-3-Clause	
+work	hslua		MIT	
+work	hslua-modules		MIT	
+work	KaTeX		MIT	
+work	lpeg		MIT	
+work	lua		MIT	
+work	musl		MIT	x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+work	pandoc-templates		BSD-3-Clause	
+work	pandoc-types		BSD-3-Clause	
+work	parsec		BSD-2-Clause	
+work	skylighting-core		BSD-3-Clause	
+work	syntax-definitions		MIT AND BSD-3-Clause AND NCSA AND WTFPL	
+work	tagsoup		BSD-3-Clause	
+work	tex-hyphen		MIT AND BSD-3-Clause AND LicenseRef-hyph-en-us	
+work	typst-codex		Apache-2.0	
+work	Unicode		Unicode-3.0	
+work	unicode-collation		BSD-2-Clause	
+work	w3centities-f		LicenseRef-W3C-entity-set	

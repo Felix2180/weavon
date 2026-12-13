@@ -216,50 +216,22 @@ impl FastRun<'_> {
                 scan += 1;
             }
         }
-        if tokens
-            .get(scan)
-            .is_some_and(|t| t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'*'))
-        {
-            scan += 1;
-        }
+        let Some(end) = raw_fast::raw_options_end(tokens, scan, &mut suffix_extra) else {
+            return ControlFlow::Break(());
+        };
+        scan = end;
         let mut closed_ok = true;
-        while let Some(&t) = tokens.get(scan) {
-            if t.tag() == KindTag::Other && t.raw_payload() == u32::from(b'[') {
-                scan += 1;
-                let mut nesting = 0usize;
-                while let Some(&inner) = tokens.get(scan) {
-                    scan += 1;
-                    match inner.tag() {
-                        KindTag::Open => nesting += 1,
-                        KindTag::Close => {
-                            nesting = nesting.saturating_sub(1);
-                        }
-                        KindTag::Other
-                            if inner.raw_payload() == u32::from(b']') && nesting == 0 =>
-                        {
-                            break;
-                        }
-                        KindTag::TextRun => {
-                            suffix_extra += inner.raw_payload() as usize * 2 - 2;
-                        }
-                        _ => {}
-                    }
-                }
-            } else {
-                break;
-            }
-        }
         if raw_fast::may_start_raw_dimension(tokens, scan, self.input, self.pool) {
             return ControlFlow::Break(());
         }
         while let Some(&t) = tokens.get(scan) {
-            if t.tag() == KindTag::Open {
+            if t.literal_tag() == KindTag::Open {
                 scan += 1;
                 let mut nesting = 0usize;
                 let mut closed = false;
                 while let Some(&inner) = tokens.get(scan) {
                     scan += 1;
-                    match inner.tag() {
+                    match inner.literal_tag() {
                         KindTag::Open => nesting += 1,
                         KindTag::Close if nesting == 0 => {
                             closed = true;

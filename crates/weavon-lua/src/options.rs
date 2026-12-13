@@ -319,9 +319,16 @@ fn push_field(lua: &Lua, field: &Field, max_depth: usize) -> mlua::Result<Value>
     })
 }
 
-struct LuaReaderOptions(ReaderOptions, Option<Vec<Text>>);
+/// The fields that Lua assigned to an options object, in the order of
+/// assignment. Their values stay in the cache table of the object until a
+/// function uses the object.
+type Assigned = Vec<&'static str>;
+
+#[derive(Clone)]
+struct LuaReaderOptions(ReaderOptions, Option<Vec<Text>>, Assigned);
 struct ReadOnlyReaderOptions(ReaderOptions);
-struct LuaWriterOptions(WriterOptions, Option<Vec<Text>>);
+#[derive(Clone)]
+struct LuaWriterOptions(WriterOptions, Option<Vec<Text>>, Assigned);
 
 impl UserData for LuaReaderOptions {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
@@ -347,7 +354,11 @@ pub(crate) fn reader_object(
     extensions: Option<&[Text]>,
 ) -> mlua::Result<Value> {
     Ok(Value::UserData(cx.lua.create_userdata(
-        LuaReaderOptions(options.clone(), extensions.map(<[Text]>::to_vec)),
+        LuaReaderOptions(
+            options.clone(),
+            extensions.map(<[Text]>::to_vec),
+            Vec::new(),
+        ),
     )?))
 }
 
@@ -360,6 +371,7 @@ pub(crate) fn writer_object(
     let object = cx.lua.create_userdata(LuaWriterOptions(
         options.clone(),
         extensions.map(<[Text]>::to_vec),
+        Vec::new(),
     ))?;
     push::raw_set_value(&ensure_cache(cx.lua, &object)?, "variables", variables)?;
     Ok(Value::UserData(object))
@@ -384,11 +396,19 @@ pub(crate) fn set_globals(
     )
 }
 
-/// The Lua names of the values of each option type with fixed names.
-const TRACK_CHANGES: [(TrackChanges, &str); 3] = [
+/// The Lua names of the values of each option type with fixed names. The
+/// first row of a value gives the name that Lua reads. Each later row is a
+/// name that <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> also accepts as input.
+const TRACK_CHANGES: [(TrackChanges, &str); 9] = [
     (TrackChanges::AcceptChanges, "accept-changes"),
     (TrackChanges::RejectChanges, "reject-changes"),
     (TrackChanges::AllChanges, "all-changes"),
+    (TrackChanges::AcceptChanges, "accept"),
+    (TrackChanges::RejectChanges, "reject"),
+    (TrackChanges::AllChanges, "all"),
+    (TrackChanges::AcceptChanges, "AcceptChanges"),
+    (TrackChanges::RejectChanges, "RejectChanges"),
+    (TrackChanges::AllChanges, "AllChanges"),
 ];
 const CAPTION_POSITIONS: [(CaptionPosition, &str); 2] = [
     (CaptionPosition::CaptionAbove, "above"),
@@ -404,21 +424,31 @@ const OBFUSCATION_METHODS: [(ObfuscationMethod, &str); 3] = [
     (ObfuscationMethod::ReferenceObfuscation, "references"),
     (ObfuscationMethod::JavascriptObfuscation, "javascript"),
 ];
-const REFERENCE_LOCATIONS: [(ReferenceLocation, &str); 3] = [
+const REFERENCE_LOCATIONS: [(ReferenceLocation, &str); 6] = [
     (ReferenceLocation::EndOfBlock, "end-of-block"),
     (ReferenceLocation::EndOfSection, "end-of-section"),
     (ReferenceLocation::EndOfDocument, "end-of-document"),
+    (ReferenceLocation::EndOfBlock, "block"),
+    (ReferenceLocation::EndOfSection, "section"),
+    (ReferenceLocation::EndOfDocument, "document"),
 ];
-const TOP_LEVEL_DIVISIONS: [(TopLevelDivision, &str); 4] = [
+const TOP_LEVEL_DIVISIONS: [(TopLevelDivision, &str); 8] = [
     (TopLevelDivision::TopLevelPart, "top-level-part"),
     (TopLevelDivision::TopLevelChapter, "top-level-chapter"),
     (TopLevelDivision::TopLevelSection, "top-level-section"),
     (TopLevelDivision::TopLevelDefault, "top-level-default"),
+    (TopLevelDivision::TopLevelPart, "part"),
+    (TopLevelDivision::TopLevelChapter, "chapter"),
+    (TopLevelDivision::TopLevelSection, "section"),
+    (TopLevelDivision::TopLevelDefault, "default"),
 ];
-const WRAP_OPTIONS: [(WrapOption, &str); 3] = [
+const WRAP_OPTIONS: [(WrapOption, &str); 6] = [
     (WrapOption::WrapAuto, "wrap-auto"),
     (WrapOption::WrapNone, "wrap-none"),
     (WrapOption::WrapPreserve, "wrap-preserve"),
+    (WrapOption::WrapAuto, "auto"),
+    (WrapOption::WrapNone, "none"),
+    (WrapOption::WrapPreserve, "preserve"),
 ];
 
 fn name_of<T: PartialEq>(names: &[(T, &'static str)], value: &T) -> &'static str {

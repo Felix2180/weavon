@@ -46,7 +46,7 @@ try:
 except ImportError:
     _native_mod = None
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "__version__",
@@ -647,6 +647,7 @@ def convert_bytes(
     progress: Any = None,
     read_file: Any = None,
     fetch: Any = None,
+    reference_doc: Optional[bytes] = None,
 ) -> bytes:
     """Converts a document and returns the output bytes. See ``WeavonClient.convert_bytes``."""
     _timeout_ms(timeout_ms)
@@ -668,6 +669,7 @@ def convert_bytes(
             progress=progress,
             read_file=read_file,
             fetch=fetch,
+            reference_doc=reference_doc,
         )
 
     _reject_ctypes_only_options(
@@ -690,6 +692,7 @@ def convert_bytes(
         toc=toc,
         timeout_ms=timeout_ms,
         cancel_token=cancel_token,
+        reference_doc=reference_doc,
     )
     _emit_progress(progress, "write")
     _check_not_cancelled(cancel_token)

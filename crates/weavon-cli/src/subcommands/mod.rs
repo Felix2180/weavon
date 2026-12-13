@@ -15,6 +15,7 @@ mod doctor;
 mod document;
 mod extract;
 mod fmt;
+mod font_archive;
 mod git_setup;
 mod init;
 mod inspect;

@@ -10,6 +10,7 @@ mod environments;
 mod eval;
 mod expansion;
 mod inline_commands;
+mod preamble;
 mod quantities;
 mod raw_content;
 mod references;
@@ -25,10 +26,10 @@ pub(crate) use weavon_latex_reader_core::parse::{
     EnvironmentMacro, FOOTNOTE_MARK, Float, FloatKey, FloatKind, MAX_EXPANSION_DEPTH,
     MAX_OPTION_TOKENS, Macro, MacroState, NBSP, Origin, Parameter, ParameterKind, Parser,
     Processor, R, RecordMark, Rounds, SectionCounter, SectionUnit, Sectioning, Signature, Stop,
-    TheoremDefinition, TheoremStyle, TokenPattern, Until, after_document, code_inlines_into,
-    is_stream_noop, letter_symbol, match_environments, match_groups, name_in, parameter_count,
-    plain_scans, push_extracting_spaces_from, skip_option_gap, tokens_text_in, unescape,
-    unescape_owned, without_comments,
+    TheoremDefinition, TheoremStyle, TokenPattern, URL_ESCAPES, Until, after_document,
+    code_inlines_into, is_declaration, is_option_space, is_stream_noop, letter_symbol,
+    match_environments, match_groups, name_in, option_end, parameter_count, plain_scans,
+    push_extracting_spaces_from, skip_option_gap, tokens_text_in, unescape, without_comments,
 };
 
 pub(crate) use definitions::is_definition;
@@ -67,7 +68,7 @@ use weavon_core::{Context, Extension, Extensions, LogMessage, SourcePos};
 use crate::FieldOptions;
 use crate::inlines::Inlines;
 use crate::tokens::{
-    Kind, KindTag, SpanLimit, TextPool, Tok, listings_language, tokenize_for_include,
+    Kind, KindTag, SpanLimit, TextPool, TextSpan, Tok, listings_language, tokenize_for_include,
     tokenize_into_arena,
 };
 
@@ -159,7 +160,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
 
     pub(crate) fn document(&mut self) -> R<Vec<Block>> {
         self.math_mode = Some(false);
-        let mut blocks = self.blocks(End::Input)?;
+        let blocks = self.blocks(End::Input);
+        // A group word outside each paragraph ends its try here.
+        self.end_group_trials();
+        let mut blocks = blocks?;
         if !self.footnote_text.is_empty() {
             fn resolve_footnotes(
                 inlines: &mut [Inline],
@@ -239,11 +243,12 @@ pub(crate) static COLD_HOOKS: ColdHooks = ColdHooks {
     consume_field_definition: |p, name| Cold(p).consume_field_definition(name),
     group_holds_block: |p| ColdRef(p).group_holds_block(),
     color_holds_block: |p| ColdRef(p).color_holds_block(),
-    raw_inline_suffix: |p, spaces| Cold(p).raw_inline_suffix(spaces),
+    raw_inline_suffix: |p| Cold(p).raw_inline_suffix(),
     expands_raw_token: |p, tok| ColdRef(p).expands_raw_token(tok),
     is_inline_environment,
     is_latex_block_only,
     block_command: |p, name, blocks| Cold(p).block_command(name, blocks),
+    raw_block_command: |p, blocks| Cold(p).unknown_block_command(blocks),
     begin_environment: |p, env, blocks, in_item| {
         let mut c = Cold(p);
         let class = c.classify_environment(env);

@@ -43,6 +43,19 @@ of the file makes the row stale, so the changed file needs a new review.
 Exit codes of `scan`: 0 the scan ran and found no hit to fix; 1 a hit to fix;
 2 a tool error, for example a missing, empty or truncated index. A tool error
 never gives 0 or 1.
+
+Two more scans need no index, so CI runs them:
+
+    licence_scan.py packs        each pack of FONT_PACKS has a row in the pack table
+                                 of docs/DATA_FILES_LICENCES.md with the same licence,
+                                 and each licence of that table is on PACK_LICENCES
+    licence_scan.py clean-spec   no tracked file starts with the licence header of a
+                                 project of docs/PRIOR_ART.md whose code Weavon never
+                                 copies, or with a copyleft licence header
+
+`clean-spec` reads the first HEADER_BYTES of each file, because a licence header
+is at the start of a file. A row of the allow file with the part `clean-spec`
+allows one exact file content. These two scans have the same exit codes.
 """
 
 from __future__ import annotations
@@ -51,6 +64,7 @@ import argparse
 import bisect
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -366,6 +380,100 @@ def scan_tree(index: dict[str, array], min_hits: int) -> int:
     return 1 if bad else 0
 
 
+PACK_LICENCES = {
+    "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "MIT", "MIT-0", "OFL-1.1", "Unicode-3.0", "Zlib",
+}
+PACK_SOURCE = "crates/weavon-data/src/fonts.rs"
+PACK_TABLE = "docs/DATA_FILES_LICENCES.md"
+PACK_SECTION = "\n## Packs and model weights\n"
+FONT_PACK = re.compile(r'FontPackSpec\s*\{[^}]*?\bid:\s*"([^"]+)"[^}]*?\blicense:\s*"([^"]+)"', re.DOTALL)
+PACK_ROW = re.compile(r"^\| `([^`]+)` \| (font|weights) \| [^|]+ \| ([^|]+?) \|$")
+PACK_HEADER = ("| Pack |", "| --- |")
+
+HEADER_BYTES = 4096
+# `hwp2md` and Marker files have no licence header, so only the index scan finds a copy of them.
+CLEAN_SPEC = [
+    ("MuPDF, Ghostscript or PyMuPDF", re.compile(r"Artifex Software")),
+    ("LibreOffice", re.compile(r"This file is part of the LibreOffice project")),
+    ("Calibre", re.compile(r"Kovid Goyal")),
+    ("Ultralytics YOLO", re.compile(r"Ultralytics\W+AGPL")),
+    ("MinerU", re.compile(r"Copyright \(c\) Opendatalab")),
+    ("a copyleft project", re.compile(r"SPDX-License-Identifier:\s*\(?\s*(?:A|L)?GPL-")),
+    ("a copyleft project", re.compile(r"GNU (?:Affero |Lesser |Library )?General Public License")),
+    ("a copyleft project", re.compile(r"\bLicen[cs]e\s*:\s*(?:GNU )?A?GPL")),
+]
+CLEAN_SPEC_SKIP = ("third_party/licences/", "LICENSE-", "tools/measure/licence_scan.py", "tools/measure/tests/")
+
+
+def pack_problems(root: Path) -> tuple[int, list[str]]:
+    code = dict(FONT_PACK.findall((root / PACK_SOURCE).read_text(encoding="utf-8")))
+    if not code:
+        raise ToolError(f"{PACK_SOURCE} has no FontPackSpec with an id and a licence")
+    _, found, section = (root / PACK_TABLE).read_text(encoding="utf-8").partition(PACK_SECTION)
+    if not found:
+        raise ToolError(f"{PACK_TABLE} has no section '{PACK_SECTION.strip()}'")
+    section = section.split("\n## ", 1)[0]
+    rows = {}
+    problems = []
+    for line in section.splitlines():
+        if not line.startswith("|") or line.startswith(PACK_HEADER):
+            continue
+        if match := PACK_ROW.match(line):
+            rows[match[1]] = (match[2], match[3])
+        else:
+            problems.append(f"{PACK_TABLE}: the row {line} is not | `pack` | font or weights | content | licence |")
+    for name, (kind, licence) in rows.items():
+        if licence not in PACK_LICENCES:
+            problems.append(f"{PACK_TABLE}: the {kind} pack {name} has the licence {licence}, which is not on the pack list")
+        if kind == "font" and name not in code:
+            problems.append(f"{PACK_TABLE}: the font pack {name} is not in FONT_PACKS")
+    for name, licence in code.items():
+        if name not in rows:
+            problems.append(f"{PACK_SOURCE}: the pack {name} has no row in {PACK_TABLE}")
+        elif rows[name][1] != licence:
+            problems.append(f"{PACK_SOURCE}: the pack {name} has the licence {licence}, the table {rows[name][1]}")
+        elif licence not in PACK_LICENCES:
+            problems.append(f"{PACK_SOURCE}: the pack {name} has the licence {licence}, which is not on the pack list")
+    return len(rows.keys() | code.keys()), problems
+
+
+def scan_packs() -> int:
+    count, problems = pack_problems(Path(git("rev-parse", "--show-toplevel").strip()))
+    for problem in problems:
+        print(f"HIT\t{problem}")
+    print(f"licence_scan packs: {count} packs, {len(problems)} problems to fix")
+    return 1 if problems else 0
+
+
+def clean_spec_hits(root: Path, names: list[str], allow: set[tuple[str, str, str]]) -> list[str]:
+    hits = []
+    for name in names:
+        path = root / name
+        if name.endswith(".md") or name.startswith(CLEAN_SPEC_SKIP) or Path(name).name.startswith("._") or not path.is_file():
+            continue
+        with open(path, "rb") as file:
+            head = file.read(HEADER_BYTES).decode("utf-8", errors="replace")
+        for project, pattern in CLEAN_SPEC:
+            if pattern.search(head):
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if (name, "clean-spec", digest) not in allow:
+                    hits.append(f"HIT\t{name}\tthe licence header of {project}\tsha256={digest}")
+                break
+    return hits
+
+
+def scan_clean_spec() -> int:
+    root = Path(git("rev-parse", "--show-toplevel").strip())
+    names = [n for n in git("ls-files", "-z").split("\0") if n]
+    allow_file = root / ALLOW_FILE
+    allow = allowed(allow_file.read_text(encoding="utf-8") if allow_file.is_file() else "")
+    hits = clean_spec_hits(root, names, allow)
+    for hit in hits:
+        print(hit)
+    print(f"licence_scan clean-spec: {len(names)} files, {len(hits)} files to fix")
+    return 1 if hits else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -377,8 +485,14 @@ def main() -> int:
     s.add_argument("--all", action="store_true", help="scan the whole tree at HEAD")
     s.add_argument("--min-hits", type=int, default=MIN_HITS)
     s.add_argument("--index", help="default: $WEAVON_ENV/licence-index")
+    sub.add_parser("packs", help="check the licence of each pack and model weight")
+    sub.add_parser("clean-spec", help="find the licence header of a project whose code Weavon never copies")
     args = parser.parse_args()
     try:
+        if args.cmd == "packs":
+            return scan_packs()
+        if args.cmd == "clean-spec":
+            return scan_clean_spec()
         if args.cmd == "build-index":
             env = env_dir()
             build_index(Path(args.src or env / "pandoc-src"), Path(args.index or env / "licence-index"), env)

@@ -1,6 +1,7 @@
 use super::*;
 
 mod classify;
+mod glue;
 mod language;
 
 use classify::is_size_or_fill;
@@ -24,7 +25,8 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         {
             let star_is_a_mode = citation_mode(name).is_some()
                 || multi_citation_mode(name).is_some()
-                || matches!(name, "enquote" | "foreignquote" | "hyphenquote");
+                || matches!(name, "enquote" | "foreignquote" | "hyphenquote")
+                || self.native_features && name == "nocite";
             if !is_latex_unknown_command(name, self.native_features)
                 && !star_is_a_mode
                 && name != "verb"
@@ -111,7 +113,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     for inline in &mut content {
                         if let Inline::Code(b) = inline {
                             let (_, text) = &mut **b;
-                            *text = unescape(text);
+                            *text = unescape(text, PASSTHROUGH_ESCAPES);
                         }
                     }
                 }
@@ -568,6 +570,19 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 
     fn nocite_command(&mut self, source: &str) -> R<()> {
+        // LaTeX has no `\nocite*`. LaTeX reads the star as the argument, as
+        // in `\nocite{*}`. Pandoc reads a star and then an argument.
+        if self.native_features
+            && self
+                .peek_raw()
+                .is_some_and(|tok| tok.kind() == Kind::Other('*'))
+        {
+            let open = self.synthetic(Kind::Open, "{")?;
+            let close = self.synthetic(Kind::Close, "}")?;
+            if let Some(star) = self.bump() {
+                self.unread(vec![open, star, close]);
+            }
+        }
         let mut cite = Inlines::default();
         self.citation(source, CitationMode::NormalCitation, false, &mut cite)?;
         let mut inlines = match self.meta.0.remove("nocite") {
@@ -792,24 +807,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let result: R<()> = (|| {
             if name == "kern" {
                 self.skip_options()?;
+                return self.tex_length();
             }
-            self.tex_length()?;
-            if name != "kern" {
-                for keyword in ["plus", "minus"] {
-                    let next = self.scan().find(|tok| tok.kind() != Kind::Space);
-                    if next.is_some_and(|tok| {
-                        let t = self.tok_text(tok);
-                        t == keyword
-                            || (tok.tag() == KindTag::TextRun
-                                && t.split(' ').next() == Some(keyword))
-                    }) {
-                        self.skip_word_spaces();
-                        self.bump();
-                        self.tex_length()?;
-                    }
-                }
-            }
-            Ok(())
+            self.skip_glue()
         })();
         let captured = self.stop_record();
         result?;
@@ -824,6 +824,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
 }
 
 const CASE_PROTECTION: &str = r"\NoCaseChange";
+
+/// The characters that Pandoc reads without their `\` in the code of
+/// `\passthrough`.
+const PASSTHROUGH_ESCAPES: &str = r"%\{}";
 
 fn change_case(
     inlines: &mut Vec<Inline>,

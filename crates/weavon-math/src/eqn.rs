@@ -83,7 +83,7 @@ impl Eqn {
                     symbol(accent_char(mark.mathml))
                 )
             }
-            Exp::Space(space) => match space.width {
+            Exp::Space(space) => match space.width.as_str() {
                 "0.167em" => "^".into(),
                 "0.222em" | "0.278em" => "~".into(),
                 "-0.167em" => "back 16".into(),
@@ -155,7 +155,7 @@ impl Eqn {
         mut sup: Option<&Exp>,
         stacked: bool,
     ) -> String {
-        let mut output = if matches!(base, Exp::Sym(_, text) if text.is_empty()) {
+        let mut output = if base.is_empty_base() {
             String::new()
         } else {
             self.argument(base)

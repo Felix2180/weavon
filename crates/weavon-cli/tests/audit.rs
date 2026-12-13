@@ -471,6 +471,8 @@ sys.stdout.buffer.write(out)
 ";
     let output = Command::new("python3")
         .args(["-c", RUNNER, WEAVON])
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR")
         .args(args)
         .current_dir(dir)
         .env_remove("WEAVON_COMPAT")
@@ -604,7 +606,7 @@ fn audit_pins_each_math_fallback_of_the_pdf_engine_to_its_formula() {
     ]);
     assert!(sarif.status.success(), "{}", text(&sarif.stderr));
     let log = json(&sarif.stdout);
-    let results: Vec<(&str, &str, &str, u64, u64)> = log["runs"][0]["results"]
+    let results: Vec<_> = log["runs"][0]["results"]
         .as_array()
         .expect("results")
         .iter()
@@ -860,4 +862,290 @@ fn one_dropped_raw_block_counts_once() {
     assert_eq!(report["summary"]["dropped"], 1, "{report}");
     assert_eq!(report["summary"]["events"], 1, "{report}");
     assert_eq!(report["events"][0]["code"], "raw-block-dropped", "{report}");
+}
+
+/// A formula that is math in the source and that the PDF engine cannot
+/// typeset.
+const BROKEN: &str = r"\xlongequal{abc}";
+
+/// Returns the `W_PDF_MATH_FALLBACK` events of a JSON loss report as
+/// `(category, subject, node_path, node_kind, location)`.
+fn math_fallbacks(report: &Value) -> Vec<(String, String, String, String, Value)> {
+    report["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event["code"] == "W_PDF_MATH_FALLBACK")
+        .map(|event| {
+            let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
+            (
+                field("category"),
+                field("subject"),
+                field("node_path"),
+                field("node_kind"),
+                event["location"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Returns the `W_PDF_MATH_FALLBACK` results of a SARIF log as
+/// `(category, subject, nodePath, startLine, startColumn)`.
+fn sarif_math_fallbacks(log: &Value) -> Vec<(String, String, String, Value, Value)> {
+    log["runs"][0]["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter(|result| result["ruleId"] == "W_PDF_MATH_FALLBACK")
+        .map(|result| {
+            let property = |key: &str| {
+                result["properties"][key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let region = &result["locations"][0]["physicalLocation"]["region"];
+            (
+                property("category"),
+                property("subject"),
+                property("nodePath"),
+                region["startLine"].clone(),
+                region["startColumn"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn audit_sarif(work: &Work, args: &[&str]) -> Value {
+    let mut all = vec!["audit", "--format", "sarif", "--fail-on", "never"];
+    all.extend_from_slice(args);
+    let out = work.run(&all);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    json(&out.stdout)
+}
+
+#[test]
+fn audit_gives_each_math_fallback_its_formula_node_and_range() {
+    // Two long formulas that differ only at the end.
+    let long_c = format!(r"\xlongequal{{{}}}", "c".repeat(230));
+    let long_d = format!(r"\xlongequal{{{}d}}", "c".repeat(229));
+    let lines = [
+        "# Report".to_owned(),
+        String::new(),
+        format!("`${BROKEN}$` is code."),
+        String::new(),
+        format!("Twice ${BROKEN}$ and $x^2$${BROKEN}$."),
+        String::new(),
+        format!("Also **${BROKEN}$**."),
+        String::new(),
+        format!("> ${long_c}$"),
+        String::new(),
+        format!("* ${long_d}$"),
+        String::new(),
+        "| Formula |".to_owned(),
+        "|---|".to_owned(),
+        format!("| ${BROKEN}$ |"),
+    ];
+    let work = Work::new("math-fallback-node");
+    work.write("doc.md", &(lines.join("\n") + "\n"));
+    // The range of `$tex$` at character `col` (from 1) of line `line`.
+    let at = |line: u64, col: usize, tex: &str| {
+        serde_json::json!({
+            "file": "doc.md",
+            "start_line": line,
+            "start_col": col,
+            "end_line": line,
+            "end_col": col + tex.chars().count() + 2,
+            "precision": "exact",
+        })
+    };
+    let math = |tex: &str, path: &str, location: Value| {
+        (
+            "math".to_owned(),
+            tex.to_owned(),
+            path.to_owned(),
+            "Math".to_owned(),
+            location,
+        )
+    };
+    let expected = [
+        math(BROKEN, "/2/2", at(5, 7, BROKEN)),
+        math(BROKEN, "/2/7", at(5, 35, BROKEN)),
+        math(BROKEN, "/3/2/0", at(7, 8, BROKEN)),
+        math(&long_c, "/4/0/0", at(9, 3, &long_c)),
+        math(&long_d, "/5/0/0/0", at(11, 3, &long_d)),
+        // The reader records no span in a table cell, so the range is the
+        // range of the table.
+        math(
+            BROKEN,
+            "/6/2/0/0",
+            serde_json::json!({
+                "file": "doc.md",
+                "start_line": 13,
+                "start_col": 1,
+                "end_line": 15,
+                "end_col": 23,
+                "precision": "approximate",
+            }),
+        ),
+    ];
+    let (report, _) = audit_json(&work, &["doc.md", "--to", "pdf"]);
+    assert_eq!(math_fallbacks(&report), expected);
+
+    let log = audit_sarif(&work, &["doc.md", "--to", "pdf"]);
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(category, subject, path, _, location)| {
+            let start = |key: &str| location[key].clone();
+            (
+                category,
+                subject,
+                path,
+                start("start_line"),
+                start("start_col"),
+            )
+        })
+        .collect();
+    assert_eq!(sarif_math_fallbacks(&log), expected);
+}
+
+#[test]
+fn audit_names_each_math_fallback_of_a_document_without_source_ranges() {
+    // A Pandoc JSON document has no source ranges.
+    let math = |tex: &str| serde_json::json!({"t": "Math", "c": [{"t": "InlineMath"}, tex]});
+    let space = serde_json::json!({"t": "Space"});
+    let doc = serde_json::json!({
+        "pandoc-api-version": [1, 23, 1, 2],
+        "meta": {},
+        "blocks": [
+            {"t": "Para", "c": [math(BROKEN), space, math("x^2"), space, math(BROKEN)]},
+            {"t": "BlockQuote", "c": [{"t": "Para", "c": [{"t": "Strong", "c": [math(BROKEN)]}]}]},
+        ],
+    });
+    let work = Work::new("math-fallback-json");
+    work.write("doc.json", &doc.to_string());
+    let args = ["doc.json", "--from", "json", "--to", "pdf"];
+    let (report, _) = audit_json(&work, &args);
+    let none = |path: &str| {
+        (
+            "math".to_owned(),
+            BROKEN.to_owned(),
+            path.to_owned(),
+            "Math".to_owned(),
+            Value::Null,
+        )
+    };
+    assert_eq!(
+        math_fallbacks(&report),
+        [none("/0/0"), none("/0/4"), none("/1/0/0/0")]
+    );
+
+    let log = audit_sarif(&work, &args);
+    let expected: Vec<_> = ["/0/0", "/0/4", "/1/0/0/0"]
+        .into_iter()
+        .map(|path| {
+            let (category, subject, path, _, _) = none(path);
+            (category, subject, path, Value::Null, Value::Null)
+        })
+        .collect();
+    assert_eq!(sarif_math_fallbacks(&log), expected);
+}
+
+/// Returns `(code, node_path, location)` of each event of the JSON loss
+/// report that a conversion with `--loss-report=json` writes to standard
+/// error.
+fn loss_report_locations(
+    work: &Work,
+    args: &[&str],
+    codes: &[&str],
+) -> Vec<(String, String, Value)> {
+    let mut all = args.to_vec();
+    all.push("--loss-report=json");
+    let out = work.run(&all);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report = json(
+        text(&out.stderr)
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .expect("the report line")
+            .as_bytes(),
+    );
+    report["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| codes.contains(&event["code"].as_str().unwrap_or_default()))
+        .map(|event| {
+            let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
+            (field("code"), field("node_path"), event["location"].clone())
+        })
+        .collect()
+}
+
+#[test]
+fn a_filter_that_moves_the_blocks_keeps_each_location_on_its_own_node() {
+    let work = Work::new("filter-shift");
+    work.write(
+        "doc.md",
+        &format!("A ${BROKEN}$ [a]{{.key}}.\n\nB ${BROKEN}$ [b]{{.key}}.\n"),
+    );
+    // The filter puts a new paragraph before the two paragraphs of the
+    // source, so the path of each node changes.
+    work.write(
+        "prepend.lua",
+        "function Pandoc(doc)\n  \
+         table.insert(doc.blocks, 1, pandoc.Para({pandoc.Str(\"New\")}))\n  \
+         return doc\nend\n",
+    );
+    let exact = |line: u64, start_col: u64, end_col: u64| {
+        serde_json::json!({
+            "file": "doc.md",
+            "start_line": line,
+            "start_col": start_col,
+            "end_line": line,
+            "end_col": end_col,
+            "precision": "exact",
+        })
+    };
+    let event =
+        |code: &str, path: &str, location: Value| (code.to_owned(), path.to_owned(), location);
+
+    let pdf = ["doc.md", "-o", "out.pdf", "--lua-filter", "prepend.lua"];
+    assert_eq!(
+        loss_report_locations(&work, &pdf, &["W_PDF_MATH_FALLBACK"]),
+        [
+            event("W_PDF_MATH_FALLBACK", "/1/2", exact(1, 3, 21)),
+            event("W_PDF_MATH_FALLBACK", "/2/2", exact(3, 3, 21)),
+        ]
+    );
+
+    let plain = ["doc.md", "-t", "plain", "-o", "out.txt", "--lua-filter"];
+    let codes = ["math-degraded", "attributes-flattened"];
+    assert_eq!(
+        loss_report_locations(&work, &[&plain[..], &["prepend.lua"]].concat(), &codes),
+        [
+            event("math-degraded", "/1/2", exact(1, 3, 21)),
+            event("attributes-flattened", "/1/4", exact(1, 22, 31)),
+            event("math-degraded", "/2/2", exact(3, 3, 21)),
+            event("attributes-flattened", "/2/4", exact(3, 22, 31)),
+        ]
+    );
+
+    // Of two paragraphs that change places, only one keeps its locations.
+    // The other one has no location, and not the location of another node.
+    work.write(
+        "swap.lua",
+        "function Pandoc(doc)\n  \
+         table.insert(doc.blocks, 1, table.remove(doc.blocks, 2))\n  \
+         return doc\nend\n",
+    );
+    assert_eq!(
+        loss_report_locations(&work, &[&plain[..], &["swap.lua"]].concat(), &codes),
+        [
+            event("math-degraded", "/0/2", exact(3, 3, 21)),
+            event("attributes-flattened", "/0/4", exact(3, 22, 31)),
+            event("math-degraded", "/1/2", Value::Null),
+            event("attributes-flattened", "/1/4", Value::Null),
+        ]
+    );
 }

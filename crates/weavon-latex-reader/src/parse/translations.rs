@@ -317,14 +317,11 @@ mod tests {
                 "{input}"
             );
             assert!(context.state.translations.is_none(), "{input}");
-            assert_eq!(
-                context.log(),
-                [LogMessage::SkippedContent(
-                    command.into(),
-                    weavon_core::SourcePos::new("", 1, 24)
-                )],
-                "{input}"
-            );
+            // As in Pandoc, the failed try to read a raw block reports
+            // the command one time more.
+            let skipped =
+                LogMessage::SkippedContent(command.into(), weavon_core::SourcePos::new("", 1, 24));
+            assert_eq!(context.log(), [skipped.clone(), skipped], "{input}");
         }
     }
 

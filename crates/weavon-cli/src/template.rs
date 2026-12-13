@@ -3,7 +3,7 @@
 //! that depend on the document and renders the template.
 
 use weavon::ast::{Block, Inline, MetaValue, Pandoc};
-use weavon::{Context, Error, LogMessage, Result};
+use weavon::{Context, Error, FormatId, LogMessage, Result};
 use weavon_templates::{CompileError, Context as Variables, Template, Val};
 
 use std::collections::VecDeque;
@@ -64,11 +64,30 @@ impl<'a> TemplateFiles<'a> {
 /// dialects reuse the CommonMark default template so `-s` renders front matter
 /// and body while an explicit zero-byte `--template` still renders empty output.
 pub(crate) fn default_template_format(format: &str) -> &str {
-    match format {
-        "llm-markdown" | "docusaurus-mdx" | "mkdocs-md" | "hugo-md" | "starlight-md"
-        | "myst-md" => "commonmark",
-        other => other,
+    match FormatId::from_name(format) {
+        Some(
+            FormatId::LlmMarkdown
+            | FormatId::DocusaurusMdx
+            | FormatId::MkdocsMd
+            | FormatId::HugoMd
+            | FormatId::StarlightMd
+            | FormatId::MystMd,
+        ) => "commonmark",
+        _ => format,
     }
+}
+
+pub(crate) fn bundled_template(name: &str, format: &str, native: bool) -> Option<String> {
+    let bytes = weavon_data::data_file(name)?;
+    let source = String::from_utf8_lossy(bytes);
+    if native && FormatId::from_name(format) == Some(FormatId::Latex) {
+        return Some(source.replacen(
+            "\\maketitle\n$if(abstract)$\n\\begin{abstract}\n$abstract$\n\\end{abstract}\n$endif$\n$endif$",
+            "\\maketitle\n$endif$\n$if(abstract)$\n\\begin{abstract}\n$abstract$\n\\end{abstract}\n$endif$",
+            1,
+        ));
+    }
+    Some(source.into_owned())
 }
 
 /// Returns the default template of an output format: the file of the user
@@ -111,8 +130,7 @@ pub fn default_template(
         }
     }
     let text = text.unwrap_or_else(|| {
-        weavon_data::data_file(&name)
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        bundled_template(&name, template_format, context.compat_mode().is_native())
             .unwrap_or_default()
     });
     Ok(TemplateText {

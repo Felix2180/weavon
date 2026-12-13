@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use weavon_archive::media::{OCTET_STREAM, image_size_and_mime};
 use weavon_archive::mime;
 use weavon_archive::opc::{Relationship, media_name, rels_part_for, resolve_target};
-use weavon_archive::xml::{XmlError, XmlLimits};
+use weavon_archive::xml::{XmlBudget, XmlParseError};
 use weavon_archive::zip::ArchiveError;
 use weavon_ast::{Attr, Block, Inline, Target, Text};
 use weavon_core::{Error, MediaItem, Result, TrackChanges};
@@ -58,7 +58,7 @@ impl<'a> PartRels<'a> {
             Self::Lazy(cell) => match cell.get() {
                 Some(rels) => rels,
                 None => {
-                    let limits = XmlLimits::for_document(context);
+                    let limits = XmlBudget::for_document(context);
                     let rels = load_part_rels(archive, part_path, &limits)?;
                     cell.get_or_init(|| rels)
                 }
@@ -106,7 +106,7 @@ pub(super) fn parse_relationships(doc: &CompactDoc) -> Vec<Relationship> {
 pub(super) fn load_part_rels(
     archive: &mut PartSource<'_>,
     part: &str,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
 ) -> Result<RelsIndex> {
     let rels_path = rels_part_for(part);
     let Ok(Some(bytes)) = archive.read(&rels_path) else {
@@ -142,7 +142,7 @@ pub(super) fn load_optional_part_bytes(
 pub(super) fn load_optional_part(
     archive: &mut PartSource<'_>,
     path: Option<String>,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
 ) -> Result<Option<CompactDoc>> {
     let Some(bytes) = load_optional_part_bytes(archive, path) else {
         return Ok(None);
@@ -202,7 +202,7 @@ pub(super) fn load_notes_part(
     archive: &mut PartSource<'_>,
     path: Option<String>,
     elem_local: &str,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
 ) -> Result<NotesPart> {
     let Some(part_path) = path else {
         return Ok(NotesPart::default());
@@ -275,7 +275,7 @@ impl CommentsPart {
 pub(super) fn load_comments_part(
     archive: &mut PartSource<'_>,
     path: Option<String>,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
 ) -> Result<CommentsPart> {
     let Some(part_path) = path else {
         return Ok(CommentsPart::default());
@@ -912,7 +912,6 @@ fn emu_to_inches(emu: f64) -> Text {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -923,7 +922,7 @@ mod tests {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
 </Relationships>"#;
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
         let fast = RelsIndex::parse_bytes(rels_replaced_by_external.as_bytes().to_vec(), &limits)
             .expect("valid rels");
         assert!(
@@ -971,13 +970,11 @@ mod tests {
     fn rels_root_rejects_duplicate_and_oversized_attributes() {
         let dup_xml = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" a="1" a="2"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
         assert!(
-            RelsIndex::parse_bytes(dup_xml.as_bytes().to_vec(), &XmlLimits::default()).is_err()
+            RelsIndex::parse_bytes(dup_xml.as_bytes().to_vec(), &XmlBudget::default()).is_err()
         );
 
-        let tight = XmlLimits {
-            max_attr_bytes: 16,
-            ..XmlLimits::default()
-        };
+        let mut tight = XmlBudget::default();
+        tight.limits.max_attr_bytes = 16;
         let oversized_xml = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
         assert!(RelsIndex::parse_bytes(oversized_xml.as_bytes().to_vec(), &tight).is_err());
     }

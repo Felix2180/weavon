@@ -1,4 +1,3 @@
-use super::inline_tex::{math_spans, node_key};
 use super::*;
 
 impl<'d, 'c> Layout<'d, 'c> {
@@ -42,6 +41,7 @@ impl<'d, 'c> Layout<'d, 'c> {
             link_areas: Vec::new(),
             link_elems: Vec::new(),
             notes: Vec::new(),
+            foot: Footnotes::default(),
             max_depth,
             content_bytes: 0,
             output_limit,
@@ -70,10 +70,13 @@ impl<'d, 'c> Layout<'d, 'c> {
             used_target_anchors: HashSet::new(),
             dry_run,
             pending_diagnostics: Vec::new(),
+            pending_nodes: BTreeMap::new(),
             section_numbers: initial_section_numbers,
             min_heading_level: 1,
             heading_index: HashMap::new(),
-            math_spans: HashMap::new(),
+            blocks: &[],
+            math_paths: None,
+            drawn_para_format: None,
             figure_counter: 0,
             table_counter: 0,
             has_title_on_page_1: false,
@@ -89,7 +92,7 @@ impl<'d, 'c> Layout<'d, 'c> {
         doc: &'d weavon_ast::Pandoc,
         info: &DocInfo,
     ) -> Result<()> {
-        self.math_spans = math_spans(&doc.blocks, self.ctx);
+        self.blocks = &doc.blocks;
         let has_nonzero_offset = self.s.number_offset.iter().any(|&v| v != 0);
         self.min_heading_level = if has_nonzero_offset {
             1
@@ -124,7 +127,7 @@ impl<'d, 'c> Layout<'d, 'c> {
         self.x_ref_left = x;
         self.w_ref = w;
         self.blocks(&doc.blocks, x, w, 0)?;
-        self.endnotes()
+        self.finish_notes()
     }
 }
 
@@ -202,6 +205,15 @@ pub(super) fn needs_redline_gap(out: &[Piece], next: &Inline) -> bool {
 
 impl Layout<'_, '_> {
     pub(super) fn apply_classes(&mut self, attr: &Attr, style: &mut RunStyle) {
+        if let Some(bg) = self.apply_text_classes(attr, style) {
+            style.bg = Some(bg);
+        }
+    }
+
+    /// Applies the classes and the `style` attribute of `attr` to the text,
+    /// and returns the `background` of the `style` attribute. A table cell
+    /// fills its box with that background.
+    pub(super) fn apply_text_classes(&mut self, attr: &Attr, style: &mut RunStyle) -> Option<Rgb> {
         for class in &attr.classes {
             match class.as_str() {
                 INSERTION_CLASS => {
@@ -224,30 +236,26 @@ impl Layout<'_, '_> {
                 _ => {}
             }
         }
-        if let Some((_, value)) = attr.attributes.iter().find(|(key, _)| key == "style") {
-            let css = css::inline_style(value);
-            if let Some(bold) = css.bold {
-                style.bold = bold;
-            }
-            if let Some(italic) = css.italic {
-                style.italic = italic;
-            }
-            if let Some(family) = &css.family {
-                style.mono = family.mono;
-                style.family = self.ts.fonts_mut().resolve_family(&family.names);
-            }
-            style.underline |= css.underline;
-            style.strike |= css.strike;
-            if let Some(color) = css.color {
-                style.color = color;
-            }
-            if let Some(bg) = css.background {
-                style.bg = Some(bg);
-            }
-            if let Some(em) = css.emphasis {
-                style.emphasis = em;
-            }
+        let (_, value) = attr.attributes.iter().find(|(key, _)| key == "style")?;
+        let css = css::inline_style(value);
+        if let Some(bold) = css.bold {
+            style.bold = bold;
         }
+        if let Some(italic) = css.italic {
+            style.italic = italic;
+        }
+        if let Some(family) = &css.family {
+            style.set_family(self.ts.fonts_mut(), family);
+        }
+        style.underline |= css.underline;
+        style.strike |= css.strike;
+        if let Some(color) = css.color {
+            style.color = color;
+        }
+        if let Some(em) = css.emphasis {
+            style.emphasis = em;
+        }
+        css.background
     }
 }
 
@@ -281,8 +289,7 @@ impl<'d> Layout<'d, '_> {
             .as_ref()
             .or(self.s.sheet.body.family.as_ref());
         if let Some(family) = family {
-            style.mono = family.mono;
-            style.family = self.ts.fonts_mut().resolve_family(&family.names);
+            style.set_family(self.ts.fonts_mut(), family);
         }
         for change in &self.mods {
             match change {
@@ -309,8 +316,7 @@ impl<'d> Layout<'d, '_> {
                         style.italic = italic;
                     }
                     if let Some(family) = &div_style.family {
-                        style.mono = family.mono;
-                        style.family = self.ts.fonts_mut().resolve_family(&family.names);
+                        style.set_family(self.ts.fonts_mut(), family);
                     }
                     style.underline |= div_style.underline;
                     style.strike |= div_style.strike;
@@ -704,8 +710,7 @@ impl<'d> Layout<'d, '_> {
                     inner.bg = fill;
                 }
                 if let Some(family) = &rule.family {
-                    inner.mono = family.mono;
-                    inner.family = self.ts.fonts_mut().resolve_family(&family.names);
+                    inner.set_family(self.ts.fonts_mut(), family);
                 }
                 let border = rule.resolved_border(CODE_BORDER);
                 if rule.pad_x.is_some()
@@ -727,8 +732,7 @@ impl<'d> Layout<'d, '_> {
                 if display {
                     out.push(Piece::Break);
                 }
-                let span = self.math_spans.get(&node_key(inline)).copied();
-                match self.formula(text, display, &inner, measure, span)? {
+                match self.formula(text, display, &inner, measure, node_key(inline))? {
                     Some(piece) => out.push(Piece::Math(piece)),
                     None => {
                         inner.italic = true;
@@ -928,11 +932,16 @@ impl<'d> Layout<'d, '_> {
         let natural = image.natural;
         let (width, height) = requested_size(attr, natural, (content_w, content_h));
         let align = self.image_align(attr);
+        let alt = if self.s.html.is_decorative(attr) {
+            ImageAlt::Decorative
+        } else {
+            ImageAlt::Text(alt.to_owned())
+        };
         Ok(Some(ImagePiece {
             index,
             width,
             height,
-            alt: alt.to_owned(),
+            alt,
             style: self.ts.intern(style)?,
             size: style.font_size(),
             align,

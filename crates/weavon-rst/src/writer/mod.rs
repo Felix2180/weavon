@@ -15,6 +15,9 @@ struct Writer<'a> {
     links: Vec<Doc>,
     link_urls: Vec<(String, String)>,
     images: Vec<Doc>,
+    /// `true` when the last image definition ends with a field that
+    /// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> writes with no line end.
+    last_image_open: bool,
     image_number: usize,
     image_ids: Vec<(String, Image)>,
     raw_tex: bool,
@@ -47,11 +50,16 @@ impl Writer<'_> {
             .flatten()
     }
 
-    fn append_definitions(&mut self, out: &mut impl Parts) -> Result<()> {
+    /// Adds the notes, the link targets and the image definitions. Gives
+    /// `true` when the text ends with no line end, and `None` when there is
+    /// no definition.
+    fn append_definitions(&mut self, out: &mut impl Parts) -> Result<Option<bool>> {
         let mut notes = Vec::new();
+        let mut last_note_open = false;
         while notes.len() < self.notes.len() {
             let number = notes.len() + 1;
             let (blocks, depth) = std::mem::take(&mut self.notes[number - 1]);
+            last_note_open = blocks::ends_open(&blocks);
             let body = self.blocks(&blocks, depth)?;
             notes.push(
                 literal(crate::concat_slices(&[
@@ -63,10 +71,17 @@ impl Writer<'_> {
             );
         }
         self.notes.clear();
+        let open = if !self.images.is_empty() {
+            Some(self.last_image_open)
+        } else if !self.links.is_empty() {
+            Some(true)
+        } else {
+            (!notes.is_empty()).then_some(last_note_open)
+        };
         out.push_below_blank(vsep(notes));
         out.push_below_blank(vcat(std::mem::take(&mut self.links)));
         out.push_below_blank(vcat(std::mem::take(&mut self.images)));
-        Ok(())
+        Ok(open)
     }
 }
 
@@ -78,6 +93,7 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
         links: Vec::new(),
         link_urls: Vec::new(),
         images: Vec::new(),
+        last_image_open: false,
         image_number: 0,
         image_ids: Vec::new(),
         raw_tex: false,
@@ -89,9 +105,10 @@ pub(super) fn write(doc: &Pandoc, options: &WriterOptions, context: &mut Context
     } else {
         let mut out = Stream::new(writer.width());
         writer.render_blocks_into(&doc.blocks, 0, false, &mut out)?;
-        writer.append_definitions(&mut out)?;
+        let open = (writer.append_definitions(&mut out)?)
+            .unwrap_or_else(|| blocks::ends_open(&doc.blocks));
         let mut output = out.finish();
-        if !output.is_empty() && !output.ends_with('\n') {
+        if !open && !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
         Ok(weavon_core::shared::text_owned(output))

@@ -3,7 +3,8 @@
 // sliding segmented controls, copy buttons, comparison chart switchers, and
 // smooth FAQ accordions. Every section renders at full opacity immediately.
 
-import { animateBars, initPhysics, popElement } from "./physics.js";
+import { setupField } from "./feedback.js";
+import { animateBars, initPhysics, onFrame, onSettle, popElement, spring, stepSprings, wake } from "./physics.js";
 
 const root = document.documentElement;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -309,29 +310,103 @@ function setupPalette() {
 
 const ACTIVE_ATTRS = ["aria-selected", "aria-checked", "aria-pressed"];
 
+const LEAD = { k: 640, d: 32 };
+const TRAIL = { k: 300, d: 25 };
+const pills = new WeakMap();
+const livePills = new Set();
+
+function paintPill(p) {
+  const [l, r, y, h] = p.springs.map((s) => s.x);
+  const stretch = Math.max(0, r - l - (p.springs[1].t - p.springs[0].t)) / Math.max(1, r - l);
+  const squash = h * Math.min(0.12, stretch * 0.5);
+  const width = Math.max(0, r - l);
+  p.pill.style.transform = `translate(${l.toFixed(2)}px, ${(y + squash / 2).toFixed(2)}px) scale(${width / p.width}, ${(h - squash) / p.height})`;
+}
+
+onFrame((dt) => {
+  for (const p of livePills) {
+    if (!stepSprings(p.springs, dt, 0.05)) {
+      livePills.delete(p);
+    }
+    paintPill(p);
+  }
+  return livePills.size > 0;
+});
+
+onSettle(() => {
+  for (const p of livePills) {
+    for (const s of p.springs) {
+      s.x = s.t;
+      s.v = 0;
+    }
+    paintPill(p);
+  }
+  livePills.clear();
+});
+
 export function placeSegPill(group) {
   const pill = group.querySelector(":scope > .seg-pill, :scope > .tab-indicator");
   const active = [...group.querySelectorAll("button")].find((btn) =>
     ACTIVE_ATTRS.some((attr) => btn.getAttribute(attr) === "true"),
   );
-  if (!pill || !active || !active.offsetWidth) {
+  if (!pill || !active || !active.offsetWidth || !active.offsetHeight) {
     if (pill) {
       pill.style.opacity = "0";
+      livePills.delete(pills.get(pill));
+      pills.delete(pill);
     }
     return;
   }
   pill.style.opacity = "1";
-  pill.style.setProperty("--x", `${active.offsetLeft}px`);
-  pill.style.setProperty("--y", `${active.offsetTop}px`);
-  pill.style.setProperty("--w", `${active.offsetWidth}px`);
-  pill.style.setProperty("--h", `${active.offsetHeight}px`);
+  const target = [active.offsetLeft, active.offsetLeft + active.offsetWidth, active.offsetTop, active.offsetHeight];
+  let p = pills.get(pill);
+  if (!p) {
+    p = { pill, active, springs: target.map((v) => spring(v)) };
+    pills.set(pill, p);
+  }
+  p.width = active.offsetWidth;
+  p.height = active.offsetHeight;
+  pill.style.width = `${p.width}px`;
+  pill.style.height = `${p.height}px`;
+  const [left, right] = p.springs;
+  const glide = !reduceMotion.matches && visibleGroups.has(group) && (p.active !== active || livePills.has(p));
+  const forward = target[0] > left.x;
+  for (const [s, k] of [[left, forward ? TRAIL : LEAD], [right, forward ? LEAD : TRAIL]]) {
+    s.k = k.k;
+    s.d = k.d;
+  }
+  p.springs.forEach((s, i) => {
+    s.t = target[i];
+    if (!glide) {
+      s.x = s.t;
+      s.v = 0;
+    }
+  });
+  p.active = active;
+  if (glide) {
+    livePills.add(p);
+    wake();
+  } else {
+    livePills.delete(p);
+  }
+  paintPill(p);
 }
+
+const visibleGroups = new WeakSet();
+const groupObserver = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (isIntersecting) visibleGroups.add(target);
+    else visibleGroups.delete(target);
+    placeSegPill(target);
+  }
+});
 
 function attachSegPill(group) {
   if (group.dataset.pill === "on") {
     return;
   }
   group.dataset.pill = "on";
+  groupObserver.observe(group);
   const pill = document.createElement("span");
   pill.className = "seg-pill tab-indicator";
   pill.setAttribute("aria-hidden", "true");
@@ -601,9 +676,42 @@ function setupFaq() {
   }
 }
 
+// On a narrow screen the main navigation scrolls sideways. Centre the link of
+// the current page in the bar, and drop the fade at the end of the bar.
+function setupNavScroll() {
+  const nav = document.querySelector(".site-nav");
+  if (!nav) return;
+  const markEnd = () => nav.toggleAttribute("data-end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1);
+  const current = nav.querySelector('[aria-current="page"]');
+  if (current && nav.scrollWidth > nav.clientWidth) {
+    const bar = nav.getBoundingClientRect();
+    const link = current.getBoundingClientRect();
+    nav.scrollLeft += link.left + link.width / 2 - (bar.left + bar.width / 2);
+  }
+  markEnd();
+  nav.addEventListener("scroll", markEnd, { passive: true });
+  addEventListener("resize", markEnd, { passive: true });
+}
+
 // iOS Safari applies :active styles only when a touch listener exists.
 addEventListener("touchstart", () => {}, { passive: true });
+document.addEventListener("focusin", ({ target }) => {
+  if (!target.matches(":focus-visible")) return;
+  if (target.closest(".nav")) {
+    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    return;
+  }
+  if (!target.closest("main, footer") || target.matches(".srow")) return;
+  const box = target.getBoundingClientRect();
+  const padding = getComputedStyle(root);
+  const top = parseFloat(padding.scrollPaddingTop) + parseFloat(getComputedStyle(target).scrollMarginTop);
+  const bottom = innerHeight - parseFloat(padding.scrollPaddingBottom);
+  if (box.top < top || box.bottom > bottom) {
+    target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  }
+});
 setupTheme();
+setupNavScroll();
 setupChapters();
 setupPalette();
 setupTabs();
@@ -612,3 +720,4 @@ setupCodeBlocks();
 setupCharts();
 setupFaq();
 initPhysics();
+setupField();

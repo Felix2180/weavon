@@ -528,6 +528,105 @@ fn math_svg_writes_inline_svg_math_in_native_mode_only() {
 }
 
 #[test]
+fn the_batch_summary_counts_the_files_that_did_not_start() {
+    let work = Work::new("batch-groups");
+    let document = r#"{"pandoc-api-version":[1,23,1],"meta":{},"blocks":[]}"#;
+    work.write("docs/a.md", document);
+    work.write("docs/b.md", "not JSON");
+    work.write("docs/c.md", document);
+    let args = [
+        "build",
+        "docs",
+        "-f",
+        "json",
+        "--output-dir",
+        "out",
+        "-j",
+        "1",
+    ];
+    let run = work.run(&args, "");
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stderr
+            .contains("Converted 1/3 files (1 failed, 1 not started) in "),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("hint: add --keep-going"),
+        "{}",
+        run.stderr
+    );
+    let mut args = args.to_vec();
+    args.push("--keep-going");
+    let run = work.run(&args, "");
+    assert!(
+        run.stderr.contains("Converted 2/3 files (1 failed) in "),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("hint:"), "{}", run.stderr);
+}
+
+#[test]
+fn the_book_summary_counts_the_targets_that_did_not_start() {
+    let work = Work::new("book-groups");
+    work.write("ch.md", "# A book\n\nOne chapter.\n");
+    work.write("page.html", "$if(title)$\n$body$\n");
+    work.write(
+        "weavon.yaml",
+        "title: My book\nchapters:\n  - ch.md\ntargets:\n  - format: html\n    output-file: index.html\n    template: page.html\n  - format: epub\n    output-file: my.epub\n  - format: docx\n    output-file: my.docx\n",
+    );
+    let args = [
+        "build",
+        "--config",
+        "weavon.yaml",
+        "--target",
+        "all",
+        "--output-dir",
+        "out",
+        "-j",
+        "1",
+        "--no-cache",
+        "--diagnostics",
+        "json",
+    ];
+    let run = work.run(&args, "");
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stderr
+            .contains("Built 0/3 targets (1 failed, 2 not started) into out in "),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("hint: add --keep-going to build the other targets after a failure"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stdout
+            .contains(r#""succeeded":0,"total":3,"failed":1,"#),
+        "{}",
+        run.stdout
+    );
+    assert!(!work.path("out/my.epub").exists());
+    let mut args = args.to_vec();
+    args.push("--keep-going");
+    let run = work.run(&args, "");
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stderr
+            .contains("Built 2/3 targets (1 failed) into out in "),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("hint:"), "{}", run.stderr);
+    assert!(work.path("out/my.epub").is_file() && work.path("out/my.docx").is_file());
+}
+
+#[test]
 fn batch_conversion_mirrors_the_tree_and_writes_llms_txt() {
     let work = Work::new("batch");
     work.write("docs/a.md", "# A\n\nAlpha.\n");

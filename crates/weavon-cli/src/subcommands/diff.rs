@@ -8,7 +8,7 @@ use weavon::ast::diff::{DiffOptions, DiffStats, diff_documents, render_criticmar
 use weavon::ast::walk::{VisitorMut, walk_mut};
 use weavon::ast::{Inline, Pandoc};
 use weavon::{
-    CompatMode, Context, Error, Extension, MediaBag, Output, Result, WriterOptions,
+    CompatMode, Context, Error, Extension, FormatId, MediaBag, Output, Result, WriterOptions,
     default_extensions, formats,
 };
 use weavon_archive::media::{hashed_media_path, sha1_hex};
@@ -32,13 +32,13 @@ enum DiffFormat {
 
 impl DiffFormat {
     fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "criticmarkup" => Self::CriticMarkup,
-            "html" | "html5" => Self::Html,
-            "markdown" | "md" => Self::Markdown,
-            "docx" => Self::Docx,
-            "json" => Self::Json,
-            "pdf" => Self::Pdf,
+        Some(match (FormatId::from_name(name), name) {
+            (_, "criticmarkup") => Self::CriticMarkup,
+            (Some(FormatId::Html | FormatId::Html5), _) => Self::Html,
+            (Some(FormatId::Markdown), _) | (_, "md") => Self::Markdown,
+            (Some(FormatId::Docx), _) => Self::Docx,
+            (Some(FormatId::Json), _) => Self::Json,
+            (Some(FormatId::Pdf), _) => Self::Pdf,
             _ => return None,
         })
     }

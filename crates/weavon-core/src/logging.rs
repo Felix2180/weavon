@@ -266,7 +266,7 @@ impl LogMessage {
                 at_pos("Could not load include file ", file, " at ", pos)
             }
             CouldNotParseIncludeFile(file, pos) => {
-                at_pos("Parsing error in include file ", file, " at ", pos)
+                at_pos("Parsing include file ", file, " failed at ", pos)
             }
             MacroAlreadyDefined(name, pos) => {
                 at_pos("Macro '", name, "' already defined, ignoring at ", pos)

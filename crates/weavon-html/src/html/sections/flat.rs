@@ -2,7 +2,9 @@ use super::*;
 
 impl Html<'_> {
     pub(super) fn can_render_flat_sections(&self, blocks: &[Block]) -> bool {
-        if self.slides.is_some()
+        if self.cancel.is_some()
+            || self.deadline.is_some()
+            || self.slides.is_some()
             || self.section_divs()
             || self.options.number_sections
             || (self.options.table_of_contents && self.options.template.is_some())

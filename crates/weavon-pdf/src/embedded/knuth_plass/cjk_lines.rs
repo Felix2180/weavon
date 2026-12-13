@@ -470,10 +470,10 @@ pub(super) fn push_cjk_seg(line: &mut Line, seg: Seg, ts: &mut Typeset) {
         && last.prefer_cjk_font == seg.prefer_cjk_font
         && let (Some(a), Some(b)) = (last.text.chars().next_back(), seg.text.chars().next())
     {
-        let (font, family) = (ts.style(seg.style).font(), ts.style(seg.style).family);
+        let font = ts.style(seg.style).font();
         if ts
             .fonts_mut()
-            .pair_has_zero_kern_in_family(a, b, font, seg.prefer_cjk_font, family)
+            .pair_has_zero_kern(a, b, font, seg.prefer_cjk_font)
         {
             line.push(seg);
             return;

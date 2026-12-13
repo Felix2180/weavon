@@ -10,11 +10,14 @@ import math
 import os
 import pathlib
 import random
+import select
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import make_slow
 import run
@@ -26,6 +29,27 @@ case "$2" in
 esac
 cat
 """
+
+
+# Each wait of tools/bench/run.py that this system has.
+WAITS = [
+    name
+    for name, usable in (("_wait_with_waitid", hasattr(os, "waitid")), ("_wait_with_kqueue", hasattr(select, "kqueue")))
+    if usable
+]
+
+
+def is_running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def kill_quietly(pid):
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
 
 
 class TempDirTest(unittest.TestCase):
@@ -277,16 +301,18 @@ class StatisticsTest(unittest.TestCase):
 
 class ProcessTest(TempDirTest):
     def test_run_once_reports_exit_code_and_resources(self):
-        program = self.write("prog", FAKE_PROGRAM, 0o755)
-        stdin = self.write("in", "hello")
-        out = self.dir / "out"
-        code, sample = run.run_once([str(program), "-f", "json"], str(stdin), str(out))
-        self.assertEqual(code, 0)
-        self.assertEqual(out.read_text(encoding="utf-8"), "hello")
-        self.assertGreater(sample.cpu, 0)
-        self.assertAlmostEqual(sample.cpu, sample.user + sample.sys)
-        self.assertGreater(sample.wall, 0)
-        self.assertGreater(sample.maxrss, 2**16)
+        for wait in WAITS:
+            with self.subTest(wait=wait), mock.patch.object(run, "_wait_for_exit", getattr(run, wait)):
+                program = self.write("prog", FAKE_PROGRAM, 0o755)
+                stdin = self.write("in", "hello")
+                out = self.dir / "out"
+                code, sample = run.run_once([str(program), "-f", "json"], str(stdin), str(out))
+                self.assertEqual(code, 0)
+                self.assertEqual(out.read_text(encoding="utf-8"), "hello")
+                self.assertGreater(sample.cpu, 0)
+                self.assertAlmostEqual(sample.cpu, sample.user + sample.sys)
+                self.assertGreater(sample.wall, 0)
+                self.assertGreater(sample.maxrss, 2**16)
 
     def test_probe_classifies_exit_codes(self):
         program = str(self.write("prog", FAKE_PROGRAM, 0o755))
@@ -300,24 +326,63 @@ class ProcessTest(TempDirTest):
         self.assertEqual(run.probe([noisy], stdin, self.dir)["stderr"], "cannot read ~/x\n")
 
     def test_time_limit_stops_the_process_group(self):
-        marker = self.dir / "grandchild"
-        script = self.write("hang", f'#!/bin/sh\nsleep 60 &\necho $! > "{marker}"\nsleep 60\n', 0o755)
-        start = time.monotonic()
-        with self.assertRaises(subprocess.TimeoutExpired):
-            run.run_once([str(script)], os.devnull, timeout=0.5)
-        self.assertLess(time.monotonic() - start, 10)
-        grandchild = int(marker.read_text(encoding="utf-8"))
+        for wait in WAITS:
+            with self.subTest(wait=wait), mock.patch.object(run, "_wait_for_exit", getattr(run, wait)):
+                marker = self.dir / "grandchild"
+                script = self.write("hang", f'#!/bin/sh\nsleep 60 &\necho $! > "{marker}"\nsleep 60\n', 0o755)
+                start = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run.run_once([str(script)], os.devnull, timeout=0.5)
+                self.assertLess(time.monotonic() - start, 10)
+                self.assert_gone(int(marker.read_text(encoding="utf-8")))
+                result = run.probe(["/bin/sleep", "60"], os.devnull, self.dir, timeout=0.2)
+                self.assertEqual((result["status"], result["exit_code"]), ("error", None))
+
+    def assert_gone(self, pid):
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                os.kill(grandchild, 0)
-            except ProcessLookupError:
-                break
+        while is_running(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
+        self.assertFalse(is_running(pid), f"the process {pid} still runs")
+
+    def test_the_time_limit_stops_a_child_that_left_its_process_group(self):
+        for wait in WAITS:
+            with self.subTest(wait=wait), mock.patch.object(run, "_wait_for_exit", getattr(run, wait)):
+                code = "import os, time; os.setpgid(0, os.getpgid(os.getppid())); print(os.getpid(), flush=True); time.sleep(60)"
+                out = self.dir / "out"
+                start = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run.run_once([sys.executable, "-c", code], os.devnull, str(out), timeout=0.5)
+                self.assertLess(time.monotonic() - start, 10)
+                self.assert_gone(int(out.read_text(encoding="utf-8")))
+
+    def test_the_time_limit_sends_no_kill_after_the_child_exits(self):
+        for wait in WAITS:
+            with self.subTest(wait=wait), mock.patch.object(run, "_wait_for_exit", getattr(run, wait)):
+                self.check_group_survives_exit(wait)
+
+    def check_group_survives_exit(self, wait):
+        marker = self.dir / "grandchild"
+        script = self.write("leave", f'#!/bin/sh\nsleep 30 &\necho $! > "{marker}"\n', 0o755)
+        if wait == "_wait_with_waitid":
+            real_waitid = os.waitid
+
+            def fire_timer_after_exit(idtype, ident, options):
+                result = real_waitid(idtype, ident, options)
+                if not options & os.WNOHANG:
+                    timer.call_args.args[1]()
+                return result
+
+            with mock.patch.object(run.threading, "Timer") as timer, mock.patch.object(
+                os, "waitid", fire_timer_after_exit
+            ):
+                code, _ = run.run_once([str(script)], os.devnull, timeout=10)
+                timer.return_value.start.assert_called_once()
         else:
-            self.fail("the grandchild still runs after the time limit")
-        result = run.probe(["/bin/sleep", "60"], os.devnull, self.dir, timeout=0.2)
-        self.assertEqual((result["status"], result["exit_code"]), ("error", None))
+            code, _ = run.run_once([str(script)], os.devnull, timeout=10)
+        grandchild = int(marker.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, grandchild)
+        self.assertEqual(code, 0)
+        self.assertTrue(is_running(grandchild), "the time limit killed the process group after the child exited")
 
 
 class EndToEndTest(TempDirTest):

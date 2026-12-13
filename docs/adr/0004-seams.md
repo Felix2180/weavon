@@ -15,14 +15,14 @@ Code and data of Weavon have four homes. No fifth home is permitted.
 Rust code in the workspace crates, compiled into the `weavon` program and the libraries of [0006](0006-crates.md).
 
 - Licence rule. The code is `MIT OR Apache-2.0`. Each dependency has a licence in the `allow` list of [`deny.toml`](../../deny.toml), and the gate check `cargo-deny` enforces the list.
-- Size rule. The stripped `dist` binary of each release target stays within its gate in [`tools/measure/size_ledger.py`](../../tools/measure/size_ledger.py). The gate is the recorded size of a release with a fixed margin. The core browser module of `weavon-wasm` stays within the gzipped size budget of [ADR 32](../ADR.md#adr-32-modular-packaging-wasm-chunking-and-shared-batch-state).
+- Size rule. The stripped `dist` binary of each release target stays within its limits in [`spec/size-budgets.json`](../../spec/size-budgets.json): a budget for each feature set, and a growth limit over the base of each change. [`tools/measure/size_ledger.py`](../../tools/measure/size_ledger.py) checks them. The core browser module of `weavon-wasm` stays within the gzipped size budget of [ADR 32](../ADR.md#adr-32-modular-packaging-wasm-chunking-and-shared-batch-state).
 
 ### Data packs
 
 Data files that Weavon reads at run time and does not compile in, for example templates, syntax definitions, fonts and citation styles.
 
 - Licence rule. The manifest of the pack gives an SPDX licence expression and the notice for each file. A file with no known licence grant is refused in each pack. A standard pack accepts the licences of the `deny.toml` list, and `OFL-1.1` and `CC-BY-4.0` for fonts and data. A pack with copyleft files is a separate optional download. It is never on by default, never bundled with a standard pack, and never in the binary.
-- Size rule. The loader applies the archive limits of `Context::limits`, which are the total size and the number of entries. It refuses each file larger than the limit of a font pack, `MAX_FONT_PACK_BYTES = 64 << 20` in `crates/weavon-cli/src/subcommands/setup.rs`, a value in bytes. The loader checks a pinned SHA-256 before it uses a pack. Today the font packs of `weavon setup --fonts` have the size limit and the pinned SHA-256. The manifest and the licence rule are the target. A pack that Weavon distributes has a row in `tools/measure/size_ledger.py` with the same gate as the binary.
+- Size rule. The loader applies the archive limits of `Context::limits`, which are the total size and the number of entries. It refuses each file larger than the limit of a font pack, `MAX_FONT_PACK_BYTES = 64 << 20` in `crates/weavon-cli/src/subcommands/setup/fonts.rs`, a value in bytes. The loader checks a pinned SHA-256 before it uses a pack. Today the font packs of `weavon setup --fonts` have the size limit and the pinned SHA-256. The manifest and the licence rule are the target. A pack that Weavon distributes has a row in `spec/size-budgets.json` with the same limits as the binary.
 
 ### WebAssembly plugin packs
 

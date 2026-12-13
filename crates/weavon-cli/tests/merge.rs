@@ -1141,3 +1141,37 @@ fn merge_escapes_fields_keeps_raw_fields_checks_css_and_names_the_generator() {
     ]);
     assert!(w.read_string("out-css-ok/1.html").contains("site.css"));
 }
+
+#[test]
+fn merge_sandbox_ignores_a_pdf_max_image_mib_row_key() {
+    let w = Work::new();
+    w.put("letter.md", "Hello {{id}}\n");
+    w.put("rows.csv", "id,pdf-max-image-mib\n1,0\n");
+    let args = [
+        "merge",
+        "letter.md",
+        "--data",
+        "rows.csv",
+        "--output-dir",
+        "out",
+        "--filename",
+        "{{id}}.pdf",
+        "--json",
+    ];
+    // Without --sandbox, the row value is a template variable, and 0 is not
+    // a valid limit.
+    let trusted = w.command(&args);
+    let trusted_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&trusted.stdout),
+        String::from_utf8_lossy(&trusted.stderr)
+    );
+    assert!(
+        trusted_text.contains("Invalid pdf-max-image-mib value '0'"),
+        "{trusted_text}"
+    );
+    let summary: Value =
+        from_slice(&w.run(&[&args[..], &["--sandbox"]].concat())).expect("PDF summary");
+    assert_eq!(summary["rendered"], 1, "{summary}");
+    assert!(w.bytes("out/1.pdf").starts_with(b"%PDF-"));
+}

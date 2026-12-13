@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use crate::CrateResult as Result;
-use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, XmlOptions, parse_fragment};
+use weavon_archive::xml::{XmlBudget, XmlElement, XmlNode, XmlOptions};
 use weavon_ast::SortCold as _;
 use weavon_ast::*;
 use weavon_core::{Context, Error, ReaderOptions, Sources};
@@ -54,14 +54,15 @@ pub(crate) fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) 
         )));
     }
     let depth = context.limits.max_nesting_depth;
-    let mut limits = XmlLimits::for_document(context);
+    let mut xml_budget = XmlBudget::for_document(context);
     // XML containers such as list items and table rows add markup levels.
-    limits.max_depth = depth.saturating_mul(6).saturating_add(3);
+    xml_budget.limits.max_depth = depth.saturating_mul(6).saturating_add(3);
     let mut doc = Pandoc::default();
-    let mut count_budget = limits.nodes_left();
+    let mut count_budget = xml_budget.nodes_left();
     for source in &sources.0 {
-        let fragment =
-            parse_fragment(&source.text, &limits, XmlOptions::default()).map_err(|cause| {
+        let fragment = xml_budget
+            .parse_fragment(&source.text, XmlOptions::default())
+            .map_err(|cause| {
                 cause
                     .native_refusal("Pandoc XML")
                     .unwrap_or_else(|| error(cause.format_pandoc()))
@@ -505,49 +506,10 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
                 Block::ordered_list(list_attrs(element), items)
             })
         }
-        "DefinitionList" => {
-            let mut items = Vec::with_capacity(children.len());
-            for value in children {
-                let mut item = part(value, "item")?.into_iter();
-                let term = item
-                    .next()
-                    .map_or_else(|| Ok(Vec::new()), |value| inlines(part(value, "term")?))?;
-                let mut defs = Vec::new();
-                for value in item {
-                    defs.push(blocks(part(value, "def")?)?);
-                }
-                items.push((term, defs));
-            }
-            Value::Block(Block::DefinitionList(items))
-        }
-        "Figure" => {
-            let caption = if matches!(children.first(), Some(Value::Caption(_))) {
-                match children.remove(0) {
-                    Value::Caption(caption) => *caption,
-                    _ => return Err(crate::BoxError::from(error("expected a caption"))),
-                }
-            } else {
-                Caption::default()
-            };
-            Value::Block(Block::figure(
-                attrs(element, &[]),
-                caption,
-                blocks(children)?,
-            ))
-        }
+        "DefinitionList" => definition_list(children)?,
+        "Figure" => figure(element, children)?,
         "Table" => Value::Block(Block::Table(Box::new(table(element, children)?))),
-        "Caption" => {
-            let short = if matches!(children.first(), Some(Value::Part(p)) if p.0 == "ShortCaption")
-            {
-                Some(inlines(part(children.remove(0), "ShortCaption")?)?)
-            } else {
-                None
-            };
-            Value::Caption(Box::new(Caption {
-                short,
-                long: blocks(children)?,
-            }))
-        }
+        "Caption" => caption(children)?,
         "ColSpec" => Value::Column(ColSpec {
             align: align(element),
             width: match weavon_data::parse_f64(get(element, "col-width")) {
@@ -572,23 +534,7 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
             col_span: number(element, "col-span", 1),
             content: blocks(children)?,
         })),
-        "TableBody" => {
-            let mut head = Vec::new();
-            let mut body = Vec::new();
-            for value in children {
-                match value {
-                    Value::Part(p) if p.0 == "header" => head = rows(p.1)?,
-                    Value::Part(p) if p.0 == "body" => body = rows(p.1)?,
-                    _ => return Err(crate::BoxError::from(error("expected table body rows"))),
-                }
-            }
-            Value::TableBody(Box::new(TableBody {
-                attr: attrs(element, &["row-head-columns"]),
-                row_head_columns: number(element, "row-head-columns", 0),
-                head,
-                body,
-            }))
-        }
+        "TableBody" => table_body(element, children)?,
         "TableHead" | "TableFoot" => {
             let attr = attrs(element, &[]);
             Value::Part(Box::new((
@@ -679,27 +625,91 @@ fn build(element: &XmlElement, mut children: Vec<Value>, budget: &mut usize) -> 
         }
         "Note" => Value::Inline(Inline::Note(blocks(children)?)),
         "Span" => Value::Inline(Inline::span(attrs(element, &[]), inlines(children)?)),
-        "Cite" => {
-            let cites = if matches!(children.first(), Some(Value::Part(p)) if p.0 == "citations") {
-                collect(
-                    part(children.remove(0), "citations")?,
-                    "citations",
-                    |value| {
-                        if let Value::Citation(cite) = value {
-                            Some(*cite)
-                        } else {
-                            None
-                        }
-                    },
-                )?
-            } else {
-                Vec::new()
-            };
-            Value::Inline(Inline::cite(cites, inlines(children)?))
-        }
+        "Cite" => cite(children)?,
         _ => Value::Part(Box::new((name.into(), children))),
     };
     Ok(vec![value])
+}
+
+fn definition_list(children: Vec<Value>) -> Result<Value> {
+    let mut items = Vec::with_capacity(children.len());
+    for value in children {
+        let mut item = part(value, "item")?.into_iter();
+        let term = item
+            .next()
+            .map_or_else(|| Ok(Vec::new()), |value| inlines(part(value, "term")?))?;
+        let mut defs = Vec::new();
+        for value in item {
+            defs.push(blocks(part(value, "def")?)?);
+        }
+        items.push((term, defs));
+    }
+    Ok(Value::Block(Block::DefinitionList(items)))
+}
+
+fn figure(element: &XmlElement, mut children: Vec<Value>) -> Result<Value> {
+    let caption = if matches!(children.first(), Some(Value::Caption(_))) {
+        match children.remove(0) {
+            Value::Caption(caption) => *caption,
+            _ => return Err(crate::BoxError::from(error("expected a caption"))),
+        }
+    } else {
+        Caption::default()
+    };
+    Ok(Value::Block(Block::figure(
+        attrs(element, &[]),
+        caption,
+        blocks(children)?,
+    )))
+}
+
+fn caption(mut children: Vec<Value>) -> Result<Value> {
+    let short = if matches!(children.first(), Some(Value::Part(p)) if p.0 == "ShortCaption") {
+        Some(inlines(part(children.remove(0), "ShortCaption")?)?)
+    } else {
+        None
+    };
+    Ok(Value::Caption(Box::new(Caption {
+        short,
+        long: blocks(children)?,
+    })))
+}
+
+fn table_body(element: &XmlElement, children: Vec<Value>) -> Result<Value> {
+    let mut head = Vec::new();
+    let mut body = Vec::new();
+    for value in children {
+        match value {
+            Value::Part(p) if p.0 == "header" => head = rows(p.1)?,
+            Value::Part(p) if p.0 == "body" => body = rows(p.1)?,
+            _ => return Err(crate::BoxError::from(error("expected table body rows"))),
+        }
+    }
+    Ok(Value::TableBody(Box::new(TableBody {
+        attr: attrs(element, &["row-head-columns"]),
+        row_head_columns: number(element, "row-head-columns", 0),
+        head,
+        body,
+    })))
+}
+
+fn cite(mut children: Vec<Value>) -> Result<Value> {
+    let cites = if matches!(children.first(), Some(Value::Part(p)) if p.0 == "citations") {
+        collect(
+            part(children.remove(0), "citations")?,
+            "citations",
+            |value| {
+                if let Value::Citation(cite) = value {
+                    Some(*cite)
+                } else {
+                    None
+                }
+            },
+        )?
+    } else {
+        Vec::new()
+    };
+    Ok(Value::Inline(Inline::cite(cites, inlines(children)?)))
 }
 
 fn citation(element: &XmlElement, children: Vec<Value>) -> Result<Citation> {

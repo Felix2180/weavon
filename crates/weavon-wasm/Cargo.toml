@@ -13,7 +13,7 @@ authors.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-weavon = { path = "../weavon", version = "0.3.0", default-features = false }
+weavon = { path = "../weavon", version = "0.3.1", default-features = false }
 weavon-ast = { workspace = true }
 weavon-core = { workspace = true }
 # The default templates of `standalone` output. `weavon-core` already links it.
@@ -40,8 +40,10 @@ all-formats = ["weavon/all-formats", "pdf"]
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
+unreachable_pub = "warn"
 
 [lints.clippy]
+allow_attributes_without_reason = "deny"
 unwrap_used = "warn"
 expect_used = "warn"
 todo = "warn"

@@ -19,7 +19,7 @@ mod wave9_tests;
 use std::sync::Arc;
 
 use weavon_archive::xml::XmlError;
-use weavon_core::{Error, Reader, Writer};
+use weavon_core::{Error, FormatId, Reader, Writer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dialect {
@@ -56,10 +56,10 @@ impl Dialect {
 
 /// Returns the reader for a supported format name.
 pub fn reader(format: &str) -> Option<Reader> {
-    let dialect = match format {
-        "docbook" => Dialect::DocBook5,
-        "jats" | "bits" => Dialect::Archiving,
-        "fb2" => Dialect::Fb2,
+    let dialect = match FormatId::from_name(format) {
+        Some(FormatId::Docbook) => Dialect::DocBook5,
+        Some(FormatId::Jats | FormatId::Bits) => Dialect::Archiving,
+        Some(FormatId::Fb2) => Dialect::Fb2,
         _ => return None,
     };
     Some(Reader::Text(Arc::new(read::XmlReader(dialect))))
@@ -67,14 +67,14 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for a supported format name.
 pub fn writer(format: &str) -> Option<Writer> {
-    let dialect = match format {
-        "docbook" | "docbook5" => Dialect::DocBook5,
-        "docbook4" => Dialect::DocBook4,
-        "jats" | "jats_archiving" => Dialect::Archiving,
-        "jats_publishing" => Dialect::Publishing,
-        "jats_articleauthoring" => Dialect::ArticleAuthoring,
-        "fb2" => Dialect::Fb2,
-        "tei" => Dialect::Tei,
+    let dialect = match FormatId::from_name(format) {
+        Some(FormatId::Docbook | FormatId::Docbook5) => Dialect::DocBook5,
+        Some(FormatId::Docbook4) => Dialect::DocBook4,
+        Some(FormatId::Jats | FormatId::JatsArchiving) => Dialect::Archiving,
+        Some(FormatId::JatsPublishing) => Dialect::Publishing,
+        Some(FormatId::JatsArticleauthoring) => Dialect::ArticleAuthoring,
+        Some(FormatId::Fb2) => Dialect::Fb2,
+        Some(FormatId::Tei) => Dialect::Tei,
         _ => return None,
     };
     Some(Writer::Text(Arc::new(write::XmlWriter(dialect))))

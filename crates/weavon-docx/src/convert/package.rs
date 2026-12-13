@@ -21,13 +21,13 @@ pub(super) fn snapshot_package(
 
 pub(super) fn main_part_path(
     archive: &mut PartSource<'_>,
-    xml_limits: &XmlLimits,
+    xml_budget: &XmlBudget,
 ) -> Result<String> {
     let root_rels_bytes = archive
         .read("_rels/.rels")
         .map_err(map_read_error)?
         .ok_or_else(|| Error::Some(DOC_ERROR.into()))?;
-    let root_rels_doc = parse_xml_strict(root_rels_bytes, xml_limits)?;
+    let root_rels_doc = parse_xml_strict(root_rels_bytes, xml_budget)?;
     let root_rels = parse_relationships(&root_rels_doc);
     let main_target = root_rels
         .iter()
@@ -142,23 +142,17 @@ pub(super) fn has_revisions(source: &SourcePackage, main_part: &str) -> bool {
     })
 }
 
-pub(super) fn map_open_error(err: ArchiveError) -> Error {
+pub(super) fn map_open_error(err: ArchiveOpenError) -> Error {
     match err {
-        ArchiveError::InputTooLarge { .. }
-        | ArchiveError::TooManyEntries { .. }
-        | ArchiveError::DuplicateNames
-        | ArchiveError::EntryTooLarge { .. }
-        | ArchiveError::TotalTooLarge { .. }
-        | ArchiveError::CompressionRatioExceeded { .. } => Error::Parse(err.to_string().into()),
-        ArchiveError::NotEnoughBytes
-        | ArchiveError::NoCentralDirectory
-        | ArchiveError::Truncated
-        | ArchiveError::CompoundFile(_)
-        | ArchiveError::Corrupt { .. }
-        | ArchiveError::Malformed(_)
-        | ArchiveError::Write { .. } => {
-            Error::Some(format!("couldn't unpack docx container: {err}").into())
-        }
+        ArchiveOpenError::Archive(
+            ArchiveError::InputTooLarge { .. }
+            | ArchiveError::TooManyEntries { .. }
+            | ArchiveError::DuplicateNames
+            | ArchiveError::EntryTooLarge { .. }
+            | ArchiveError::TotalTooLarge { .. }
+            | ArchiveError::CompressionRatioExceeded { .. },
+        ) => Error::Parse(err.to_string().into()),
+        _ => Error::Some(format!("couldn't unpack docx container: {err}").into()),
     }
 }
 
@@ -171,11 +165,11 @@ pub(super) fn map_read_error(err: ArchiveError) -> Error {
     }
 }
 
-pub(super) fn map_xml_error(err: XmlError) -> Error {
+pub(super) fn map_xml_error(err: XmlParseError) -> Error {
     if let Some(refusal) = err.native_refusal("DOCX") {
         return refusal;
     }
-    match err {
+    match XmlError::from(err) {
         XmlError::NotUtf8 { byte, .. } => Error::Fatal(
             format!(
                 "Cannot decode byte '\\x{byte:02x}': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
@@ -191,7 +185,7 @@ pub(super) fn map_xml_error(err: XmlError) -> Error {
     }
 }
 
-fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
+fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlBudget) -> Result<CompactDoc> {
     CompactDoc::parse_bytes(bytes, limits).map_err(map_xml_error)
 }
 
@@ -199,14 +193,14 @@ fn parse_xml_strict(bytes: Vec<u8>, limits: &XmlLimits) -> Result<CompactDoc> {
 /// part, as Pandoc does. A resource limit and, in native mode, an external
 /// entity stop the conversion, so that the output does not lose the part
 /// without a message.
-pub(super) fn optional_part<T>(parsed: std::result::Result<T, XmlError>) -> Result<Option<T>> {
+pub(super) fn optional_part<T>(parsed: std::result::Result<T, XmlParseError>) -> Result<Option<T>> {
     match parsed {
         Ok(part) => Ok(Some(part)),
         Err(
-            err @ (XmlError::Depth(_)
-            | XmlError::EntityBudget
-            | XmlError::DomBudget
-            | XmlError::ExternalEntity { .. }),
+            err @ (XmlParseError::Xml(
+                XmlError::Depth(_) | XmlError::EntityBudget | XmlError::DomBudget,
+            )
+            | XmlParseError::ExternalEntity { .. }),
         ) => Err(map_xml_error(err)),
         Err(_) => Ok(None),
     }
@@ -226,20 +220,20 @@ impl DocParts {
         rels_part: &str,
         doc_rels: &parts::RelsIndex,
         native: bool,
-        xml_limits: &XmlLimits,
+        xml_budget: &XmlBudget,
     ) -> Result<Self> {
         let child = |kind| main_child_part(rels_part, doc_rels, kind, native);
-        let styles = load_optional_part(archive, child("/styles"), xml_limits)?
+        let styles = load_optional_part(archive, child("/styles"), xml_budget)?
             .map(|doc| StyleSheet::parse(&doc))
             .unwrap_or_default();
         let numbering = match load_optional_part_bytes(archive, child("/numbering")) {
-            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, xml_limits))?,
+            Some(bytes) => optional_part(Numbering::parse_bytes(bytes, xml_budget))?,
             None => None,
         }
         .unwrap_or_default();
-        let footnotes = load_notes_part(archive, child("/footnotes"), "footnote", xml_limits)?;
-        let endnotes = load_notes_part(archive, child("/endnotes"), "endnote", xml_limits)?;
-        let comments = load_comments_part(archive, child("/comments"), xml_limits)?;
+        let footnotes = load_notes_part(archive, child("/footnotes"), "footnote", xml_budget)?;
+        let endnotes = load_notes_part(archive, child("/endnotes"), "endnote", xml_budget)?;
+        let comments = load_comments_part(archive, child("/comments"), xml_budget)?;
         Ok(Self {
             styles,
             numbering,

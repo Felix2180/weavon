@@ -124,18 +124,30 @@ fn two_input_case_matches_pandoc_for_all_binary_formats() {
         assert!(out.stdout.is_empty(), "{name}: non-empty stdout");
         assert_eq!(out.stderr, expected_binary_stderr(name), "{name}");
     }
+}
 
-    // Reversed order (DOCX first, Markdown second) keeps exit 63 unpack failure.
-    let reversed = run(&work.0, &["b.docx", "a.md", "-t", "markdown"], None);
-    assert_eq!(reversed.code, 63, "{}", reversed.stderr);
-    assert!(reversed.stdout.is_empty());
-    assert!(
-        reversed.stderr.contains(
-            "couldn't unpack docx container: Did not find end of central directory signature"
-        ),
-        "{}",
-        reversed.stderr
-    );
+#[test]
+fn mixed_inputs_refused() {
+    let work = Work::new("mixed");
+    work.write_bytes("notes.md", b"# Text\n");
+    generate_binary_doc(&work.0, "docx", "report.docx");
+
+    let unpack = "couldn't unpack docx container: \
+                  Did not find end of central directory signature\n";
+    let not_text = &expected_binary_stderr("report.docx");
+    for mode in [&["--compat=pandoc"][..], &[][..]] {
+        for (inputs, code, stderr) in [
+            (["report.docx", "notes.md"], 63, unpack),
+            (["notes.md", "report.docx"], 95, not_text),
+        ] {
+            let args = [mode, &inputs[..], &["-o", "out.html"]].concat();
+            let out = run(&work.0, &args, None);
+            assert_eq!(out.code, code, "{args:?}: {}", out.stderr);
+            assert_eq!(out.stderr, stderr, "{args:?}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+            assert!(!work.path("out.html").exists(), "{args:?}");
+        }
+    }
 }
 
 #[test]

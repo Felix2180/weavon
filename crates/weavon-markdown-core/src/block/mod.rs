@@ -59,7 +59,9 @@ use weavon_ast::{
     MetaValue, Pandoc, Target, Text,
 };
 use weavon_core::options::Abbreviations;
-use weavon_core::{Error, Extension, Extensions, LogMessage, ReaderOptions, Result, SourcePos};
+use weavon_core::{
+    Error, Extension, Extensions, FormatId, LogMessage, ReaderOptions, Result, SourcePos,
+};
 
 use crate::inline::FastHashMap;
 use crate::tokens::{BracketRegion, TokenIndex, TokenRules, View};
@@ -836,7 +838,7 @@ impl Parser {
     /// Returns the format of an explicit raw element (`{=html}`): a raw HTML
     /// comment that `--strip-comments` keeps takes `KEPT_HTML`.
     pub fn raw_format(&mut self, format: &str, text: &str) -> Format {
-        if self.strip_comments && format == "html" && crate::inline::is_one_comment(text) {
+        if self.strip_comments && format == FormatId::Html && crate::inline::is_one_comment(text) {
             self.kept_html = true;
             Format::new(crate::inline::KEPT_HTML)
         } else {

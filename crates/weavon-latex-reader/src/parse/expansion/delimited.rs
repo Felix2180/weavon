@@ -60,9 +60,12 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             used += 1;
         }
         let (prefix, rest) = delimiters.split_first().ok_or(DelimiterMiss::Mismatch)?;
-        for want in &prefix.tokens {
+        for index in 0..prefix.tokens.len() {
             used += 1;
-            if tokens.next().is_none_or(|tok| tok.kind() != want.kind()) {
+            if tokens
+                .next()
+                .is_none_or(|tok| !prefix.matches(index, tok.literal_kind(), self.tok_text(tok)))
+            {
                 return Err(DelimiterMiss::Mismatch);
             }
         }
@@ -83,13 +86,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                         *tokens.next().ok_or(DelimiterMiss::Mismatch)?
                     }
                 };
-                match tok.kind() {
+                match tok.literal_kind() {
                     Kind::Open => {
                         let mut nesting = 0usize;
                         loop {
                             used += 1;
                             let inner = *tokens.next().ok_or(DelimiterMiss::Mismatch)?;
-                            match inner.kind() {
+                            match inner.literal_kind() {
                                 Kind::Open => nesting += 1,
                                 Kind::Close if nesting == 0 => break,
                                 Kind::Close => nesting -= 1,
@@ -139,9 +142,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                         return Err(DelimiterMiss::Paragraph);
                     }
                     if nesting == 0 {
-                        matched = delimiter.advance(matched, tok.kind());
+                        matched =
+                            delimiter.advance(matched, tok.literal_kind(), self.tok_text(&tok));
                     }
-                    match tok.kind() {
+                    match tok.literal_kind() {
                         Kind::Open => nesting += 1,
                         Kind::Close if nesting == 0 => return Err(DelimiterMiss::Mismatch),
                         Kind::Close => nesting -= 1,
@@ -156,7 +160,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 // Pandoc drops the braces of the groups at the top of a
                 // delimited argument.
                 let mut depth = 0usize;
-                argument.retain(|tok| match tok.kind() {
+                argument.retain(|tok| match tok.literal_kind() {
                     Kind::Open => {
                         depth += 1;
                         depth > 1
@@ -240,7 +244,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             let Some(tok) = tokens.next() else {
                 return (false, found, examined.get());
             };
-            match tok.kind() {
+            match tok.literal_kind() {
                 Kind::Space | Kind::Newline | Kind::Comment | Kind::Par => {}
                 Kind::Close => return (false, found, examined.get()),
                 Kind::Dollar if self.math_mode == Some(true) => {
@@ -249,7 +253,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 Kind::Open => {
                     let mut nesting = 1usize;
                     while nesting > 0 {
-                        match tokens.next().map(|tok| tok.kind()) {
+                        match tokens.next().map(Tok::literal_kind) {
                             None => return (false, found, examined.get()),
                             Some(Kind::Open) => nesting += 1,
                             Some(Kind::Close) => nesting -= 1,

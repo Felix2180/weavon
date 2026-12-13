@@ -111,3 +111,40 @@ fn mediawiki_writer_writes_an_html_list_for_items_wiki_lists_cannot_hold_like_pa
     }
     Ok(())
 }
+
+#[test]
+fn mediawiki_writer_checks_a_definition_list_inside_a_list_item_like_pandoc() -> TestResult {
+    let definitions = |definition: Vec<Block>| {
+        Block::DefinitionList(vec![(vec![Inline::Str("term".into())], vec![definition])])
+    };
+    let cases = [
+        (
+            vec![Block::BulletList(vec![vec![
+                para("item"),
+                definitions(vec![para("one"), para("two")]),
+            ]])],
+            "<ul>\n<li><p>item</p>\n<dl>\n<dt>term</dt>\n<dd><p>one</p>\n<p>two</p></dd></dl></li></ul>\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                para("item"),
+                definitions(vec![plain("one")]),
+            ]])],
+            "* item\n*; term\n*: one\n",
+        ),
+        (
+            vec![Block::BulletList(vec![vec![
+                para("a"),
+                Block::BulletList(vec![vec![
+                    para("b"),
+                    definitions(vec![para("c"), code("x")]),
+                ]]),
+            ]])],
+            "<ul>\n<li><p>a</p>\n<ul>\n<li><p>b</p>\n<dl>\n<dt>term</dt>\n<dd><p>c</p>\n<pre>x</pre></dd></dl></li></ul></li></ul>\n",
+        ),
+    ];
+    for (blocks, expected) in cases {
+        assert_eq!(write(blocks)?, expected);
+    }
+    Ok(())
+}

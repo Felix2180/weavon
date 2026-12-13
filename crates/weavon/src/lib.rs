@@ -155,16 +155,16 @@ pub const WEAVON_VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// This convenience function uses [`Limits::default`] (4 GiB input, output,
 /// and archive limits, nesting depth 128, and no Lua filter step limit). When
-/// converting untrusted input, configure [`Limits::restricted`] on a
+/// converting untrusted input, configure [`ConversionLimits::restricted`] on a
 /// [`Context`] and call [`pipeline::convert_bytes`] instead:
 ///
 /// ```
 /// # #[cfg(all(feature = "format-markdown", feature = "format-html"))]
 /// # fn main() -> weavon::Result<()> {
-/// use weavon::{CompatMode, Context, Limits, Output, pipeline};
+/// use weavon::{CompatMode, Context, ConversionLimits, Output, pipeline};
 ///
 /// let mut context = Context::pure();
-/// context.limits = Limits::restricted();
+/// context.set_conversion_limits(ConversionLimits::restricted());
 /// let mut options = pipeline::PipelineOptions::new(CompatMode::Native, "html");
 /// options.from = Some("markdown".to_owned());
 /// let result = pipeline::convert_bytes(b"# Untrusted", None, &options, &mut context)?;
@@ -203,16 +203,17 @@ pub fn convert(input: &str, from: &str, to: &str) -> Result<String> {
 ///
 /// This convenience function uses [`Limits::default`] (4 GiB input, output,
 /// and archive limits, nesting depth 128, and no Lua filter step limit). When
-/// converting untrusted input bytes, set `context.limits = Limits::restricted()`
-/// and call [`pipeline::convert_bytes`]:
+/// converting untrusted input bytes, call
+/// `context.set_conversion_limits(ConversionLimits::restricted())` and call
+/// [`pipeline::convert_bytes`]:
 ///
 /// ```
 /// # #[cfg(all(feature = "format-markdown", feature = "format-html"))]
 /// # fn main() -> weavon::Result<()> {
-/// use weavon::{CompatMode, Context, Limits, pipeline};
+/// use weavon::{CompatMode, Context, ConversionLimits, pipeline};
 ///
 /// let mut context = Context::pure();
-/// context.limits = Limits::restricted();
+/// context.set_conversion_limits(ConversionLimits::restricted());
 /// let mut options = pipeline::PipelineOptions::new(CompatMode::Native, "html");
 /// options.from = Some("markdown".to_owned());
 /// let result = pipeline::convert_bytes(b"Hello", None, &options, &mut context)?;

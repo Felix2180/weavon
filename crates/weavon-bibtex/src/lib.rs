@@ -17,8 +17,8 @@ use weavon_ast::{Citation, CitationMode, Inline, Meta, MetaValue, Pandoc, Text};
 use weavon_citeproc::filter::BibFormat;
 use weavon_core::shared::ascii_words_to_inlines as words;
 use weavon_core::{
-    Context, Error, Limits, Reader, ReaderOptions, Result, Sources, TemplateWriter, Writer,
-    WriterOptions,
+    Context, Error, FormatId, Limits, Reader, ReaderOptions, Result, Sources, TemplateWriter,
+    Writer, WriterOptions,
 };
 use weavon_latex_reader::{FieldOptions, parse_field_inlines};
 
@@ -26,11 +26,11 @@ type Fields = BTreeMap<Text, MetaValue>;
 
 /// Returns the text reader for BibTeX, BibLaTeX or RIS.
 pub fn reader(format: &str) -> Option<Reader> {
-    let format = match format {
-        "bibtex" => BibFormat::BibTeX,
-        "biblatex" => BibFormat::BibLaTeX,
-        "ris" => BibFormat::Ris,
-        "endnotexml" => {
+    let format = match FormatId::from_name(format) {
+        Some(FormatId::Bibtex) => BibFormat::BibTeX,
+        Some(FormatId::Biblatex) => BibFormat::BibLaTeX,
+        Some(FormatId::Ris) => BibFormat::Ris,
+        Some(FormatId::Endnotexml) => {
             return Some(Reader::Text(Arc::new(
                 |s: &Sources, o: &ReaderOptions, c: &mut Context| {
                     endnote::read(s, o, c).map_err(Into::into)
@@ -72,9 +72,9 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the text writer for BibTeX or BibLaTeX.
 pub fn writer(format: &str) -> Option<Writer> {
-    let latex = match format {
-        "bibtex" => false,
-        "biblatex" => true,
+    let latex = match FormatId::from_name(format) {
+        Some(FormatId::Bibtex) => false,
+        Some(FormatId::Biblatex) => true,
         _ => return None,
     };
     Some(Writer::Text(Arc::new(TemplateWriter(

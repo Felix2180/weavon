@@ -876,3 +876,193 @@ fn duplicate_crossref_labels_preserve_distinct_numbering_on_warm_build() {
     );
     assert_eq!(warm_html, cold_html);
 }
+
+/// A ZIP archive that stores `entries` with no compression.
+fn stored_zip(entries: &[(&str, &str)]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+            }
+        }
+        !crc
+    }
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let crc = crc32(data.as_bytes()).to_le_bytes();
+        let len = u32::try_from(data.len()).unwrap().to_le_bytes();
+        let name_len = u16::try_from(name.len()).unwrap().to_le_bytes();
+        let offset = u32::try_from(out.len()).unwrap().to_le_bytes();
+        // The extract version, then no flags, no compression, no time and
+        // no date.
+        let common = [
+            &[20, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
+            &crc[..],
+            &len[..],
+            &len[..],
+            &name_len[..],
+        ]
+        .concat();
+        out.extend(
+            [
+                &b"PK\x03\x04"[..],
+                &common[..],
+                &[0, 0][..],
+                name.as_bytes(),
+                data.as_bytes(),
+            ]
+            .concat(),
+        );
+        central.extend(
+            [
+                &b"PK\x01\x02"[..],
+                &[20, 0][..],
+                &common[..],
+                &[0; 12][..],
+                &offset[..],
+                name.as_bytes(),
+            ]
+            .concat(),
+        );
+    }
+    let count = u16::try_from(entries.len()).unwrap().to_le_bytes();
+    let size = u32::try_from(central.len()).unwrap().to_le_bytes();
+    let start = u32::try_from(out.len()).unwrap().to_le_bytes();
+    out.extend(central);
+    out.extend(
+        [
+            &b"PK\x05\x06"[..],
+            &[0; 4][..],
+            &count[..],
+            &count[..],
+            &size[..],
+            &start[..],
+            &[0, 0][..],
+        ]
+        .concat(),
+    );
+    out
+}
+
+/// A Word document with one paragraph on an A4 page with half-inch margins.
+fn a4_docx() -> Vec<u8> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let root = format!(
+        r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    let rels = format!(r#"<Relationships xmlns="{REL}"/>"#);
+    let document = format!(
+        r#"<w:document xmlns:w="{W}"><w:body><w:p><w:r><w:t>A page of Word</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+    );
+    stored_zip(&[
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", &root),
+        ("word/_rels/document.xml.rels", &rels),
+        ("word/document.xml", &document),
+    ])
+}
+
+/// The PDF with its dates and its file identifier hidden, because they
+/// change with the time of the run.
+fn without_dates(pdf: &[u8]) -> Vec<u8> {
+    let mut out = pdf.to_vec();
+    let keys: [(&str, u8); 6] = [
+        ("/CreationDate (", b')'),
+        ("/ModDate (", b')'),
+        ("/ID [", b']'),
+        ("<xmp:CreateDate>", b'<'),
+        ("<xmp:ModifyDate>", b'<'),
+        ("<xmp:MetadataDate>", b'<'),
+    ];
+    for (key, end) in keys {
+        let key = key.as_bytes();
+        let mut from = 0;
+        while let Some(found) = out[from..].windows(key.len()).position(|w| w == key) {
+            let mut index = from + found + key.len();
+            while index < out.len() && out[index] != end {
+                out[index] = b'x';
+                index += 1;
+            }
+            from = index;
+        }
+    }
+    out
+}
+
+fn media_box(pdf: &[u8]) -> (f64, f64) {
+    let text = String::from_utf8_lossy(pdf);
+    let start = text.find("/MediaBox [0 0 ").unwrap() + "/MediaBox [0 0 ".len();
+    let mut numbers = text[start..]
+        .split([' ', ']'])
+        .map(|number| number.parse::<f64>().unwrap());
+    (numbers.next().unwrap(), numbers.next().unwrap())
+}
+
+#[test]
+fn a_word_page_setup_reaches_the_pdf_with_and_without_the_ast_cache() {
+    let work = Work::new("docx-page");
+    work.write_bytes("page.docx", &a4_docx());
+    let pdf = |dir: &str, extra: &[&str]| {
+        let mut args = vec![
+            "build",
+            "page.docx",
+            "-f",
+            "docx",
+            "-t",
+            "pdf",
+            "--output-dir",
+            dir,
+        ];
+        args.extend_from_slice(extra);
+        let run = work.run(&args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        work.read(&format!("{dir}/page.pdf"))
+    };
+    let ast_entries = || count_wvc_files(&work.path(".weavon-cache/ast"));
+
+    let cold = pdf("cold", &[]);
+    let warm = pdf("warm", &[]);
+    assert_eq!(
+        ast_entries(),
+        0,
+        "a conversion that needs the Word layout does not use the AST cache"
+    );
+    let html = work.run(&[
+        "build",
+        "page.docx",
+        "-f",
+        "docx",
+        "-t",
+        "html",
+        "--output-dir",
+        "html",
+    ]);
+    assert_eq!(html.code, 0, "{}", html.stderr);
+    assert_eq!(ast_entries(), 1, "other targets keep the AST cache");
+    let after_html = pdf("after-html", &[]);
+    let uncached = pdf("uncached", &["--no-cache"]);
+
+    let (width, height) = media_box(&cold);
+    assert!(
+        (width - 595.3).abs() < 0.1 && (height - 841.9).abs() < 0.1,
+        "{width} x {height}"
+    );
+    let cold = without_dates(&cold);
+    assert!(
+        cold == without_dates(&warm),
+        "the warm build differs from the cold build"
+    );
+    assert!(
+        cold == without_dates(&after_html),
+        "the build after an HTML build differs"
+    );
+    assert!(
+        cold == without_dates(&uncached),
+        "the build with no cache differs"
+    );
+}

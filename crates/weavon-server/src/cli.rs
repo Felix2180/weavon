@@ -43,6 +43,7 @@ enum OptionValue<'a> {
     Timeout(&'a str),
     Host(&'a str),
     MaxMemory(&'a str),
+    CorsAllowOrigin(&'a str),
     Help,
     Version,
 }
@@ -55,6 +56,7 @@ fn long_option(name: &str, native: bool) -> Option<&'static str> {
         "host",
         "bind",
         "max-memory",
+        "cors-allow-origin",
         "help",
         "version",
     ];
@@ -77,12 +79,14 @@ fn push_option<'a>(
     errors: &mut String,
 ) {
     let value = match name {
-        "port" | "timeout" | "host" | "bind" | "max-memory" => {
+        "port" | "timeout" | "host" | "bind" | "max-memory" | "cors-allow-origin" => {
             let Some(value) = attached.or_else(|| args.next()) else {
                 let argument = if matches!(name, "host" | "bind") {
                     "ADDR"
                 } else if name == "max-memory" {
                     "MIB"
+                } else if name == "cors-allow-origin" {
+                    "ORIGIN"
                 } else {
                     "NUMBER"
                 };
@@ -95,6 +99,7 @@ fn push_option<'a>(
                 "port" => OptionValue::Port(value),
                 "timeout" => OptionValue::Timeout(value),
                 "max-memory" => OptionValue::MaxMemory(value),
+                "cors-allow-origin" => OptionValue::CorsAllowOrigin(value),
                 _ => OptionValue::Host(value),
             }
         }
@@ -250,6 +255,23 @@ fn parse(args: &[String], native: bool) -> Result<ServerCliAction, ServerArgErro
                 }
                 config.bind_addr = value.into();
             }
+            OptionValue::CorsAllowOrigin(value) => {
+                if value.trim().is_empty() {
+                    return Err(ServerArgError(
+                        "option `--cors-allow-origin' requires an origin, for example https://app.example or *\n"
+                            .into(),
+                    ));
+                }
+                for entry in value.split(',') {
+                    let origin = entry.trim();
+                    if !crate::http::is_valid_cors_origin(origin) {
+                        return Err(ServerArgError(format!(
+                            "Invalid origin `{origin}' for `--cors-allow-origin'. Use an http:// or https:// origin, or *.\n"
+                        )));
+                    }
+                    config.cors_allow_origins.push(origin.into());
+                }
+            }
         }
     }
     Ok(ServerCliAction::Run(config))
@@ -337,6 +359,42 @@ mod tests {
             "option `--host' requires an argument ADDR\nTry --help for more information.\n"
         );
         assert!(native(&["--host="]).is_err());
+
+        let origins = |action| match action {
+            Ok(ServerCliAction::Run(config)) => config.cors_allow_origins,
+            other => unreachable!("{other:?}"),
+        };
+        assert!(origins(native(&[])).is_empty());
+        assert_eq!(
+            origins(native(&[
+                "--cors-allow-origin",
+                "https://app.example",
+                "--cors-allow-origin=http://localhost:3000,http://127.0.0.1:8080",
+            ])),
+            vec![
+                "https://app.example".to_owned(),
+                "http://localhost:3000".to_owned(),
+                "http://127.0.0.1:8080".to_owned(),
+            ]
+        );
+        assert_eq!(
+            origins(native(&["--cors-allow-origin=*"])),
+            vec!["*".to_owned()]
+        );
+        assert!(native(&["--cors-allow-origin="]).is_err());
+        assert!(native(&["--cors-allow-origin", "null"]).is_err());
+        assert!(native(&["--cors-allow-origin", "https://app.example/path"]).is_err());
+        assert_eq!(
+            native(&["--cors-allow-origin"]).unwrap_err().to_string(),
+            "option `--cors-allow-origin' requires an argument ORIGIN\nTry --help for more information.\n"
+        );
+        assert_eq!(
+            parse(&["--cors-allow-origin", "https://app.example"])
+                .unwrap_err()
+                .to_string(),
+            "Unknown option: --cors-allow-origin\nTry --help for more information.\n"
+        );
+        assert!(help.contains("--cors-allow-origin=ORIGIN"), "{help}");
     }
 
     #[test]

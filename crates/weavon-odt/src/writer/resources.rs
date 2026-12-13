@@ -134,7 +134,7 @@ impl Renderer<'_> {
                     let size = if svg {
                         odt_svg_size(
                             &bytes,
-                            &XmlLimits::from_limits(&self.context.limits),
+                            &XmlLimits::from_conversion_limits(&self.context.conversion_limits()),
                             u32::try_from(dpi).unwrap_or(u32::MAX),
                         )
                     } else {
@@ -341,7 +341,7 @@ pub(super) fn text_width(styles: &[u8], context: &Context) -> f64 {
     let Some(doc) = std::str::from_utf8(styles).ok().and_then(|text| {
         xml::parse(
             text,
-            &XmlLimits::from_limits(&context.limits),
+            &XmlLimits::from_conversion_limits(&context.conversion_limits()),
             XmlOptions::default(),
         )
         .ok()

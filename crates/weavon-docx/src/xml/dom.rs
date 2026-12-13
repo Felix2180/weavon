@@ -177,7 +177,7 @@ pub(super) struct TextData {
 }
 
 /// Flat node/attribute/text storage shared by [`CompactDoc`] and streaming body parsing.
-pub struct Arena {
+pub(crate) struct Arena {
     pub(super) decoded: String,
     pub(super) pool: StringPool,
     pub(super) elems: Vec<ElemData>,
@@ -214,25 +214,25 @@ impl Arena {
     }
 
     #[inline]
-    pub fn sym_str(&self, id: SymId) -> &str {
+    pub(crate) fn sym_str(&self, id: SymId) -> &str {
         self.pool.get(id)
     }
 
     #[inline]
-    pub fn root_ns_decls(&self) -> &[(SymId, SymId)] {
+    pub(crate) fn root_ns_decls(&self) -> &[(SymId, SymId)] {
         &self.root_ns_decls
     }
 }
 
 /// Compact arena-allocated XML document for fast, low-memory DOCX reading.
-pub struct CompactDoc {
+pub(crate) struct CompactDoc {
     source: String,
     arena: Arena,
 }
 
 impl CompactDoc {
     /// Parses owned UTF-8 XML bytes into a [`CompactDoc`] within `limits`.
-    pub fn parse_bytes(bytes: Vec<u8>, limits: &XmlLimits) -> Result<Self, XmlError> {
+    pub(crate) fn parse_bytes(bytes: Vec<u8>, limits: &XmlBudget) -> Result<Self, XmlParseError> {
         let (source, bom_len) = decode_owned_utf8(bytes)?;
         Self::parse_owned(source, bom_len, limits)
     }
@@ -240,10 +240,10 @@ impl CompactDoc {
     pub(crate) fn parse_owned(
         source: String,
         start_offset: usize,
-        limits: &XmlLimits,
-    ) -> Result<Self, XmlError> {
+        limits: &XmlBudget,
+    ) -> Result<Self, XmlParseError> {
         if source.len() > MAX_INDEX {
-            return Err(XmlError::DomBudget);
+            return Err(XmlError::DomBudget.into());
         }
         let content = &source[start_offset..];
         if let Some((idx, ch)) = first_invalid_xml_char(content) {
@@ -252,7 +252,8 @@ impl CompactDoc {
                 idx,
                 idx + ch.len_utf8(),
                 "invalid XML 1.0 character",
-            ));
+            )
+            .into());
         }
 
         let left = limits.remaining();
@@ -279,11 +280,11 @@ impl CompactDoc {
         match outcome {
             ParseOutcome::Done => Ok(CompactDoc { source, arena }),
             ParseOutcome::HasDoctype => {
-                let doc = xml::parse(&source[start_offset..], limits, XmlOptions::default())?;
+                let doc = limits.parse(&source[start_offset..], XmlOptions::default())?;
                 let compact = Self::from_xml_doc(&doc);
                 let bytes = compact.arena.memory_bytes();
                 if bytes > limits.remaining() {
-                    return Err(XmlError::DomBudget);
+                    return Err(XmlError::DomBudget.into());
                 }
                 limits.commit(bytes);
                 Ok(compact)
@@ -375,7 +376,7 @@ impl CompactDoc {
 
     /// Returns the root element of the document.
     #[inline]
-    pub fn root(&self) -> ElemRef<'_> {
+    pub(crate) fn root(&self) -> ElemRef<'_> {
         ElemRef {
             source: &self.source,
             arena: &self.arena,
@@ -385,7 +386,7 @@ impl CompactDoc {
 
     /// Returns a handle to the element with `id`.
     #[inline]
-    pub fn elem(&self, id: ElemId) -> ElemRef<'_> {
+    pub(crate) fn elem(&self, id: ElemId) -> ElemRef<'_> {
         ElemRef {
             source: &self.source,
             arena: &self.arena,
@@ -395,12 +396,12 @@ impl CompactDoc {
 
     /// Returns a reference to the backing [`Arena`].
     #[inline]
-    pub fn arena(&self) -> &Arena {
+    pub(crate) fn arena(&self) -> &Arena {
         &self.arena
     }
 
     /// Returns `true` when any element in the document has local name `local`.
-    pub fn has_local(&self, local: &str) -> bool {
+    pub(crate) fn has_local(&self, local: &str) -> bool {
         self.arena
             .elems
             .iter()
@@ -410,7 +411,7 @@ impl CompactDoc {
 
 /// Lightweight `Copy` handle to an element inside a [`CompactDoc`] or streamed [`Arena`].
 #[derive(Clone, Copy)]
-pub struct ElemRef<'a> {
+pub(crate) struct ElemRef<'a> {
     pub(super) source: &'a str,
     pub(super) arena: &'a Arena,
     pub(super) id: ElemId,
@@ -431,13 +432,13 @@ impl<'a> ElemRef<'a> {
     }
 
     #[inline]
-    pub fn id(self) -> ElemId {
+    pub(crate) fn id(self) -> ElemId {
         self.id
     }
 
     /// Returns the interned namespace URI ID (`0` when unqualified).
     #[inline]
-    pub fn ns_id(self) -> SymId {
+    pub(crate) fn ns_id(self) -> SymId {
         self.data().ns
     }
 
@@ -449,13 +450,13 @@ impl<'a> ElemRef<'a> {
 
     /// Returns the local name of this element.
     #[inline]
-    pub fn local(self) -> &'a str {
+    pub(crate) fn local(self) -> &'a str {
         self.data().local.resolve(self.source, &self.arena.decoded)
     }
 
     /// Returns `true` when this element's local name equals `target`.
     #[inline]
-    pub fn local_is(self, target: &str) -> bool {
+    pub(crate) fn local_is(self, target: &str) -> bool {
         self.data()
             .local
             .eq_str(self.source, &self.arena.decoded, target)
@@ -463,13 +464,13 @@ impl<'a> ElemRef<'a> {
 
     /// Returns the prefix of this element, if any.
     #[inline]
-    pub fn prefix(self) -> Option<&'a str> {
+    pub(crate) fn prefix(self) -> Option<&'a str> {
         let p = self.data().prefix;
         (p != 0).then(|| self.arena.pool.get(p))
     }
 
     /// Returns the value of the first attribute with matching namespace symbol ID and local name.
-    pub fn attr_ns_id(self, ns_id: SymId, local: &str) -> Option<&'a str> {
+    pub(crate) fn attr_ns_id(self, ns_id: SymId, local: &str) -> Option<&'a str> {
         if ns_id == 0 {
             return None;
         }
@@ -482,7 +483,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Returns the value of the first attribute with matching local name and no namespace.
-    pub fn attr_unqualified(self, local: &str) -> Option<&'a str> {
+    pub(crate) fn attr_unqualified(self, local: &str) -> Option<&'a str> {
         for a in self.attribute_data() {
             if a.ns == 0 && a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
@@ -492,7 +493,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Returns the value of the first attribute with matching local name (ignoring namespace).
-    pub fn attr_local(self, local: &str) -> Option<&'a str> {
+    pub(crate) fn attr_local(self, local: &str) -> Option<&'a str> {
         for a in self.attribute_data() {
             if a.local.eq_str(self.source, &self.arena.decoded, local) {
                 return Some(a.val.resolve(self.source, &self.arena.decoded));
@@ -534,7 +535,7 @@ impl<'a> ElemRef<'a> {
 
     /// Iterates `(local_name, value)` pairs for all attributes on this element.
     #[inline]
-    pub fn attrs_local(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub(crate) fn attrs_local(self) -> impl Iterator<Item = (&'a str, &'a str)> {
         let source = self.source;
         let decoded = self.arena.decoded.as_str();
         self.attribute_data().iter().map(move |a| {
@@ -546,7 +547,7 @@ impl<'a> ElemRef<'a> {
     }
 
     /// Returns `true` if this element has at least one direct child element.
-    pub fn has_element_children(self) -> bool {
+    pub(crate) fn has_element_children(self) -> bool {
         let mut cur = self.data().first_child;
         while cur != NONE {
             if (cur & TEXT_TAG) == 0 {
@@ -559,7 +560,7 @@ impl<'a> ElemRef<'a> {
 
     /// Iterates direct child elements of this element in document order.
     #[inline]
-    pub fn elements(self) -> ElemIter<'a> {
+    pub(crate) fn elements(self) -> ElemIter<'a> {
         ElemIter {
             source: self.source,
             arena: self.arena,
@@ -569,7 +570,7 @@ impl<'a> ElemRef<'a> {
 
     /// Iterates direct text child slices of this element in document order.
     #[inline]
-    pub fn text_chunks(self) -> TextChunkIter<'a> {
+    pub(crate) fn text_chunks(self) -> TextChunkIter<'a> {
         TextChunkIter {
             source: self.source,
             arena: self.arena,
@@ -580,7 +581,7 @@ impl<'a> ElemRef<'a> {
     /// Returns direct text content without allocating when there are zero or one
     /// direct text children.
     #[inline]
-    pub fn text_cow(self) -> Cow<'a, str> {
+    pub(crate) fn text_cow(self) -> Cow<'a, str> {
         let first = self.data().first_child;
         if first == NONE {
             return Cow::Borrowed("");
@@ -615,7 +616,7 @@ impl<'a> ElemRef<'a> {
 }
 
 /// Iterator over direct child elements of an [`ElemRef`].
-pub struct ElemIter<'a> {
+pub(crate) struct ElemIter<'a> {
     source: &'a str,
     arena: &'a Arena,
     next: u32,
@@ -643,7 +644,7 @@ impl<'a> Iterator for ElemIter<'a> {
 }
 
 /// Iterator over direct text children of an [`ElemRef`].
-pub struct TextChunkIter<'a> {
+pub(crate) struct TextChunkIter<'a> {
     source: &'a str,
     arena: &'a Arena,
     next: u32,

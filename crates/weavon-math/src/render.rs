@@ -377,7 +377,7 @@ impl MathMl<'_> {
                 self.close(tag);
             }
             Exp::Space(space) => {
-                self.open_with_attrs("mspace", &[("width", space.width)]);
+                self.open_with_attrs("mspace", &[("width", space.width.as_str())]);
                 self.close("mspace");
             }
             Exp::Text(style, text) => self.text(*style, text),
@@ -798,11 +798,11 @@ fn exp_inlines(
             (Some(text), Some(m)) => ident(&format!("{text}{m}"), style, out),
             _ => return Err(Unsupported),
         },
-        Exp::Space(space) => {
-            if !space.text.is_empty() {
-                out.push(str_(space.text));
-            }
-        }
+        Exp::Space(space) => match &space.text {
+            Some(text) if !text.is_empty() => out.push(str_(text.clone())),
+            Some(_) => {}
+            None => return Err(Unsupported),
+        },
         Exp::Text(own, text) => {
             if own.is_some_and(|alphabet| alphabet.wrap == Wrap::Code) {
                 if !text.is_empty() {

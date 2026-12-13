@@ -11,7 +11,7 @@ use super::{LossEvent, LossLocation, LossReport, LossSeverity};
 
 /// The version of the JSON form. A change that removes or renames a key
 /// adds 1.
-pub const JSON_VERSION: u64 = 1;
+pub(super) const JSON_VERSION: u64 = 1;
 
 // ---------------------------------------------------------------------------
 // Text form

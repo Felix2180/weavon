@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -12,10 +13,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hygiene_weakened  # noqa: E402
 
-LEDGER = """TARGET_BASELINES: dict[str, int] = {{
-    "x86_64-unknown-linux-gnu": {size},{tail}
-}}
-"""
+GNU = "x86_64-unknown-linux-gnu"
+
+
+def size_budgets(budget: int = 100, goal_from: str = "0.3.2", **targets: dict) -> str:
+    gnu = {"budget": {"default": budget, "next": budget}, "goal": 90, "reference": 95}
+    return json.dumps({
+        "growth_limit": 16000, "goal_from": goal_from, "reference_from": "0.4.0",
+        "targets": {GNU: gnu, **targets}, "probes": {},
+    }) + "\n"
 
 
 class LoadTest(unittest.TestCase):
@@ -30,7 +36,7 @@ class WeakenedChecksTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.git("init", "-q", "-b", "main")
         self.write("crates/demo/src/lib.rs", '#[test]\n#[ignore = "slow, LIM-1"]\nfn old() {}\n')
-        self.write("tools/measure/size_ledger.py", LEDGER.format(size="100", tail=""))
+        self.write("spec/size-budgets.json", size_budgets())
         self.write("tools/pandoc-testsuite/exclusions.json", '{"exclusions": []}\n')
         self.commit("base")
         self.git("checkout", "-q", "-b", "topic")
@@ -138,21 +144,31 @@ class WeakenedChecksTest(unittest.TestCase):
                    '    if cfg!(windows) && name == "NUL" {\n        return None;\n    }\n    Some(name)\n}\n')
         self.assertEqual(self.findings(), [])
 
-    def test_a_raised_baseline_number_fails(self) -> None:
-        self.write("tools/measure/size_ledger.py", LEDGER.format(size="105", tail=""))
+    def test_a_raised_budget_fails(self) -> None:
+        self.write("spec/size-budgets.json", size_budgets(105))
         self.assertEqual(
             self.findings(),
-            ["tools/measure/size_ledger.py:1: 'x86_64-unknown-linux-gnu' got weaker (100 to 105) "
+            [f"spec/size-budgets.json:1: '{GNU}:budget:{features}' got weaker (100 to 105) "
+             "with no register or issue id in its line or entry" for features in ("default", "next")],
+        )
+
+    def test_a_raised_budget_with_an_id_passes(self) -> None:
+        budgets = json.loads(size_budgets(105))
+        budgets["targets"][GNU]["issue"] = "LIM-282"
+        self.write("spec/size-budgets.json", json.dumps(budgets))
+        self.assertEqual(self.findings(), [])
+
+    def test_a_later_start_version_of_the_goal_fails(self) -> None:
+        self.write("spec/size-budgets.json", size_budgets(goal_from="0.3.3"))
+        self.assertEqual(
+            self.findings(),
+            ["spec/size-budgets.json:1: 'goal_from' got weaker (30002 to 30003) "
              "with no register or issue id in its line or entry"],
         )
 
-    def test_a_raised_baseline_number_with_an_id_passes(self) -> None:
-        self.write("tools/measure/size_ledger.py", LEDGER.format(size="105,  # LIM-282", tail="").replace(",,", ","))
-        self.assertEqual(self.findings(), [])
-
-    def test_a_lower_baseline_number_and_a_new_target_pass(self) -> None:
-        self.write("tools/measure/size_ledger.py",
-                   LEDGER.format(size="95", tail='\n    "aarch64-apple-darwin": 90,'))
+    def test_a_lower_budget_and_a_new_target_pass(self) -> None:
+        other = {"budget": {"default": 90, "next": 90}, "goal": 80, "reference": 85}
+        self.write("spec/size-budgets.json", size_budgets(95, **{"aarch64-apple-darwin": other}))
         self.assertEqual(self.findings(), [])
 
     def test_a_folder_group_split_into_file_groups_is_weaker_only_when_the_sum_grows(self) -> None:
@@ -171,6 +187,28 @@ class WeakenedChecksTest(unittest.TestCase):
             ["tools/repo-hygiene-baseline.json:1: 'pandoc-version:site/' got weaker (3 to 4) "
              "with no register or issue id in its line or entry"],
         )
+
+    def test_a_file_group_moved_to_a_new_file_keeps_the_number_of_the_old_file(self) -> None:
+        self.write("tools/repo-hygiene-baseline.json",
+                   '{"checks": {"pandoc-version": {"site/data/a-1.json": {"count": 1, "reason": "r"}}}}\n')
+        self.commit("hygiene baseline")
+        self.git("checkout", "-q", "-b", "move")
+        moved = ('{"checks": {"pandoc-version": {%s"site/data/a-2.json": '
+                 '{"count": %d, "reason": "r"%s}}}}\n')
+        from_old = ', "moved_from": "site/data/a-1.json"'
+        cases = {
+            ("", 1, from_old): [],
+            ("", 2, from_old): ["'pandoc-version:site/data/a-1.json' got weaker (1 to 2)"],
+            ("", 1, ""): ["'pandoc-version:site/data/a-2.json' got weaker (0 to 1)"],
+            ('"site/data/a-1.json": {"count": 1, "reason": "r"}, ', 1, from_old):
+                ["'pandoc-version:site/data/a-2.json' got weaker (0 to 1)"],
+        }
+        for (kept, count, field), expected in cases.items():
+            with self.subTest(kept=kept, count=count, field=field):
+                self.write("tools/repo-hygiene-baseline.json", moved % (kept, count, field))
+                found = [f.removeprefix("tools/repo-hygiene-baseline.json:1: ").split(" with no ")[0]
+                         for f in hygiene_weakened.check_weakened(self.root, "topic")]
+                self.assertEqual(found, expected)
 
     def test_a_new_exclusion_needs_an_id_in_its_entry(self) -> None:
         self.write("tools/pandoc-testsuite/exclusions.json",
@@ -197,9 +235,9 @@ class WeakenedChecksTest(unittest.TestCase):
 
     def test_on_the_base_branch_the_last_commit_is_checked(self) -> None:
         self.git("checkout", "-q", "main")
-        self.write("tools/measure/size_ledger.py", LEDGER.format(size="105", tail=""))
+        self.write("spec/size-budgets.json", size_budgets(105))
         self.commit("raise")
-        self.assertEqual(len(self.findings()), 1)
+        self.assertEqual(len(self.findings()), 2)
 
 
 class OracleIgnoreMarksTest(unittest.TestCase):

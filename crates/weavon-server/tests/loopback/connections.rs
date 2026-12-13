@@ -232,11 +232,11 @@ fn a_request_that_comes_after_the_connect_gets_its_response() {
 }
 
 #[test]
-fn a_silent_connection_gets_504_at_the_first_byte_time() {
+fn a_silent_connection_gets_503_at_the_first_byte_time() {
     let server = bind_server(&config(1)).unwrap();
     let started = std::time::Instant::now();
     let reply = Reply::read(BufReader::new(connect(&server)));
-    assert_eq!(reply.status, 504);
+    assert_eq!(reply.status, 503);
     assert!(started.elapsed() >= Duration::from_millis(900));
 }
 

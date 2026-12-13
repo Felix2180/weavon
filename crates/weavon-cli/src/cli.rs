@@ -353,33 +353,9 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::Standalone => s.standalone = bool_arg(opt, value)?,
         // A template and an include file turn on standalone output (`Settings::is_standalone`).
         Opt::Template => s.template = Some(arg.to_owned()),
-        Opt::Variable => {
-            let (key, value) = split_key_value(arg);
-            let value = value.map_or(VarValue::Text("true".to_owned()), |v| {
-                VarValue::Text(v.to_owned())
-            });
-            s.variables.push((key.to_owned(), value));
-        }
-        Opt::VariableJson => {
-            let (key, value) = match split_key_value(arg) {
-                (key, Some(text)) => {
-                    let json = parse_json(text).map_err(|message| {
-                        option_error(format!("Could not parse '{text}' as JSON:\n{message}"))
-                    })?;
-                    (key, VarValue::Json(json))
-                }
-                (key, None) => (key, VarValue::Json(VarJson::Bool(true))),
-            };
-            s.variables.push((key.to_owned(), value));
-        }
-        Opt::Wrap => {
-            s.wrap = match arg {
-                "auto" => WrapOption::WrapAuto,
-                "none" => WrapOption::WrapNone,
-                "preserve" => WrapOption::WrapPreserve,
-                _ => return Err(option_error("--wrap must be auto, none, or preserve")),
-            }
-        }
+        Opt::Variable => s.variables.push(variable(arg)),
+        Opt::VariableJson => s.variables.push(variable_json(arg)?),
+        Opt::Wrap => s.wrap = wrap_option(arg)?,
         Opt::Ascii => s.ascii = bool_arg(opt, value)?,
         Opt::Toc => s.toc = bool_arg(opt, value)?,
         Opt::TocDepth => {
@@ -388,34 +364,8 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::Lof => s.lof = bool_arg(opt, value)?,
         Opt::Lot => s.lot = bool_arg(opt, value)?,
         Opt::NumberSections => s.number_sections = bool_arg(opt, value)?,
-        Opt::NumberOffset => {
-            // Pandoc reads `[ARG]` as a list, so an empty argument is an empty list.
-            let mut offsets = Vec::new();
-            if !arg.trim().is_empty() {
-                for part in arg.split(',') {
-                    let n = read_int(part).ok_or_else(|| {
-                        option_error("could not parse argument of --number-offset")
-                    })?;
-                    offsets.push(n);
-                }
-            }
-            s.number_offset = offsets;
-            // The option turns on numbering; the defaults key `number-offset` does not.
-            s.number_sections = true;
-        }
-        Opt::TopLevelDivision => {
-            s.top_level_division = match arg {
-                "section" => TopLevelDivision::TopLevelSection,
-                "chapter" => TopLevelDivision::TopLevelChapter,
-                "part" => TopLevelDivision::TopLevelPart,
-                "default" => TopLevelDivision::TopLevelDefault,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --top-level division must be section,  chapter, part, or default",
-                    ));
-                }
-            }
-        }
+        Opt::NumberOffset => apply_number_offset(s, arg)?,
+        Opt::TopLevelDivision => s.top_level_division = top_level_division(arg)?,
         Opt::ExtractMedia => s.extract_media = Some(arg.to_owned()),
         Opt::ResourcePath => {
             s.add_resource_path(split_search_path(arg, Platform::current()));
@@ -435,164 +385,46 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::SyntaxDefinition => s.syntax_definitions.push_front(arg.to_owned()),
         Opt::SyntaxHighlighting => s.syntax_highlighting = arg.to_owned(),
         Opt::Dpi => s.dpi = positive(opt, arg)?,
-        Opt::Eol => {
-            s.eol = match arg.to_ascii_lowercase().as_str() {
-                "crlf" => Eol::Crlf,
-                "lf" => Eol::Lf,
-                "native" => Eol::Native,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --eol must be crlf, lf, or native",
-                    ));
-                }
-            }
-        }
+        Opt::Eol => s.eol = eol(arg)?,
         Opt::Columns => s.columns = positive(opt, arg)?,
         Opt::PreserveTabs => s.preserve_tabs = bool_arg(opt, value)?,
         Opt::TabStop => s.tab_stop = positive(opt, arg)?,
-        Opt::PdfEngine => {
-            // Native mode also accepts the built-in engine. Compat mode
-            // gives the error of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for it.
-            let embedded = s.native.mode.is_native() && arg == weavon_pdf::EMBEDDED_ENGINE;
-            if !embedded {
-                weavon_pdf::validate_pdf_engine(arg).map_err(|err| {
-                    if s.native.mode.is_native()
-                        && let Error::Option(msg) = &err
-                        && let Some(rest) =
-                            msg.strip_prefix("Argument of --pdf-engine must be one of\n")
-                    {
-                        Error::Option(
-                            format!(
-                                "Argument of --pdf-engine must be one of\n\t{}\n{rest}",
-                                weavon_pdf::EMBEDDED_ENGINE
-                            )
-                            .into(),
-                        )
-                    } else {
-                        err
-                    }
-                })?;
-            }
-            s.pdf_engine = Some(arg.to_owned());
-        }
+        Opt::PdfEngine => s.pdf_engine = Some(pdf_engine(arg, s.native.mode.is_native())?),
         Opt::PdfEngineOpt => s.pdf_engine_opts.push(arg.to_owned()),
         Opt::ReferenceDoc => s.reference_doc = Some(arg.to_owned()),
-        Opt::SelfContained => {
-            deprecated(env, "self-contained", "--embed-resources --standalone");
-            let on = bool_arg(opt, value)?;
-            s.embed_resources = on;
-            s.self_contained = on;
-        }
+        Opt::SelfContained => apply_self_contained(s, value, env)?,
         Opt::EmbedResources => s.embed_resources = bool_arg(opt, value)?,
         Opt::LinkImages => s.link_images = bool_arg(opt, value)?,
-        Opt::RequestHeader => {
-            let (name, value) = split_key_value(arg);
-            s.request_headers.push((
-                name.to_owned(),
-                value.unwrap_or_default().trim_start().to_owned(),
-            ));
-        }
+        Opt::RequestHeader => s.request_headers.push(request_header(arg)),
         Opt::NoCheckCertificate => s.no_check_certificate = bool_arg(opt, value)?,
         Opt::Abbreviations => s.abbreviations = Some(arg.to_owned()),
-        Opt::TypstInput => {
-            // A name without `=` gets the value `true`, as in Pandoc.
-            let (key, value) = arg.split_once('=').unwrap_or((arg, "true"));
-            s.typst_inputs.push((key.to_owned(), value.to_owned()));
-        }
-        Opt::IndentedCodeClasses => {
-            s.indented_code_classes = arg
-                .split([' ', ','])
-                .filter(|class| !class.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
+        Opt::TypstInput => s.typst_inputs.push(typst_input(arg)),
+        Opt::IndentedCodeClasses => s.indented_code_classes = code_classes(arg),
         Opt::DefaultImageExtension => s.default_image_extension = arg.to_owned(),
         Opt::Filter => s.filters.push(Filter::Json(arg.to_owned())),
         Opt::LuaFilter => s.filters.push(Filter::Lua(arg.to_owned())),
-        Opt::ShiftHeadingLevelBy => {
-            s.shift_heading_level_by = read_int(arg).ok_or_else(|| {
-                option_error("Argument of --shift-heading-level-by must be an integer")
-            })?;
-        }
+        Opt::ShiftHeadingLevelBy => s.shift_heading_level_by = shift_heading_level_by(arg)?,
         Opt::BaseHeaderLevel => {
             deprecated(env, "base-header-level", "--shift-heading-level-by");
             let level = int_in(arg, 1..=5, "Argument of --base-header-level must be 1-5")?;
             s.shift_heading_level_by = level - 1;
         }
-        Opt::TrackChanges => {
-            s.track_changes = match arg {
-                "accept" => TrackChanges::AcceptChanges,
-                "reject" => TrackChanges::RejectChanges,
-                "all" => TrackChanges::AllChanges,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --track-changes must be accept, reject, or all",
-                    ));
-                }
-            }
-        }
+        Opt::TrackChanges => s.track_changes = track_changes(arg)?,
         Opt::StripComments => s.strip_comments = bool_arg(opt, value)?,
         Opt::ReferenceLinks => s.reference_links = bool_arg(opt, value)?,
-        Opt::ReferenceLocation => {
-            s.reference_location = match arg {
-                "block" => ReferenceLocation::EndOfBlock,
-                "section" => ReferenceLocation::EndOfSection,
-                "document" => ReferenceLocation::EndOfDocument,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --reference-location must be block, section, or document",
-                    ));
-                }
-            }
-        }
+        Opt::ReferenceLocation => s.reference_location = reference_location(arg)?,
         Opt::FigureCaptionPosition => s.figure_caption_position = caption(opt, arg)?,
         Opt::TableCaptionPosition => s.table_caption_position = caption(opt, arg)?,
-        Opt::MarkdownHeadings => {
-            s.setext_headings = match arg {
-                "setext" => true,
-                "atx" => false,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --markdown-headings must be setext or atx",
-                    ));
-                }
-            }
-        }
+        Opt::MarkdownHeadings => s.setext_headings = setext_headings(arg)?,
         Opt::ListTables => s.list_tables = bool_arg(opt, value)?,
-        Opt::Listings => {
-            deprecated(env, "listings", "--syntax-highlighting=idiomatic");
-            if bool_arg(opt, value)? {
-                s.syntax_highlighting = "idiomatic".to_owned();
-            }
-        }
+        Opt::Listings => apply_listings(s, value, env)?,
         Opt::Incremental => s.incremental = bool_arg(opt, value)?,
-        Opt::SlideLevel => {
-            s.slide_level = Some(int_in(
-                arg,
-                0..=6,
-                "Argument of --slide-level must be a number between 0 and 6",
-            )?);
-        }
+        Opt::SlideLevel => s.slide_level = Some(slide_level(arg)?),
         Opt::SectionDivs => s.section_divs = bool_arg(opt, value)?,
         Opt::HtmlQTags => s.html_q_tags = bool_arg(opt, value)?,
-        Opt::EmailObfuscation => {
-            s.email_obfuscation = match arg {
-                "references" => ObfuscationMethod::ReferenceObfuscation,
-                "javascript" => ObfuscationMethod::JavascriptObfuscation,
-                "none" => ObfuscationMethod::NoObfuscation,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --email-obfuscation must be references, javascript, or none",
-                    ));
-                }
-            }
-        }
+        Opt::EmailObfuscation => s.email_obfuscation = email_obfuscation(arg)?,
         Opt::IdPrefix => s.identifier_prefix = arg.to_owned(),
-        Opt::TitlePrefix => {
-            s.variables
-                .push(("title-prefix".to_owned(), VarValue::Text(arg.to_owned())));
-            s.standalone = true;
-        }
+        Opt::TitlePrefix => apply_title_prefix(s, arg),
         Opt::Css => s.css.push(arg.to_owned()),
         Opt::EpubSubdirectory => s.epub_subdirectory = arg.to_owned(),
         Opt::EpubCoverImage => s.epub_cover_image = Some(arg.to_owned()),
@@ -605,28 +437,11 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
             deprecated(env, "epub-chapter-level", "--split-level");
             s.split_level = split_level(opt, arg)?;
         }
-        Opt::IpynbOutput => {
-            s.ipynb_output = match arg {
-                "all" => IpynbOutput::All,
-                "none" => IpynbOutput::None,
-                "best" => IpynbOutput::Best,
-                _ => {
-                    return Err(option_error(
-                        "Argument of --ipynb-output must be all, none, or best",
-                    ));
-                }
-            }
-        }
+        Opt::IpynbOutput => s.ipynb_output = ipynb_output(arg)?,
         Opt::Citeproc => s.filters.push(Filter::Citeproc),
         Opt::Bibliography => s.bibliography.push(arg.to_owned()),
         Opt::Csl => s.csl = Some(arg.to_owned()),
-        Opt::CitationAbbreviations => {
-            s.citation_abbreviations_options.push(arg.to_owned());
-            s.metadata.push((
-                "citation-abbreviations".to_owned(),
-                MetaValue::MetaString(arg.into()),
-            ));
-        }
+        Opt::CitationAbbreviations => apply_citation_abbreviations(s, arg),
         Opt::Natbib => s.cite_method = CiteMethod::Natbib,
         Opt::Biblatex => s.cite_method = CiteMethod::Biblatex,
         // Native mode also accepts the SVG math of ADR 31 (`mathsvg` or `svg`).
@@ -665,19 +480,7 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::Quiet => s.verbosity = Verbosity::Error,
         Opt::FailIfWarnings => s.fail_if_warnings = bool_arg(opt, value)?,
         Opt::Log => s.log_file = Some(arg.to_owned()),
-        Opt::Completion => {
-            let shell = match arg {
-                "bash" => Shell::Bash,
-                "zsh" => Shell::Zsh,
-                "fish" => Shell::Fish,
-                _ => {
-                    return Err(option_error(format!(
-                        "Unknown completion shell '{arg}'.  Expected one of: bash, zsh, fish."
-                    )));
-                }
-            };
-            return Ok(Step::Info(InfoCommand::Completion(shell)));
-        }
+        Opt::Completion => return Ok(Step::Info(InfoCommand::Completion(completion_shell(arg)?))),
         Opt::BashCompletion => {
             deprecated(env, "bash-completion", "--completion=bash");
             return Ok(Step::Info(InfoCommand::Completion(Shell::Bash)));
@@ -710,6 +513,249 @@ pub fn apply(settings: &mut Settings, action: &Action, env: &mut dyn Environment
         Opt::Help => return Ok(Step::Info(InfoCommand::Help)),
     }
     Ok(Step::Continue)
+}
+
+fn variable(arg: &str) -> (String, VarValue) {
+    let (key, value) = split_key_value(arg);
+    let value = value.map_or(VarValue::Text("true".to_owned()), |v| {
+        VarValue::Text(v.to_owned())
+    });
+    (key.to_owned(), value)
+}
+
+fn variable_json(arg: &str) -> Result<(String, VarValue)> {
+    let (key, value) = match split_key_value(arg) {
+        (key, Some(text)) => {
+            let json = parse_json(text).map_err(|message| {
+                option_error(format!("Could not parse '{text}' as JSON:\n{message}"))
+            })?;
+            (key, VarValue::Json(json))
+        }
+        (key, None) => (key, VarValue::Json(VarJson::Bool(true))),
+    };
+    Ok((key.to_owned(), value))
+}
+
+fn wrap_option(arg: &str) -> Result<WrapOption> {
+    Ok(match arg {
+        "auto" => WrapOption::WrapAuto,
+        "none" => WrapOption::WrapNone,
+        "preserve" => WrapOption::WrapPreserve,
+        _ => return Err(option_error("--wrap must be auto, none, or preserve")),
+    })
+}
+
+fn apply_number_offset(s: &mut Settings, arg: &str) -> Result<()> {
+    // Pandoc reads `[ARG]` as a list, so an empty argument is an empty list.
+    let mut offsets = Vec::new();
+    if !arg.trim().is_empty() {
+        for part in arg.split(',') {
+            let n = read_int(part)
+                .ok_or_else(|| option_error("could not parse argument of --number-offset"))?;
+            offsets.push(n);
+        }
+    }
+    s.number_offset = offsets;
+    // The option turns on numbering; the defaults key `number-offset` does not.
+    s.number_sections = true;
+    Ok(())
+}
+
+fn top_level_division(arg: &str) -> Result<TopLevelDivision> {
+    Ok(match arg {
+        "section" => TopLevelDivision::TopLevelSection,
+        "chapter" => TopLevelDivision::TopLevelChapter,
+        "part" => TopLevelDivision::TopLevelPart,
+        "default" => TopLevelDivision::TopLevelDefault,
+        _ => {
+            return Err(option_error(
+                "Argument of --top-level division must be section,  chapter, part, or default",
+            ));
+        }
+    })
+}
+
+fn eol(arg: &str) -> Result<Eol> {
+    Ok(match arg.to_ascii_lowercase().as_str() {
+        "crlf" => Eol::Crlf,
+        "lf" => Eol::Lf,
+        "native" => Eol::Native,
+        _ => {
+            return Err(option_error(
+                "Argument of --eol must be crlf, lf, or native",
+            ));
+        }
+    })
+}
+
+fn pdf_engine(arg: &str, native: bool) -> Result<String> {
+    // Native mode also accepts the built-in engine. Compat mode
+    // gives the error of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> for it.
+    let embedded = native && arg == weavon_pdf::EMBEDDED_ENGINE;
+    if !embedded {
+        weavon_pdf::validate_pdf_engine(arg).map_err(|err| {
+            if native
+                && let Error::Option(msg) = &err
+                && let Some(rest) = msg.strip_prefix("Argument of --pdf-engine must be one of\n")
+            {
+                Error::Option(
+                    format!(
+                        "Argument of --pdf-engine must be one of\n\t{}\n{rest}",
+                        weavon_pdf::EMBEDDED_ENGINE
+                    )
+                    .into(),
+                )
+            } else {
+                err
+            }
+        })?;
+    }
+    Ok(arg.to_owned())
+}
+
+fn apply_self_contained(
+    s: &mut Settings,
+    value: Option<&str>,
+    env: &mut dyn Environment,
+) -> Result<()> {
+    deprecated(env, "self-contained", "--embed-resources --standalone");
+    let on = bool_arg(Opt::SelfContained, value)?;
+    s.embed_resources = on;
+    s.self_contained = on;
+    Ok(())
+}
+
+fn request_header(arg: &str) -> (String, String) {
+    let (name, value) = split_key_value(arg);
+    (
+        name.to_owned(),
+        value.unwrap_or_default().trim_start().to_owned(),
+    )
+}
+
+fn typst_input(arg: &str) -> (String, String) {
+    // A name without `=` gets the value `true`, as in Pandoc.
+    let (key, value) = arg.split_once('=').unwrap_or((arg, "true"));
+    (key.to_owned(), value.to_owned())
+}
+
+fn code_classes(arg: &str) -> Vec<String> {
+    arg.split([' ', ','])
+        .filter(|class| !class.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn shift_heading_level_by(arg: &str) -> Result<i64> {
+    read_int(arg)
+        .ok_or_else(|| option_error("Argument of --shift-heading-level-by must be an integer"))
+}
+
+fn track_changes(arg: &str) -> Result<TrackChanges> {
+    Ok(match arg {
+        "accept" => TrackChanges::AcceptChanges,
+        "reject" => TrackChanges::RejectChanges,
+        "all" => TrackChanges::AllChanges,
+        _ => {
+            return Err(option_error(
+                "Argument of --track-changes must be accept, reject, or all",
+            ));
+        }
+    })
+}
+
+fn reference_location(arg: &str) -> Result<ReferenceLocation> {
+    Ok(match arg {
+        "block" => ReferenceLocation::EndOfBlock,
+        "section" => ReferenceLocation::EndOfSection,
+        "document" => ReferenceLocation::EndOfDocument,
+        _ => {
+            return Err(option_error(
+                "Argument of --reference-location must be block, section, or document",
+            ));
+        }
+    })
+}
+
+fn setext_headings(arg: &str) -> Result<bool> {
+    Ok(match arg {
+        "setext" => true,
+        "atx" => false,
+        _ => {
+            return Err(option_error(
+                "Argument of --markdown-headings must be setext or atx",
+            ));
+        }
+    })
+}
+
+fn apply_listings(s: &mut Settings, value: Option<&str>, env: &mut dyn Environment) -> Result<()> {
+    deprecated(env, "listings", "--syntax-highlighting=idiomatic");
+    if bool_arg(Opt::Listings, value)? {
+        s.syntax_highlighting = "idiomatic".to_owned();
+    }
+    Ok(())
+}
+
+fn slide_level(arg: &str) -> Result<i64> {
+    int_in(
+        arg,
+        0..=6,
+        "Argument of --slide-level must be a number between 0 and 6",
+    )
+}
+
+fn email_obfuscation(arg: &str) -> Result<ObfuscationMethod> {
+    Ok(match arg {
+        "references" => ObfuscationMethod::ReferenceObfuscation,
+        "javascript" => ObfuscationMethod::JavascriptObfuscation,
+        "none" => ObfuscationMethod::NoObfuscation,
+        _ => {
+            return Err(option_error(
+                "Argument of --email-obfuscation must be references, javascript, or none",
+            ));
+        }
+    })
+}
+
+fn apply_title_prefix(s: &mut Settings, arg: &str) {
+    s.variables
+        .push(("title-prefix".to_owned(), VarValue::Text(arg.to_owned())));
+    s.standalone = true;
+}
+
+fn ipynb_output(arg: &str) -> Result<IpynbOutput> {
+    Ok(match arg {
+        "all" => IpynbOutput::All,
+        "none" => IpynbOutput::None,
+        "best" => IpynbOutput::Best,
+        _ => {
+            return Err(option_error(
+                "Argument of --ipynb-output must be all, none, or best",
+            ));
+        }
+    })
+}
+
+fn apply_citation_abbreviations(s: &mut Settings, arg: &str) {
+    s.citation_abbreviations_options.push(arg.to_owned());
+    s.metadata.push((
+        "citation-abbreviations".to_owned(),
+        MetaValue::MetaString(arg.into()),
+    ));
+}
+
+fn completion_shell(arg: &str) -> Result<Shell> {
+    Ok(match arg {
+        "bash" => Shell::Bash,
+        "zsh" => Shell::Zsh,
+        "fish" => Shell::Fish,
+        _ => {
+            return Err(option_error(format!(
+                "Unknown completion shell '{arg}'.  Expected one of: bash, zsh, fish."
+            )));
+        }
+    })
 }
 
 /// Returns the filter for a name in the `filters` list of a defaults file: a

@@ -44,14 +44,32 @@ input. Sanitize the HTML before you serve it to other users, or show it in an
 isolated origin. A public conversion API needs request limits and a policy for
 the conversion options that clients can use.
 
-Weavon forbids Rust `unsafe` code outside the crates `weavon-lua`, `weavon-c`,
-`weavon-wasm` and `weavon-alloc`. The `weavon-lua` crate permits it at the
-audited Lua C foreign function interface, and ADRs 11 and 19 in the
+The workspace crates of Weavon forbid Rust `unsafe` code, except `weavon-lua`,
+`weavon-c`, `weavon-wasm` and `weavon-alloc`. The `weavon-lua` crate permits
+it at the audited Lua C foreign function interface, and ADRs 11 and 19 in the
 [architecture decisions](docs/ADR.md) describe that interface. The C ABI
 crate, `weavon-c`, permits audited `unsafe` code only where it reads and
 writes C pointers, and `weavon-wasm` permits audited `unsafe` code only at its
 linear-memory ABI boundary (ADR 29). `weavon-alloc` permits it only where it
 gives each allocation request to the system allocator (ADR 40).
+
+The Node.js addon in `bindings/node/native` is a separate Cargo project
+outside the workspace, so the workspace lints do not apply to it. Its bridge
+to the Node-API interface uses `unsafe` Rust. Third-party crates can also
+contain `unsafe` code, and `weavon-lua` compiles the C source of Lua 5.4.8
+and LPeg 1.1.0. The release gate checks the third-party crates of the
+workspace for known advisories with `cargo deny` and `cargo audit`.
+
+In native mode, Weavon looks for a `weavon.yaml` or `.weavon.yaml` file in
+the input folder and then in the parent folders. Weavon uses only the pure
+data settings of a file that it finds, until you run `weavon trust`. Each
+other setting needs trust, for example a filter or a PDF engine program.
+`--config PATH` loads the file that you name and trusts it for that run only.
+`--no-config` ignores project files, and `--sandbox` ignores `weavon.yaml`.
+The
+[project configuration](docs/NATIVE_FEATURES.md#project-configuration-with-weavonyaml)
+and [trust boundary](docs/NATIVE_FEATURES.md#trust-boundary-and-weavon-trust)
+sections give the full rules.
 
 ## Multi-tenant hardening
 
@@ -67,3 +85,12 @@ browser WebAssembly tabs.
   filters as of v0.2.0).
 - Enforce bounded step limits on LaTeX macro expansion (`Limits::max_macro_expansions`)
   and filter loops so that hostile macros cannot loop without end.
+
+## Check a download
+
+To check an archive that you downloaded, run the command in the
+[Quick install](README.md#quick-install) section of the README. The command
+compares the archive with `SHA256SUMS.txt` from the same release. A match
+shows that your copy is the same as the archive of the release. A match does
+not show who made the release. A person who can change the release can change
+the archive and `SHA256SUMS.txt` together.

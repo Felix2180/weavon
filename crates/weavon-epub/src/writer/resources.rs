@@ -27,7 +27,7 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    pub fn new(limit: u64, mode: CompatMode) -> Self {
+    pub(super) fn new(limit: u64, mode: CompatMode) -> Self {
         Self {
             media: Vec::new(),
             mapped: HashMap::new(),
@@ -36,7 +36,7 @@ impl Resources {
         }
     }
 
-    pub fn embed(&mut self, source: &str, context: &mut Context) -> Result<String> {
+    pub(super) fn embed(&mut self, source: &str, context: &mut Context) -> Result<String> {
         if let Some(value) = self.mapped.get(source) {
             return Ok(value.clone());
         }
@@ -69,7 +69,7 @@ impl Resources {
         Ok(url)
     }
 
-    pub fn add_media(&mut self, source: &str, fetched: Fetched) -> Result<()> {
+    pub(super) fn add_media(&mut self, source: &str, fetched: Fetched) -> Result<()> {
         self.charge(fetched.contents.len())?;
         // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> names the file from the type alone, for example
         // `file0.so` for `application/octet-stream`, and from the source
@@ -105,7 +105,7 @@ impl Resources {
         Ok(())
     }
 
-    pub fn charge(&mut self, size: usize) -> Result<()> {
+    pub(super) fn charge(&mut self, size: usize) -> Result<()> {
         self.remaining = self
             .remaining
             .checked_sub(size as u64)

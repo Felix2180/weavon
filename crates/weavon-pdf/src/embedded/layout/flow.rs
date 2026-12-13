@@ -291,22 +291,26 @@ impl<'d> Layout<'d, '_> {
         let mut child_style = style.clone();
         self.apply_classes(attr, &mut child_style);
         let div_style = self.resolve_div_style(attr);
-        if let Some(color) = div_style.text.color {
-            child_style.color = color;
-        }
-        if let Some(bold) = div_style.text.bold {
-            child_style.bold = bold;
-        }
-        if let Some(italic) = div_style.text.italic {
-            child_style.italic = italic;
-        }
-        if let Some(family) = &div_style.text.family {
-            child_style.mono = family.mono;
-            child_style.family = self.ts.fonts_mut().resolve_family(&family.names);
-        }
-        child_style.underline |= div_style.text.underline;
-        child_style.strike |= div_style.text.strike;
+        self.apply_text_style(&div_style.text, &mut child_style);
         self.flow_into(children, &child_style, depth + 1, out, measure)?;
         Ok(())
+    }
+
+    /// Applies the CSS text declarations `text` to `style`.
+    pub(super) fn apply_text_style(&mut self, text: &DivTextStyle, style: &mut RunStyle) {
+        if let Some(color) = text.color {
+            style.color = color;
+        }
+        if let Some(bold) = text.bold {
+            style.bold = bold;
+        }
+        if let Some(italic) = text.italic {
+            style.italic = italic;
+        }
+        if let Some(family) = &text.family {
+            style.set_family(self.ts.fonts_mut(), family);
+        }
+        style.underline |= text.underline;
+        style.strike |= text.strike;
     }
 }

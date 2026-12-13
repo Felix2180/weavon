@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Option<(Attr, usize)> {
+pub(crate) fn parse_attributes(s: &str, escapable: impl Fn(u8) -> bool) -> Option<(Attr, usize)> {
     let body = s.strip_prefix('{')?;
     let mut attr = Attr::default();
     let mut k = 0;
@@ -112,7 +112,7 @@ fn is_ident_byte(b: u8) -> bool {
 }
 
 impl<'a, 's> ColdInl<'_, 'a, 's> {
-    pub fn attrs_at(&mut self, from: usize) -> Option<(Attr, usize)> {
+    pub(crate) fn attrs_at(&mut self, from: usize) -> Option<(Attr, usize)> {
         if self.s.byte(from) != Some(b'{') {
             return None;
         }

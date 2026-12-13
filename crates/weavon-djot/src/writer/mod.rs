@@ -9,7 +9,7 @@ use weavon_ast::{
     QuoteType, Target,
 };
 use weavon_core::{
-    Context, Result, WrapOption, WriterOptions,
+    Context, FormatId, Result, WrapOption, WriterOptions,
     shared::{meta_context::meta_to_context, stringify},
 };
 use weavon_layout::{self as layout, Doc, Parts, Stream};
@@ -122,6 +122,18 @@ const fn other_bullet(bullet: char) -> char {
     if bullet == '-' { '+' } else { '-' }
 }
 
+/// The hard break that ends each line of a line block but the last.
+static HARD_BREAK: Inline = Inline::LineBreak;
+
+/// Tells whether `node` writes nothing but space at the end of a line.
+fn is_blank(node: &Inline) -> bool {
+    match node {
+        Inline::Space => true,
+        Inline::Str(text) => text.is_empty(),
+        _ => false,
+    }
+}
+
 impl<'a> Render<'a> {
     fn new(options: &'a WriterOptions, context: &Context) -> Self {
         Self {
@@ -200,11 +212,15 @@ impl<'a> Render<'a> {
             Block::LineBlock(lines) => {
                 let mut out = Vec::with_capacity(lines.len());
                 for (index, line) in lines.iter().enumerate() {
-                    let doc = self.inlines(line, next)?;
                     out.push(if index + 1 < lines.len() {
-                        doc + layout::literal("\\")
+                        let end = line
+                            .iter()
+                            .rposition(|node| !is_blank(node))
+                            .map_or(0, |last| last + 1);
+                        let line = line.get(..end).unwrap_or_default();
+                        self.inlines_then(line, next, Some(&HARD_BREAK))? + layout::literal("\\")
                     } else {
-                        doc
+                        self.inlines(line, next)?
                     });
                 }
                 layout::vcat(out) + layout::blankline()
@@ -385,6 +401,8 @@ impl<'a> Render<'a> {
         let hashes = layout::literal("#".repeat(level));
         let heading = if body.is_empty() {
             hashes
+        } else if matches!(nodes.first(), Some(Inline::SoftBreak)) {
+            hashes + layout::nowrap(layout::chomp(body))
         } else {
             hashes + layout::literal(" ") + layout::nowrap(layout::chomp(body))
         };
@@ -448,6 +466,16 @@ impl<'a> Render<'a> {
     }
 
     fn inlines(&mut self, nodes: &'a [Inline], depth: usize) -> Result<Doc> {
+        self.inlines_then(nodes, depth, None)
+    }
+
+    /// Renders `nodes`, which `then` follows in the output.
+    fn inlines_then(
+        &mut self,
+        nodes: &'a [Inline],
+        depth: usize,
+        then: Option<&'a Inline>,
+    ) -> Result<Doc> {
         self.depth(depth)?;
         let mut docs = Vec::with_capacity(nodes.len());
         let mut after_markup = false;
@@ -459,8 +487,19 @@ impl<'a> Render<'a> {
             .peekable();
         while let Some(group) = groups.next() {
             let Some(node) = group.first() else { continue };
-            let next_node = groups.peek().and_then(|group| group.first());
+            let next_node = groups.peek().and_then(|group| group.first()).or(then);
             if matches!(node, Inline::Space) && matches!(next_node, Some(Inline::LineBreak)) {
+                continue;
+            }
+            // A heading has no breakable spaces, so a soft break there drops
+            // the space before it and the soft break after it.
+            if self.in_heading
+                && matches!(
+                    (prev, node, next_node),
+                    (_, Inline::Space, Some(Inline::SoftBreak))
+                        | (Some(Inline::SoftBreak), Inline::SoftBreak, _)
+                )
+            {
                 continue;
             }
             if after_linebreak && matches!(node, Inline::SoftBreak) {
@@ -472,10 +511,7 @@ impl<'a> Render<'a> {
             } else if matches!(prev, None | Some(Inline::SoftBreak)) && starts_with_space(group) {
                 docs.push(layout::after_break("{}"));
             }
-            let trailing_dollar = !matches!(
-                next_node,
-                Some(Inline::Space | Inline::SoftBreak | Inline::LineBreak)
-            );
+            let trailing_dollar = !matches!(next_node, Some(Inline::Space));
             let doc = if matches!(node, Inline::Str(_)) {
                 let mut text = match group {
                     [Inline::Str(text)] => Cow::Borrowed(text.as_str()),
@@ -861,7 +897,7 @@ fn needs_braces(nodes: &[Inline]) -> bool {
 }
 
 fn is_raw_djot(format: &weavon_ast::Format) -> bool {
-    format.0 == "djot"
+    format.0 == FormatId::Djot
 }
 
 fn has_heading_at_most(block: &Block, level: i64) -> bool {

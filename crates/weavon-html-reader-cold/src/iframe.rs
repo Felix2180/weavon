@@ -4,14 +4,19 @@ use std::fmt::Write as _;
 
 use weavon_archive::media::decode_data_uri;
 use weavon_ast::{Attr, Block, Inline, Pandoc, Target, Text};
-use weavon_core::{Context, Error, Limits, LogMessage, ReaderOptions, Result};
+use weavon_core::{Context, ConversionLimits, Error, LogMessage, ReaderOptions, Result};
 
 /// The frames of an iframe include use more stack than one HTML block.
 const MAX_IFRAME_DEPTH: usize = 16;
 
 /// Callback used by [`Iframes`] to recursively parse fetched HTML documents.
-pub type ReadHtmlFn =
-    fn(&str, &str, &ReaderOptions, Limits, &mut Iframes<'_>) -> Result<(Pandoc, Vec<LogMessage>)>;
+pub type ReadHtmlFn = fn(
+    &str,
+    &str,
+    &ReaderOptions,
+    ConversionLimits,
+    &mut Iframes<'_>,
+) -> Result<(Pandoc, Vec<LogMessage>)>;
 
 /// Result of fetching and parsing an `<iframe>` source.
 pub struct Outcome {
@@ -78,8 +83,8 @@ impl<'a> Iframes<'a> {
         if self.active.iter().any(|url| url == src) {
             return Err(Error::Parse("the iframe includes itself".into()));
         }
-        let mut limits = self.context.limits;
-        let limit = limits.max_resource_size.min(self.remaining_bytes);
+        let mut limits = self.context.conversion_limits();
+        let limit = limits.limits.max_resource_size.min(self.remaining_bytes);
         let (bytes, mime) = if let Some(data) = src.strip_prefix("data:") {
             if data.contains(',') {
                 let (mime, bytes) = decode_data_uri(src, limit).ok_or_else(|| {
@@ -129,7 +134,7 @@ impl<'a> Iframes<'a> {
             if !input.is_empty() {
                 input.push('\n');
             }
-            limits.max_nesting_depth = depth;
+            limits.limits.max_nesting_depth = depth;
             self.active.push(src.into());
             // The spans of a frame document are not offsets of the input.
             let parsed = read_doc(&input, source_name, options, limits, self);

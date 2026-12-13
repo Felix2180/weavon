@@ -1,7 +1,7 @@
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Inline, MathType, QuoteType};
 use weavon_citeproc::parse_lang;
-use weavon_core::{Extension, LogMessage, WrapOption};
+use weavon_core::{Extension, FormatId, LogMessage, WrapOption};
 use weavon_layout::{Doc, cr, space, text};
 
 use super::{Format, Renderer, attribute, bookmark, code_text, escaped, span, tag};
@@ -205,7 +205,7 @@ impl Renderer<'_> {
                 let (_, inlines) = &**b;
                 self.inline_run(inlines, styles, depth + 1)?
             }
-            Inline::RawInline(b) if b.0.0 == "opendocument" => text(&b.1),
+            Inline::RawInline(b) if b.0.0 == FormatId::Opendocument => text(&b.1),
             Inline::RawInline(..) => Doc::default(),
             Inline::Span(b) => {
                 let (attr, inlines) = &**b;

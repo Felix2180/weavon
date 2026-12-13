@@ -9,14 +9,16 @@ use std::sync::Arc;
 
 use weavon_ast::{Attr, Block, Format, Inline, ListAttributes, Pandoc};
 use weavon_core::shared::show_char as quoted_character;
-use weavon_core::{Context, Error, Extensions, Reader, ReaderOptions, Result, Sources, Writer};
+use weavon_core::{
+    Context, Error, Extensions, FormatId, Reader, ReaderOptions, Result, Sources, Writer,
+};
 
 const HORIZONTAL_SPACE: [char; 2] = [' ', '\t'];
 const POD_SPACE: [char; 3] = [' ', '\t', '\n'];
 
 /// Returns the reader for a supported format.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "pod").then(|| Reader::Text(Arc::new(read)))
+    (format == FormatId::Pod).then(|| Reader::Text(Arc::new(read)))
 }
 
 /// Returns the writer for a supported format.

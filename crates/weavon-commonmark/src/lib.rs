@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use weavon_ast::{Meta, Pandoc};
-use weavon_core::{Context, Extension, Limits, Reader, ReaderOptions, Result, Sources};
+use weavon_core::{Context, Extension, FormatId, Limits, Reader, ReaderOptions, Result, Sources};
 
 pub(crate) use weavon_core::shared::FastHashMap;
 
@@ -125,7 +125,7 @@ impl Config {
     /// Returns the text of a raw element of `format`. With `strip_comments`, Pandoc
     /// removes each closed comment from the text of each raw `html` element, in one pass.
     pub(crate) fn raw_text(&self, format: &str, text: &str) -> weavon_ast::Text {
-        if !self.strip_comments || format != "html" {
+        if !self.strip_comments || format != FormatId::Html {
             return weavon_ast::Text::new(text);
         }
         let mut out = weavon_ast::Text::default();

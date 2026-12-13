@@ -75,11 +75,14 @@ fn text(bytes: &[u8]) -> String {
 /// finding of `weavon lint --diagnostics json`.
 fn lint(work: &Work, name: &str, source: &str) -> Vec<(String, u64, u64, u64, u64)> {
     work.write(name, source);
-    let out = run(
+    findings(
         work,
         &["lint", "--diagnostics", "json", "--fail-on", "never", name],
-        "",
-    );
+    )
+}
+
+fn findings(work: &Work, args: &[&str]) -> Vec<(String, u64, u64, u64, u64)> {
+    let out = run(work, args, "");
     assert!(out.status.success(), "{}", text(&out.stderr));
     let json: Value = serde_json::from_slice(&out.stdout).expect("JSON findings");
     json.as_array()
@@ -111,6 +114,33 @@ fn lint_findings_have_the_exact_range_of_their_node_in_markdown() {
     assert!(found.contains(&("W005".into(), 3, 11, 3, 16)), "{found:?}");
     // The column counts characters: the emoji is one column.
     assert!(found.contains(&("W005".into(), 7, 7, 7, 12)), "{found:?}");
+}
+
+#[test]
+fn lint_findings_keep_the_exact_range_of_their_node_after_an_include() {
+    let work = Work::new("lint-include");
+    work.write("part.md", "Part one.\n\nPart two.\n");
+    // The include puts two blocks in place of one, so the path of each
+    // later block changes. `Three` is also on line 6, so a text search finds
+    // the wrong place.
+    work.write(
+        "doc.md",
+        "::: {.include file=\"part.md\"}\n:::\n\n# One\n\nThree.\n\n### Three\n",
+    );
+    let found = findings(
+        &work,
+        &[
+            "lint",
+            "--diagnostics",
+            "json",
+            "--fail-on",
+            "never",
+            "-f",
+            "markdown+x_include",
+            "doc.md",
+        ],
+    );
+    assert_eq!(found, [("W001".into(), 8, 1, 8, 10)]);
 }
 
 #[test]

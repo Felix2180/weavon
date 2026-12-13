@@ -634,8 +634,12 @@ fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
             )),
         ],
     };
+    let mut endnotes = Meta::default();
+    endnotes
+        .0
+        .insert("pdf-notes".into(), MetaValue::MetaString("endnotes".into()));
     let academic = Pandoc {
-        meta: Meta::default(),
+        meta: endnotes,
         blocks: vec![
             Block::header(1, Attr::default(), words("Academic Methods")),
             Block::Para(vec![
@@ -757,7 +761,7 @@ fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
         (
             "latin_academic",
             academic,
-            "ac28e13bfa2abb809159ba5f11dfef3fa797ee959a76d54d4aaa0171678f4b36",
+            "d742e510090d72a07f3ee38c4d9d049f7a8e303e188dd48768902e3b1fb5c57f",
         ),
         (
             "latin_two_col",
@@ -767,7 +771,7 @@ fn non_cjk_latin_documents_are_byte_identical_and_100k_cjk_is_bounded() {
         (
             "latin_table",
             with_table,
-            "a296a98ea974de6eb919074132ae4fb997374d0f62814c7dfe21ac62366ccfc9",
+            "4716b3a0b5a6ef1c1bdaa6b8d91c641d238288f5d6bc56f354a351f58b5f4f63",
         ),
     ];
     for (name, doc, expected_sha256) in expected_hashes {
@@ -1400,6 +1404,8 @@ fn item13_endnotes_heading_uses_translated_term_from_terms_tsv() {
         let mut meta = Meta::default();
         meta.0
             .insert("lang".into(), MetaValue::MetaString(lang.into()));
+        meta.0
+            .insert("pdf-notes".into(), MetaValue::MetaString("endnotes".into()));
         let doc = Pandoc {
             meta,
             blocks: vec![Block::Para(vec![
@@ -1420,6 +1426,51 @@ fn item13_endnotes_heading_uses_translated_term_from_terms_tsv() {
                 "{lang}: English 'Notes' heading should not appear: {lines:?}"
             );
         }
+    }
+}
+
+#[test]
+fn the_reported_cjk_note_sits_at_the_foot_of_its_page() {
+    let mut compliance = Meta::default();
+    compliance
+        .0
+        .insert("title".into(), MetaValue::MetaString("Report".into()));
+    compliance
+        .0
+        .insert("lang".into(), MetaValue::MetaString("zh-CN".into()));
+    for meta in [Meta::default(), compliance] {
+        let doc = Pandoc {
+            meta,
+            blocks: vec![Block::Para(vec![
+                Inline::Str("正文".into()),
+                Inline::Note(vec![Block::Para(vec![Inline::Str("脚注内容".into())])]),
+            ])],
+        };
+        let (pdf, _) = render_with_synth_font(&doc, "正文脚注内容注", false, None);
+        let pages = inspect_pdf_pages(&pdf);
+        assert_eq!(pages.len(), 1);
+        let lines = &pages[0].0;
+        let texts: Vec<String> = lines.iter().map(VisualLine::text).collect();
+        let body = lines
+            .iter()
+            .find(|line| line.text().contains("正文"))
+            .unwrap();
+        let note = lines
+            .iter()
+            .find(|line| line.text().contains("脚注内容"))
+            .unwrap();
+        assert!(note.y < body.y, "{texts:?}");
+        assert!(
+            note.y > 72.0 && note.y - 72.0 < 8.5 * 1.4,
+            "the note ends at the bottom margin: {}",
+            note.y
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| matches!(text.trim(), "Notes" | "注")),
+            "no end section: {texts:?}"
+        );
     }
 }
 

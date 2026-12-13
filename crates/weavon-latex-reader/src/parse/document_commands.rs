@@ -215,9 +215,17 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let short = if self.bracket_gap().is_some_and(|(_, line_end)| line_end) {
             None
         } else {
-            self.bracket_inlines_untrimmed()?
+            self.inlines_until_bracket(false)?
         };
         self.skip_blank();
+        // Pandoc reads one token as the caption, and a `}` is not one.
+        match self.peek_raw() {
+            None => self.ends_inside("unexpected end of input")?,
+            Some(tok) if !self.native_features && tok.literal_kind() == Kind::Close => {
+                return Err(self.error_at(tok, "unexpected }"));
+            }
+            Some(_) => {}
+        }
         let long = self.argument_inlines_untrimmed()?;
         if let Some(float) = self.floats.last_mut() {
             float.caption = Some((short, long));
@@ -478,36 +486,13 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             return Ok(true);
         }
-        let depth = self.next_depth();
         self.bump();
         self.star();
         self.skip_options()?;
         let packages = self.argument_text()?;
         if self.field.is_none() {
-            let mut all_tokens = Vec::new();
-            let lhs = self.extensions.contains(Extension::LiterateHaskell);
-            for pkg in packages.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-                let mut path = Text::new(pkg);
-                if !pkg.ends_with(".sty") {
-                    path.push_str(".sty");
-                }
-                let remaining = self.max_input_bytes.saturating_sub(self.included_bytes);
-                if let Ok(bytes) = self.context.read_file_limited(&path, remaining) {
-                    self.included_bytes = self
-                        .included_bytes
-                        .checked_add(bytes.len())
-                        .filter(|&total| total <= self.max_input_bytes)
-                        .ok_or(Stop::InputLimit)?;
-                    let text = String::from_utf8_lossy(&bytes).replace('\r', "");
-                    let mut temp_pool = TextPool::with_max_bytes(self.max_input_bytes);
-                    let mut tokens = tokenize_for_include(&text, &mut temp_pool, lhs)?;
-                    self.pool
-                        .commit_source_tokens(&text, &temp_pool, &mut tokens)?;
-                    all_tokens.extend(tokens);
-                }
-            }
-            if !all_tokens.is_empty() {
-                self.push_tokens("usepackage", depth, all_tokens)?;
+            for package in packages.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                self.use_package(package)?;
             }
         }
         Ok(true)
@@ -611,43 +596,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         let raw = self.definition_raw();
         blocks.push(Block::raw_block(Format::new("latex"), raw));
         Ok(true)
-    }
-
-    fn unknown_block_command(&mut self, blocks: &mut Vec<Block>) -> R<bool> {
-        let need_raw = self.raw_tex() || (self.field.is_none() && self.context.records_info());
-        if need_raw {
-            self.start_record();
-        }
-        let mut consumed = Vec::new();
-        self.unknown_command_tokens(&mut consumed);
-        let raw = need_raw.then(|| self.stop_record());
-        let alone = matches!(
-            self.peek_raw().map(|tok| tok.kind()),
-            Some(Kind::Par | Kind::Newline)
-        );
-        if alone {
-            if let Some(raw) = raw {
-                if self.raw_tex() {
-                    let raw = if consumed
-                        .iter()
-                        .skip(1)
-                        .any(|tok| self.expands_raw_token(tok))
-                    {
-                        let expanded = self.expand_tokens(consumed)?;
-                        self.tokens_text(&expanded)
-                    } else {
-                        raw
-                    };
-                    blocks.push(Block::raw_block(Format::new("latex"), raw));
-                } else if self.field.is_none() && self.context.records_info() {
-                    let pos = self.position_of_next();
-                    self.context.report(LogMessage::SkippedContent(raw, pos));
-                }
-            }
-            return Ok(true);
-        }
-        self.unread(consumed);
-        Ok(false)
     }
 
     fn author_meta_value(&mut self) -> R<MetaValue> {
@@ -787,8 +735,32 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         Ok(())
     }
 
+    /// The file name of `\input name`, without braces. TeX reads it up to
+    /// a space, a line end or a command.
+    fn bare_file_name(&mut self) -> Text {
+        let mut name = Text::default();
+        while self
+            .peek_raw()
+            .is_some_and(|tok| matches!(tok.kind(), Kind::Letters | Kind::Other(_)))
+        {
+            if let Some(tok) = self.bump() {
+                name.push_str(self.tok_text(&tok));
+            }
+        }
+        name
+    }
+
     pub(super) fn include_file(&mut self, depth: u32, subfile: bool) -> R<()> {
-        let argument = self.argument_text_with(false, |tok| tok.kind() != Kind::Comment)?;
+        if self.native_features {
+            self.skip_spaces();
+        }
+        let argument = if self.native_features
+            && self.peek_raw().is_some_and(|tok| tok.kind() != Kind::Open)
+        {
+            self.bare_file_name()
+        } else {
+            self.argument_text_with(false, |tok| tok.kind() != Kind::Comment)?
+        };
         if self.field.is_some() {
             return Ok(());
         }
@@ -847,7 +819,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             tokens.drain(..begin);
         }
         self.pool
-            .commit_source_tokens(&text, &temp_pool, &mut tokens)?;
+            .commit_source_tokens(&path, &text, &temp_pool, &mut tokens)?;
         if tokens.last().is_some_and(|tok| tok.kind() == Kind::Newline) {
             let merge = {
                 let mut look = self.scan().peekable();
@@ -868,64 +840,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 tokens.push(self.synthetic(Kind::Par, "\n\n")?);
             }
         }
-        self.push_tokens(&path, depth, tokens)
-    }
-
-    /// The preamble after `\documentclass`: definitions and metadata count,
-    /// other content does not.
-    fn preamble(&mut self, blocks: &mut Vec<Block>) -> R<()> {
-        let outer = std::mem::replace(&mut self.in_preamble, true);
-        let preamble = self.preamble_items(blocks);
-        self.in_preamble = outer;
-        preamble
-    }
-
-    fn preamble_items(&mut self, blocks: &mut Vec<Block>) -> R<()> {
-        let mut rounds = Rounds::default();
-        loop {
-            self.round(&mut rounds)?;
-            let Some(kind) = self.peek_kind()? else {
-                if self.group_level > 0 {
-                    return self
-                        .ends_inside("unexpected end of input\nexpecting \\begin{document}");
-                }
-                return Ok(());
-            };
-            if kind == Kind::Word {
-                let name = self
-                    .peek_raw()
-                    .and_then(|tok| self.tok_word_cow(tok))
-                    .unwrap_or_default();
-                if name == "begin" && self.environment_name_ahead().as_deref() == Some("document") {
-                    return Ok(());
-                }
-                let mut ignored = Vec::new();
-                if is_definition(&name) && !self.is_active_definition(&name) {
-                    blocks.push(Block::raw_block(
-                        Format::new("latex"),
-                        self.definition_raw(),
-                    ));
-                    continue;
-                }
-                if name == "begin"
-                    && let Some(environment) = self.environment_name_ahead()
-                    && environment_class(&environment, false, self.native_features).kind
-                        == EnvironmentKind::FileContents
-                {
-                    self.known_environment(
-                        &environment,
-                        EnvironmentKind::FileContents,
-                        &mut ignored,
-                        false,
-                    )?;
-                    continue;
-                }
-                if self.block_command(&name, &mut ignored)? {
-                    continue;
-                }
-            }
-            self.nested(|parser| parser.inline(&mut Inlines::default(), Until::Paragraph))?;
-        }
+        let floor = self.pending.len();
+        self.push_tokens(&path, depth, tokens)?;
+        self.pending_origins.push((floor, Origin::Included));
+        Ok(())
     }
 
     /// Wraps the rest of the group in an element, for a declaration such as `\bf`.

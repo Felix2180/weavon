@@ -1,0 +1,96 @@
+name: Size
+
+# Measures the stripped dist binary of a base commit and a candidate commit on
+# each release target. Each commit builds with the steps of its own release
+# workflow. The job `collect` joins the record of each target in the artifact
+# `size-measurements`, which `size_ledger.py --probe NAME --measurements DIR` reads.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit, branch or tag"
+        required: true
+        default: "main"
+      candidate:
+        description: "Candidate commit, branch or tag"
+        required: true
+      features:
+        description: "Feature set of both builds"
+        required: true
+        default: "default"
+        type: choice
+        options: [default, next]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      BASE: ${{ inputs.base }}
+      CANDIDATE: ${{ inputs.candidate }}
+      FEATURES: ${{ inputs.features }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install musl toolchain
+        if: endsWith(matrix.target, '-unknown-linux-musl')
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build and measure the base and the candidate
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B tools/measure/size_compare.py --target "$TARGET" --base "$BASE" --candidate "$CANDIDATE" --features "$FEATURES" --out size
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: size-${{ matrix.target }}
+          path: size/
+          if-no-files-found: error
+
+  collect:
+    needs: [measure]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: size-*
+          path: size
+          merge-multiple: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: size-measurements
+          path: size/
+          if-no-files-found: error

@@ -16,6 +16,8 @@ Each pull request with a change that a user can see adds one fragment file to th
 
 Use a heading that `python3 tools/changelog/join.py --check` already prints, or use `Added`, `Changed`, `Fixed`, or `Removed`. One file can have more than one section.
 
+Write the text as [`AGENTS.md`](../AGENTS.md#text-style) tells. `join.py` stops when a fragment has an em dash, an en dash, an exclamation mark, a curly quote, a colon in the middle of a sentence, or a marketing word such as `hardened`. It does not check code spans, URLs, and HTML comments. A colon at the end of a paragraph can introduce a list. The release notes of a tag follow the same rules.
+
 ## Read and release the fragments
 
 - `python3 tools/changelog/join.py --check` prints the `[Unreleased]` text that the next release gets. The `[Unreleased]` lines of `CHANGELOG.md` come first, then the fragments in the order of their file names. The entries of one heading stay together under that heading.

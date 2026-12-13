@@ -125,6 +125,26 @@ impl Tagger {
         id
     }
 
+    /// Returns the element that takes a `/Note` for a call in the innermost
+    /// open element. The note follows that element in its parent, and a
+    /// table, a list or a link passes the note up to its own parent.
+    pub(super) fn note_parent(&self) -> usize {
+        let mut id = self
+            .elems
+            .get(self.top())
+            .map_or(DOCUMENT, |elem| elem.parent);
+        while let Some(elem) = self.elems.get(id)
+            && id != DOCUMENT
+            && matches!(
+                elem.tag,
+                "Table" | "THead" | "TBody" | "TFoot" | "TR" | "L" | "LI" | "Link" | "TOC" | "TOCI"
+            )
+        {
+            id = elem.parent;
+        }
+        id
+    }
+
     /// Opens an element again, for example a table cell after a page break.
     pub(super) fn push(&mut self, id: usize) {
         self.stack.push(id);
@@ -337,6 +357,7 @@ impl StructTree {
         let id_at = |slice: &[u32], i: usize| slice.get(i).copied().unwrap_or(0);
 
         let mut objects = Vec::new();
+        let mut note_ids = Vec::new();
         for (id, ((elem, &is_kept), &elem_id)) in self.elems.iter().zip(&kept).zip(&ids).enumerate()
         {
             if !is_kept {
@@ -352,6 +373,11 @@ impl StructTree {
                 id_at(&ids, elem.parent)
             };
             let mut body = format!("<< /Type /StructElem /S /{} /P {parent} 0 R", elem.tag);
+            if elem.tag == "Note" {
+                let note_id = format!("note-{}", note_ids.len() + 1);
+                let _ = write!(body, " /ID ({note_id})");
+                note_ids.push((note_id, elem_id));
+            }
             if let Some(page) = first_page {
                 let _ = write!(body, " /Pg {} 0 R", id_at(page_ids, page));
             }
@@ -407,10 +433,20 @@ impl StructTree {
             }
         }
         objects.push((parent_tree, format!("<< /Nums [{} ] >>", nums)));
+        note_ids.sort();
+        let id_tree = if note_ids.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<String> = note_ids
+                .iter()
+                .map(|(note_id, elem_id)| format!("({note_id}) {elem_id} 0 R"))
+                .collect();
+            format!(" /IDTree << /Names [{}] >>", names.join(" "))
+        };
         objects.push((
             root,
             format!(
-                "<< /Type /StructTreeRoot /K {} 0 R /ParentTree {parent_tree} 0 R /ParentTreeNextKey {next_key} >>",
+                "<< /Type /StructTreeRoot /K {} 0 R /ParentTree {parent_tree} 0 R /ParentTreeNextKey {next_key}{id_tree} >>",
                 id_at(&ids, DOCUMENT)
             ),
         ));
@@ -458,5 +494,81 @@ mod tests {
         );
         assert!(!bodies.iter().any(|body| body.contains("/S /Div")));
         assert!(bodies.iter().any(|body| body.contains("/Nums [ 0 [")));
+    }
+
+    fn tree_bodies(tagger: Tagger) -> Vec<(u32, String)> {
+        let mut next = 10;
+        let mut alloc = || {
+            next += 1;
+            next
+        };
+        tagger
+            .finish(1)
+            .objects(&mut alloc, &[5], &[], &|text| format!("({text})"))
+            .objects
+    }
+
+    #[test]
+    fn gives_each_note_an_id_in_a_sorted_id_tree() {
+        let mut tagger = Tagger::default();
+        let mut out = String::new();
+        for _ in 0..11 {
+            tagger.begin("Note");
+            tagger.mark(&mut out, 0, Mark::Content);
+            tagger.end();
+        }
+        tagger.close(&mut out);
+        let bodies = tree_bodies(tagger);
+        let note = |n: usize| {
+            bodies
+                .iter()
+                .find(|(_, body)| body.contains(&format!("/ID (note-{n})")))
+                .map(|(id, _)| *id)
+                .unwrap()
+        };
+        let root = &bodies.last().unwrap().1;
+        let names: Vec<String> = ["1", "10", "11", "2", "3", "4", "5", "6", "7", "8", "9"]
+            .iter()
+            .map(|n| format!("(note-{n}) {} 0 R", note(n.parse().unwrap())))
+            .collect();
+        assert!(
+            root.contains(&format!("/IDTree << /Names [{}] >>", names.join(" "))),
+            "{root}"
+        );
+    }
+
+    #[test]
+    fn a_note_follows_its_block_outside_table_and_list_structure() {
+        let mut tagger = Tagger::default();
+        let div = tagger.begin("Div");
+        tagger.begin("P");
+        assert_eq!(tagger.note_parent(), div);
+        tagger.end();
+        tagger.begin("Table");
+        let row = tagger.create("TR", tagger.top());
+        tagger.push(row);
+        tagger.begin("TD");
+        assert_eq!(tagger.note_parent(), div);
+        tagger.end();
+        tagger.end();
+        tagger.end();
+        tagger.begin("L");
+        tagger.begin("LI");
+        let body = tagger.begin("LBody");
+        tagger.begin("P");
+        assert_eq!(tagger.note_parent(), body);
+    }
+
+    #[test]
+    fn a_tree_without_notes_has_no_ids() {
+        let mut tagger = Tagger::default();
+        let mut out = String::new();
+        tagger.begin("P");
+        tagger.mark(&mut out, 0, Mark::Content);
+        tagger.end();
+        tagger.close(&mut out);
+        for (_, body) in tree_bodies(tagger) {
+            assert!(!body.contains("/ID") && !body.contains("/IDTree"), "{body}");
+        }
     }
 }

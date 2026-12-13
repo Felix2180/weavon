@@ -18,20 +18,6 @@ fn text(record: &Value, key: &str) -> Option<String> {
     record.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// Removes the parts of a Pandoc error that are recorded as I-CLI-06: the
-/// `pandoc: ` prefix and the GHC backtrace.
-fn without_ghc_parts(stderr: &str) -> String {
-    let stderr = stderr
-        .split("HasCallStack backtrace:")
-        .next()
-        .unwrap_or_default();
-    stderr
-        .lines()
-        .map(|line| line.strip_prefix("pandoc: ").unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 const DEV_NULL_AS_HEX: &str = "2f6465762f6e756c6c";
 
 #[test]
@@ -331,16 +317,11 @@ fn difference(
     } else {
         scrub_root(&raw_stdout, &root_text)
     };
-    let got = (
-        output.status.code().map(i64::from),
-        stdout,
-        without_ghc_parts(&stderr),
-        log,
-    );
+    let got = (output.status.code().map(i64::from), stdout, stderr, log);
     let expected = (
         record["exit"].as_i64(),
         expected_stdout,
-        without_ghc_parts(&text(record, "stderr").unwrap_or_default()),
+        text(record, "stderr").unwrap_or_default(),
         text(record, "log"),
     );
     (got != expected).then(|| {

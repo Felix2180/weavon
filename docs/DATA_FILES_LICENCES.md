@@ -201,7 +201,7 @@ and with each binary. The file contains:
 
 | Files | Licence | Text to ship | Copyright notice to ship |
 | --- | --- | --- | --- |
-| 59 MIT files | MIT | The MIT licence text (the text of <https://opensource.org/license/mit>) | The `Copyright` lines of the file (16 files have them) or the `author=` attribute (the other files). `julia.xml` and `stan.xml` have neither: name "the authors of the KDE syntax-highlighting project" and the source URL. |
+| 59 MIT files | MIT | The MIT licence text (the text of <https://opensource.org/license/mit>) | The `Copyright` lines of the file (16 files have them), the `Author:` line of its header comment (`haxe.xml`, `julia.xml` and `sas.xml`), or the `author=` attribute (the other files). `stan.xml` has none of them: name "the authors of the KDE syntax-highlighting project" and the source URL. |
 | `m4.xml` | BSD-3-Clause | The BSD-3-Clause text in the file header | "Copyright (c) 2011, Cybernetica AS" |
 | `purescript.xml` | BSD-3-Clause | The BSD-3-Clause text | "Copyright Gleb Popov" (from `author=`) |
 | `llvm.xml` | "LLVM Release License": the University of Illinois/NCSA Open Source License that LLVM used before 2019. It is not Apache-2.0 with the LLVM exception. | The NCSA licence text | "Copyright (c) LLVM Team" (from `author=`) |
@@ -238,6 +238,30 @@ package" means the optional package of decision D1.
 | 98 copyleft syntax definitions | Code blocks in these languages have no highlighting, or different highlighting. | (a) Data package with the LGPL, GPL and FDL files under their own licences (LGPL permits use from a program with a different licence when the files stay replaceable). (b) Load at run time from a KDE syntax-highlighting installation (`/usr/share/org.kde.syntax-highlighting/syntax/`) or from a skylighting checkout; the KDE versions can differ from the skylighting copies. (c) Ask the KDE authors to relicense to MIT. KDE asks for MIT for new files (carta's record says the same). |
 | 34 syntax definitions without a clear grant | The same as the row above, for C, JavaScript, Python, Lua, PHP, SQL and 28 other languages. | No package. See the section "Files with no licence grant". |
 | TeX math (`texmath`) | MathML, OMML and other math output need a new implementation. | Write a new converter from the manual and from black-box tests against the oracle. MIT crates (`math-core`, `pulldown-latex`) can give a parser, but their MathML is not the same as texmath output. |
+
+## Packs and model weights
+
+A pack is a file that Weavon downloads only when the user asks for it, for
+example with `weavon setup --fonts`. A pack is not in the program.
+`weavon help licenses` lists each pack with its licence.
+
+The licence of a pack must be Apache-2.0, BSD-2-Clause, BSD-3-Clause,
+CC0-1.0, MIT, MIT-0, OFL-1.1, Unicode-3.0 or Zlib. This rule also applies to
+model weights. An OpenRAIL licence, or a different licence
+that limits the use or the users, is not permitted.
+
+The gate check `licence-packs` (`python3 -I tools/measure/licence_scan.py packs`)
+compares this table with `FONT_PACKS` in `crates/weavon-data/src/fonts.rs`, and
+fails on a licence that is not in the list. The kind of a pack is `font` or
+`weights`, and the check fails on a row of a different form.
+
+| Pack | Kind | Content | Licence |
+| --- | --- | --- | --- |
+| `japanese` | font | Kosugi Regular | Apache-2.0 |
+| `chinese` | font | Chocolate Classical Sans Regular | OFL-1.1 |
+| `korean` | font | Nanum Gothic Regular | OFL-1.1 |
+| `arabic` | font | Droid Naskh Regular | Apache-2.0 |
+| `math` | font | STIX Two Math | OFL-1.1 |
 
 ## Decisions for the maintainers
 

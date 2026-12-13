@@ -1,77 +1,56 @@
-// Homepage behavior: demand-driven spring deck, GPU-composited benchmark race,
-// live WebAssembly converter, spec diorama, installers, section scroll spy,
-// and quick jump. Zero always-on idle loops, zero per-scroll layout reads.
-
 import { addCommands, copyText, paletteOpen, selectTab } from "./app.js";
-import { clamp, finePointer, onFrame, spring as S, springLive, stepSprings, wake } from "./physics.js";
+import { clamp, finePointer, isReduced, onSettle } from "./physics.js";
+import { fillOutline } from "./feedback.js";
+import { collapseDeck, layoutDeck, shuffleDeck } from "./deck.js";
 
 const $ = (selector, scope = document) => scope.querySelector(selector);
 const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
-const NS = "http://www.w3.org/2000/svg";
 const root = document.documentElement;
-const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const easeOut = (t) => 1 - Math.pow(1 - t, 4);
-const lerp = (a, b, t) => a + (b - a) * t;
 const fmt = (v, d) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const isDark = () => root.dataset.theme === "dark";
 const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 600));
-const stepAll = (list, dt) => stepSprings(list, dt, 0.015);
 
-function spawn(tag, attrs, parent) {
-  const el = document.createElementNS(NS, tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    el.setAttribute(key, value);
-  }
-  parent.append(el);
-  return el;
-}
-
-/* ---------- copy buttons ---------- */
-const copyHooks = [];
 for (const button of $$("[data-copy-target]")) {
   button.addEventListener("click", () => {
     const target = $(button.dataset.copyTarget);
-    copyText(button, target.dataset.fullCmd || target.textContent);
-    copyHooks.forEach((fn) => fn(button));
+    copyText(button, target.textContent);
+    if (button.closest("#heroTerm") && !isReduced()) shuffleDeck();
   });
 }
 
-/* ---------- radio groups and tab lists ---------- */
 function bindRadios(group, onPick) {
-  const buttons = $$("button", group);
-  buttons.forEach((b) => b.addEventListener("click", () => {
-    buttons.forEach((x) => x.setAttribute("aria-checked", String(x === b)));
-    onPick(b.dataset.k, b);
-  }));
+  const buttons = $$('[role="radio"]', group);
+  const select = (button) => {
+    for (const b of buttons) {
+      b.setAttribute("aria-checked", String(b === button));
+      b.tabIndex = b === button ? 0 : -1;
+    }
+  };
+  select($('[aria-checked="true"]', group));
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      select(button);
+      onPick(button.dataset.k, button);
+    });
+  }
+  group.addEventListener("keydown", (e) => {
+    const i = buttons.indexOf(e.target);
+    const next = { ArrowLeft: i - 1, ArrowUp: i - 1, ArrowRight: i + 1, ArrowDown: i + 1, Home: 0, End: buttons.length - 1 }[e.key];
+    if (i < 0 || next === undefined) return;
+    e.preventDefault();
+    const button = buttons[(next + buttons.length) % buttons.length];
+    button.focus();
+    button.click();
+  });
 }
 const onTab = (list, fn) => list.addEventListener("tabchange", (e) => fn(e.detail.tab));
 
-/* ---------- crisp rAF typewriter (tab switches only, never on initial load) ---------- */
-const typeRuns = new WeakMap();
-function typeInto(el, text) {
-  const run = (typeRuns.get(el) || 0) + 1;
-  typeRuns.set(el, run);
-  el.dataset.fullCmd = text;
-  if (reduce) {
-    el.textContent = text;
-    return;
-  }
-  const t0 = performance.now();
-  const dur = Math.min(240, Math.max(90, text.length * 4));
-  function step(now) {
-    if (typeRuns.get(el) !== run) {
-      return;
-    }
-    const k = Math.min(1, (now - t0) / dur);
-    el.textContent = text.slice(0, Math.ceil(text.length * k));
-    if (k < 1) {
-      requestAnimationFrame(step);
-    }
-  }
-  requestAnimationFrame(step);
+function showCommand(el, text) {
+  el.textContent = text;
+  if (isReduced()) return;
+  el.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 190, easing: "ease-out" });
 }
 
-/* ---------- installers ---------- */
 function installer(list, code, toggle) {
   let asPandoc = false;
   const current = () => $('[aria-selected="true"]', list);
@@ -80,9 +59,8 @@ function installer(list, code, toggle) {
     toggle.setAttribute("aria-disabled", pd ? "false" : "true");
     toggle.setAttribute("aria-checked", pd && asPandoc ? "true" : "false");
     const text = pd && asPandoc ? pd : current().dataset.cmd;
-    code.dataset.fullCmd = text;
     if (animate) {
-      typeInto(code, text);
+      showCommand(code, text);
     } else {
       code.textContent = text;
     }
@@ -106,441 +84,6 @@ const heroCmd = $("#heroCmd");
 installer($('[data-seg="hero"]'), heroCmd, $("#asPandoc"));
 installer($('[data-seg="inst"]'), $("#instCmd"), $("#instPd"));
 
-/* ---------- hero: five folded sheets on demand-driven springs ---------- */
-(function deckRuler() {
-  let d = "M40 434H580";
-  for (let x = 40; x <= 580; x += 20) {
-    d += `M${x} 434v${(x - 40) % 100 === 0 ? 9 : 4}`;
-  }
-  $("#deckRuler").setAttribute("d", d);
-})();
-const deckBox = $("#deckBox");
-const deck = $("#deck");
-const floorEl = $("#floor");
-const fmtSeg = $('[data-seg="fmt"]');
-const tickEl = $("#ticker");
-const cv = $("#fxcv");
-const ctx = cv.getContext("2d");
-const CX = 310, CY = 244, SW = 210, SH = 280, RAD = 520, ANG = [0, -9, 9, -17, 17];
-const D = { order: [0, 1, 2, 3, 4], spread: S(1, 140, 17), inside: false, px: CX, py: CY, ds: 1, drag: null, vis: true, collapse: 0, boostUntil: 0, rect: { left: 0, top: 0 } };
-const tStart = performance.now();
-const SS = $$(".sheet", deck).map((el, i) => {
-  const s = {
-    el, i, f: el.dataset.f, slot: -1, pend: i, pendAt: tStart + 20 + i * 35,
-    x: S(0, 220, 22), y: S(46, 220, 22), a: S(0, 220, 22), rx: S(0, 170, 17), ry: S(0, 170, 17), sc: S(0.95, 260, 20), fl: S(0, 140, 14), lift: S(0, 240, 20),
-  };
-  s.all = [s.x, s.y, s.a, s.rx, s.ry, s.sc, s.fl, s.lift];
-  el.style.zIndex = 10 - i;
-  return s;
-});
-const DECK_SPRINGS = [D.spread, ...SS.flatMap((s) => s.all)];
-let lastFs = "";
-
-function deckTargets(now) {
-  const sp = D.spread.x;
-  const col = D.collapse;
-  let pending = false;
-  for (const s of SS) {
-    if (s.pend != null) {
-      if (now >= s.pendAt) {
-        s.slot = s.pend;
-        s.pend = null;
-      } else {
-        pending = true;
-      }
-    }
-    if (s.slot < 0 || (D.drag && D.drag.s === s)) {
-      continue;
-    }
-    const k = s.slot;
-    const deg = ANG[k] * sp * (1 - col);
-    const th = (deg * Math.PI) / 180;
-    s.x.t = Math.sin(th) * RAD + col * k * 8;
-    s.y.t = (1 - Math.cos(th)) * RAD - col * k * 10;
-    s.a.t = deg;
-    let w = 0;
-    if (D.inside && !D.drag) {
-      const dx = D.px - (CX + s.x.x);
-      w = Math.exp((-dx * dx) / 9800);
-      s.ry.t = clamp(dx / SW, -1, 1) * 12;
-      s.rx.t = clamp((CY - D.py) / SH, -1, 1) * 8;
-    } else {
-      s.ry.t = 0;
-      s.rx.t = 0;
-    }
-    s.lift.t = (k === 0 ? -6 : -22) * w;
-  }
-  return pending;
-}
-function renderDeck() {
-  for (const s of SS) {
-    s.el.style.transform = `translate3d(${s.x.x.toFixed(2)}px,${(s.y.x + s.lift.x).toFixed(2)}px,0) rotate(${s.a.x.toFixed(3)}deg) perspective(1100px) rotateX(${s.rx.x.toFixed(2)}deg) rotateY(${(s.ry.x + s.fl.x).toFixed(2)}deg) scale(${s.sc.x.toFixed(4)})`;
-  }
-  const fs = (0.72 + 0.34 * D.spread.x * (1 - D.collapse)).toFixed(3);
-  if (fs !== lastFs) {
-    lastFs = fs;
-    floorEl.style.setProperty("--fs", fs);
-  }
-}
-function deckSnap() {
-  deckTargets(performance.now() + 1e5);
-  SS.forEach((s) => s.all.forEach((q) => { q.x = q.t; q.v = 0; }));
-  renderDeck();
-}
-let deckActive = false;
-onFrame((dt, now) => {
-  if (!D.vis) {
-    return false;
-  }
-  D.spread.t = (D.inside ? 1.28 : 1) * (now < D.boostUntil ? 1.14 : 1);
-  const pending = deckTargets(now);
-  const springsActive = stepAll(DECK_SPRINGS, dt);
-  for (const s of SS) {
-    if (s.fl.t >= 360 && !springLive(s.fl, 0.05)) {
-      s.fl.t %= 360;
-      s.fl.x = s.fl.t;
-    }
-  }
-  const fxActive = stepFx(dt);
-  const keep = pending || springsActive || fxActive || now < D.boostUntil || Boolean(D.drag);
-  if (keep !== deckActive) {
-    deckActive = keep;
-    for (const s of SS) {
-      s.el.style.willChange = keep ? "transform" : "";
-    }
-  }
-  renderDeck();
-  return keep;
-});
-new IntersectionObserver((entries) => {
-  for (const e of entries) {
-    D.vis = e.isIntersecting;
-    if (D.vis) {
-      wake();
-    }
-  }
-}).observe($("#hero"));
-
-/* live ticker */
-let tick = { ms: 0, x: 0, run: 0 };
-function writeTicker(io, tail) {
-  const b = document.createElement("b");
-  b.textContent = io;
-  tickEl.replaceChildren(b, ` · ${tail}`);
-}
-function setTicker(key) {
-  const data = $(`[data-k="${key}"]`, fmtSeg).dataset;
-  const run = ++tick.run;
-  if (data.note) {
-    writeTicker(data.io, data.note);
-    return;
-  }
-  const to = { ms: Number(data.ms), x: Number(data.x) };
-  const from = tick.ms ? { ms: tick.ms, x: tick.x } : to;
-  const t0 = performance.now();
-  (function step(now) {
-    if (run !== tick.run) {
-      return;
-    }
-    const e = reduce ? 1 : easeOut(Math.min(1, (now - t0) / 360));
-    tick.ms = lerp(from.ms, to.ms, e);
-    tick.x = lerp(from.x, to.x, e);
-    writeTicker(data.io, `${fmt(tick.ms, 2)} ms · ${fmt(tick.x, 1)}× faster`);
-    if (e < 1) {
-      requestAnimationFrame(step);
-    }
-  })(t0);
-}
-{
-  const first = $('[aria-selected="true"]', fmtSeg).dataset;
-  tick = { ms: Number(first.ms), x: Number(first.x), run: 0 };
-}
-
-let syncing = false;
-function bringFront(i, why) {
-  const order = D.order;
-  const now = performance.now();
-  if (order[0] === i) {
-    order.push(order.shift());
-  } else {
-    order.splice(order.indexOf(i), 1);
-    order.unshift(i);
-  }
-  order.forEach((si, k) => {
-    const s = SS[si];
-    s.el.style.zIndex = 10 - k;
-    if (k === 0) {
-      s.slot = 0;
-      s.pend = null;
-    } else {
-      s.pend = k;
-      s.pendAt = now + k * 35;
-    }
-  });
-  const front = SS[order[0]];
-  syncing = true;
-  selectTab($(`[data-k="${front.f}"]`, fmtSeg));
-  syncing = false;
-  setTicker(front.f);
-  if (reduce) {
-    deckSnap();
-    return;
-  }
-  front.fl.t += 360;
-  front.sc.v += 1.4;
-  burst(CX, CY - SH / 2 + 14, why === "copy" ? 18 : 26);
-  wake();
-}
-function wiggle() {
-  const front = SS[D.order[0]];
-  front.a.v += 140;
-  front.sc.v += 0.8;
-  wake();
-}
-onTab(fmtSeg, (tab) => {
-  if (syncing) {
-    return;
-  }
-  const s = SS.find((q) => q.f === tab.dataset.k);
-  if (D.order[0] !== s.i) {
-    bringFront(s.i, "pill");
-  } else {
-    wiggle();
-  }
-});
-
-/* drag, fling, click */
-function deckPoint(e) {
-  return { x: (e.clientX - D.rect.left) / D.ds, y: (e.clientY - (D.rect.top - scrollY)) / D.ds };
-}
-deckBox.addEventListener("pointerenter", (e) => {
-  if (e.pointerType === "touch" || !finePointer.matches) {
-    return;
-  }
-  const r = deckBox.getBoundingClientRect();
-  D.rect = { left: r.left, top: r.top + scrollY };
-}, { passive: true });
-deckBox.addEventListener("pointermove", (e) => {
-  const p = deckPoint(e);
-  D.px = p.x;
-  D.py = p.y;
-  const g = D.drag;
-  if (e.pointerType !== "touch" && finePointer.matches) {
-    D.inside = true;
-    wake();
-  } else if (!g) {
-    return;
-  }
-  if (!g || g.id !== e.pointerId) {
-    return;
-  }
-  wake();
-  const now = performance.now();
-  g.hist.push({ x: p.x, y: p.y, t: now });
-  while (g.hist.length > 6) {
-    g.hist.shift();
-  }
-  g.moved = Math.max(g.moved, Math.hypot(p.x - g.sx, p.y - g.sy));
-  g.s.x.t = p.x - g.ox;
-  g.s.y.t = p.y - g.oy;
-  const h0 = g.hist[0];
-  const span = Math.max(16, now - h0.t) / 1000;
-  g.vx = (p.x - h0.x) / span;
-  g.vy = (p.y - h0.y) / span;
-  g.s.a.t = clamp(g.vx * 0.012, -24, 24);
-  g.s.ry.t = clamp(g.vx * 0.01, -24, 24);
-  g.s.rx.t = clamp(-g.vy * 0.01, -24, 24);
-}, { passive: true });
-deckBox.addEventListener("pointerleave", () => {
-  D.inside = false;
-  wake();
-}, { passive: true });
-for (const s of SS) {
-  s.el.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || D.drag) {
-      return;
-    }
-    const r = deckBox.getBoundingClientRect();
-    D.rect = { left: r.left, top: r.top + scrollY };
-    s.y.x += s.lift.x;
-    s.y.t += s.lift.x;
-    s.lift.x = 0;
-    s.lift.t = 0;
-    s.lift.v = 0;
-    const p = deckPoint(e);
-    D.drag = { s, id: e.pointerId, ox: p.x - s.x.x, oy: p.y - s.y.x, sx: p.x, sy: p.y, moved: 0, vx: 0, vy: 0, hist: [{ x: p.x, y: p.y, t: performance.now() }] };
-    [s.x, s.y].forEach((q) => { q.k = 650; q.d = 46; });
-    s.sc.t = 1.05;
-    s.el.style.zIndex = 20;
-    wake();
-    try {
-      s.el.setPointerCapture(e.pointerId);
-    } catch {
-      // The pointer is gone.
-    }
-  }, { passive: true });
-  const end = (e) => {
-    const g = D.drag;
-    if (!g || g.s !== s || g.id !== e.pointerId) {
-      return;
-    }
-    D.drag = null;
-    [s.x, s.y].forEach((q) => { q.k = 220; q.d = 22; });
-    s.sc.t = 1;
-    const moved = g.moved > 6;
-    // A cancel means the browser took the gesture for a vertical scroll: settle back, keep the order.
-    if (e.type === "pointercancel") {
-      D.order.forEach((si, k) => { SS[si].el.style.zIndex = 10 - k; });
-      wake();
-      return;
-    }
-    if (moved) {
-      s.x.v += clamp(g.vx, -2600, 2600) * 0.6;
-      s.y.v += clamp(g.vy, -2600, 2600) * 0.6;
-    }
-    // On touch, a swipe to the right on the front sheet goes back one format.
-    // The net displacement gives the direction: the velocity tail flips after a pause or a jitter.
-    const p = deckPoint(e);
-    const dx = p.x - g.sx;
-    const back = e.pointerType !== "mouse" && moved && s.i === D.order[0] && dx > 0 && dx > Math.abs(p.y - g.sy);
-    bringFront(back ? D.order[D.order.length - 1] : s.i, moved ? "fling" : "click");
-  };
-  s.el.addEventListener("pointerup", end, { passive: true });
-  s.el.addEventListener("pointercancel", end, { passive: true });
-  s.el.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      bringFront(s.i, "key");
-    }
-  });
-}
-
-/* touch: a horizontal swipe anywhere on the deck cycles formats; vertical scroll stays native (pan-y) */
-let swipe = null;
-deckBox.addEventListener("pointerdown", (e) => {
-  swipe = e.pointerType === "mouse" || D.drag ? null : { id: e.pointerId, x: e.clientX, y: e.clientY };
-}, { passive: true });
-deckBox.addEventListener("pointerup", (e) => {
-  const g = swipe;
-  swipe = null;
-  if (!g || g.id !== e.pointerId) {
-    return;
-  }
-  const dx = e.clientX - g.x;
-  const dy = e.clientY - g.y;
-  if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-    bringFront(D.order[dx < 0 ? 0 : D.order.length - 1], "swipe");
-  }
-}, { passive: true });
-deckBox.addEventListener("pointercancel", () => { swipe = null; }, { passive: true });
-
-/* install box hover ripples the deck (fine hover pointers only); copy flips it */
-$("#heroTerm").addEventListener("pointerenter", (e) => {
-  if (reduce || e.pointerType === "touch" || !finePointer.matches) {
-    return;
-  }
-  D.boostUntil = performance.now() + 420;
-  D.order.forEach((si, k) => setTimeout(() => {
-    SS[si].y.v -= 140 + k * 25;
-    SS[si].a.v += (k % 2 ? 1 : -1) * 35;
-    wake();
-  }, k * 35));
-  wake();
-}, { passive: true });
-copyHooks.push((button) => {
-  if (button.closest("#heroTerm")) {
-    bringFront(D.order[0], "copy");
-  }
-});
-
-/* origami confetti */
-const FX = [];
-let fxW = 0, fxH = 0, dpr = 1, fxCol = "#080808", fxDirty = false;
-function sizeFx() {
-  const r = cv.getBoundingClientRect();
-  dpr = Math.min(2, devicePixelRatio || 1);
-  fxW = r.width;
-  fxH = r.height;
-  cv.width = Math.round(fxW * dpr);
-  cv.height = Math.round(fxH * dpr);
-}
-function burst(x, y, n) {
-  fxCol = getComputedStyle(deckBox).color;
-  const bx = x * D.ds + 60, by = y * D.ds + 60, k = Math.max(0.6, D.ds);
-  for (let i = 0; i < n; i++) {
-    const ang = ((-90 + (Math.random() - 0.5) * 150) * Math.PI) / 180;
-    const sp = (260 + Math.random() * 420) * k;
-    FX.push({ x: bx + (Math.random() - 0.5) * 60 * k, y: by, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, r: Math.random() * 6.28, vr: (Math.random() - 0.5) * 14, s: (3 + Math.random() * 4) * k, life: 1.0 + Math.random() * 0.6, ph: Math.random() * 6.28, kind: i % 3 });
-  }
-  wake();
-}
-function stepFx(dt) {
-  if (!FX.length && !fxDirty) {
-    return false;
-  }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, fxW, fxH);
-  fxDirty = FX.length > 0;
-  ctx.fillStyle = fxCol;
-  ctx.strokeStyle = fxCol;
-  ctx.lineWidth = 1.2;
-  const drag = Math.exp(-2.4 * dt);
-  for (let i = FX.length - 1; i >= 0; i--) {
-    const p = FX[i];
-    p.vy += 980 * dt;
-    p.vx *= drag;
-    p.vy *= drag;
-    p.vx += Math.sin(p.life * 9 + p.ph) * 60 * dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.r += p.vr * dt;
-    p.life -= dt;
-    if (p.life <= 0) {
-      FX.splice(i, 1);
-      continue;
-    }
-    ctx.globalAlpha = clamp(p.life / 0.4, 0, 1);
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(p.r);
-    ctx.scale(1, Math.cos(p.life * 7 + p.ph));
-    ctx.beginPath();
-    if (p.kind === 2) {
-      ctx.moveTo(-p.s, -p.s);
-      ctx.lineTo(p.s, -p.s);
-      ctx.lineTo(p.s, p.s);
-    } else {
-      ctx.moveTo(0, -p.s);
-      ctx.lineTo(p.s * 0.7, 0);
-      ctx.lineTo(0, p.s);
-      ctx.lineTo(-p.s * 0.7, 0);
-    }
-    ctx.closePath();
-    if (p.kind === 1) {
-      ctx.stroke();
-    } else {
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-  ctx.globalAlpha = 1;
-  return FX.length > 0;
-}
-function layoutDeck() {
-  const r = deckBox.getBoundingClientRect();
-  D.ds = r.width / 620;
-  D.rect = { left: r.left, top: r.top + scrollY };
-  deck.style.setProperty("--ds", D.ds.toFixed(4));
-  sizeFx();
-}
-layoutDeck();
-if (reduce) {
-  deckSnap();
-} else {
-  wake();
-}
-
-/* ---------- bench: GPU-composited race ---------- */
 const benchEl = $("#bench");
 const BENCH = JSON.parse(benchEl.dataset.bench);
 const wl = $("#wl");
@@ -551,7 +94,7 @@ const lanes = $$(".lane", lanesEl);
 const laneBars = lanes.map((lane) => $(".lbar", lane));
 const laneVals = lanes.map((lane) => $(".val", lane));
 const track0 = $(".track", lanes[0]);
-const bench = { mode: "time", w: Number($('[aria-checked="true"]', wl).dataset.i), run: 0, seen: false, racing: false, trackW: 0 };
+const bench = { mode: "time", w: Number($('[aria-checked="true"]', wl).dataset.i), visible: false, seen: false };
 const UNIT = { time: " ms", rss: " MiB", size: " MB" };
 const LABEL = { time: "faster than pandoc", rss: "less memory than pandoc", size: "smaller than pandoc" };
 
@@ -574,7 +117,6 @@ function values() {
   return BENCH.cases[bench.w].r.map((cell) => (cell ? cell[k] : null));
 }
 
-/* hover measurement ruler with cached track bounds (fine hover pointers only) */
 const mrule = document.createElement("div");
 mrule.className = "mrule";
 mrule.setAttribute("aria-hidden", "true");
@@ -621,146 +163,90 @@ lanesEl.addEventListener("pointerleave", () => {
   laneBounds = null;
 }, { passive: true });
 
+const wlAxes = $$(".wl-ax", wl);
+function centerWorkload() {
+  if (wl.scrollWidth <= wl.clientWidth) return;
+  const button = $('[aria-checked="true"]', wl).getBoundingClientRect();
+  const list = wl.getBoundingClientRect();
+  wl.scrollLeft += button.left - list.left + (button.width - list.width) / 2;
+}
 function syncList() {
-  wl.classList.toggle("off", bench.mode === "size");
+  const axis = wlAxes.find((ax) => ax.dataset.m === bench.mode);
+  const top = axis ? Number(axis.dataset.top) : 0;
+  wl.classList.toggle("off", !axis);
+  wlAxes.forEach((ax) => { ax.hidden = ax !== axis; });
   for (const b of $$("button", wl)) {
     const i = Number(b.dataset.i);
     b.setAttribute("aria-checked", i === bench.w ? "true" : "false");
-    b.tabIndex = bench.mode === "size" ? -1 : 0;
-    $("[data-r]", b).textContent = bench.mode === "size" ? "" : `${fmt(ratio(i, bench.mode), 1)}×`;
+    b.disabled = !axis;
+    b.tabIndex = axis && i === bench.w ? 0 : -1;
+    $("[data-r]", b).textContent = axis ? `${fmt(ratio(i, bench.mode), 1)}×` : "";
+    $(".wl-v", b).style.setProperty("--r", axis ? (ratio(i, bench.mode) / top).toFixed(4) : "0");
+  }
+  centerWorkload();
+}
+function stopRace() {
+  for (const bar of laneBars) {
+    for (const animation of bar.getAnimations()) animation.cancel();
   }
 }
-function runRace(instant) {
-  const token = ++bench.run;
-  bench.trackW = track0.clientWidth;
+
+function runRace() {
+  stopRace();
   const vals = values();
-  const max = Math.max(...vals.filter((v) => v != null));
-  const unit = UNIT[bench.mode];
-  const dec = bench.mode === "rss" ? 1 : 2;
-  const target = ratio(bench.w, bench.mode);
-  roLbl.textContent = LABEL[bench.mode];
-  const plan = vals.map((v) => (v == null ? null : { v, frac: v / max, dur: bench.mode === "time" ? Math.max(110, (v / max) * 1100) : 700 }));
-  lanes.forEach((lane, i) => {
-    lane.classList.remove("done");
-    lane.classList.toggle("na", plan[i] == null);
-    laneBars[i].style.transform = "scaleX(0)";
-    laneVals[i].textContent = plan[i] == null ? "n/a" : `0${unit}`;
-  });
-  if (reduce || instant) {
-    lanes.forEach((lane, i) => {
-      if (!plan[i]) {
-        return;
-      }
-      laneBars[i].style.transform = `scaleX(${Math.max(0.008, plan[i].frac).toFixed(4)})`;
-      laneVals[i].textContent = fmt(plan[i].v, dec) + unit;
-      lane.classList.add("done");
-    });
-    ro.textContent = `${fmt(target, 1)}×`;
-    return;
-  }
-  bench.racing = true;
-  laneBars.forEach((b) => { b.style.willChange = "transform"; });
-  const t0 = performance.now();
-  function frame(now) {
-    if (token !== bench.run) {
-      return;
+  const max = Math.max(...vals);
+  const { mode, w } = bench;
+  const digits = mode === "rss" ? 1 : 2;
+  roLbl.textContent = LABEL[mode];
+  ro.textContent = `${fmt(ratio(w, mode), 1)}×`;
+  vals.forEach((value, i) => {
+    const share = value / max;
+    const bar = laneBars[i];
+    const transform = `scaleX(${share})`;
+    bar.style.transform = transform;
+    laneVals[i].textContent = fmt(value, digits) + UNIT[mode];
+    if (!isReduced() && bench.visible) {
+      bar.animate([{ transform: "scaleX(0)" }, { transform }], {
+        duration: mode === "time" ? Math.max(110, share * 1100) : 700,
+        easing: mode === "time" ? "linear" : "ease-out",
+      });
     }
-    const elapsed = now - t0;
-    let live = false;
-    lanes.forEach((lane, i) => {
-      const p = plan[i];
-      if (!p) {
-        return;
-      }
-      const raw = Math.min(1, elapsed / p.dur);
-      const k = bench.mode === "time" ? raw : easeOut(raw);
-      const s = raw === 0 ? 0 : Math.max(0.006, p.frac * k);
-      laneBars[i].style.transform = `scaleX(${s.toFixed(4)})`;
-      laneVals[i].textContent = fmt(p.v * k, dec) + unit;
-      if (raw < 1) {
-        live = true;
-      } else {
-        lane.classList.add("done");
-      }
-    });
-    const rk = easeOut(Math.min(1, elapsed / 680));
-    ro.textContent = `${fmt(1 + (target - 1) * rk, 1)}×`;
-    if (live || rk < 1) {
-      requestAnimationFrame(frame);
-    } else {
-      bench.racing = false;
-      laneBars.forEach((b) => { b.style.willChange = ""; });
-    }
-  }
-  requestAnimationFrame(frame);
-}
-for (const b of $$("button", wl)) {
-  b.addEventListener("click", () => {
-    bench.w = Number(b.dataset.i);
-    syncList();
-    runRace();
   });
 }
+
+bindRadios(wl, (_, button) => {
+  bench.w = Number(button.dataset.i);
+  centerWorkload();
+  runRace();
+});
 bindRadios($('[data-seg="metric"]'), (k) => {
   bench.mode = k;
   syncList();
   runRace();
 });
-$("#replay").addEventListener("click", () => runRace());
+$("#replay").addEventListener("click", runRace);
+onSettle(stopRace);
 syncList();
-runRace(true);
-new IntersectionObserver((entries, observer) => {
+new IntersectionObserver((entries) => {
   for (const e of entries) {
-    if (e.isIntersecting && !bench.seen) {
+    bench.visible = e.isIntersecting;
+    if (!bench.visible) stopRace();
+    else if (!bench.seen) {
       bench.seen = true;
+      wl.classList.add("drawn");
       runRace();
-      observer.disconnect();
     }
   }
-}, { threshold: 0.35 }).observe(lanesEl);
+}).observe(lanesEl);
 
-/* ---------- try: pipeline and live WebAssembly converter ---------- */
-const pipeFx = $("#pipeFx");
-let lastPacket = 0;
-function ping(id) {
-  const n = $(id);
-  n.classList.remove("ping");
-  requestAnimationFrame(() => n.classList.add("ping"));
-}
-function packet() {
-  const now = performance.now();
-  if (reduce || now - lastPacket < 120) {
-    return;
-  }
-  lastPacket = now;
-  const c = spawn("circle", { r: 4, class: "pkt" }, pipeFx);
-  c.animate([
-    { transform: "translate(146px,25px) scale(0)" },
-    { transform: "translate(162px,25px) scale(1)", offset: 0.06 },
-    { transform: "translate(300px,25px) scale(1)", offset: 0.42 },
-    { transform: "translate(320px,25px) scale(1.8)", offset: 0.5 },
-    { transform: "translate(340px,25px) scale(1)", offset: 0.58 },
-    { transform: "translate(478px,25px) scale(1)", offset: 0.94 },
-    { transform: "translate(496px,25px) scale(0)" },
-  ], { duration: 900, easing: "linear" }).onfinish = () => c.remove();
-  ping("#nIn");
-  setTimeout(() => ping("#nAst"), 440);
-  setTimeout(() => ping("#nOut"), 840);
-}
+let pipeArt = null;
 const tryTabs = $("#tryTabs");
 const tryCmd = $("#tryCmd");
+const outKind = () => $(".tab-panel:not([hidden]) .tpane:last-child .pane-h", $("#try")).firstChild.textContent.split(".").pop();
 onTab(tryTabs, (tab) => {
-  typeInto(tryCmd, $(`#${tab.getAttribute("aria-controls")}`).dataset.cmd);
-  packet();
+  showCommand(tryCmd, $(`#${tab.getAttribute("aria-controls")}`).dataset.cmd);
+  pipeArt?.feed();
 });
-new IntersectionObserver((entries, observer) => {
-  for (const e of entries) {
-    if (e.isIntersecting) {
-      packet();
-      observer.disconnect();
-    }
-  }
-}, { threshold: 0.55 }).observe($("#pipe"));
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function mdInline(s) {
@@ -851,6 +337,7 @@ async function startWasm() {
   }
   wasmState = "loading";
   wbStatus.textContent = "loading wasm";
+  pipeArt?.busy(true);
   const mod = await loadModule();
   try {
     await mod.loadWeavon();
@@ -860,10 +347,12 @@ async function startWasm() {
     wasmState = "idle";
     wbStatus.textContent = "js preview";
   }
+  pipeArt?.busy(false);
 }
 let typing = 0;
 wbInput.addEventListener("input", () => {
-  packet();
+  pipeArt?.nudge();
+  pipeArt?.feed();
   startWasm();
   clearTimeout(typing);
   typing = setTimeout(convert, wbInput.value.length > 50000 ? 120 : 0);
@@ -884,7 +373,6 @@ idle(() => {
   }
 });
 
-/* ---------- spec: command comparison ---------- */
 const MODES = JSON.parse($("#modes").dataset.modes);
 const modeBody = $("#modeBody");
 bindRadios($('[data-seg="mode"]'), (k) => {
@@ -902,120 +390,26 @@ bindRadios($('[data-seg="mode"]'), (k) => {
   }));
 });
 
-/* ---------- spec: diorama (demand-driven, pure SVG eye math) ---------- */
-(function ticks() {
-  let t = "";
-  for (let y = 24; y <= 416; y += 16) {
-    t += `M16 ${y}h${y % 64 === 24 ? 8 : 4}`;
-  }
-  $("#dioTicks").setAttribute("d", t);
-})();
-const dio = $("#dio");
-const scenes = $$(".vg", dio);
 const srows = $$(".srow");
 const rowsEl = $("#rows");
-const CARDS = $$("#fan .card");
-const NODES = $$("#hubNodes > g").map((g) => ({ g, x: Number(g.dataset.x), y: Number(g.dataset.y), sx: Number(g.dataset.sx), sy: Number(g.dataset.sy) }));
-const PACKETS = $$("#packets > path");
-const stampEl = $("#stamp");
-const stampShadow = $("#stampSh");
-const imprint = $$("#imprint .d-ln");
-const pct = $("#pct");
-const pressPage = $("#pressPage");
-const gearA = $("#gearA");
-const gearB = $("#gearB");
-const braceL = $("#braceL");
-const braceR = $("#braceR");
-const orbBack = $("#orbBack");
-const orbFront = $("#orbFront");
-const C12 = Math.cos((-12 * Math.PI) / 180);
-const S12 = Math.sin((-12 * Math.PI) / 180);
+let dioArt = null;
+const paperObserver = new IntersectionObserver((entries) => {
+  if (!entries.some((e) => e.isIntersecting)) {
+    return;
+  }
+  paperObserver.disconnect();
+  import("./paper.js").then((paper) => {
+    pipeArt = paper.pipe($("#pipe"), outKind);
+    dioArt = paper.diorama($("#dio"), (s) => srows.forEach((r, i) => {
+      r.classList.toggle("on", i === s);
+      r.setAttribute("aria-pressed", String(i === s));
+    }));
+    onScroll();
+  });
+}, { rootMargin: "480px 0px" });
+paperObserver.observe($("#try"));
+paperObserver.observe($("#spec"));
 
-function orbitPoint(a) {
-  const x = 124 * Math.cos(a);
-  const y = 34 * Math.sin(a);
-  return [220 + x * C12 - y * S12, 190 + x * S12 + y * C12, Math.sin(a)];
-}
-function placeBrace(el, a) {
-  const p = orbitPoint(a);
-  const parent = p[2] > 0 ? orbFront : orbBack;
-  if (el.parentNode !== parent) {
-    parent.append(el);
-  }
-  el.setAttribute("transform", `translate(${p[0].toFixed(1)} ${p[1].toFixed(1)}) scale(${(0.78 + 0.15 * (p[2] + 1)).toFixed(3)})`);
-  return p;
-}
-let stage = -1;
-function drawScene(v) {
-  const s = clamp(Math.floor(v), 0, 4);
-  const t = clamp(v - s, 0, 1);
-  const e = easeOut(t);
-  if (s !== stage) {
-    stage = s;
-    scenes.forEach((g) => g.classList.toggle("on", Number(g.dataset.s) === s));
-    srows.forEach((r, i) => r.classList.toggle("on", i === s));
-  }
-  if (s === 0) {
-    CARDS.forEach((g, i) => g.setAttribute("transform", `rotate(${((i - 2) * (9 + 12 * e)).toFixed(2)} 220 330)`));
-  } else if (s === 1) {
-    const press = t < 0.45 ? easeOut(t / 0.45) : 1 - easeOut(clamp((t - 0.55) / 0.45, 0, 1)) * 0.75;
-    stampEl.setAttribute("transform", `translate(0 ${lerp(-44, 112, press).toFixed(1)})`);
-    stampShadow.setAttribute("transform", `translate(220 252) scale(${(0.3 + 0.7 * press).toFixed(3)}) translate(-220 -252)`);
-    const ink = clamp((t - 0.38) / 0.3, 0, 1);
-    imprint.forEach((p) => { p.style.strokeDashoffset = (1 - ink).toFixed(3); });
-    pct.setAttribute("transform", `translate(0 ${((1 - ink) * 8).toFixed(1)})`);
-  } else if (s === 2) {
-    const a = t * Math.PI * 2 + 0.6;
-    placeBrace(braceL, a);
-    placeBrace(braceR, a + Math.PI);
-  } else if (s === 3) {
-    pressPage.setAttribute("transform", `translate(0 ${((1 - e) * 160).toFixed(1)})`);
-    gearA.setAttribute("transform", `rotate(${(t * 540).toFixed(1)} 146 279)`);
-    gearB.setAttribute("transform", `rotate(${(-t * 540).toFixed(1)} 294 279)`);
-  } else {
-    PACKETS.forEach((c, i) => {
-      const f = (t * 2.4 + i * 0.2) % 1;
-      const n = NODES[i];
-      const sc = f < 0.08 ? f / 0.08 : f > 0.9 ? (1 - f) / 0.1 : 1;
-      c.setAttribute("transform", `translate(${lerp(n.sx, n.x, f).toFixed(1)} ${lerp(n.sy, n.y, f).toFixed(1)}) scale(${sc.toFixed(3)})`);
-      const pulse = 1 + 0.12 * Math.max(0, 1 - Math.abs(f - 0.95) * 12);
-      n.g.setAttribute("transform", `translate(${n.x} ${n.y}) scale(${pulse.toFixed(3)}) translate(${-n.x} ${-n.y})`);
-    });
-  }
-}
-const dioV = S(0.6, 110, 19);
-let dioVisible = false;
-let lastDioX = -1;
-function scene(s, t) {
-  dioV.t = s + t;
-  if (reduce) {
-    drawScene(dioV.t);
-  } else if (dioVisible) {
-    wake();
-  }
-}
-onFrame((dt) => {
-  if (!dioVisible) {
-    return false;
-  }
-  const active = stepAll([dioV], dt);
-  if (Math.abs(dioV.x - lastDioX) > 0.0005) {
-    lastDioX = dioV.x;
-    drawScene(dioV.x);
-  }
-  return active;
-});
-new IntersectionObserver((entries) => {
-  for (const e of entries) {
-    dioVisible = e.isIntersecting;
-    if (dioVisible) {
-      wake();
-    }
-  }
-}).observe(dio);
-drawScene(0.6);
-
-/* ---------- reveals (IntersectionObserver only, zero per-scroll reads) ---------- */
 for (const h of $$(".h2")) {
   const text = h.textContent;
   h.setAttribute("aria-label", text);
@@ -1039,7 +433,6 @@ const revealer = new IntersectionObserver((entries) => {
 }, { rootMargin: "0px 0px -6% 0px" });
 reveals.forEach((el) => revealer.observe(el));
 
-/* ---------- scroll choreography (pure cached arithmetic, ZERO layout reads) ---------- */
 const topbar = $(".topbar");
 const bands = $$(".slab").filter((b) => !b.closest(".hero-copy") && b.id !== "modes");
 const outline = $("#outline");
@@ -1049,9 +442,8 @@ const sections = ["hero", "v03", "bench", "try", "spec", "install"].map((id) => 
 let activeSection = "";
 let topInv = null;
 let dockInv = null;
-let lastFill = "";
 
-const L = { vh: innerHeight, max: 0, bands: [], sections: [], rowsTop: 0, rowsH: 1, outlineTop: 0 };
+const L = { vh: innerHeight, max: 0, bands: [], sections: [], rowsTop: 0, rowsH: 1, anchor: 0, outlineTop: 0 };
 function measureLayout() {
   const sy = scrollY;
   L.vh = innerHeight;
@@ -1064,8 +456,10 @@ function measureLayout() {
   const rr = rowsEl.getBoundingClientRect();
   L.rowsTop = rr.top + sy;
   L.rowsH = Math.max(1, rr.height);
+  const art = $(".spec-art").getBoundingClientRect();
+  L.anchor = art.left < rr.left ? L.vh * 0.55 : (L.vh + art.height + topbar.offsetHeight) / 2;
   L.outlineTop = outline.getBoundingClientRect().top + sy;
-  bench.trackW = track0.clientWidth;
+  laneBounds = null;
 }
 
 function setActive(id) {
@@ -1096,27 +490,13 @@ function onScroll() {
     dock.classList.toggle("inv", nextDock);
   }
 
-  if (D.vis) {
-    const nextCol = clamp(sy / (vh * 0.75), 0, 1);
-    if (Math.abs(nextCol - D.collapse) > 0.001) {
-      D.collapse = nextCol;
-      wake();
-    }
-  }
+  collapseDeck(sy, vh);
 
-  if (dioVisible) {
-    const p = (sy + vh * 0.55 - L.rowsTop) / L.rowsH;
-    const s = clamp(Math.floor(p * 5), 0, 4);
-    scene(s, clamp(p * 5 - s, 0, 1));
-  }
+  dioArt?.progress(((sy + L.anchor - L.rowsTop) / L.rowsH) * srows.length);
 
   const orTop = L.outlineTop - sy;
   if (orTop < vh + 100 && orTop > -vh) {
-    const fill = `${(clamp((vh - orTop) / (vh * 0.7), 0, 1) * 100).toFixed(1)}%`;
-    if (fill !== lastFill) {
-      lastFill = fill;
-      outline.style.setProperty("--fill", fill);
-    }
+    fillOutline(outline, isReduced() ? 1 : clamp((vh - orTop) / (vh * 0.7), 0, 1));
   }
 
   const probe = sy + vh * 0.45;
@@ -1142,9 +522,11 @@ addEventListener("scroll", () => {
 let resizeTimer = 0;
 function relayout() {
   layoutDeck();
+  centerWorkload();
   measureLayout();
   onScroll();
 }
+new ResizeObserver(() => { measureLayout(); onScroll(); }).observe($("main"));
 addEventListener("resize", () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(relayout, 120);
@@ -1155,18 +537,23 @@ document.addEventListener("contentvisibilityautostatechange", () => {
   measureLayout();
   onScroll();
 }, { capture: true, passive: true });
+onSettle(onScroll);
 setActive("hero");
 measureLayout();
 onScroll();
 
-/* ---------- spec rows: a tap scrolls the diorama to that stage ---------- */
-$$(".srow", rowsEl).forEach((row, i, rows) => row.addEventListener("click", () => {
-  const y = L.rowsTop + ((i + 0.5) / rows.length) * L.rowsH - L.vh * 0.55;
-  scrollTo({ top: Math.max(0, y), behavior: reduce ? "auto" : "smooth" });
-}));
+srows.forEach((row, i) => {
+  const select = (behavior) => {
+    const y = L.rowsTop + ((i + 0.5) / srows.length) * L.rowsH - L.anchor;
+    scrollTo({ top: Math.max(0, y), behavior });
+  };
+  row.addEventListener("focus", () => {
+    if (row.matches(":focus-visible")) select("instant");
+  });
+  row.addEventListener("click", () => select(isReduced() ? "instant" : "smooth"));
+});
 
-/* ---------- quick jump: the shared palette in app.js plus the homepage commands ---------- */
-const go = (id) => document.getElementById(id)?.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
+const go = (id) => document.getElementById(id)?.scrollIntoView({ behavior: isReduced() ? "auto" : "smooth" });
 addCommands([
   { t: "v0.3", k: "1", f: () => go("v03") },
   { t: "bench", k: "2", f: () => go("bench") },
@@ -1174,8 +561,8 @@ addCommands([
   { t: "spec", k: "4", f: () => go("spec") },
   { t: "install", k: "5", f: () => go("install") },
   { t: "replay bench", k: "r", f: () => { go("bench"); runRace(); } },
-  { t: "shuffle format deck", f: () => { go("hero"); setTimeout(() => bringFront(D.order[0], "cmd"), 260); } },
-  { t: "copy install command", f: () => copyText($("#heroTerm .copy"), heroCmd.dataset.fullCmd || heroCmd.textContent) },
+  { t: "shuffle format deck", f: () => { go("hero"); shuffleDeck(); } },
+  { t: "copy install command", f: () => copyText($("#heroTerm .copy"), heroCmd.textContent) },
 ]);
 addEventListener("keydown", (e) => {
   const tag = (e.target.tagName || "").toLowerCase();

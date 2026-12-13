@@ -18,7 +18,9 @@
 //!     output-file: book.pdf
 //! ```
 //!
-//! [`ResolvedConfig::split`] divides the settings into [`DataConfig`], the
+//! [`ResolvedConfig`] holds the settings of the 0.3.0 API, and
+//! [`ExtendedConfig`] adds the native settings that came after it.
+//! [`ExtendedConfig::split`] divides the settings into [`DataConfig`], the
 //! values that a file that the user did not trust can set, and
 //! [`TrustedConfig`], the values that need trust. The division is about
 //! values. For example, `to: html` is data, and `to: custom.lua` runs a
@@ -51,6 +53,45 @@ pub const CONFIG_FILE_NAMES: &[&str] = &["weavon.yaml", ".weavon.yaml"];
 
 /// The largest size of a project file, in bytes.
 const MAX_CONFIG_BYTES: usize = 4 << 20;
+
+/// The keys that need trust with each value. A project file that the user
+/// did not trust gives none of them. Other keys, for example `to` and
+/// `pdf-engine`, need trust only for some values, see
+/// [`ResolvedConfig::unsafe_keys_present`].
+pub const UNSAFE_KEYS: &[&str] = &[
+    "filters",
+    "lua-filters",
+    "output-file",
+    "output-dir",
+    "reference-doc",
+    "csl",
+    "bibliography",
+    "template",
+    "css",
+    "include-in-header",
+    "syntax-definitions",
+    "variables",
+    "base-url",
+    "clean",
+    "main-content",
+    "emit-llms-txt",
+    "optimize-assets",
+    "max-image-width",
+];
+
+/// The template variables that put raw text in the output, for example a
+/// `<script>` element in the HTML head.
+pub const RAW_TEMPLATE_KEYS: &[&str] = &["header-includes", "include-before", "include-after"];
+
+const RAW_VARIABLE_KEYS: &[&str] = &[
+    "variables.header-includes",
+    "variables.include-before",
+    "variables.include-after",
+];
+
+/// The PDF engine that runs no program. A project file that the user did
+/// not trust can select only this engine.
+pub const EMBEDDED_PDF_ENGINE: &str = "embedded";
 
 /// A project file, read one time. The program parses these bytes and no
 /// other copy of the file.
@@ -96,10 +137,10 @@ impl ProjectFile {
         &self,
         profile: Option<&str>,
         host: &mut dyn Host,
-    ) -> weavon_core::Result<ResolvedConfig> {
+    ) -> weavon_core::Result<ExtendedConfig> {
         let path = self.path.as_str();
         let mut config = parse_project_text(path, &self.bytes, profile)?;
-        resolve_paths(&mut config, &parent_dir(path), host);
+        resolve_paths(&mut config.base, &parent_dir(path), host);
         Ok(config)
     }
 }
@@ -171,10 +212,12 @@ pub struct TargetConfig {
 /// `origins`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedConfig {
-    /// The input format (`from` or `reader`).
-    pub from: Option<FormatValue>,
-    /// The output format (`to` or `writer`).
-    pub to: Option<FormatValue>,
+    /// The input format (`from` or `reader`). [`FormatValue::parse`] tells
+    /// a built-in format from a Lua reader.
+    pub from: Option<String>,
+    /// The output format (`to` or `writer`). [`FormatValue::parse`] tells
+    /// a built-in format from a Lua writer.
+    pub to: Option<String>,
     /// Standalone output (`standalone`).
     pub standalone: Option<bool>,
     /// The output file (`output-file`).
@@ -197,19 +240,9 @@ pub struct ResolvedConfig {
     pub toc: Option<bool>,
     /// Enables numbered sections (`number-sections`).
     pub number_sections: Option<bool>,
-    /// The PDF engine (`pdf-engine`).
-    pub pdf_engine: Option<PdfEngine>,
-    /// The layout preset of the embedded PDF engine (`pdf-preset`), as the
-    /// file gives it.
-    pub pdf_preset: Option<String>,
-    /// The standards of the embedded PDF engine (`pdf-standard`), joined
-    /// with `,`.
-    pub pdf_standard: Option<String>,
-    /// What the embedded PDF engine does with raw LaTeX (`pdf-fallback`).
-    pub pdf_fallback: Option<PdfFallback>,
-    /// Live citation and cross-reference fields in DOCX output
-    /// (`docx-live-fields`).
-    pub docx_live_fields: Option<bool>,
+    /// The PDF engine (`pdf-engine`). [`PdfEngine::parse`] tells the
+    /// embedded engine from a program.
+    pub pdf_engine: Option<String>,
     /// The files to put in the document head (`include-in-header`).
     pub include_in_header: Vec<String>,
     /// Project-level style sheets (`css`).
@@ -279,6 +312,119 @@ impl ResolvedConfig {
     pub fn is_multi_target(&self) -> bool {
         !self.chapters.is_empty() || !self.targets.is_empty()
     }
+
+    /// Returns each key with a value that needs trust. The list starts
+    /// with the keys of the 0.3.0 release: the keys of [`UNSAFE_KEYS`] with
+    /// a value, `pdf-engine` with a program, `from (x_include)` and
+    /// `from (x_charts)`, and `variables.NAME` for each name of
+    /// [`RAW_TEMPLATE_KEYS`]. Then each other key of
+    /// [`TrustedConfig::skipped_keys`] follows.
+    pub fn unsafe_keys_present(&self) -> Vec<&'static str> {
+        let in_target = |pick: fn(&TargetConfig) -> bool| self.targets.iter().any(pick);
+        let from = self.from.as_deref().unwrap_or_default();
+        let present = [
+            ("filters", !self.filters.is_empty()),
+            ("lua-filters", !self.lua_filters.is_empty()),
+            (
+                "output-file",
+                self.output_file.is_some() || in_target(|t| t.output_file.is_some()),
+            ),
+            ("output-dir", self.output_dir.is_some()),
+            (
+                "reference-doc",
+                self.reference_doc.is_some() || in_target(|t| t.reference_doc.is_some()),
+            ),
+            ("csl", self.csl.is_some()),
+            ("bibliography", !self.bibliography.is_empty()),
+            (
+                "template",
+                self.template.is_some() || in_target(|t| t.template.is_some()),
+            ),
+            (
+                "css",
+                !self.css.is_empty() || in_target(|t| !t.css.is_empty()),
+            ),
+            ("include-in-header", !self.include_in_header.is_empty()),
+            (
+                "syntax-definitions",
+                !self.syntax_definitions.is_empty()
+                    || in_target(|t| !t.syntax_definitions.is_empty()),
+            ),
+            (
+                "pdf-engine",
+                self.pdf_engine
+                    .as_deref()
+                    .is_some_and(|engine| engine != EMBEDDED_PDF_ENGINE),
+            ),
+            ("from (x_include)", enables_include(from)),
+            ("from (x_charts)", enables_charts(from)),
+        ];
+        let raw_variables = RAW_TEMPLATE_KEYS
+            .iter()
+            .zip(RAW_VARIABLE_KEYS)
+            .map(|(name, key)| (*key, self.variables.contains_key(*name)));
+        let mut keys: Vec<&'static str> = present
+            .into_iter()
+            .chain(raw_variables)
+            .filter_map(|(key, is_present)| is_present.then_some(key))
+            .collect();
+        let (_, trusted) = ExtendedConfig::from(self.clone()).split();
+        for key in trusted.skipped_keys() {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
+    /// Removes the book settings that read files or style the output:
+    /// `template`, `css` and `syntax-definitions`, and the `output-file`,
+    /// `css`, `template`, `reference-doc` and `syntax-definitions` of each
+    /// target. The other settings stay.
+    pub fn restrict_book_targets(&mut self) {
+        self.template = None;
+        self.css.clear();
+        self.syntax_definitions.clear();
+        for key in ["template", "css", "syntax-definitions"] {
+            self.origins.remove(key);
+        }
+        for target in &mut self.targets {
+            target.output_file = None;
+            target.css.clear();
+            target.template = None;
+            target.reference_doc = None;
+            target.syntax_definitions.clear();
+        }
+    }
+}
+
+/// The settings of a project file: the settings of the 0.3.0 API in
+/// `base`, and the native settings that came after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExtendedConfig {
+    /// The settings of the 0.3.0 API.
+    pub base: ResolvedConfig,
+    /// The layout preset of the embedded PDF engine (`pdf-preset`), as the
+    /// file gives it.
+    pub pdf_preset: Option<String>,
+    /// The standards of the embedded PDF engine (`pdf-standard`), joined
+    /// with `,`.
+    pub pdf_standard: Option<String>,
+    /// What the embedded PDF engine does with raw LaTeX (`pdf-fallback`).
+    pub pdf_fallback: Option<PdfFallback>,
+    /// Live citation and cross-reference fields in DOCX output
+    /// (`docx-live-fields`).
+    pub docx_live_fields: Option<bool>,
+}
+
+impl From<ResolvedConfig> for ExtendedConfig {
+    fn from(base: ResolvedConfig) -> ExtendedConfig {
+        ExtendedConfig {
+            base,
+            ..ExtendedConfig::default()
+        }
+    }
 }
 
 /// Returns `true` when a format specification turns on `x_include`, for
@@ -340,6 +486,7 @@ fn extension_changes(spec: &str) -> impl Iterator<Item = (bool, &str)> {
 
 /// The result of the search for a project file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Discovery {
     /// The project file, or `None` when the search found none.
     pub path: Option<String>,
@@ -357,7 +504,7 @@ pub struct Discovery {
 /// when the host knows it. Each check goes through the host, so the
 /// sandbox applies. A file that is not a regular file, such as a FIFO, does
 /// not count, and the result names it in [`Discovery::skipped`].
-pub fn discover_config_path(start_dir: &str, host: &mut dyn Host) -> Discovery {
+pub fn discover_config(start_dir: &str, host: &mut dyn Host) -> Discovery {
     let mut dir = if is_absolute_path(start_dir) {
         start_dir.to_owned()
     } else {
@@ -417,7 +564,15 @@ pub fn discover_config_path(start_dir: &str, host: &mut dyn Host) -> Discovery {
     Discovery { path, skipped }
 }
 
-/// Reads a project file and applies a profile.
+/// Finds the project file for a folder, as [`discover_config`] does, and
+/// returns only its path.
+pub fn discover_config_path(start_dir: &str, host: &mut dyn Host) -> Option<String> {
+    discover_config(start_dir, host).path
+}
+
+/// Reads a project file and applies a profile. The result has the
+/// settings of the 0.3.0 API. [`ProjectFile::parse`] also gives the native
+/// settings of [`ExtendedConfig`].
 ///
 /// The settings of the profile replace the settings of the top level. Its
 /// `metadata` and `variables` entries replace single entries.
@@ -443,14 +598,14 @@ pub fn load_project_config(
     profile: Option<&str>,
     host: &mut dyn Host,
 ) -> weavon_core::Result<ResolvedConfig> {
-    ProjectFile::read(path, host)?.parse(profile, host)
+    Ok(ProjectFile::read(path, host)?.parse(profile, host)?.base)
 }
 
 fn parse_project_text(
     path: &str,
     bytes: &[u8],
     profile: Option<&str>,
-) -> weavon_core::Result<ResolvedConfig> {
+) -> weavon_core::Result<ExtendedConfig> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::Option(format!("{path}: the file is not valid UTF-8").into()))?;
     let root = weavon_yaml::parse_single(text, weavon_yaml::Limits::default())
@@ -464,10 +619,10 @@ fn parse_project_text(
             .into(),
         ));
     }
-    let mut config = ResolvedConfig {
+    let mut config = ExtendedConfig::from(ResolvedConfig {
         config_path: Some(path.to_owned()),
         ..ResolvedConfig::default()
-    };
+    });
     let entries: &[(Node, Node)] = match &root.kind {
         Kind::Mapping(entries) => entries,
         Kind::Scalar { text, .. } if text.trim().is_empty() => &[],
@@ -496,7 +651,7 @@ fn parse_project_text(
         }
         apply(&mut config, key, value, &origin, path)?;
     }
-    config.available_profiles = profiles.iter().map(|(k, _)| k.clone()).collect();
+    config.base.available_profiles = profiles.iter().map(|(k, _)| k.clone()).collect();
     if let Some(name) = profile {
         let Some((_, body)) = profiles
             .binary_search_by(|(k, _)| k.as_str().cmp(name))
@@ -509,7 +664,7 @@ fn parse_project_text(
             } else if !profiles.is_empty() {
                 message.push_str(&format!(
                     ". The profiles are: {}",
-                    config.available_profiles.join(", ")
+                    config.base.available_profiles.join(", ")
                 ));
             }
             return Err(Error::Option(message.into()));
@@ -558,8 +713,8 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str, host: &mut dyn Host) {
             *value = join_path(dir, value);
         }
     };
-    for format in [&mut config.from, &mut config.to].into_iter().flatten() {
-        if let FormatValue::Script(spec) = format {
+    for spec in [&mut config.from, &mut config.to].into_iter().flatten() {
+        if let FormatValue::Script(_) = FormatValue::parse(spec) {
             let name_len = trust::script_name(spec).len();
             let (name, changes) = spec.split_at(name_len);
             let mut name = name.to_owned();
@@ -567,7 +722,7 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str, host: &mut dyn Host) {
             *spec = format!("{name}{changes}");
         }
     }
-    if let Some(PdfEngine::Program(program)) = &mut config.pdf_engine
+    if let Some(program) = &mut config.pdf_engine
         && program.contains(['/', '\\'])
     {
         script(program);
@@ -614,6 +769,14 @@ fn resolve_paths(config: &mut ResolvedConfig, dir: &str, host: &mut dyn Host) {
 /// Writes the effective settings with the origin of each value, for
 /// `--print-config`. The output is YAML with a comment after each value.
 pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
+    format_extended_config(&ExtendedConfig::from(cfg.clone()))
+}
+
+/// Writes the effective settings with the origin of each value, as
+/// [`format_resolved_config`] does, with the native settings of
+/// [`ExtendedConfig`].
+pub fn format_extended_config(extended: &ExtendedConfig) -> String {
+    let cfg = &extended.base;
     let mut out = String::new();
     match &cfg.config_path {
         Some(path) => out.push_str(&format!("# project file: {path}\n")),
@@ -645,9 +808,8 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     };
     let flag = |value: Option<bool>| value.map(|v| v.to_string());
     let number = |value: Option<usize>| value.map(|v| v.to_string());
-    let format = |value: &Option<FormatValue>| value.as_ref().map(|f| f.as_str().to_owned());
-    scalar(&mut out, "from", format(&cfg.from), false);
-    scalar(&mut out, "to", format(&cfg.to), false);
+    scalar(&mut out, "from", cfg.from.clone(), false);
+    scalar(&mut out, "to", cfg.to.clone(), false);
     scalar(&mut out, "standalone", flag(cfg.standalone), true);
     scalar(&mut out, "output-file", cfg.output_file.clone(), false);
     scalar(&mut out, "output-dir", cfg.output_dir.clone(), false);
@@ -655,27 +817,26 @@ pub fn format_resolved_config(cfg: &ResolvedConfig) -> String {
     scalar(&mut out, "search", flag(cfg.search), true);
     scalar(&mut out, "toc", flag(cfg.toc), true);
     scalar(&mut out, "number-sections", flag(cfg.number_sections), true);
+    scalar(&mut out, "pdf-engine", cfg.pdf_engine.clone(), false);
+    scalar(&mut out, "pdf-preset", extended.pdf_preset.clone(), false);
     scalar(
         &mut out,
-        "pdf-engine",
-        cfg.pdf_engine
-            .as_ref()
-            .map(|engine| engine.as_str().to_owned()),
+        "pdf-standard",
+        extended.pdf_standard.clone(),
         false,
     );
-    scalar(&mut out, "pdf-preset", cfg.pdf_preset.clone(), false);
-    scalar(&mut out, "pdf-standard", cfg.pdf_standard.clone(), false);
     scalar(
         &mut out,
         "pdf-fallback",
-        cfg.pdf_fallback
+        extended
+            .pdf_fallback
             .map(|fallback| fallback.as_str().to_owned()),
         false,
     );
     scalar(
         &mut out,
         "docx-live-fields",
-        flag(cfg.docx_live_fields),
+        flag(extended.docx_live_fields),
         true,
     );
     scalar(&mut out, "columns", number(cfg.columns), true);

@@ -14,7 +14,7 @@
 //! artifact content.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::slice;
 use weavon_ast::SortCold as _;
@@ -29,7 +29,7 @@ use weavon_core::shared::{
     sha256_hex, str_from, str_range, str_to, stringify, stringify_blocks, stringify_meta,
     text_owned,
 };
-use weavon_core::{ByteSpan, CaptionPosition, Context, Diagnostic};
+use weavon_core::{CaptionPosition, Context, Diagnostic, NodePath};
 
 use crate::{PdfResult as Result, pdf_err};
 use weavon_font::{
@@ -53,9 +53,10 @@ use super::css::{
     LinkPseudoPos, MarginBoxPos, MarginBoxRule, PageGroup, PageRules, Sheet, StringPolicy,
     VerticalAlign,
 };
-use super::font::{Font, Fonts, Rgb};
+use super::font::{FamilyId, Font, Fonts, Rgb};
+use super::html::{CellRole, HtmlTables};
 use super::hyphen::{self, HyphenLang, Hyphens};
-use super::image::{Form, Image, ImageStore, fit, requested_size};
+use super::image::{Form, Image, ImageLimit, ImageStore, fit, requested_size};
 use super::inline_html::{self, Event, Tag};
 use super::knuth_plass::{self, BreakConfig};
 use super::latex_boundary::{self, Macros, Tex};
@@ -67,6 +68,7 @@ use super::pdf::{
     push_rect, push_u64, text_string,
 };
 use super::presets::PdfFallbackMode;
+use super::source::{BlockFormat, SourceLayout};
 use super::tags::{Mark, StructTree, Tagger};
 use super::{DocInfo, MAX_EMBEDDED_MAX_PAGES};
 
@@ -89,6 +91,7 @@ mod links;
 mod lists;
 mod measure;
 mod media;
+mod notes;
 mod page_setup;
 mod pages;
 mod paint;
@@ -105,8 +108,7 @@ use blocks::has_visible_piece;
 #[cfg(test)]
 use checkbox::checkbox_stroke_width;
 use checkbox::{
-    draw_text_with_checkboxes, draw_text_with_checkboxes_in, measure_text_with_checkboxes_dir,
-    measure_text_with_checkboxes_in,
+    draw_text_with_checkboxes, measure_text_with_checkboxes, measure_text_with_checkboxes_dir,
 };
 use code::{
     code_line_number_digits, code_start_from, has_number_lines, hl_color_to_rgb, is_dark_rgb,
@@ -117,14 +119,18 @@ use columns::{column_gap, column_width_spec, resolve_column_widths};
 use divs::div_style_with_base;
 use divs::{is_column_div, parse_non_negative_points};
 use headings::{heading_order, heading_plain_text, init_section_numbers};
+use inline_tex::node_key;
 use line::Formula;
 pub(super) use line::{
-    Align, Checkbox, CodeBox, ImagePiece, Line, MathPiece, Piece, RubyPiece, RunStyle, Seg, SegBox,
-    SegImage, StyleId, Typeset,
+    Align, Checkbox, CodeBox, ImageAlt, ImagePiece, Line, MathPiece, Piece, RubyPiece, RunStyle,
+    Seg, SegBox, SegImage, StyleId, Typeset,
 };
+pub(super) use links::accepts_link;
 use links::{link_target, push_bounded};
 use lists::{indent, ordered_markers, split_task_item};
 use media::{SvgText, image_alt, single_image};
+use notes::Footnotes;
+pub(super) use notes::{NotePlacement, note_placement};
 use page_setup::PageCounter;
 pub(super) use page_setup::{PageGeom, PageNames, Settings};
 use paint::{
@@ -256,6 +262,18 @@ struct DivTextStyle {
 }
 
 impl DivTextStyle {
+    /// The text declarations of `rule`.
+    fn of(rule: &BoxRule) -> Self {
+        Self {
+            color: rule.color,
+            bold: rule.bold,
+            italic: rule.italic,
+            family: rule.family.clone(),
+            underline: rule.underline,
+            strike: rule.strike,
+        }
+    }
+
     fn has_any(&self) -> bool {
         self.color.is_some()
             || self.bold.is_some()
@@ -427,13 +445,44 @@ impl PageBuf {
     }
 }
 
-/// A table cell before wrapping: column, column span, row span, alignment and text.
+/// A table cell before wrapping: column, column span, row span, alignment,
+/// header scope, background and text.
 struct CellFlow {
     col: usize,
     col_span: usize,
     row_span: usize,
     align: Align,
+    /// `None` for a data cell.
+    header: Option<HeaderScope>,
+    fill: Option<Rgb>,
     pieces: Vec<Piece>,
+}
+
+/// What a table header cell heads.
+#[derive(Clone, Copy)]
+enum HeaderScope {
+    Column,
+    Row,
+}
+
+/// The cells of a table row that are header cells.
+#[derive(Clone, Copy)]
+enum RowHeads {
+    /// Each cell of a head row heads its column.
+    All,
+    /// Each cell of a body row that starts in the first `n` columns heads
+    /// its row.
+    Leading(usize),
+}
+
+impl RowHeads {
+    /// The scope of the cell that starts in column `col`.
+    fn scope(self, col: usize) -> Option<HeaderScope> {
+        match self {
+            Self::All => Some(HeaderScope::Column),
+            Self::Leading(columns) => (col < columns).then_some(HeaderScope::Row),
+        }
+    }
 }
 
 /// A column range occupied by a `rowspan` cell continuing from an earlier row.
@@ -443,6 +492,8 @@ struct SpannedGap {
     col_span: usize,
     /// `true` on the final spanned row so the bottom border is drawn.
     is_bottom: bool,
+    /// The background of the cell that spans the rows.
+    fill: Option<Rgb>,
 }
 
 /// A table cell with its wrapped lines.
@@ -451,13 +502,13 @@ struct CellLayout {
     span: usize,
     row_span: usize,
     align: Align,
+    fill: Option<Rgb>,
     lines: Vec<Line>,
     /// The `/TH` or `/TD` structure element of the cell.
     elem: usize,
 }
 
 struct RowLayout {
-    header: bool,
     cells: Vec<CellLayout>,
     /// Column ranges spanned from earlier rows (need side borders and bottom border on last row).
     spanned_gaps: Vec<SpannedGap>,
@@ -489,7 +540,8 @@ pub(super) fn render(
 ) -> Result<Rendered> {
     let max_depth = context.limits.max_nesting_depth.clamp(8, 96);
     let output_limit = usize::try_from(context.limits.max_output_size).unwrap_or(usize::MAX);
-    let mut images = ImageStore::new(settings.pdfa);
+    let image_limit = ImageLimit::new(settings.image_mib, context.limits.max_output_size);
+    let mut images = ImageStore::new(settings.pdfa, image_limit);
 
     let needs_multi_pass = settings.sheet.has_target_counters()
         || settings.table_of_contents
@@ -568,6 +620,7 @@ pub(super) fn render(
         known_pages = new_pages;
         known_page_names = new_page_names;
         fonts = layout.ts.fonts;
+        fonts.clear_pass_usage();
         images = layout.images;
     }
 }
@@ -597,6 +650,8 @@ struct Layout<'d, 'c> {
     /// The `/Link` structure element of each link, by link index.
     link_elems: Vec<Option<usize>>,
     notes: Vec<&'d [Block]>,
+    /// The note areas at the foot of the pages.
+    foot: Footnotes<'d>,
     max_depth: usize,
     /// The combined byte length of every page other than `self.page`.
     content_bytes: usize,
@@ -635,6 +690,8 @@ struct Layout<'d, 'c> {
     dry_run: bool,
     /// Non-fatal diagnostics collected during this pass; flushed only on the winning pass.
     pending_diagnostics: Vec<Diagnostic>,
+    /// The node of a pending diagnostic, by its index in `pending_diagnostics`.
+    pending_nodes: BTreeMap<usize, NodePath>,
     /// Running section number counters for `--number-sections`.
     section_numbers: Vec<i64>,
     /// Minimum heading level seen in the document (for Pandoc-compatible section numbering).
@@ -643,9 +700,12 @@ struct Layout<'d, 'c> {
     /// heading without an id takes its table of contents anchor from this
     /// index, so the contents and the page agree.
     heading_index: HashMap<usize, usize>,
-    /// The recorded source span of each math node, by the address of the
-    /// node. The warning of a formula that does not lay out points at it.
-    math_spans: HashMap<usize, ByteSpan>,
+    /// The blocks of the document, for the path of a node.
+    blocks: &'d [Block],
+    /// The path of each math node, by the address of the node. The first
+    /// formula that does not lay out fills it.
+    math_paths: Option<HashMap<usize, NodePath>>,
+    drawn_para_format: Option<BlockFormat>,
     /// Sequential counter for figures (used to synthesize LOF anchors when `attr.id` is empty).
     figure_counter: usize,
     /// Sequential counter for tables (used to synthesize LOT anchors when `attr.id` is empty).

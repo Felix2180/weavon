@@ -489,3 +489,39 @@ fn a_missing_pdflatex_gets_the_embedded_engine_hint_only_in_native_mode() {
     assert_eq!(compat.status.code(), Some(47));
     assert_eq!(String::from_utf8_lossy(&compat.stderr), PANDOC);
 }
+
+#[test]
+fn a_trusted_book_uses_the_source_date_for_each_pdf_build() {
+    let work = Work::new("book-source-date");
+    work.write("weavon.yaml", "chapters:\n  - ch.md\ntargets:\n  - pdf\n");
+    work.write("ch.md", "# Time\n\nBook.\n");
+    let build = |epoch: &str, options: &[&str]| {
+        let mut args = vec![
+            "build",
+            "--target",
+            "all",
+            "--offline",
+            "--output-dir",
+            "out",
+        ];
+        args.extend_from_slice(options);
+        let run = work.run_with(&args, "", |command| {
+            command.env("SOURCE_DATE_EPOCH", epoch);
+        });
+        assert_eq!(run.code, 0, "{run:?}");
+        work.read("out/ch.pdf")
+    };
+    let trusted = ["--config", "weavon.yaml"];
+    let has_date =
+        |pdf: &[u8]| String::from_utf8_lossy(pdf).contains("/CreationDate (D:20231114221320Z)");
+    let pdf = build("1700000000", &trusted);
+    assert!(has_date(&pdf));
+    let json = build(
+        " 1700000000 ",
+        &["--config", "weavon.yaml", "--diagnostics=json"],
+    );
+    assert!(pdf == json, "the diagnostic format changed the PDF bytes");
+    assert!(!has_date(&build("1700000001", &trusted)));
+    assert!(!has_date(&build("invalid", &trusted)));
+    assert!(!has_date(&build("1700000000", &[])));
+}

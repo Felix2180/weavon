@@ -13,16 +13,16 @@ use crate::cases::{Outcome, Unit};
 use crate::files::{CaptureFiles, Snapshot};
 
 /// The time that both programs see as the current time, so that dates in the output are equal.
-pub const SOURCE_DATE_EPOCH: &str = "1700000000";
+pub(crate) const SOURCE_DATE_EPOCH: &str = "1700000000";
 
 /// The time that the harness gives the output pipes to close after the program ends.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
-pub const DEFAULT_WALL_SECONDS: u64 = 600;
+pub(crate) const DEFAULT_WALL_SECONDS: u64 = 600;
 
 #[cfg(unix)]
 const EXEC_WITH_LIMIT: &str = r#"
-ulimit -t 60 && PERL_BADLANG=0 exec /usr/bin/perl -e '
+ulimit -t 60 && perl=$1 && shift && PERL_BADLANG=0 exec "$perl" -e '
     my $program = shift @ARGV;
     delete @ENV{qw(PWD OLDPWD SHLVL _ PERL_BADLANG)};
     exec {$program} "pandoc", @ARGV;
@@ -33,14 +33,14 @@ kill -KILL "$$"
 
 /// The heap limit of the oracle, a Haskell program. On 2026-11-10 one oracle
 /// run used 22 GB and filled the swap space of the machine.
-pub const ORACLE_GHCRTS: &str = "-M3g";
+pub(crate) const ORACLE_GHCRTS: &str = "-M3g";
 
 /// The exit code of a Haskell program whose heap reached the `-M` limit.
 const HEAP_EXHAUSTED: i32 = 251;
 
 /// A program to run and the limits for one run.
 #[derive(Debug, Clone)]
-pub struct Program {
+pub(crate) struct Program {
     /// The path of the executable file.
     pub binary: std::path::PathBuf,
     /// The wall time after which the harness stops the program.
@@ -48,6 +48,63 @@ pub struct Program {
     /// The GHC runtime options (`GHCRTS`) of the oracle, `None` for Weavon.
     /// An oracle run that reaches the heap limit has no result.
     pub ghcrts: Option<&'static str>,
+    /// The `PATH` of the program and the Perl that starts it.
+    #[cfg(unix)]
+    pub launcher: Launcher,
+}
+
+/// The `PATH` of the program on Unix when `WEAVON_HARNESS_PATH` is not set.
+#[cfg(unix)]
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// The fixed `PATH` that the program gets on Unix, and the `perl` in it that
+/// starts the program. The program never sees the `PATH` of the harness.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub(crate) struct Launcher {
+    path: std::ffi::OsString,
+    perl: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Launcher {
+    /// Uses `WEAVON_HARNESS_PATH`, or the system folders when it is not set.
+    /// A system with no `/usr/bin`, such as a Nix build sandbox, sets it to
+    /// the folders of `perl` and of the tools that the cases call.
+    pub(crate) fn from_env() -> Result<Launcher, String> {
+        Launcher::new(
+            std::env::var_os("WEAVON_HARNESS_PATH")
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| SYSTEM_PATH.into()),
+        )
+    }
+
+    fn new(path: std::ffi::OsString) -> Result<Launcher, String> {
+        let perl = find_tool(&path, "perl").ok_or_else(|| {
+            format!(
+                "no perl in the PATH {} of the program. Set WEAVON_HARNESS_PATH to the folders of perl and of the tools that the cases call",
+                path.display()
+            )
+        })?;
+        Ok(Launcher { path, perl })
+    }
+}
+
+/// Returns a file in `folder` with the name `pandoc` and the bytes of
+/// `binary`, so that the program sees the name of the oracle in `argv[0]`.
+/// Perl gives that name on Unix, but Windows starts a program only with its
+/// own file name. A second call returns the file of the first call.
+#[cfg(any(windows, test))]
+pub(crate) fn named_pandoc(binary: &Path, folder: &Path) -> Result<std::path::PathBuf, String> {
+    let named = folder.join(format!("pandoc{}", std::env::consts::EXE_SUFFIX));
+    if !named.exists() {
+        fs::create_dir_all(folder)
+            .and_then(|()| {
+                fs::hard_link(binary, &named).or_else(|_| fs::copy(binary, &named).map(drop))
+            })
+            .map_err(|e| format!("{}: {e}", named.display()))?;
+    }
+    Ok(named)
 }
 
 /// Makes `dir` an empty directory.
@@ -138,12 +195,15 @@ fn stage_fixtures(args: &[String], repo_root: &Path, work_dir: &Path) -> Result<
 #[cfg(unix)]
 fn system_tool(name: &str, fallback: &str) -> std::path::PathBuf {
     std::env::var_os("PATH")
-        .and_then(|paths| {
-            std::env::split_paths(&paths)
-                .map(|folder| folder.join(name))
-                .find(|path| is_executable(path))
-        })
+        .and_then(|paths| find_tool(&paths, name))
         .unwrap_or_else(|| fallback.into())
+}
+
+#[cfg(unix)]
+fn find_tool(paths: &std::ffi::OsStr, name: &str) -> Option<std::path::PathBuf> {
+    std::env::split_paths(paths)
+        .map(|folder| folder.join(name))
+        .find(|path| is_executable(path))
 }
 
 /// True when `path` is a regular file with an execute bit, so that a plain
@@ -218,7 +278,7 @@ impl Program {
     /// An error means that the harness has no result of the program: the
     /// program did not start, did not end in time, or ended without an exit
     /// code. An error is never a result to compare.
-    pub fn run(
+    pub(crate) fn run(
         &self,
         args: &[String],
         stdin: &[u8],
@@ -318,6 +378,7 @@ impl Program {
             // Perl preserves argv[0] and removes the variables that the shell adds.
             shell
                 .args(["-c", EXEC_WITH_LIMIT, "weavon-harness"])
+                .arg(&self.launcher.perl)
                 .arg(&self.binary)
                 .process_group(0);
             shell
@@ -339,7 +400,7 @@ impl Program {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
-        command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        command.env("PATH", &self.launcher.path);
         #[cfg(not(unix))]
         {
             for key in [
@@ -512,12 +573,13 @@ mod tests {
         std::env::temp_dir().join(format!("weavon-harness-exec-{name}-{}", std::process::id()))
     }
 
-    fn shell(timeout_ms: u64) -> Program {
-        Program {
+    fn shell(timeout_ms: u64) -> Result<Program, String> {
+        Ok(Program {
             binary: "/bin/sh".into(),
             timeout: Duration::from_millis(timeout_ms),
             ghcrts: None,
-        }
+            launcher: Launcher::from_env()?,
+        })
     }
 
     fn sh(script: &str) -> Vec<String> {
@@ -531,6 +593,7 @@ mod tests {
         let dir = work_dir("script-mode");
         let files = BTreeMap::from([("filter".into(), b"#!/bin/sh\nprintf ready\n".to_vec())]);
         let outcome = shell(20_000)
+            .unwrap()
             .run(&sh("./filter"), b"", &files, &dir)
             .unwrap();
         let mode = fs::metadata(dir.join("filter"))
@@ -582,6 +645,7 @@ mod tests {
     fn captures_output_exit_code_and_stdin() {
         let dir = work_dir("basic");
         let outcome = shell(20_000)
+            .unwrap()
             .run(
                 &sh("cat; echo err >&2; exit 7"),
                 b"in\n",
@@ -605,6 +669,7 @@ mod tests {
             "a $b ' c",
         ];
         let outcome = shell(20_000)
+            .unwrap()
             .run(&args.map(str::to_owned), b"", &BTreeMap::new(), &dir)
             .unwrap();
         assert_eq!(outcome.stdout_bytes().unwrap(), b"60\na $b ' c\n");
@@ -621,7 +686,10 @@ mod tests {
         files.insert("sub/a.txt".to_owned(), b"A".to_vec());
         files.insert("b.txt".to_owned(), b"B".to_vec());
         let script = "echo $SOURCE_DATE_EPOCH $TZ $LANG; echo $0; cat sub/a.txt b.txt; ls";
-        let outcome = shell(20_000).run(&sh(script), b"", &files, &dir).unwrap();
+        let outcome = shell(20_000)
+            .unwrap()
+            .run(&sh(script), b"", &files, &dir)
+            .unwrap();
         assert_eq!(
             String::from_utf8(outcome.stdout_bytes().unwrap()).unwrap(),
             "1700000000 UTC en_US.UTF-8\npandoc\nABb.txt\nsub\n"
@@ -634,8 +702,9 @@ mod tests {
         let dir = work_dir("fixed-env");
         let program = Program {
             binary: system_tool("env", "/usr/bin/env"),
-            ..shell(20_000)
+            ..shell(20_000).unwrap()
         };
+        let path = program.launcher.path.to_str().unwrap().to_owned();
         let outcome = program.run(&[], b"", &BTreeMap::new(), &dir).unwrap();
         let stdout = String::from_utf8(outcome.stdout_bytes().unwrap()).unwrap();
         let mut variables: Vec<_> = stdout.lines().collect();
@@ -646,7 +715,7 @@ mod tests {
                 format!("HOME={}", dir.join(".home").display()),
                 "LANG=en_US.UTF-8".to_owned(),
                 "LC_ALL=en_US.UTF-8".to_owned(),
-                "PATH=/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
+                format!("PATH={path}"),
                 "SOURCE_DATE_EPOCH=1700000000".to_owned(),
                 "TZ=UTC".to_owned(),
                 "WEAVON_COMPAT=pandoc-3.14".to_owned(),
@@ -654,6 +723,55 @@ mod tests {
         );
         assert!(outcome.stderr_bytes().is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_program_gets_the_launcher_path_and_the_perl_in_it() {
+        let dir = work_dir("launcher");
+        let tools = PrivateDir::new().unwrap();
+        let started = tools.0.join("started");
+        let perl = tools.0.join("perl");
+        let script = format!(
+            "#!/bin/sh\n: > '{}'\nexec '{}' \"$@\"\n",
+            started.display(),
+            system_tool("perl", "/usr/bin/perl").display()
+        );
+        stage_file(&perl, script.as_bytes()).unwrap();
+        let program = Program {
+            binary: system_tool("env", "/usr/bin/env"),
+            launcher: Launcher::new(tools.0.clone().into_os_string()).unwrap(),
+            ..shell(20_000).unwrap()
+        };
+        let outcome = program.run(&[], b"", &BTreeMap::new(), &dir).unwrap();
+        let stdout = String::from_utf8(outcome.stdout_bytes().unwrap()).unwrap();
+        let path = format!("PATH={}", tools.0.display());
+        assert!(stdout.lines().any(|line| line == path), "{stdout}");
+        assert!(
+            started.exists(),
+            "the perl of the launcher PATH did not start the program"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_program_named_pandoc_has_the_bytes_of_the_binary() {
+        let dir = PrivateDir::new().unwrap();
+        let binary = dir.0.join("weavon.exe");
+        fs::write(&binary, b"program").unwrap();
+        let folder = dir.0.join("bin");
+        let named = named_pandoc(&binary, &folder).unwrap();
+        let expected = format!("pandoc{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(named.file_name(), Some(std::ffi::OsStr::new(&expected)));
+        assert_eq!(fs::read(&named).unwrap(), b"program");
+        assert_eq!(named_pandoc(&binary, &folder).unwrap(), named);
+        assert_eq!(fs::read(&binary).unwrap(), b"program");
+    }
+
+    #[test]
+    fn a_launcher_path_without_perl_is_an_error_that_names_the_variable() {
+        let empty = PrivateDir::new().unwrap();
+        let error = Launcher::new(empty.0.clone().into_os_string()).unwrap_err();
+        assert!(error.contains("WEAVON_HARNESS_PATH"), "{error}");
     }
 
     /// A folder with mode 0700 and a name that `mktemp` chooses. `Drop` removes it.
@@ -727,6 +845,7 @@ mod tests {
             let script = format!("exec 3>'{fifo_name}'; echo started >&3; {script}");
             let start = Instant::now();
             let error = shell(SLOW_LIMIT_MS)
+                .unwrap()
                 .run(&sh(&script), b"", &BTreeMap::new(), &dir)
                 .unwrap_err();
             let elapsed = start.elapsed();
@@ -746,6 +865,7 @@ mod tests {
         let dir = work_dir("pipes");
         let start = Instant::now();
         let error = shell(20_000)
+            .unwrap()
             .run(&sh("sleep 30 & exit 0"), b"", &BTreeMap::new(), &dir)
             .unwrap_err();
         let elapsed = start.elapsed();
@@ -762,6 +882,7 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("../escape.txt".to_owned(), Vec::new());
         let error = shell(20_000)
+            .unwrap()
             .run(&sh("true"), b"", &files, &dir)
             .unwrap_err();
         assert!(error.contains("not a relative path"));
@@ -769,8 +890,7 @@ mod tests {
 
         let missing = Program {
             binary: "/nonexistent/program".into(),
-            timeout: Duration::from_secs(1),
-            ghcrts: None,
+            ..shell(1_000).unwrap()
         };
         let error = missing.run(&[], b"", &BTreeMap::new(), &dir).unwrap_err();
         assert!(error.contains("/nonexistent/program"));
@@ -782,6 +902,7 @@ mod tests {
         let dir = work_dir("large");
         let input = vec![b'x'; 4 << 20];
         let outcome = shell(20_000)
+            .unwrap()
             .run(&sh("exit 0"), &input, &BTreeMap::new(), &dir)
             .unwrap();
         assert_eq!(outcome.exit, 0);
@@ -793,7 +914,7 @@ mod tests {
         let dir = work_dir("heap");
         let oracle = Program {
             ghcrts: Some(ORACLE_GHCRTS),
-            ..shell(20_000)
+            ..shell(20_000).unwrap()
         };
         let outcome = oracle
             .run(&sh("echo \"[$GHCRTS]\""), b"", &BTreeMap::new(), &dir)
@@ -804,7 +925,7 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("heap limit"), "{error}");
 
-        let weavon = shell(20_000);
+        let weavon = shell(20_000).unwrap();
         let outcome = weavon
             .run(
                 &sh("echo \"[$GHCRTS]\"; exit 251"),
@@ -824,6 +945,7 @@ mod tests {
     fn a_program_that_a_signal_stops_is_an_error() {
         let dir = work_dir("signal");
         let error = shell(20_000)
+            .unwrap()
             .run(&sh("kill -9 $$"), b"", &BTreeMap::new(), &dir)
             .unwrap_err();
         assert!(error.contains("without an exit code"), "{error}");

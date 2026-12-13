@@ -10,13 +10,14 @@
 
 use std::collections::hash_map::Entry;
 
-use weavon_archive::{mathml::mathml_str_to_tex, xml::XmlLimits};
+use weavon_archive::mathml::mathml_to_tex;
+use weavon_archive::xml::{XmlBudget, XmlLimits, XmlOptions};
 use weavon_ast::{
     Attr, Block, Caption, Format, Inline, ListAttributes, ListNumberDelim, ListNumberStyle,
     MathType, MetaValue, QuoteType, Target, Text,
 };
 use weavon_core::shared::stringify;
-use weavon_core::{Extension, Extensions, Limits, LogMessage, SourcePos};
+use weavon_core::{ConversionLimits, Extension, Extensions, LogMessage, SourcePos};
 
 mod blocks;
 mod containers;
@@ -358,7 +359,7 @@ pub(crate) struct Parser<'a> {
     input: &'a str,
     line_index: std::cell::OnceCell<weavon_tagsoup::LineIndex>,
     tokens: &'a CompactTokens,
-    xml_limits: XmlLimits,
+    xml_budget: XmlBudget,
     pos: usize,
     extensions: Extensions,
     source: Text,
@@ -447,7 +448,7 @@ impl<'a> Parser<'a> {
         tokens: &'a CompactTokens,
         extensions: Extensions,
         source: Text,
-        limits: &Limits,
+        limits: &ConversionLimits,
     ) -> Self {
         let tok_len = tokens.tokens.len();
         let token_count = u64::try_from(tok_len).unwrap_or(u64::MAX);
@@ -455,12 +456,12 @@ impl<'a> Parser<'a> {
             input,
             line_index: std::cell::OnceCell::new(),
             tokens,
-            xml_limits: XmlLimits::from_limits(limits),
+            xml_budget: XmlBudget::new(XmlLimits::from_conversion_limits(limits)),
             pos: 0,
             extensions,
             source,
             depth: 0,
-            max_depth: limits.max_nesting_depth,
+            max_depth: limits.limits.max_nesting_depth,
             steps: 0,
             max_steps: token_count
                 .saturating_add(16)
@@ -473,7 +474,7 @@ impl<'a> Parser<'a> {
             code_depth: 0,
             cell_budget: CellBudget {
                 used: 0,
-                max: limits.max_table_cells,
+                max: limits.limits.max_table_cells,
             },
             ended_at_eof: false,
             furthest_failure: 0,

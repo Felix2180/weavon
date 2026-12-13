@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use weavon_core::{Reader, TemplateWriter, Writer};
+use weavon_core::{FormatId, Reader, TemplateWriter, Writer};
 
 mod blocks;
 mod lexer;
@@ -14,7 +14,7 @@ mod writer;
 
 /// Returns the reader for the RTF format.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "rtf").then(|| {
+    (format == FormatId::Rtf).then(|| {
         Reader::Text(Arc::new(
             |s: &weavon_core::Sources,
              o: &weavon_core::ReaderOptions,
@@ -27,7 +27,7 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for the RTF format.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "rtf").then(|| {
+    (format == FormatId::Rtf).then(|| {
         Writer::Text(Arc::new(TemplateWriter::from_fn(
             |doc: &weavon_ast::Pandoc,
              options: &weavon_core::WriterOptions,

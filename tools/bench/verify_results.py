@@ -6,7 +6,8 @@ Fails with a non-zero exit code when:
 - a median, spread, peak memory median, or speedup ratio does not follow from its samples,
 - an input file is missing from the repository or its SHA-256 / byte size disagrees,
 - expected workloads, 5 PDF engines, 7 release targets, or 3 WASM bundles are missing,
-- weavon.commit is not an ancestor of refs/remotes/origin/main.
+- weavon.commit is not an ancestor of refs/remotes/origin/main,
+- a `probe` section (tools/bench/speed_probe.py) does not follow from its samples and workloads.
 
 Usage:
     python3 tools/bench/verify_results.py [FILE ...]
@@ -29,6 +30,7 @@ ROOT = BENCH_DIR.parents[1]
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
+import speed_probe  # noqa: E402
 import suite as bench_suite  # noqa: E402
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -488,6 +490,9 @@ def validate_result(data: object, *, root: pathlib.Path = ROOT) -> list[str]:
         for wid in EXPECTED_WASM_IDS:
             if wid not in by_id:
                 errors.append(f"missing WASM workload {wid!r}")
+
+    if "probe" in data:
+        errors.extend(speed_probe.validate_probe(data))
 
     return errors
 

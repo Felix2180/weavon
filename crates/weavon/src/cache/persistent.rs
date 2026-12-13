@@ -875,8 +875,6 @@ fn decode_crossref_payload(payload: &[u8]) -> Option<(CrossrefIndex, Vec<DepDige
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
     use super::*;
     use weavon_ast::{Block, Inline};
 

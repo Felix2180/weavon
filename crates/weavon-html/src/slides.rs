@@ -2,7 +2,7 @@
 
 use weavon_ast::{Attr, Block, Inline};
 use weavon_core::shared::sections::prepare_slides;
-use weavon_core::{Context, Result};
+use weavon_core::{Context, FormatId, Result};
 
 use crate::Version;
 
@@ -18,12 +18,12 @@ pub(crate) enum SlideFormat {
 impl SlideFormat {
     /// Returns the slide format for a writer name.
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "revealjs" => Self::RevealJs,
-            "slidy" => Self::Slidy,
-            "dzslides" => Self::DzSlides,
-            "slideous" => Self::Slideous,
-            "s5" => Self::S5,
+        Some(match FormatId::from_name(name) {
+            Some(FormatId::Revealjs) => Self::RevealJs,
+            Some(FormatId::Slidy) => Self::Slidy,
+            Some(FormatId::Dzslides) => Self::DzSlides,
+            Some(FormatId::Slideous) => Self::Slideous,
+            Some(FormatId::S5) => Self::S5,
             _ => return None,
         })
     }

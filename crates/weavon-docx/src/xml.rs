@@ -11,8 +11,8 @@ use std::collections::HashSet;
 
 pub(crate) use weavon_archive::xml::first_invalid_xml_char;
 use weavon_archive::xml::{
-    self, DomCharge, XmlDoc, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions, XmlPos,
-    check_xmlns_binding,
+    self, DomCharge, XmlBudget, XmlDoc, XmlElement, XmlError, XmlNode, XmlOptions, XmlParseError,
+    XmlPos, check_xmlns_binding,
 };
 use weavon_ast::Text;
 
@@ -32,7 +32,7 @@ mod stream;
 mod tags;
 mod text;
 
-pub use self::dom::{Arena, CompactDoc, ElemRef};
+pub(crate) use self::dom::{Arena, CompactDoc, ElemRef};
 use self::dom::{AttrEntry, ElemData, TextData, TextRef};
 use self::fast_para::{scan_fast_para, scan_fast_para_runs};
 use self::fast_scan::{
@@ -48,14 +48,14 @@ use self::fast_table::scan_fast_table;
 pub(crate) use self::known_tag::KnownTag;
 use self::known_tag::classify_local_tag;
 use self::parser::{OpenFrame, ParseOutcome};
-pub use self::stream::StreamError;
+pub(crate) use self::stream::StreamError;
 pub(crate) use self::stream::{BodySink, stream_docx_body};
 
 /// Interned symbol identifier (`0` means absent / empty).
-pub type SymId = u32;
+pub(crate) type SymId = u32;
 
 /// Element identifier within an [`Arena`].
-pub type ElemId = u32;
+pub(crate) type ElemId = u32;
 
 const NONE: u32 = u32::MAX;
 const TEXT_TAG: u32 = 1 << 31;
@@ -130,7 +130,7 @@ pub(crate) fn decode_owned_utf8(bytes: Vec<u8>) -> Result<(String, usize), XmlEr
 struct ParserState {
     content_start: usize,
     pos: usize,
-    limits: XmlLimits,
+    budget: XmlBudget,
     stack: Vec<OpenFrame>,
     /// Active namespace bindings stack: `(prefix_id (0 = default), uri_id (0 = unbound))`.
     ns_bindings: Vec<(SymId, SymId)>,
@@ -274,7 +274,6 @@ fn syntax_at(input: &str, start: usize, end: usize, detail: impl Into<Text>) -> 
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -307,7 +306,7 @@ mod tests {
     fn stream_xml(xml: &str) -> Result<bool, StreamError<()>> {
         stream_docx_body(
             xml.as_bytes().to_vec(),
-            &XmlLimits::default(),
+            &XmlBudget::default(),
             false,
             &mut NoopSink,
         )
@@ -315,18 +314,18 @@ mod tests {
 
     #[test]
     fn rejects_undeclared_namespace_prefixes_on_elements_and_attributes() {
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
 
         // Undeclared element prefix (stored).
         assert!(matches!(
             CompactDoc::parse_bytes(b"<u:root/>".to_vec(), &limits),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Undeclared attribute prefix (stored).
         assert!(matches!(
             CompactDoc::parse_bytes(b"<root u:attr=\"1\"/>".to_vec(), &limits),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Built-in `xml:` prefix is allowed without declaration.
@@ -340,7 +339,9 @@ mod tests {
         );
         assert!(matches!(
             stream_xml(&skipped_elem),
-            Err(StreamError::Xml(XmlError::Syntax { .. }))
+            Err(StreamError::Xml(XmlParseError::Xml(
+                XmlError::Syntax { .. }
+            )))
         ));
 
         let skipped_attr = format!(
@@ -348,20 +349,22 @@ mod tests {
         );
         assert!(matches!(
             stream_xml(&skipped_attr),
-            Err(StreamError::Xml(XmlError::Syntax { .. }))
+            Err(StreamError::Xml(XmlParseError::Xml(
+                XmlError::Syntax { .. }
+            )))
         ));
     }
 
     #[test]
     fn rejects_duplicate_resolved_attributes_in_stored_and_skipped_subtrees() {
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
 
         // Two distinct prefixes bound to the same URI carrying the same local attribute name.
         let dup_stored =
             br#"<root xmlns:a="urn:same" xmlns:b="urn:same" a:k="1" b:k="2"/>"#.to_vec();
         assert!(matches!(
             CompactDoc::parse_bytes(dup_stored, &limits),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Same, with xmlns declarations appearing after the colliding attributes.
@@ -369,7 +372,7 @@ mod tests {
             br#"<root a:k="1" b:k="2" xmlns:a="urn:same" xmlns:b="urn:same"/>"#.to_vec();
         assert!(matches!(
             CompactDoc::parse_bytes(dup_late_ns, &limits),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Same, inside a skipped non-body subtree of `stream_docx_body`.
@@ -378,7 +381,9 @@ mod tests {
         );
         assert!(matches!(
             stream_xml(&dup_skipped),
-            Err(StreamError::Xml(XmlError::Syntax { .. }))
+            Err(StreamError::Xml(XmlParseError::Xml(
+                XmlError::Syntax { .. }
+            )))
         ));
 
         // Same local name in distinct namespaces (or unprefixed vs prefixed) is valid.
@@ -390,18 +395,18 @@ mod tests {
 
     #[test]
     fn doctype_fallback_enforces_namespace_and_duplicate_attribute_rules() {
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
 
         // Undeclared element prefix after `<!DOCTYPE root>` must be rejected.
         assert!(matches!(
             CompactDoc::parse_bytes(b"<!DOCTYPE root><u:root/>".to_vec(), &limits),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Undeclared attribute prefix after `<!DOCTYPE root>` must be rejected.
         assert!(matches!(
             CompactDoc::parse_bytes(b"<!DOCTYPE root><root u:attr=\"1\"/>".to_vec(), &limits),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Duplicate expanded `(same-URI, same-local)` attributes after `<!DOCTYPE root>` must be rejected.
@@ -411,7 +416,7 @@ mod tests {
                     .to_vec(),
                 &limits,
             ),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
         assert!(matches!(
             CompactDoc::parse_bytes(
@@ -419,7 +424,7 @@ mod tests {
                     .to_vec(),
                 &limits,
             ),
-            Err(XmlError::Syntax { .. })
+            Err(XmlParseError::Xml(XmlError::Syntax { .. }))
         ));
 
         // Built-in `xml:` prefix and distinct namespaces after `<!DOCTYPE root>` remain accepted.
@@ -430,7 +435,7 @@ mod tests {
 
     #[test]
     fn enforces_reserved_xml_and_xmlns_namespace_binding_rules() {
-        let limits = XmlLimits::default();
+        let limits = XmlBudget::default();
         let invalid_cases = [
             r#"<root xmlns:xml="urn:evil"/>"#,
             r#"<root xmlns:xml=""/>"#,
@@ -448,7 +453,7 @@ mod tests {
             assert!(
                 matches!(
                     CompactDoc::parse_bytes(sample.as_bytes().to_vec(), &limits),
-                    Err(XmlError::Syntax { .. })
+                    Err(XmlParseError::Xml(XmlError::Syntax { .. }))
                 ),
                 "expected syntax error in CompactDoc for {sample}"
             );
@@ -456,7 +461,7 @@ mod tests {
             assert!(
                 matches!(
                     CompactDoc::parse_bytes(with_doctype.into_bytes(), &limits),
-                    Err(XmlError::Syntax { .. })
+                    Err(XmlParseError::Xml(XmlError::Syntax { .. }))
                 ),
                 "expected syntax error in DOCTYPE fallback for {sample}"
             );
@@ -466,7 +471,9 @@ mod tests {
             assert!(
                 matches!(
                     stream_xml(&skipped),
-                    Err(StreamError::Xml(XmlError::Syntax { .. }))
+                    Err(StreamError::Xml(XmlParseError::Xml(
+                        XmlError::Syntax { .. }
+                    )))
                 ),
                 "expected syntax error in streamed skipped subtree for {sample}"
             );
@@ -482,14 +489,12 @@ mod tests {
 
     #[test]
     fn enforces_max_attr_bytes_on_xml_space_preserve_fast_paths() {
-        let mut limits = XmlLimits {
-            max_attr_bytes: 7,
-            ..XmlLimits::default()
-        };
+        let mut limits = XmlBudget::default();
+        limits.limits.max_attr_bytes = 7;
 
         assert!(matches!(
             CompactDoc::parse_bytes(br#"<t xml:space="preserve"/>"#.to_vec(), &limits),
-            Err(XmlError::EntityBudget)
+            Err(XmlParseError::Xml(XmlError::EntityBudget))
         ));
 
         let fused = format!(
@@ -497,10 +502,10 @@ mod tests {
         );
         assert!(matches!(
             CompactDoc::parse_bytes(fused.as_bytes().to_vec(), &limits),
-            Err(XmlError::EntityBudget)
+            Err(XmlParseError::Xml(XmlError::EntityBudget))
         ));
 
-        limits.max_attr_bytes = 8;
+        limits.limits.max_attr_bytes = 8;
         let doc = CompactDoc::parse_bytes(br#"<t xml:space="preserve"/>"#.to_vec(), &limits)
             .expect("exact 8-byte xml:space=preserve fits");
         assert_eq!(doc.root().attr_ns_id(XML_NS_ID, "space"), Some("preserve"));

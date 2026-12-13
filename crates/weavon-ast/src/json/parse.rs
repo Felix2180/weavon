@@ -4,6 +4,10 @@
 //! The parser does not use recursion. The error messages are the messages of
 //! the token parser of the Haskell library `aeson` 2.2, which Pandoc uses.
 
+use std::sync::OnceLock;
+
+use weavon_ast_core::json::unescape::{unescape, unescaped_len};
+
 use super::haskell::{show_byte_char, show_byte_string};
 use crate::Text;
 
@@ -17,7 +21,7 @@ enum Node<'a> {
     Number(&'a str),
     /// A string without escapes.
     Text(&'a str),
-    /// A string with escapes: the index of the decoded text.
+    /// A string with escapes: the index of its [`Escaped`] entry.
     Owned(usize),
     Array {
         end: usize,
@@ -29,11 +33,32 @@ enum Node<'a> {
     },
 }
 
+/// The shortest escaped string, in bytes, that the parser does not decode.
+/// The first read decodes it, so a large string that no one reads does not
+/// take memory a second time.
+const LAZY_STRING_BYTES: usize = 64 << 10;
+
+/// A string with escapes, and its decoded text.
+#[derive(Debug)]
+struct Escaped<'a> {
+    raw: &'a str,
+    len: usize,
+    text: OnceLock<Text>,
+}
+
+impl Escaped<'_> {
+    fn text(&self) -> &str {
+        self.text
+            .get_or_init(|| unescape(self.raw).unwrap_or_default())
+            .as_str()
+    }
+}
+
 /// The parsed values of one JSON text.
 #[derive(Debug)]
 pub struct Tape<'a> {
     nodes: Vec<Node<'a>>,
-    owned: Vec<Text>,
+    owned: Vec<Escaped<'a>>,
     values: usize,
 }
 
@@ -123,9 +148,21 @@ impl<'t> Value<'t> {
             Node::Bool(flag) => Kind::Bool(flag),
             Node::Number(text) => Kind::Number(text),
             Node::Text(text) => Kind::String(text),
-            Node::Owned(index) => Kind::String(self.tape.owned.get(index).map_or("", Text::as_str)),
+            Node::Owned(index) => {
+                Kind::String(self.tape.owned.get(index).map_or("", Escaped::text))
+            }
             Node::Array { .. } => Kind::Array,
             Node::Object { .. } => Kind::Object,
+        }
+    }
+
+    /// The length in bytes of the decoded text of a string, or `None` for
+    /// another kind of value. It does not decode the text.
+    pub fn str_len(&self) -> Option<usize> {
+        match self.node() {
+            Node::Text(text) => Some(text.len()),
+            Node::Owned(index) => Some(self.tape.owned.get(index).map_or(0, |escaped| escaped.len)),
+            _ => None,
         }
     }
 
@@ -286,7 +323,7 @@ impl<'t> Iterator for Entries<'t> {
 
 /// A failure of the parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParseError {
+pub(crate) enum ParseError {
     /// The text is not valid JSON. The message is the text of `aeson`.
     Syntax(String),
     /// The text has more levels of arrays and objects than the limit.
@@ -312,7 +349,7 @@ struct Frame {
 ///
 /// Returns the tape and the byte offset after the value. The caller checks
 /// the rest of the text, because `aeson` converts the value before it checks the rest.
-pub fn parse(text: &str, max_depth: usize) -> Result<(Tape<'_>, usize), ParseError> {
+pub(super) fn parse(text: &str, max_depth: usize) -> Result<(Tape<'_>, usize), ParseError> {
     // Pandoc JSON has about one node for each 4.6 bytes.
     parse_with_options(text, max_depth, usize::MAX, text.len() / 4 + 1)
 }
@@ -348,7 +385,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     nodes: Vec<Node<'a>>,
-    owned: Vec<Text>,
+    owned: Vec<Escaped<'a>>,
     values: usize,
     max_values: usize,
 }
@@ -577,7 +614,21 @@ impl<'a> Parser<'a> {
         let raw = self.text.get(start..end).ok_or_else(invalid_string)?;
         if escaped {
             let index = self.owned.len();
-            self.owned.push(unescape(raw)?);
+            let escaped = if raw.len() < LAZY_STRING_BYTES {
+                let text = unescape(raw).ok_or_else(invalid_string)?;
+                Escaped {
+                    raw,
+                    len: text.len(),
+                    text: OnceLock::from(text),
+                }
+            } else {
+                Escaped {
+                    raw,
+                    len: unescaped_len(raw).ok_or_else(invalid_string)?,
+                    text: OnceLock::new(),
+                }
+            };
+            self.owned.push(escaped);
             self.nodes.push(Node::Owned(index));
         } else {
             self.nodes.push(Node::Text(raw));
@@ -650,11 +701,6 @@ fn unreachable_frame<T>() -> Result<T, ParseError> {
     Err(ParseError::Syntax(
         "internal error: the parser stack is not consistent".to_owned(),
     ))
-}
-
-/// Decodes the escapes of a string literal.
-pub(super) fn unescape(raw: &str) -> Result<Text, ParseError> {
-    weavon_ast_core::json::unescape::unescape(raw).ok_or_else(invalid_string)
 }
 
 #[cfg(test)]
@@ -802,6 +848,29 @@ mod tests {
         assert_eq!(
             tape.root().kind(),
             Kind::String("\u{1f600}\u{8}\u{c}\n\r\t\"\\\u{0}")
+        );
+    }
+
+    #[test]
+    fn a_string_gives_the_length_of_its_decoded_text() {
+        assert_eq!(parse(r#"["\u12"]"#, 2).err(), Some(invalid_string()));
+        assert_eq!(parse(r#"["\udc00"]"#, 2).err(), Some(invalid_string()));
+        let (tape, _) = parse(r#"["a\nb","\u00e9\ud83d\ude00","plain",1]"#, 2).unwrap();
+        let lengths: Vec<_> = tape.root().items().map(|v| v.str_len()).collect();
+        assert_eq!(lengths, [Some(3), Some(6), Some(5), None]);
+        let texts: Vec<_> = tape.root().items().filter_map(|v| v.as_str()).collect();
+        assert_eq!(texts, ["a\nb", "\u{e9}\u{1f600}", "plain"]);
+
+        let large = "a\\n".repeat(LAZY_STRING_BYTES);
+        let json = format!(r#"["{large}","{large}\u12"]"#);
+        assert_eq!(parse(&json, 2).err(), Some(invalid_string()));
+        let json = format!(r#"["{large}"]"#);
+        let (tape, _) = parse(&json, 2).unwrap();
+        let string = tape.root().items().next().unwrap();
+        assert_eq!(string.str_len(), Some(2 * LAZY_STRING_BYTES));
+        assert_eq!(
+            string.as_str(),
+            Some("a\n".repeat(LAZY_STRING_BYTES).as_str())
         );
     }
 

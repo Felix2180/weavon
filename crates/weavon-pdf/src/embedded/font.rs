@@ -26,10 +26,12 @@ use weavon_font::{
     GlyphSet, mirror_bidi_char, needs_complex_shaper, normalize_nfc, shape,
 };
 
+use super::css::FamilyName;
 use super::font_index;
 use super::pdf::{Num, text_string};
 use super::system_fonts;
 
+mod cascade;
 mod loading;
 mod packs;
 mod resolve;
@@ -37,6 +39,8 @@ mod script;
 mod system;
 mod text_runs;
 
+pub(super) use cascade::FamilyId;
+use cascade::{FamilyList, StackPair};
 #[cfg(test)]
 pub(super) use packs::font_pack_paths_for_lang;
 pub(super) use packs::{FontFile, font_pack_paths};
@@ -46,10 +50,11 @@ use packs::{
 };
 pub(super) use script::{CjkLang, document_cjk_lang, is_cjk_lang_tag, is_han_run_char};
 use script::{Script, is_format};
+#[cfg(test)]
+use system::style_distance_regular;
 use system::{CORE_FACE_COUNT, add_css_family_faces, push_face_keys, read_faces};
 pub(super) use system::{
     is_bundled_core_family, language_score, normalize_font_key, resolve_system_font_family,
-    style_distance_regular,
 };
 
 /// A color as red, green and blue from 0 to 1.
@@ -74,16 +79,19 @@ enum Style {
     MonoBoldOblique,
 }
 
-/// A text style, and the CJK face that a run of CJK text selected.
+/// A text style, the CJK face that a run of CJK text selected, and the
+/// `font-family` list of the text.
 ///
 /// `cjk` is 0 when each character takes the first face of the fallback
 /// chain that has it. A different value names a chain of
 /// [`Fonts::cjk_run_font`] that puts one CJK face first, so that a paragraph
-/// of Chinese or Japanese text keeps one face.
+/// of Chinese or Japanese text keeps one face. `css` puts the faces of a
+/// list ahead of the fallback chain of the style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Font {
     style: Style,
     cjk: u16,
+    css: Option<FamilyId>,
 }
 
 impl Font {
@@ -96,7 +104,11 @@ impl Font {
     pub(crate) const MONO_BOLD: Font = Font::of(Style::MonoBold);
 
     const fn of(style: Style) -> Font {
-        Font { style, cjk: 0 }
+        Font {
+            style,
+            cjk: 0,
+            css: None,
+        }
     }
 
     /// Selects the style.
@@ -123,11 +135,16 @@ impl Font {
         self.cjk
     }
 
-    fn index(self) -> usize {
-        self.style as usize
+    /// The same style with the `font-family` list `family`.
+    pub(super) fn with_family(self, family: Option<FamilyId>) -> Font {
+        Font {
+            css: family,
+            ..self
+        }
     }
 
-    /// The fallback chain: 0 regular, 1 bold, 2 monospaced.
+    /// The bundled fallback chain: 0 regular, 1 bold, 2 monospaced. The
+    /// `font-family` list is apart from it.
     fn family(self) -> usize {
         match self.style {
             Style::Regular | Style::Oblique => 0,
@@ -403,6 +420,8 @@ pub(super) struct Face {
     pub(super) used: GlyphSet,
     /// `true` when the face has a bold design.
     pub(super) bold: bool,
+    /// `true` when the face has an italic design.
+    pub(super) italic: bool,
     /// `true` when all glyphs have one width.
     pub(super) mono: bool,
     /// Optical font-size multiplier relative to the primary font (`1.0` for no
@@ -465,16 +484,17 @@ pub(super) struct Extent {
 }
 
 type PunctMetricsEntry = (f64, Option<(f64, f64)>, bool);
-type BoxMetricsCache = HashMap<(u32, char), Option<PunctMetricsEntry>>;
-type CharFastCache = HashMap<(u32, char), Option<(usize, u16, f64)>>;
+/// A cache of one value for each font, CJK preference and character.
+type CharCache<T> = HashMap<(Font, bool, char), Option<T>>;
 
 /// A stack and the face index of each stack entry.
 type Chain = (FontStack, Vec<usize>);
 
-/// A fallback chain of one family with one CJK face moved ahead of the
+/// The fallback chain of one font with one CJK face moved ahead of the
 /// other CJK faces. [`Font::cjk`] names it.
 struct CjkChain {
-    family: usize,
+    /// The font with the CJK chain 0.
+    base: Font,
     face: usize,
     chain: Chain,
     /// The same change of the CJK-first chain, when the set has one.
@@ -498,13 +518,24 @@ pub(super) struct Fonts {
     /// `true` when a run of CJK text selects one face for the full run. The
     /// document then has no CJK `lang`, so the text alone selects the face.
     cjk_runs: bool,
+    /// The interned `font-family` lists, by [`FamilyId`].
+    family_lists: Vec<FamilyList>,
+    /// The [`FamilyId`] of each interned list.
+    list_ids: HashMap<FamilyList, FamilyId>,
+    /// The list of each resolved `font-family` value.
+    family_ids: HashMap<Vec<FamilyName>, Option<FamilyId>>,
+    /// The chains of each font with a list and the CJK chain 0.
+    css_stacks: HashMap<Font, StackPair>,
+    /// The number of entries of all chains in `css_stacks`.
+    chain_entries: usize,
     pub(super) variants: Vec<Variant>,
     by_variant: Vec<((usize, bool, bool), usize)>,
-    /// The cached widths of each style and CJK chain, at the index
-    /// `cjk * 8 + style`.
-    widths: Vec<HashMap<String, f64>>,
-    box_metrics: BoxMetricsCache,
-    char_fast: CharFastCache,
+    /// The cached widths of each font.
+    widths: HashMap<Font, HashMap<String, f64>>,
+    /// The number of widths in `widths`.
+    cached_widths: usize,
+    box_metrics: CharCache<PunctMetricsEntry>,
+    char_fast: CharCache<(usize, u16, f64)>,
     missing: Vec<char>,
     complex: Vec<&'static str>,
     /// The number of resource names after `F6`.

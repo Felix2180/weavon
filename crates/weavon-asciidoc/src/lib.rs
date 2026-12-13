@@ -8,11 +8,11 @@ mod writer;
 
 use std::sync::Arc;
 
-use weavon_core::{Error, Reader, TemplateWriter, Writer};
+use weavon_core::{Error, FormatId, Reader, TemplateWriter, Writer};
 
 /// Returns the reader for a supported format.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "asciidoc").then(|| {
+    (format == FormatId::Asciidoc).then(|| {
         Reader::Text(Arc::new(
             |s: &weavon_core::Sources,
              o: &weavon_core::ReaderOptions,
@@ -25,10 +25,10 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for a supported format.
 pub fn writer(format: &str) -> Option<Writer> {
-    let dialect = match format {
-        "asciidoc" => writer::Dialect::Modern,
-        "asciidoctor" => writer::Dialect::Asciidoctor,
-        "asciidoc_legacy" => writer::Dialect::Legacy,
+    let dialect = match FormatId::from_name(format) {
+        Some(FormatId::Asciidoc) => writer::Dialect::Modern,
+        Some(FormatId::Asciidoctor) => writer::Dialect::Asciidoctor,
+        Some(FormatId::AsciidocLegacy) => writer::Dialect::Legacy,
         _ => return None,
     };
     Some(Writer::Text(Arc::new(TemplateWriter(

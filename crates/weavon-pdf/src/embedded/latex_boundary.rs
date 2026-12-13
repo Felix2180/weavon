@@ -13,7 +13,7 @@ use std::io::ErrorKind;
 
 use weavon_ast::{Block, Inline, MetaValue, Pandoc};
 use weavon_core::shared::{str_from, str_range, str_to, text_from, text_owned, text_words};
-use weavon_core::{Context, ProcessRequest, Text};
+use weavon_core::{Context, FormatId, ProcessRequest, Text};
 
 use super::{PageSize, parse_points};
 
@@ -596,7 +596,8 @@ fn inline_texts(inlines: &[Inline], out: &mut Vec<String>) {
 
 /// Returns `true` for a raw format that is LaTeX.
 pub(super) fn is_latex(format: &str) -> bool {
-    matches!(format.to_ascii_lowercase().as_str(), "latex" | "tex")
+    format.to_ascii_lowercase().as_str() == FormatId::Latex
+        || format.to_ascii_lowercase().as_str() == "tex"
 }
 
 /// The deepest nesting that the scan for raw LaTeX follows, as the layout

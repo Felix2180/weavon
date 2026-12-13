@@ -73,6 +73,12 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(repo.fragments(), ["README.md"])
         self.assertEqual(repo.run("--check"), (0, "", ""))
 
+    def test_release_writes_the_value_of_each_fact_span_without_its_marker(self) -> None:
+        repo = Repo(self.root, fragments={"compat.md": "### Fixed\n\n- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.\n"})
+        self.assertEqual(repo.run("--release", "0.3.1", "--date", "2026-12-10")[0], 0)
+        self.assertRegex(repo.changelog(), r"## \[0\.3\.1\] - 2026-12-10\n\n### Fixed\n\n- Match Pandoc \d+\.\d+\.\n")
+        self.assertNotIn("fact:", repo.changelog())
+
     def test_release_with_nothing_pending_fails_and_changes_nothing(self) -> None:
         repo = Repo(self.root)
         before = repo.changelog()
@@ -102,6 +108,49 @@ class JoinTests(unittest.TestCase):
                 code, out, err = Repo(Path(tmp), fragments={"bad.md": text}).run("--check")
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn("changelog.d/bad.md", err)
+
+    def test_fragments_that_break_the_text_rules_fail(self) -> None:
+        cases = {
+            "em dash": ("- One gate \u2014 all workflows.\n", 3, "em dash"),
+            "en dash": ("- Pages 1\u20132.\n", 3, "en dash"),
+            "exclamation mark": ("- Faster conversions!\n", 3, "exclamation mark"),
+            "curly quote": ("- \u201cSmart\u201d quotes.\n", 3, "curly quote"),
+            "print-grade": ("- Print-grade PDF output.\n", 3, "'Print-grade'"),
+            "hardened": ("- Hardened parser boundaries.\n", 3, "'Hardened'"),
+            "ergonomics": ("- Better CLI ergonomics.\n", 3, "'ergonomics'"),
+            "fidelity": ("- More DOCX fidelity.\n", 3, "'fidelity'"),
+            "colon": ("- The reader keeps three parts: a, b and c.\n", 3, "colon"),
+            "colon after code": ("- Keep the order of `-t`: first the writer.\n", 3, "colon"),
+            "colon on a wrapped line": ("- The first line\n  ends here, and then: text.\n", 4, "colon"),
+            "dash on a wrapped line": ("- The first line\n  has a range 1\u20132.\n", 4, "en dash"),
+        }
+        for label, (entry, line, message) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                repo = Repo(Path(tmp), fragments={"ok.md": "### Fixed\n\n- Good.\n", "bad.md": f"### Fixed\n\n{entry}"})
+                code, out, err = repo.run("--check")
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(f"changelog.d/bad.md: line {line}: contains", err)
+                self.assertIn(message, err)
+                self.assertNotIn("ok.md", err)
+                self.assertEqual(repo.run("--release", "0.3.1")[0], 1)
+                self.assertEqual(repo.fragments(), ["README.md", "bad.md", "ok.md"])
+
+    def test_text_rules_skip_code_comments_links_and_a_colon_before_a_list(self) -> None:
+        fragment = (
+            "### Fixed\n\n"
+            "- Keep `a: b`, `x!` and `1\u20132` in code.\n"
+            "- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in the reader.\n"
+            "- See https://example.com/a:b for the rule.\n"
+            "- Lua filters accept these short names:\n"
+            "  - `wrap_text`\n"
+            "  - `columns`\n\n"
+            "```text\n"
+            "Before: one \u2014 two!\n"
+            "```\n"
+        )
+        code, out, err = Repo(self.root, fragments={"good.md": fragment}).run("--check")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("short names:", out)
 
     def test_missing_unreleased_heading_fails(self) -> None:
         repo = Repo(self.root)

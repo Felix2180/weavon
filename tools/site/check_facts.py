@@ -43,13 +43,14 @@ import re
 import subprocess
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import published_release as PR  # noqa: E402
 import site_data as D  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -111,6 +112,11 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("weavon_version_v", "weavon_version", f"v{ver}", "Cargo.toml")
     add("weavon_release", "weavon_version", f"Weavon {ver}", "Cargo.toml")
     add("weavon_release_v", "weavon_version", f"Weavon v{ver}", "Cargo.toml")
+    bench_source = repo["resultFiles"]["bench"]
+    add("measured_version_v", "measured_version", f"v{repo['measuredVersion']}", bench_source)
+    add("measured_release_v", "measured_version", f"Weavon v{repo['measuredVersion']}", bench_source)
+    add("release_binary_version_v", "release_binary_version", f"v{repo['releaseBinaryVersion']}", bench_source)
+    add("release_binary_release_v", "release_binary_version", f"Weavon v{repo['releaseBinaryVersion']}", bench_source)
     add("release_date", "release_date", rel_date, "CHANGELOG.md")
     for rver, rdate in sorted(repo.get("releaseDates", {}).items()):
         add(f"release_date.{rver}", "release_date", rdate, "CHANGELOG.md")
@@ -199,9 +205,11 @@ def build_fact_tokens(repo: dict) -> dict[str, FactToken]:
     add("server_matrix_pct", "server_matrix", srv_pct, "spec/server-summary.json")
     add("server_deliberate", "server_matrix", str(srv["deliberate"]), "spec/server-summary.json")
     add("server_groups", "server_matrix", str(srv["parityGroups"]), "spec/server-summary.json")
-    add("server_groups_of", "server_matrix", f"{srv['parityGroupsEqual']} of {srv['parityGroups']}", "spec/server-summary.json")
-    add("server_contracts_of", "server_matrix", f"{srv['contractCasesEqual']} of {srv['contractCases']}", "spec/server-summary.json")
-    add("server_checks_of", "server_matrix", f"{srv['checksEqual']} of {srv['checks']}", "spec/server-summary.json")
+    add("server_groups_of", "server_matrix", f"{srv['parityGroupsPass']} of {srv['parityGroups']}", "spec/server-summary.json")
+    add("server_contracts_of", "server_matrix", f"{srv['contractCasesPass']} of {srv['contractCases']}", "spec/server-summary.json")
+    add("server_checks_of", "server_matrix", f"{srv['checksPass']} of {srv['checks']}", "spec/server-summary.json")
+    add("server_not_comparable", "server_matrix", f"{srv['notComparable']:,}", "spec/server-summary.json")
+    add("server_timeout", "server_matrix", str(srv["conversionTimeout"]), "spec/server-summary.json")
 
     # Binary size & release assets
     h_bytes = int(repo["headlineBinaryBytes"])
@@ -404,7 +412,7 @@ def _line_number_at(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
-def _history_ranges(rel: str, text: str, current_version: str) -> tuple[list[tuple[int, int]], list[Finding]]:
+def _history_ranges(rel: str, text: str) -> tuple[list[tuple[int, int]], list[Finding]]:
     """Returns character intervals `(start, end)` marked as history plus any malformed-marker findings."""
     ranges: list[tuple[int, int]] = []
     errors: list[Finding] = []
@@ -451,11 +459,23 @@ def _history_ranges(rel: str, text: str, current_version: str) -> tuple[list[tup
         headings = list(re.finditer(r"^## \[([^\]]+)\]", text, re.M))
         for idx, hm in enumerate(headings):
             ver = hm.group(1)
-            if ver in ("Unreleased", current_version):
+            if ver == "Unreleased":
                 continue
             start = hm.start()
             end = headings[idx + 1].start() if idx + 1 < len(headings) else len(text)
             ranges.append((start, end))
+            # A live fact span would rewrite the numbers of a release that is out.
+            for marker in _BOUND_OPEN_RE.finditer(text, start, end):
+                errors.append(
+                    Finding(
+                        fact="released_changelog_fact",
+                        path=rel,
+                        line=_line_number_at(text, marker.start()),
+                        status="stale",
+                        found=marker.group(0),
+                        expected=f"the value of release [{ver}] without a fact marker",
+                    )
+                )
     elif rel == "docs/ISSUES.md":
         headings = list(re.finditer(r"^## .+$", text, re.M))
         for idx, hm in enumerate(headings):
@@ -787,6 +807,8 @@ QUANTITY_GRAMMAR: dict[str, object] = {
     # Representative unbound planted sentence for every fact group in build_fact_tokens()
     "fact_group_examples": {
         "weavon_version": "Weavon v0.2.9 ships today.",
+        "measured_version": "We measured Weavon v0.2.9.",
+        "release_binary_version": "The binary came from Weavon v0.2.9.",
         "release_date": "Released on 2026-12-05 for all users.",
         "pandoc_version": "Weavon is a drop-in for pandoc v3.13.",
         "msrv": "Builds require MSRV 1.87 or newer.",
@@ -1370,6 +1392,7 @@ _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
     ".claude/skills/verify/scripts/suites_cli.py",
     ".github/ISSUE_TEMPLATE/difference.yml",
     ".github/workflows/benchmarks.yml",
+    ".github/workflows/speed-probe.yml",
     "CITATION.cff",
     "Dockerfile",
     "bindings/node/core.d.ts",
@@ -1398,7 +1421,10 @@ _STRUCTURED_PANDOC_FILES: tuple[str, ...] = (
     "tools/ast/sources.py",
     "tools/bench/corpus_throughput.py",
     "tools/bench/make_inputs.py",
+    "tools/bench/speed_probe.py",
     "tools/bench/suite.py",
+    "tools/bench/test_speed_probe.py",
+    "tools/bench/test_speed_profile.py",
     "tools/bench/test_suite.py",
     "tools/casegen/casegen.py",
     "tools/corpus/run.py",
@@ -1411,7 +1437,8 @@ _STRUCTURED_PANDOC_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?i:pandoc)([\s-]+)v?(\d
 
 # Files whose Weavon release version strings cannot use Markdown `<!-- fact:... -->`
 # spans (manifests, installers, workflows, packaging templates, fenced code blocks,
-# and release version tests) and are verified live against `Cargo.toml`.
+# and release version tests) and are verified live against `Cargo.toml`. The package-manager
+# manifests of `PR.MANIFESTS` are verified against the published release instead.
 _STRUCTURED_WEAVON_FILES: tuple[str, ...] = (
     ".github/workflows/benchmarks.yml",
     ".github/workflows/docker.yml",
@@ -1422,12 +1449,7 @@ _STRUCTURED_WEAVON_FILES: tuple[str, ...] = (
     "docs/INTEGRATIONS.md",
     "install.ps1",
     "install.sh",
-    "packaging/homebrew-core/weavon.rb",
-    "packaging/homebrew/weavon.rb",
-    "packaging/scoop/weavon.json",
     "packaging/update_manifests.py",
-    "packaging/winget/Weavon.Weavon.installer.yaml",
-    "packaging/winget/Weavon.Weavon.locale.en-US.yaml",
     "plugins/vscode/README.md",
     "tools/bench/test_suite.py",
     "tools/measure/test_ecosystem.py",
@@ -1569,6 +1591,41 @@ def _check_allowlist_present_values(
     return findings
 
 
+def _weavon_version_mask(version: str) -> re.Pattern[str]:
+    v = re.escape(version)
+    return re.compile(
+        rf"(?:(?<![A-Za-z0-9_.-])(?i:weavon)[\s-]+v?{v}\b|"
+        rf"(?<![A-Za-z0-9_.-])v{v}\b|"
+        rf"(?:--version|(?<![A-Za-z0-9_-])(?i:version))\s+v?{v}\b)"
+    )
+
+
+@dataclass(frozen=True)
+class _Published:
+    findings: list[Finding]
+    expected: str  # The version that each manifest states, or why no version is valid.
+
+
+def _check_published_release(root: Path, repo: dict) -> _Published:
+    """Checks the manifests and the README release badge against the release assets of the result files."""
+    release, checks = PR.load_release(PR.load_records(root))
+    expected = "a valid release_assets record in benchmarks/results/"
+    if release is not None:
+        dates = repo["releaseDates"]
+        head = repo["bench"][D.HEADLINE_PLATFORM]["path"]
+        version_check = PR.check_version(release.version, repo["weavonVersion"], list(dates), head)
+        file_checks = PR.check_files(root, release, dates.get(release.version, "no CHANGELOG.md release date"))
+        if not version_check.ok:
+            file_checks = [replace(c, expected=f"release {version_check.expected}", ok=False) for c in file_checks]
+        checks = [*checks, version_check, *file_checks]
+        expected = release.version if version_check.ok else version_check.expected
+    findings = [
+        Finding(fact=PR.FACT, path=c.path, line=c.line, status="ok" if c.ok else "stale", found=c.found, expected=c.expected, kind="manifest")
+        for c in checks
+    ]
+    return _Published(findings, expected)
+
+
 def _check_structured_manifests(
     root: Path,
     repo: dict,
@@ -1650,14 +1707,11 @@ def _check_structured_manifests(
         if p.is_file():
             check_val("weavon_version", rel, 1, str(key_fn(p.read_text(encoding="utf-8"))), ver)
 
-    # 5. Packaging manifests & installers & docker workflow
+    # 5. Installers & docker workflow
     vtag = f"v{ver}"
     for rel, pattern in (
         ("install.sh", r'WEAVON_VERSION="\$\{WEAVON_VERSION:-([^}]+)\}"'),
         ("install.ps1", r'\$Version\s*=\s*"([^"]+)"'),
-        ("packaging/homebrew/weavon.rb", r'version\s+"([^"]+)"'),
-        ("packaging/homebrew-core/weavon.rb", r'/tags/v([^."]+(?:\.[^."]+)*)\.tar\.gz'),
-        ("packaging/scoop/weavon.json", r'"version"\s*:\s*"([^"]+)"'),
         (".github/workflows/docker.yml", r"example\s+(v\d+\.\d+\.\d+)"),
     ):
         p = root / rel
@@ -1669,14 +1723,13 @@ def _check_structured_manifests(
                 found = m.group(1)
                 exp = vtag if found.startswith("v") else ver
                 check_val("weavon_version", rel, ln, found, exp)
-    for wf in sorted((root / "packaging/winget").glob("*.yaml")):
-        if wf.name.startswith("._"):
-            continue
-        rel = wf.relative_to(root).as_posix()
-        for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
-            m = re.match(r"^PackageVersion:\s*(\S+)\s*$", line)
-            if m:
-                check_val("weavon_version", rel, ln, m.group(1), ver)
+
+    # 5b. Package-manager manifests and the README release badge follow the published release
+    published = _check_published_release(root, repo)
+    findings.extend(published.findings)
+    bench_path = repo["resultFiles"]["bench"]
+    measured = PR.check_version(repo["measuredVersion"], ver, list(repo["releaseDates"]), bench_path)
+    findings.append(Finding(fact="measured_version", path=bench_path, line=0, status="ok" if measured.ok else "stale", found=measured.found, expected=measured.expected, kind="manifest"))
 
     # 6. Generated site JSON data files (latest.json, facts.json, benchmarks-0.3.0.json)
     latest_path = root / "site/data/latest.json"
@@ -1702,15 +1755,12 @@ def _check_structured_manifests(
             check_val("server_matrix", "site/data/facts.json", 1, f"{vals['serverMatrixEqual']['value']}/{vals['serverMatrixTotal']['value']}", f"{repo['server']['matrixEqual']}/{repo['server']['matrixTotal']}")
             check_val("highlight_languages", "site/data/facts.json", 1, str(vals["highlightLanguages"]["value"]), str(repo["highlightLanguages"]))
 
-    # 7. README badge URLs and GitHub Action tag example
+    # 7. README badge parity and GitHub Action tag example (5b checks the badge release)
     readme_path = root / "README.md"
     if readme_path.is_file():
         for ln, line in enumerate(readme_path.read_text(encoding="utf-8").splitlines(), 1):
-            if "img.shields.io/badge/release-" in line:
-                m = re.search(r"releases/tag/(v\d+\.\d+\.\d+)", line)
-                if m:
-                    check_val("weavon_version", "README.md", ln, m.group(1), vtag)
-                pm = re.search(r"Pandoc%20(\d+\.\d+)%20parity-([0-9.]+)%25", line)
+            if PR.BADGE_MARK in line:
+                pm = re.search(r"Pandoc%20(\d+\.\d+)%20conformance%20tests-([0-9.]+)%25", line)
                 if pm:
                     check_val("pandoc_version", "README.md", ln, pm.group(1), pandoc_ver)
                     exp_pct = f"{100 * repo['conformance']['passing'] / repo['conformance']['total']:.2f}"
@@ -1751,11 +1801,7 @@ def _check_structured_manifests(
                     mark_checked(rel, ln, re.compile(r"\bpandoc-3\.13\s+alias\b", re.I))
 
     # 9. Structured Weavon version references across installers, workflows, packaging, and version tests
-    weavon_ver_mask = re.compile(
-        rf"(?:(?<![A-Za-z0-9_.-])(?i:weavon)[\s-]+v?{re.escape(ver)}\b|"
-        rf"(?<![A-Za-z0-9_.-])v{re.escape(ver)}\b|"
-        rf"(?:--version|(?<![A-Za-z0-9_-])(?i:version))\s+v?{re.escape(ver)}\b)"
-    )
+    weavon_ver_mask = _weavon_version_mask(ver)
     for rel in _STRUCTURED_WEAVON_FILES:
         p = root / rel
         if not p.is_file():
@@ -1793,6 +1839,14 @@ def _check_structured_manifests(
                 matched_current = True
             if matched_current:
                 mark_checked(rel, ln, weavon_ver_mask)
+    published_mask = _weavon_version_mask(published.expected)
+    for rel in PR.MANIFESTS:
+        for ln, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1):
+            found_vers = [m.group(1) or m.group(2) or m.group(3) for m in _STRUCTURED_WEAVON_RE.finditer(line)]
+            for found_ver in found_vers:
+                check_val(PR.FACT, rel, ln, found_ver, published.expected)
+            if found_vers and all(v == published.expected for v in found_vers):
+                mark_checked(rel, ln, published_mask)
 
     # 10. Structured release target count and conversion workload count in benchmark harness scripts
     rel_targets_exp = str(repo["releaseTargetCount"])
@@ -2007,7 +2061,6 @@ def check_repo(
     findings.extend(_check_allowlist_present_values(root, repo, allowlist, checked_patterns))
     used_allowlist: set[tuple[str, str]] = set()
 
-    current_version = repo["weavonVersion"]
     for rel in _tracked_files(root):
         skipped = _is_skipped(rel, gen_paths)
         if skipped and rel not in gen_paths:
@@ -2030,13 +2083,13 @@ def check_repo(
         findings.extend(span_findings)
 
         # History blocks
-        hist_ranges, hist_errors = _history_ranges(rel, raw_text, current_version)
+        hist_ranges, hist_errors = _history_ranges(rel, raw_text)
         findings.extend(hist_errors)
 
         # Mask bound spans with non-digit sentinel `«FACT»` and history ranges with spaces
         masked = _mask_ranges(raw_text, span_ranges, sentinel="«FACT»")
         if hist_ranges:
-            hist_ranges_after, _ = _history_ranges(rel, masked, current_version)
+            hist_ranges_after, _ = _history_ranges(rel, masked)
             masked = _mask_ranges(masked, hist_ranges_after, sentinel=" ")
 
         # Pass 2: unbound quantities

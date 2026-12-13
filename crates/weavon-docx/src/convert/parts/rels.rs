@@ -130,8 +130,8 @@ impl RelsIndex {
 
     pub(super) fn parse_bytes(
         bytes: Vec<u8>,
-        limits: &XmlLimits,
-    ) -> std::result::Result<Self, XmlError> {
+        limits: &XmlBudget,
+    ) -> std::result::Result<Self, XmlParseError> {
         let (source, start_offset) = decode_owned_utf8(bytes)?;
         let content = &source[start_offset..];
         let fast = source.len() <= MAX_INDEX
@@ -140,7 +140,7 @@ impl RelsIndex {
             && content.len().saturating_mul(FULL_PARSE_COST_PER_BYTE) <= limits.remaining();
         let source = if fast {
             let size = source.len();
-            match try_parse_rels_fast(source, start_offset, limits.max_attr_bytes) {
+            match try_parse_rels_fast(source, start_offset, limits.limits.max_attr_bytes) {
                 Ok(index) => {
                     limits.commit(size);
                     return Ok(index);

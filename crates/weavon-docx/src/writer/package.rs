@@ -6,10 +6,10 @@ use weavon_ast::SortCold as _;
 
 use weavon_archive::media::{is_safe_media_path, mime_from_extension};
 use weavon_archive::opc::{Relationship, parse_relationships, rels_part_for, resolve_target};
-use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlLimits, XmlNode, XmlOptions};
+use weavon_archive::xml::{self, XmlBudget, XmlDoc, XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
 use weavon_ast::Meta;
-use weavon_core::{Context, Error, Result, SourcePackage, WriterOptions};
+use weavon_core::{CompatMode, Context, Error, Result, SourcePackage, WriterOptions};
 
 pub(super) use source::{IdKind, for_each_word_id, write_source};
 
@@ -161,9 +161,10 @@ impl Reference {
                 context.read_file_limited(&path, to_usize(limits.max_input))?
             };
             let mode = context.compat_mode();
-            let mut archive = Archive::open(&bytes, limits).map_err(|error| {
-                error.reference_doc_error("DOCX", explicit.unwrap_or(&path), mode)
-            })?;
+            let mut archive =
+                Archive::open_in_mode(&bytes, limits, CompatMode::Native).map_err(|error| {
+                    error.reference_doc_error("DOCX", explicit.unwrap_or(&path), mode)
+                })?;
             let names = archive
                 .entry_names()
                 .into_iter()
@@ -212,10 +213,10 @@ impl Reference {
             }
             Ok::<_, Error>(bytes)
         };
-        let limits = XmlLimits::for_document(context);
+        let budget = XmlBudget::for_document(context);
         let mut part = |name: &str, context: &mut Context| {
             read(name, context)?
-                .map(|bytes| parse_part_with(&bytes, name, &limits))
+                .map(|bytes| parse_part_with(&bytes, name, &budget))
                 .transpose()
         };
         let root_rel = part("_rels/.rels", context)?;
@@ -267,7 +268,7 @@ impl Reference {
             let path = self.part_path(&doc_path, name, kind);
             if let Some(bytes) = read(&path, context)? {
                 if name.ends_with(".xml") {
-                    let xml = parse_part_with(&bytes, &path, &limits)?;
+                    let xml = parse_part_with(&bytes, &path, &budget)?;
                     if name == SETTINGS {
                         self.settings = Some(xml);
                     }
@@ -311,7 +312,7 @@ impl Reference {
             };
             let rels_path = rels_part_for(&path);
             if let Some(rels) = read(&rels_path, context)? {
-                let doc = parse_part_with(&rels, &rels_path, &limits)?;
+                let doc = parse_part_with(&rels, &rels_path, &budget)?;
                 for rel in parse_relationships(&doc) {
                     if !rel.external {
                         queue.push_back(checked_target(&path, &rel.target)?);
@@ -549,18 +550,24 @@ fn is_generated(path: &str) -> bool {
 }
 
 fn parse_part(bytes: &[u8], name: &str, context: &Context) -> Result<XmlDoc> {
-    parse_part_with(bytes, name, &XmlLimits::from_limits(&context.limits))
+    parse_part_with(
+        bytes,
+        name,
+        &XmlBudget::new(XmlLimits::from_conversion_limits(
+            &context.conversion_limits(),
+        )),
+    )
 }
 
-/// Parses an XML part with `limits`. The parts of a reference document use
-/// [`XmlLimits::for_document`], so native mode refuses an external entity.
-fn parse_part_with(bytes: &[u8], name: &str, limits: &XmlLimits) -> Result<XmlDoc> {
+/// Parses an XML part within `budget`. The parts of a reference document use
+/// [`XmlBudget::for_document`], so native mode refuses an external entity.
+fn parse_part_with(bytes: &[u8], name: &str, budget: &XmlBudget) -> Result<XmlDoc> {
     let error = |message| Error::Xml {
         file: weavon_data::concat3("'", &*name, "'").into(),
         message,
     };
     let source = xml::decode_utf8(bytes).map_err(|err| error(err.format_pandoc()))?;
-    xml::parse(source, limits, XmlOptions::default()).map_err(|err| {
+    budget.parse(source, XmlOptions::default()).map_err(|err| {
         err.native_refusal("DOCX reference")
             .unwrap_or_else(|| error(err.format_pandoc()))
     })
@@ -814,8 +821,13 @@ impl Renderer<'_> {
                 remove_part(&mut reference.parts, SETTINGS);
                 settings_part(budget, &settings)?.into_bytes()
             }
-            None => remove_part(&mut reference.parts, SETTINGS)
-                .unwrap_or_else(|| fallback(SETTINGS).into_bytes()),
+            None => remove_part(&mut reference.parts, SETTINGS).unwrap_or_else(|| {
+                if self.native {
+                    native_settings().into_bytes()
+                } else {
+                    fallback(SETTINGS).into_bytes()
+                }
+            }),
         };
         write(SETTINGS, &settings)?;
         for (name, bytes) in &media {
@@ -907,6 +919,14 @@ fn content_type(out: &mut Xml, name: &str, mime: &str) {
     out.raw("\" ContentType=\"");
     out.escaped(mime);
     out.raw("\" />");
+}
+
+/// Word opens a file with no `compatibilityMode` in compatibility mode and
+/// lays it out with the rules of Word 2007.
+fn native_settings() -> String {
+    format!(
+        r#"{DECL}<w:settings xmlns:w="{W}"><w:footnotePr><w:footnote w:id="-1" /><w:footnote w:id="0" /></w:footnotePr><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15" /></w:compat></w:settings>"#
+    )
 }
 
 fn fallback(name: &str) -> String {

@@ -12,7 +12,7 @@ use weavon_ast::SortCold as _;
 use crate::CrateResult as Result;
 use weavon_archive::{
     mathml::mathml_to_tex,
-    xml::{self, XmlElement as Element, XmlError, XmlLimits, XmlNode as Node, XmlOptions},
+    xml::{XmlBudget, XmlElement as Element, XmlError, XmlNode as Node, XmlOptions},
 };
 use weavon_ast::*;
 use weavon_core::{Context, ReaderOptions, Sources, TextReader};
@@ -61,34 +61,39 @@ fn read_xml_inner(
         input.push_str(&source.text);
     }
     let input = input.strip_prefix('\u{feff}').unwrap_or(&input);
-    let limits = XmlLimits::for_document(context);
+    let budget = XmlBudget::for_document(context);
     let mut raw_table_widths: Vec<(usize, f64)> = Vec::new();
     let parsed = if dialect == Dialect::Fb2 {
-        xml::parse(input, &limits, XmlOptions::default()).map(|doc| vec![Node::Element(doc.root)])
+        budget
+            .parse(input, XmlOptions::default())
+            .map(|doc| vec![Node::Element(doc.root)])
     } else {
         let options = XmlOptions {
             html_entities: dialect.docbook(),
             extra_entities: dialect.docbook().then_some(docbook_entity),
         };
         if dialect.docbook() {
-            xml::parse_fragment_with_pi(input, &limits, options, |parent, target, content| {
-                if let Some(parent) = parent
-                    && target == "dbfo"
-                    && !raw_table_widths.iter().any(|&(k, _)| k == parent)
-                    && let Some(width) = docbook::parse_table_width(content)
-                {
-                    raw_table_widths.push((parent, width));
-                }
-            })
-            .map(|fragment| fragment.nodes)
+            budget
+                .parse_fragment_with_pi(input, options, |parent, target, content| {
+                    if let Some(parent) = parent
+                        && target == "dbfo"
+                        && !raw_table_widths.iter().any(|&(k, _)| k == parent)
+                        && let Some(width) = docbook::parse_table_width(content)
+                    {
+                        raw_table_widths.push((parent, width));
+                    }
+                })
+                .map(|fragment| fragment.nodes)
         } else {
-            xml::parse_fragment(input, &limits, options).map(|fragment| fragment.nodes)
+            budget
+                .parse_fragment(input, options)
+                .map(|fragment| fragment.nodes)
         }
     };
     let nodes = parsed.map_err(|error| match error.native_refusal(dialect.name()) {
         Some(refusal) => refusal,
-        None if dialect == Dialect::Fb2 => fb2_xml_error(error, input),
-        None => xml_error(error),
+        None if dialect == Dialect::Fb2 => fb2_xml_error(error.into(), input),
+        None => xml_error(error.into()),
     })?;
     let mut state = Read {
         dialect,
@@ -105,7 +110,7 @@ fn read_xml_inner(
         table_cells_left: context.limits.max_table_cells,
         table_widths: Vec::new(),
         reference_labels: Vec::new(),
-        depth: limits.max_depth,
+        depth: budget.limits.max_depth,
         context,
         meta: Meta::default(),
     };

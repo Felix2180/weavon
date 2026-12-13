@@ -11,7 +11,7 @@ use crate::cases::UnitKind;
 
 /// The facts about one unit that the matrix needs.
 #[derive(Debug, Clone)]
-pub struct UnitFact {
+pub(crate) struct UnitFact {
     /// What the unit checks.
     pub kind: UnitKind,
     /// The input format, when the case names one.
@@ -26,7 +26,7 @@ pub struct UnitFact {
 
 /// The pass count and the total count of the units for one capability.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Tally {
+pub(crate) struct Tally {
     /// The number of units that pass.
     pub passing: usize,
     /// The number of units.
@@ -40,7 +40,7 @@ impl Tally {
     }
 
     /// Returns the status name for the counts.
-    pub fn status(self) -> &'static str {
+    pub(crate) fn status(self) -> &'static str {
         match (self.passing, self.total) {
             (_, 0) => "not_started",
             (0, _) => "failing",
@@ -136,7 +136,7 @@ fn count_statuses(entries: &BTreeMap<String, Entry>) -> BTreeMap<String, usize> 
 }
 
 /// Builds the capability matrix from the inventory under `spec_dir` and the unit results.
-pub fn build(spec_dir: &Path, facts: &[UnitFact]) -> Result<Value, String> {
+pub(crate) fn build(spec_dir: &Path, facts: &[UnitFact]) -> Result<Value, String> {
     let inventory = spec_dir.join("inventory");
     let oracle = read_json(&inventory.join("oracle.json"))?;
     let input_formats = string_list(&read_json(&inventory.join("input-formats.json"))?);

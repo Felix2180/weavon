@@ -772,8 +772,8 @@
     },
     "html": {
       "read": {
-        "passing": 10106,
-        "total": 10106
+        "passing": 10107,
+        "total": 10107
       },
       "status": "passing"
     },
@@ -800,14 +800,14 @@
     },
     "json": {
       "end_to_end": {
-        "passing": 13612,
+        "passing": 13615,
         "total": 13615
       },
       "read": {
-        "passing": 3306,
+        "passing": 3309,
         "total": 3309
       },
-      "status": "partial"
+      "status": "passing"
     },
     "latex": {
       "end_to_end": {
@@ -868,10 +868,10 @@
     },
     "mdoc": {
       "read": {
-        "passing": 36,
+        "passing": 40,
         "total": 40
       },
-      "status": "partial"
+      "status": "passing"
     },
     "mediawiki": {
       "read": {
@@ -1056,9 +1056,9 @@
       }
     },
     "bibliography": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 11,
+        "passing": 12,
         "total": 12
       }
     },
@@ -1182,9 +1182,9 @@
       }
     },
     "epub-embed-font": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 2,
+        "passing": 3,
         "total": 3
       }
     },
@@ -1406,9 +1406,9 @@
       }
     },
     "log": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 6,
+        "passing": 9,
         "total": 9
       }
     },
@@ -1560,9 +1560,9 @@
       }
     },
     "reference-doc": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 114,
+        "passing": 115,
         "total": 115
       }
     },
@@ -1595,9 +1595,9 @@
       }
     },
     "sandbox": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 84,
+        "passing": 87,
         "total": 87
       }
     },
@@ -1651,9 +1651,9 @@
       }
     },
     "syntax-definition": {
-      "status": "partial",
+      "status": "passing",
       "units": {
-        "passing": 2,
+        "passing": 3,
         "total": 3
       }
     },
@@ -1702,8 +1702,8 @@
     "toc": {
       "status": "passing",
       "units": {
-        "passing": 146,
-        "total": 146
+        "passing": 147,
+        "total": 147
       }
     },
     "toc-depth": {
@@ -2250,10 +2250,10 @@
     },
     "json": {
       "end_to_end": {
-        "passing": 533,
+        "passing": 536,
         "total": 536
       },
-      "status": "partial",
+      "status": "passing",
       "write": {
         "passing": 202,
         "total": 202
@@ -2639,25 +2639,22 @@
       "passing": 90
     },
     "input_formats": {
-      "partial": 2,
-      "passing": 50
+      "passing": 52
     },
     "options": {
       "not_applicable": 1,
-      "partial": 6,
-      "passing": 102
+      "passing": 108
     },
     "output_formats": {
       "not_applicable": 1,
-      "partial": 1,
-      "passing": 75
+      "passing": 76
     },
     "units": {
-      "byte_identical": 66864,
-      "passing": 66997,
+      "byte_identical": 66908,
+      "passing": 67041,
       "regressions": 0,
       "skipped": 0,
-      "total": 67022
+      "total": 67041
     }
   }
 }
