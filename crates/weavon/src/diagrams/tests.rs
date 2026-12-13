@@ -139,6 +139,128 @@ fn flowchart_chains_lists_and_subgraphs() {
     assert!(error.contains("no 'end'"), "{error}");
 }
 
+type Rect = (f64, f64, f64, f64);
+
+/// The rectangles of an SVG document as `(x0, y0, x1, y1)`: the dashed group
+/// boxes, and the other rectangles, which are the box nodes.
+fn rects(svg: &str) -> (Vec<Rect>, Vec<Rect>) {
+    let (mut groups, mut nodes) = (Vec::new(), Vec::new());
+    for part in svg.split("<rect").skip(1) {
+        let Some(end) = part.find("/>") else {
+            continue;
+        };
+        let tag = &part[..end];
+        let attr = |name: &str| -> Option<f64> {
+            let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+            let rest = &tag[start..];
+            rest[..rest.find('"')?].parse().ok()
+        };
+        if let (Some(x), Some(y), Some(width), Some(height)) =
+            (attr("x"), attr("y"), attr("width"), attr("height"))
+        {
+            let rect = (x, y, x + width, y + height);
+            if tag.contains("stroke-dasharray=\"4 3\"") {
+                groups.push(rect);
+            } else {
+                nodes.push(rect);
+            }
+        }
+    }
+    (groups, nodes)
+}
+
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.2.min(b.2) > a.0.max(b.0) && a.3.min(b.3) > a.1.max(b.1)
+}
+
+fn inside(a: &Rect, b: &Rect) -> bool {
+    a.0 >= b.0 && a.1 >= b.1 && a.2 <= b.2 && a.3 <= b.3
+}
+
+/// Checks that no node overlaps another node, and that each node and each
+/// group box is inside a group box or apart from it. Returns the group boxes.
+fn assert_clean_layout(svg: &str, group_count: usize) -> Vec<Rect> {
+    let (groups, nodes) = rects(svg);
+    assert_eq!(groups.len(), group_count, "{svg}");
+    for (index, node) in nodes.iter().enumerate() {
+        for other in &nodes[index + 1..] {
+            assert!(
+                !overlap(node, other),
+                "nodes overlap: {node:?} and {other:?}\n{svg}"
+            );
+        }
+        for group in &groups {
+            assert!(
+                inside(node, group) || !overlap(node, group),
+                "node {node:?} overlaps group {group:?}\n{svg}"
+            );
+        }
+    }
+    for (index, group) in groups.iter().enumerate() {
+        for other in &groups[index + 1..] {
+            assert!(
+                inside(group, other) || inside(other, group) || !overlap(group, other),
+                "group boxes overlap: {group:?} and {other:?}\n{svg}"
+            );
+        }
+    }
+    groups
+}
+
+/// Three sibling groups. The label of `B` makes the first group wider and
+/// taller than its place in the rank of `A`.
+const SIBLINGS: &str = "subgraph one [First]\n\
+     A[short] --> B[this is an extremely long label<br/>that makes the group very wide<br/>and also very tall<br/>in each direction]\n\
+     end\n\
+     subgraph two [Second]\n\
+     C[short] --> D[short]\n\
+     end\n\
+     subgraph three [Third]\n\
+     E[short] --> F[short]\n\
+     end\n";
+
+#[test]
+fn sibling_subgraphs_and_free_nodes_do_not_overlap() {
+    for direction in ["TD", "BT", "LR", "RL"] {
+        let svg = render(
+            "mermaid",
+            &format!("flowchart {direction}\n{SIBLINGS}P[free] --> Q[free]\n"),
+        );
+        assert_clean_layout(&svg, 3);
+    }
+}
+
+#[test]
+fn nested_sibling_subgraphs_do_not_overlap() {
+    for direction in ["TD", "LR"] {
+        let svg = render(
+            "mermaid",
+            &format!("flowchart {direction}\nsubgraph outer [Outer]\n{SIBLINGS}end\n"),
+        );
+        assert_clean_layout(&svg, 4);
+    }
+}
+
+#[test]
+fn stacked_groups_stay_in_one_column() {
+    let mermaid = render(
+        "mermaid",
+        "flowchart TD\nsubgraph one\nA --> B\nend\nsubgraph two\nC --> D\nend\nB --> C\n",
+    );
+    let dot = render(
+        "dot",
+        "digraph { subgraph cluster_one { A -> B } subgraph cluster_two { C -> D } B -> C }",
+    );
+    for svg in [mermaid, dot] {
+        let groups = assert_clean_layout(&svg, 2);
+        let (first, second) = (groups[0], groups[1]);
+        assert!(
+            first.0 < second.2 && second.0 < first.2,
+            "the stacked groups are not in one column: {groups:?}\n{svg}"
+        );
+    }
+}
+
 #[test]
 fn cyclic_graphs_end_and_draw_each_edge() {
     let svg = render(
