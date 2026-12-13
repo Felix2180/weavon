@@ -173,8 +173,11 @@ impl Html<'_> {
             }
         };
         let mut first = true;
-        let mut index = 0;
+        let mut index = 0usize;
         while let Some(block) = blocks.get(index).map(Borrow::borrow) {
+            if index.is_multiple_of(128) {
+                self.check_deadline()?;
+            }
             let mut next = index + 1;
             let part = match block {
                 Block::Header(..) => None,

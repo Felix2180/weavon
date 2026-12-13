@@ -2,7 +2,10 @@
 
 use std::fmt;
 
+use crate::FormatId;
 use weavon_ast::Text;
+
+use crate::CompatMode;
 
 /// The result type of Weavon operations.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -154,7 +157,8 @@ pub enum Error {
     /// A failure that stops the whole program at once with exit code 1,
     /// also inside a Lua `pcall`: for example a program that
     /// `pandoc.system.command` cannot start (row I-LUA-15). The text is the
-    /// message after the `pandoc: ` prefix of Pandoc.
+    /// full message. For an exception that Pandoc does not catch, it starts
+    /// with the `pandoc: ` prefix of GHC ([`Error::uncaught`]).
     Fatal(Text),
     /// A [`CancelToken`](crate::CancelToken) stopped the conversion. Pandoc
     /// has no such error. The exit code is 4, as for a passed deadline.
@@ -164,10 +168,88 @@ pub enum Error {
     Timeout,
 }
 
+/// An exception that the Haskell program of Pandoc does not catch, by the
+/// place that raises it.
+///
+/// The call stack is the text of the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> release binary. Its file names,
+/// line numbers and package names come from the GHC and library builds of
+/// that binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uncaught {
+    /// A failed file operation.
+    Io,
+    /// Bytes that are not UTF-8, in a file that the library `text` decodes.
+    TextDecode,
+    /// The `error` of the library `scientific` for a number that it cannot
+    /// convert to an `Int`.
+    Scientific,
+    /// The `error` of the library `parsec` for `many` with a parser that
+    /// accepts an empty string.
+    Parsec,
+}
+
+impl Uncaught {
+    fn call_stack(self) -> &'static str {
+        match self {
+            Uncaught::Io => {
+                "\n\
+             HasCallStack backtrace:\n\
+             \x20\x20collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/IO.hs:260:11 in ghc-internal:GHC.Internal.IO\n\
+             \x20\x20throwIO, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:315:19 in ghc-internal:GHC.Internal.IO.Exception\n\
+             \x20\x20ioException, called at libraries/ghc-internal/src/GHC/Internal/IO/Exception.hs:319:20 in ghc-internal:GHC.Internal.IO.Exception\n\n"
+            }
+            Uncaught::TextDecode => {
+                "\n\
+             HasCallStack backtrace:\n\
+             \x20\x20collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:89:42 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20throw, called at libraries/text/src/Data/Text/Encoding/Error.hs:101:23 in text-2.1.3-inplace:Data.Text.Encoding.Error\n\n"
+            }
+            Uncaught::Scientific => {
+                "\n\
+             CallStack (from HasCallStack):\n\
+             \x20\x20error, called at src/Utils.hs:78:29 in scntfc-0.3.10.0-b1ccc754:Utils\n\
+             HasCallStack backtrace:\n\
+             \x20\x20collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:204:5 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20error, called at src/Utils.hs:78:29 in scntfc-0.3.10.0-b1ccc754:Utils\n\n"
+            }
+            Uncaught::Parsec => {
+                "\n\
+             CallStack (from HasCallStack):\n\
+             \x20\x20error, called at libraries/parsec/src/Text/Parsec/Prim.hs:750:11 in parsec-3.1.18.0-inplace:Text.Parsec.Prim\n\
+             HasCallStack backtrace:\n\
+             \x20\x20collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:169:13 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:204:5 in ghc-internal:GHC.Internal.Exception\n\
+             \x20\x20error, called at libraries/parsec/src/Text/Parsec/Prim.hs:750:11 in parsec-3.1.18.0-inplace:Text.Parsec.Prim\n\n"
+            }
+        }
+    }
+}
+
 /// Standard error message returned when a conversion deadline expires.
 pub const DEADLINE_MESSAGE: &str = "The conversion deadline passed.";
 
 impl Error {
+    /// Returns the error of Pandoc for an exception that it does not catch.
+    /// GHC prints `pandoc: `, the message and the call stack of the
+    /// exception, and exits with code 1.
+    pub fn uncaught(message: &str, origin: Uncaught) -> Error {
+        Error::Fatal(weavon_data::concat3("pandoc: ", message, origin.call_stack()).into())
+    }
+
+    /// Returns the error of a step in which Pandoc does not catch a failed
+    /// file operation, for example the write of the output file. In compat
+    /// mode an [`Error::Io`] becomes [`Error::uncaught`] with
+    /// [`Uncaught::Io`]. Native mode and each other error keep their form.
+    pub fn uncaught_io(self, mode: CompatMode) -> Error {
+        match self {
+            Error::Io(message) if mode.is_compat() => Error::uncaught(&message, Uncaught::Io),
+            other => other,
+        }
+    }
+
     /// Returns the process exit code that Pandoc uses for this error.
     pub fn exit_code(&self) -> i32 {
         match self {
@@ -230,7 +312,7 @@ impl fmt::Display for Error {
             // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> adds a line for `-f pdf`, `-f PDF` and `-f pdf+smart`.
             // Each caller gives the format name without extensions and in
             // lowercase, so all three give `pdf` here.
-            Error::UnknownReader(format) if format == "pdf" => f.write_str(
+            Error::UnknownReader(format) if format == FormatId::Pdf => f.write_str(
                 "Unknown input format 'pdf'\nPandoc can convert to PDF, but not from PDF.",
             ),
             Error::UnknownReader(format) if format == "doc" => f.write_str(
@@ -549,5 +631,20 @@ mod tests {
         for (error, code) in cases {
             assert_eq!(error.exit_code(), code, "{error:?}");
         }
+    }
+
+    #[test]
+    fn an_uncaught_file_failure_has_the_text_of_ghc_only_in_compat_mode() {
+        let failure = || Error::Io("dir: withFile: inappropriate type (Is a directory)".into());
+        let compat = failure().uncaught_io(CompatMode::Pandoc3_14);
+        assert_eq!(compat.exit_code(), 1);
+        let text = compat.to_string();
+        assert!(text.starts_with(
+            "pandoc: dir: withFile: inappropriate type (Is a directory)\nHasCallStack backtrace:\n"
+        ));
+        assert!(text.ends_with("in ghc-internal:GHC.Internal.IO.Exception\n\n"));
+        assert_eq!(failure().uncaught_io(CompatMode::Native), failure());
+        let syntax = Error::SyntaxMap("bad".into());
+        assert_eq!(syntax.clone().uncaught_io(CompatMode::Pandoc3_14), syntax);
     }
 }

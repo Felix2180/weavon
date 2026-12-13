@@ -1,124 +1,105 @@
 use weavon_ast::Text;
 
+use super::arguments::Gap;
 use super::commands::{
     MEDIUM, NEGATIVE, NORMAL, TEXT_EDGE, THICK, THIN, lookup_alphabet, symbol, symbol_text_command,
 };
-use super::failure::{Expect, Parsed};
+use super::failure::{Before, Expect, Parsed, Slot};
 use super::text_commands::{
     Skipped, TextCommand, accented, longest_word_prefix, starts_command_name, text_command,
 };
-use super::{LIMIT_FUNCS, Parser, Stop, char_text, flatten, is_tex_space, single};
+use super::{LIMIT_FUNCS, Parser, Stop, char_text, is_tex_space, quoted, single};
 use crate::render::{variant_char, variant_chars};
 use crate::tree::{Alphabet, Class, Exp};
 
-struct TextShape {
-    items: usize,
-    /// A group of other than one item stands beside other items.
-    grouped: bool,
-}
-
 impl Parser {
-    /// The content of `\operatorname{...}` or of `\mathop{...}`. Content
-    /// that is text gives a function name of the class `class`. One
-    /// construct that is not text is upright when `upright` is set.
-    pub(super) fn operator(&mut self, class: Class, upright: bool) -> Parsed<Exp> {
+    /// `\operatorname` after its star. Content that is text gives a function
+    /// name. Other content is upright math, in which a script at the top
+    /// level has an empty base.
+    pub(super) fn operator_name(&mut self, star: bool) -> Parsed<Exp> {
+        let class = if star { Class::FuncLimits } else { Class::Func };
+        let before = self.skip_gap(Gap::WhiteSpace)?;
+        match self.peek() {
+            Some('{') => self.pos += 1,
+            None => {
+                let expect = if star {
+                    Expect::Argument {
+                        before,
+                        slot: Slot::Math,
+                    }
+                } else {
+                    Expect::OperatorNameArgument {
+                        spaced: before == Before::Space,
+                    }
+                };
+                return self.fail_expect("unexpected eof", expect);
+            }
+            Some(_) => return self.unbraced_operator(class),
+        }
+        let items = self.list(Stop::OperatorName)?;
+        if let Some(name) = name_text(&items) {
+            return Ok(Exp::Sym(function_class(class, &name), name));
+        }
+        let styled = Exp::Styled(&NORMAL, items);
+        Ok(if star {
+            Exp::Limits(Box::new(styled))
+        } else {
+            styled
+        })
+    }
+
+    /// The content of `\mathop{...}` as a function name of the class `class`.
+    pub(super) fn operator(&mut self, class: Class) -> Parsed<Exp> {
         self.skip_plain_space();
         if self.peek() != Some('{') {
-            return match self.peek() {
-                Some(c) if c.is_ascii_alphanumeric() => {
-                    self.pos += 1;
-                    Ok(Exp::Sym(class, char_text(c)))
-                }
-                Some('\\') => {
-                    let start = self.pos;
-                    self.pos += 1;
-                    let name = self.control_name()?;
-                    self.pos = start;
-                    if symbol_text_command(&name) {
-                        self.refuse_text_argument(start)
-                    } else {
-                        self.unexpected()
-                    }
-                }
-                _ => self.unexpected(),
-            };
+            return self.unbraced_operator(class);
         }
         let (start, depth) = (self.pos, self.depth);
         self.pos += 1;
         let mut name = Text::default();
-        match self.operator_text(&mut name)? {
-            Some(shape) if !(upright && shape.grouped) => {
-                // The name of a function with limits keeps its limits.
-                let class = if LIMIT_FUNCS.contains(&name.as_str()) {
-                    Class::FuncLimits
-                } else {
-                    class
-                };
-                return Ok(Exp::Sym(class, name));
-            }
-            // `\operatorname` with a group of other than one item beside
-            // other items is upright math, as `\mathrm` is.
-            Some(_) => {
-                (self.pos, self.depth) = (start, depth);
-                let arg = self.argument()?;
-                let styled = Exp::Styled(&NORMAL, flatten(arg));
-                return Ok(if class == Class::FuncLimits {
-                    Exp::Limits(Box::new(styled))
-                } else {
-                    styled
-                });
-            }
-            None => {}
+        if self.operator_text(&mut name)? {
+            return Ok(Exp::Sym(function_class(class, &name), name));
         }
         (self.pos, self.depth) = (start, depth);
-        if !upright {
-            return self.fail("this operator has no conversion");
-        }
-        self.in_operator_name = true;
-        let arg = self.argument();
-        self.in_operator_name = false;
-        let arg = arg?;
-        let construct = matches!(
-            arg,
-            Exp::Sqrt(_)
-                | Exp::Root(..)
-                | Exp::Frac { .. }
-                | Exp::Fenced { .. }
-                | Exp::Accent { .. }
-                | Exp::Table { .. }
-        );
-        if construct {
-            return Ok(Exp::Styled(&NORMAL, vec![arg]));
-        }
-        self.fail("this operator name has no conversion")
+        self.fail("this operator has no conversion")
     }
 
-    /// Reads the content of a group as the text of an operator name, up to
-    /// the closing brace. `None`: the content is not text, and the cursor
-    /// has no meaning.
-    fn operator_text(&mut self, out: &mut Text) -> Parsed<Option<TextShape>> {
+    /// The argument of `\mathop` or `\operatorname` without braces.
+    fn unbraced_operator(&mut self, class: Class) -> Parsed<Exp> {
+        match self.peek() {
+            Some(c) if c.is_ascii_alphanumeric() => {
+                self.pos += 1;
+                Ok(Exp::Sym(class, char_text(c)))
+            }
+            Some('\\') => {
+                let start = self.pos;
+                self.pos += 1;
+                let name = self.control_name()?;
+                self.pos = start;
+                if symbol_text_command(&name) {
+                    self.refuse_text_argument(start)
+                } else {
+                    self.unexpected()
+                }
+            }
+            _ => self.unexpected(),
+        }
+    }
+
+    /// Reads a group as the text of an operator name, up to the closing
+    /// brace. `false`: the content is not text, and the cursor has no
+    /// meaning.
+    fn operator_text(&mut self, out: &mut Text) -> Parsed<bool> {
         self.enter()?;
-        let mut shape = TextShape {
-            items: 0,
-            grouped: false,
-        };
-        let mut odd_group = false;
         loop {
             let Some(c) = self.peek() else {
                 return self.fail("unexpected eof");
             };
             self.pos += 1;
-            shape.items += 1;
             match c {
-                '}' => {
-                    shape.items -= 1;
-                    break;
-                }
+                '}' => break,
                 '{' => {}
-                c if is_tex_space(c) => {
-                    shape.items -= 1;
-                    continue;
-                }
+                c if is_tex_space(c) => continue,
                 '\\' => {
                     let name = self.control_name()?;
                     let alphabet = lookup_alphabet(&name).map(|alphabet| alphabet.other);
@@ -129,7 +110,7 @@ impl Parser {
                             // The crate has oracle results only for letters
                             // and digits in a nested group.
                             if self.peek() != Some('{') {
-                                return Ok(None);
+                                return Ok(false);
                             }
                             self.pos += 1;
                             let pairs = alphabet.map_or(&[][..], variant_chars);
@@ -139,7 +120,7 @@ impl Parser {
                                     Some(c) if c.is_ascii_alphanumeric() => {
                                         out.push(variant_char(pairs, c));
                                     }
-                                    _ => return Ok(None),
+                                    _ => return Ok(false),
                                 }
                                 self.pos += 1;
                             }
@@ -148,44 +129,52 @@ impl Parser {
                         (_, _, Some((_, text))) => out.push_str(text),
                         (name, _, None) => match text_command(name) {
                             Some(command) => out.push_str(&self.math_text_command(name, command)?),
-                            None => return Ok(None),
+                            None => return Ok(false),
                         },
                     }
                     continue;
                 }
                 '^' | '_' | '&' | '$' | '#' | '%' | '~' | '"' | '\0'..='\u{1f}' | '\u{7f}' => {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 c => {
                     out.push(c);
                     continue;
                 }
             }
-            let Some(inner) = self.operator_text(out)? else {
-                return Ok(None);
-            };
-            shape.grouped |= inner.grouped;
-            odd_group |= inner.items != 1;
+            if !self.operator_text(out)? {
+                return Ok(false);
+            }
         }
-        shape.grouped |= odd_group && shape.items > 1;
         self.depth -= 1;
-        Ok(Some(shape))
+        Ok(true)
     }
 
     /// `\text{...}` and its relatives: text with math in `$...$` or `\(...\)`.
-    pub(super) fn text_command(&mut self, style: Option<&'static Alphabet>) -> Parsed<Exp> {
-        self.skip_plain_space();
+    /// Without a brace, the argument of the command `name` is one character
+    /// or one text command.
+    pub(super) fn text_command(
+        &mut self,
+        name: &str,
+        style: Option<&'static Alphabet>,
+    ) -> Parsed<Exp> {
+        self.skip_space()?;
         match self.peek() {
             Some('{') => self.pos += 1,
-            Some(c) if c.is_alphanumeric() => {
-                self.pos += 1;
-                return Ok(Exp::Text(style, char_text(c)));
-            }
             Some('\\') => {
                 self.pos += 1;
                 return self.unbraced_text_command(style);
             }
-            _ => return self.unexpected(),
+            Some(c) if c != '}' => {
+                self.pos += 1;
+                return Ok(Exp::Text(style, char_text(c)));
+            }
+            _ => {
+                return self.fail_expect(
+                    &format!("unexpected control sequence \\{name}"),
+                    Expect::TextArgument,
+                );
+            }
         }
         let mut pieces = Vec::new();
         self.text_pieces(style, &mut pieces)?;
@@ -209,7 +198,12 @@ impl Parser {
         };
         loop {
             let Some(c) = self.peek() else {
-                return self.fail_expect("unexpected eof", Expect::Text);
+                let expect = if text.is_empty() {
+                    Expect::TextStart
+                } else {
+                    Expect::Text
+                };
+                return self.fail_expect("unexpected eof", expect);
             };
             self.pos += 1;
             match c {
@@ -222,7 +216,8 @@ impl Parser {
                     flush(&mut text, pieces);
                     // Math in text cannot start with white space or a comment.
                     if let Some(c) = self.peek().filter(|c| *c == '%' || is_tex_space(*c)) {
-                        return self.fail_expect(&format!("unexpected \"{c}\""), Expect::Dollar);
+                        return self
+                            .fail_expect(&format!("unexpected {}", quoted(c)), Expect::Dollar);
                     }
                     // Nor with a command that the oracle reads as white space.
                     if ["label", "tag", "nonumber", "allowbreak"]
@@ -233,12 +228,7 @@ impl Parser {
                         let name = self.control_name()?;
                         return self.unknown(&name);
                     }
-                    let math = self.list(Stop::Dollar)?;
-                    if math.is_empty() {
-                        self.pos -= 1;
-                        return self.unexpected();
-                    }
-                    pieces.push(single(math));
+                    pieces.push(single(self.list(Stop::Dollar)?));
                 }
                 '\\' => {
                     let Some(next) = self.peek() else {
@@ -400,4 +390,62 @@ pub(super) fn padded_text(style: Option<&'static Alphabet>, text: Text) -> Exp {
         items.push(Exp::Space(TEXT_EDGE));
     }
     Exp::PaddedText(items)
+}
+
+/// The class of the function name `name`: a function name that takes its
+/// scripts above and below keeps them.
+fn function_class(class: Class, name: &str) -> Class {
+    if LIMIT_FUNCS.contains(&name) {
+        Class::FuncLimits
+    } else {
+        class
+    }
+}
+
+/// The argument of `\operatorname` as the text of a function name. `None`:
+/// the argument is not text.
+fn name_text(items: &[Exp]) -> Option<Text> {
+    let mut text = Text::default();
+    push_name_text(&mut text, items, &[])?;
+    Some(text)
+}
+
+/// Appends the text of `items` in the alphabet of `pairs`.
+fn push_name_text(out: &mut Text, items: &[Exp], pairs: &[(char, char)]) -> Option<()> {
+    // A group of other than one item next to other items is not text.
+    let odd_group = |item: &Exp| matches!(item, Exp::Group(inner) if inner.len() != 1);
+    if items.len() > 1 && items.iter().any(odd_group) {
+        return None;
+    }
+    for item in items {
+        match item {
+            Exp::Sym(_, text) | Exp::Num(text) => push_name_chars(out, text, pairs),
+            Exp::Space(space) => out.push_str(space.text.as_deref().unwrap_or_default()),
+            Exp::Text(style, text) => {
+                let pairs = style.map_or(&[][..], |style| variant_chars(style.other));
+                push_name_chars(out, text, pairs);
+            }
+            Exp::Styled(alphabet, inner) => {
+                push_name_text(out, inner, variant_chars(alphabet.other))?;
+            }
+            Exp::Group(inner) | Exp::PaddedText(inner) => push_name_text(out, inner, pairs)?,
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// Appends `text` in the alphabet of `pairs`. A function name has the
+/// ASCII minus sign and apostrophes in place of the minus sign and primes.
+fn push_name_chars(out: &mut Text, text: &str, pairs: &[(char, char)]) {
+    for c in text.chars() {
+        match c {
+            '\u{2212}' => out.push('-'),
+            '\u{2032}' => out.push('\''),
+            '\u{2033}' => out.push_str("''"),
+            '\u{2034}' => out.push_str("'''"),
+            '\u{2057}' => out.push_str("''''"),
+            c => out.push(variant_char(pairs, c)),
+        }
+    }
 }

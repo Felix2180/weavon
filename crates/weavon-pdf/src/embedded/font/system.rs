@@ -20,15 +20,17 @@ pub(super) const CORE_FACE_COUNT: usize = 3;
 /// The most families that CSS `font-family` names may add to one document.
 pub(super) const MAX_CSS_FAMILIES: usize = 16;
 
-/// Adds the installed system font of each CSS `font-family` name that no
-/// loaded face covers. A generic family, a name that no installed family
-/// matches, a file that does not load and a file larger than what is left of
-/// `budget` bytes add nothing.
+/// Adds the installed faces of each CSS `font-family` name that no loaded
+/// face covers. The regular face of each name comes first, then the bold,
+/// italic and bold italic faces while `budget` bytes remain. A name that no
+/// installed family matches, a face that does not load and a bitmap-only
+/// face add nothing. A name past the family limit or the byte budget gives
+/// one warning.
 pub(super) fn add_css_family_faces(
     context: &mut Context,
     names: &[String],
     extras: &mut Vec<(Role, Arc<FaceData>)>,
-    mut budget: usize,
+    budget: usize,
 ) {
     if names.is_empty() || font_index::system_fonts_disabled(context) {
         return;
@@ -37,51 +39,89 @@ pub(super) fn add_css_family_faces(
     for (_, face) in extras.iter() {
         push_face_keys(face, &mut covered);
     }
+    let mut reader = FamilyReader {
+        files: Vec::new(),
+        budget,
+    };
     let mut index: Option<Arc<font_index::FontIndex>> = None;
-    let mut loaded: Vec<(String, Option<usize>)> = Vec::new();
+    let mut companions: Vec<FontFile> = Vec::new();
+    let mut skipped: Vec<&str> = Vec::new();
     let mut added = 0usize;
     for name in names {
-        if added >= MAX_CSS_FAMILIES {
-            break;
-        }
-        if is_bundled_core_family(Role::Family, name) || super::super::css::is_generic_family(name)
-        {
-            continue;
-        }
         let key = normalize_font_key(name);
-        if key.is_empty() || covered.contains(&key) {
+        if key.is_empty() || covered.contains(&key) || is_bundled_core_family(Role::Family, name) {
             continue;
         }
         let index = index.get_or_insert_with(|| font_index::load_or_build(context).0);
-        let Some(file) = index.family_file(name) else {
+        let mut files = index.family_files(name).into_iter();
+        let Some(regular) = files.next() else {
             continue;
         };
-        if loaded
-            .iter()
-            .any(|(path, face)| *path == file.path && *face == file.index)
-        {
+        if added >= MAX_CSS_FAMILIES {
+            skipped.push(name);
             continue;
         }
-        let Ok(faces) = read_faces(context, Role::Family, &file, false, true, budget) else {
-            continue;
-        };
-        let Some(size) = faces.first().map(|(_, face)| face.bytes().len()) else {
-            continue;
-        };
-        budget = budget.saturating_sub(size);
-        for (_, face) in &faces {
-            push_face_keys(face, &mut covered);
+        match reader.face(context, &regular) {
+            Some(face) => {
+                push_face_keys(&face, &mut covered);
+                extras.push((Role::Family, face));
+                added += 1;
+                companions.extend(files);
+            }
+            None if reader.budget == 0 => skipped.push(name),
+            None => {}
         }
-        loaded.push((file.path.clone(), file.index));
-        added += 1;
-        extras.extend(faces);
+    }
+    for file in &companions {
+        if let Some(face) = reader.face(context, file) {
+            extras.push((Role::Family, face));
+        }
+    }
+    if !skipped.is_empty() {
+        context.emit_diagnostic(
+            Diagnostic::warning(
+                "W_PDF_FONT_UNAVAILABLE",
+                format!(
+                    "The embedded PDF engine loads at most {MAX_CSS_FAMILIES} font-family names in {budget} bytes. It does not load {}.",
+                    skipped.join(", ")
+                ),
+            )
+            .with_help("Name fewer installed families in the font-family lists of the style sheet."),
+        );
     }
 }
 
+/// Reads the faces of installed families. A file of several faces is read
+/// one time.
+struct FamilyReader {
+    files: Vec<(String, Arc<Vec<u8>>)>,
+    /// The bytes that are left for new files.
+    budget: usize,
+}
+
+impl FamilyReader {
+    fn face(&mut self, context: &mut Context, file: &FontFile) -> Option<Arc<FaceData>> {
+        let bytes = match self.files.iter().find(|(path, _)| *path == file.path) {
+            Some((_, bytes)) => Arc::clone(bytes),
+            None => {
+                let bytes = Arc::new(context.host().read_font(&file.path, self.budget).ok()?);
+                self.budget = self.budget.saturating_sub(bytes.len());
+                self.files.push((file.path.clone(), Arc::clone(&bytes)));
+                bytes
+            }
+        };
+        let face = FaceData::from_arc_index(bytes, file.index.unwrap_or(0), &FontLimits::default())
+            .ok()?;
+        (!face.is_bitmap_only()).then(|| Arc::new(face))
+    }
+}
+
+/// Returns the letters and digits of a font name in lowercase. Letters of
+/// any script stay, so a localized family name keeps its key.
 pub(in super::super) fn normalize_font_key(text: &str) -> String {
     text.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -106,7 +146,7 @@ pub(in super::super) fn is_bundled_core_family(role: Role, family: &str) -> bool
     }
 }
 
-pub(in super::super) fn style_distance_regular(style: FaceStyle) -> u32 {
+pub(super) fn style_distance_regular(style: FaceStyle) -> u32 {
     let slope = if style.italic { 100_000 } else { 0 };
     let width = u32::from(style.width.abs_diff(FaceStyle::REGULAR.width)) * 1000;
     slope + width + u32::from(style.weight.abs_diff(FaceStyle::REGULAR.weight))

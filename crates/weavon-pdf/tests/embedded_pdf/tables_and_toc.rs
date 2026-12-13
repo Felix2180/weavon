@@ -752,3 +752,282 @@ fn typesets_less_greater_and_cdot_without_question_mark_fallback() {
     assert!(all_mapped.contains(&">"), "{all_mapped:?}");
     assert!(!all_mapped.contains(&"?"), "{all_mapped:?}");
 }
+
+/// A table with the header cells `A` and `B` and the body cells `1` and
+/// `2`. `head` and `body` are the attributes of the cells.
+fn styled_cells_table(head: [Attr; 2], body: [Attr; 2]) -> Block {
+    let cell = |text: &str| vec![Block::Plain(words(text))];
+    let mut table = table_of(vec![cell("A"), cell("B")], vec![vec![cell("1"), cell("2")]]);
+    if let Block::Table(table) = &mut table {
+        for (cell, attr) in table.head.rows[0].cells.iter_mut().zip(head) {
+            cell.attr = attr;
+        }
+        for (cell, attr) in table.bodies[0].body[0].cells.iter_mut().zip(body) {
+            cell.attr = attr;
+        }
+    }
+    table
+}
+
+/// A PDF of `table` with the style sheet `css`. The PDF passes the
+/// PDF/A-2u and PDF/UA-1 checks.
+fn table_pdf(table: Block, css: &str) -> Vec<u8> {
+    let options = EmbeddedPdfOptions {
+        css: Some(css.to_owned()),
+        ..EmbeddedPdfOptions::default()
+    };
+    let pdf = write_embedded_pdf(&doc(&[], vec![table]), &options, &mut Context::pure()).unwrap();
+    check_structure(&pdf);
+    check_pdfa2u_pdfua1(&pdf);
+    pdf
+}
+
+/// The rectangles `[x, y, w, h]` that `body` fills with `color`, and
+/// whether each fill is artifact content.
+fn filled_rects(body: &str, color: &str) -> Vec<([f64; 4], bool)> {
+    let needle = format!("{color} rg ");
+    body.match_indices(&needle)
+        .filter_map(|(at, _)| {
+            let (numbers, _) = body[at + needle.len()..].split_once(" re f")?;
+            let rect: Vec<f64> = numbers
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .ok()?;
+            let artifact = body[..at]
+                .rfind("/Artifact BMC")
+                .is_some_and(|start| !body[start..at].contains("EMC"));
+            Some((rect.try_into().ok()?, artifact))
+        })
+        .collect()
+}
+
+/// The fill color of the text `needle`, from the last `rg` before it.
+fn text_color(body: &str, needle: &str) -> String {
+    let before = &body[..body.find(needle).expect("the text")];
+    let end = before.rfind(" rg").expect("a color");
+    let words: Vec<&str> = before[..end].split_whitespace().collect();
+    words[words.len().saturating_sub(3)..].join(" ")
+}
+
+/// The font of the text `needle`, from the last `Tf` before it.
+fn text_font(body: &str, needle: &str) -> String {
+    let before = &body[..body.find(needle).expect("the text")];
+    let end = before.rfind(" Tf").expect("a font");
+    let words: Vec<&str> = before[..end].split_whitespace().collect();
+    words[words.len().saturating_sub(2)].to_owned()
+}
+
+fn style_attr(style: &str) -> Attr {
+    Attr::new("", vec![], vec![("style".into(), style.into())])
+}
+
+#[test]
+fn table_cells_take_the_background_and_color_of_their_css_rules() {
+    let css = "td { background: #ffeeee; color: #112233; } \
+               th { background: #eeeeff; color: #332211; }";
+    let body = text(&table_pdf(
+        styled_cells_table(Default::default(), Default::default()),
+        css,
+    ));
+    for (color, cells) in [("0.93 0.93 1", "th"), ("1 0.93 0.93", "td")] {
+        let fills = filled_rects(&body, color);
+        assert_eq!(fills.len(), 2, "{cells} fills {fills:?}");
+        let [(left, left_artifact), (right, right_artifact)] = fills[..] else {
+            unreachable!()
+        };
+        assert!(
+            left_artifact && right_artifact,
+            "{cells} fills are artifacts"
+        );
+        assert!(
+            left[0] + left[2] <= right[0] + 0.01,
+            "{cells} fills {fills:?}"
+        );
+        assert_eq!((left[1], left[3]), (right[1], right[3]), "{cells} rows");
+    }
+    assert_eq!(text_color(&body, "(A) Tj"), "0.2 0.13 0.07");
+    assert_eq!(text_color(&body, "(1) Tj"), "0.07 0.13 0.2");
+}
+
+#[test]
+fn a_cell_class_rule_and_style_attribute_override_the_element_rule() {
+    let css = "td { background: #ffeeee; color: #112233; } \
+               td.hl { background: #ffff99; }";
+    let body_cells = [
+        Attr::new("", vec!["hl".into()], vec![]),
+        style_attr("background: #ccffcc; color: #004400"),
+    ];
+    let body = text(&table_pdf(
+        styled_cells_table(Default::default(), body_cells),
+        css,
+    ));
+    assert_eq!(filled_rects(&body, "1 0.93 0.93"), vec![]);
+    assert_eq!(filled_rects(&body, "1 1 0.6").len(), 1, "class fill");
+    assert_eq!(filled_rects(&body, "0.8 1 0.8").len(), 1, "style fill");
+    assert_eq!(text_color(&body, "(1) Tj"), "0.07 0.13 0.2");
+    assert_eq!(text_color(&body, "(2) Tj"), "0 0.27 0");
+}
+
+#[test]
+fn a_table_without_cell_css_keeps_its_default_colors() {
+    let body = text(&table_pdf(
+        styled_cells_table(Default::default(), Default::default()),
+        "",
+    ));
+    let head = filled_rects(&body, "0.92 0.94 0.97");
+    let [
+        ([left_x, y, left_w, h], true),
+        ([right_x, right_y, _, right_h], true),
+    ] = head[..]
+    else {
+        panic!("a header fill for each header cell {head:?}");
+    };
+    assert!((left_x + left_w - right_x).abs() < 0.01, "{head:?}");
+    assert_eq!((y, h), (right_y, right_h), "{head:?}");
+    assert_eq!(body.matches(" re f").count(), 2, "no body fill");
+}
+
+#[test]
+fn a_cell_without_a_background_clears_the_header_tint_and_shows_its_row() {
+    let table = || styled_cells_table(Default::default(), Default::default());
+    for css in [
+        "th { background: none; }",
+        "th { background: transparent; }",
+    ] {
+        let body = text(&table_pdf(table(), css));
+        assert_eq!(body.matches(" re f").count(), 0, "{css}");
+    }
+    let css = "tr { background: #ffeeee; } td { background: none; }";
+    let body = text(&table_pdf(table(), css));
+    assert_eq!(filled_rects(&body, "0.92 0.94 0.97"), vec![], "header tint");
+    assert_eq!(filled_rects(&body, "1 0.93 0.93").len(), 4, "row fills");
+}
+
+#[test]
+fn a_row_head_column_cell_is_a_header_cell() {
+    let table = || {
+        let mut table = styled_cells_table(Default::default(), Default::default());
+        if let Block::Table(table) = &mut table {
+            table.bodies[0].row_head_columns = 1;
+        }
+        table
+    };
+    let css = "th { background: #eeeeff; color: #332211; } td { color: #112233; }";
+    let body = text(&table_pdf(table(), css));
+    assert_eq!(text_color(&body, "(1) Tj"), "0.2 0.13 0.07");
+    assert_eq!(text_color(&body, "(2) Tj"), "0.07 0.13 0.2");
+    assert_eq!(filled_rects(&body, "0.93 0.93 1").len(), 3, "th fills");
+
+    let body = text(&table_pdf(table(), ""));
+    assert_eq!(filled_rects(&body, "0.92 0.94 0.97").len(), 3, "tint");
+    assert_eq!(text_font(&body, "(1) Tj"), text_font(&body, "(A) Tj"));
+    assert_ne!(text_font(&body, "(1) Tj"), text_font(&body, "(2) Tj"));
+    assert_eq!(body.matches("/Scope /Column").count(), 2);
+    assert_eq!(body.matches("/Scope /Row").count(), 1);
+}
+
+#[test]
+fn an_html_header_cell_takes_the_th_rule_its_tint_and_its_scope() {
+    let render = |css: &str| {
+        let table = Block::raw_block(
+            Format::new("html"),
+            "<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody>\
+             <tr><th scope=\"row\">1</th><td>2</td></tr>\
+             <tr><td>3</td><th scope=\"row\" class=\"clear\">4</th></tr></tbody></table>"
+                .into(),
+        );
+        let options = EmbeddedPdfOptions {
+            css: Some(css.to_owned()),
+            ..EmbeddedPdfOptions::default()
+        };
+        let mut context = Context::pure();
+        context.set_compat_mode(CompatMode::Native);
+        let pdf = write_embedded_pdf(&doc(&[], vec![table]), &options, &mut context).unwrap();
+        check_structure(&pdf);
+        check_pdfa2u_pdfua1(&pdf);
+        text(&pdf)
+    };
+    let css = "th { background: #eeeeff; color: #332211; } td { color: #112233; } \
+               th.clear { background: none; }";
+    let body = render(css);
+    assert_eq!(text_color(&body, "(1) Tj"), "0.2 0.13 0.07");
+    assert_eq!(text_color(&body, "(4) Tj"), "0.2 0.13 0.07");
+    assert_eq!(text_color(&body, "(2) Tj"), "0.07 0.13 0.2");
+    assert_eq!(filled_rects(&body, "0.93 0.93 1").len(), 3, "th fills");
+
+    let body = render("");
+    assert_eq!(filled_rects(&body, "0.92 0.94 0.97").len(), 4, "tint");
+    assert_eq!(text_font(&body, "(1) Tj"), text_font(&body, "(A) Tj"));
+    assert_eq!(text_font(&body, "(4) Tj"), text_font(&body, "(A) Tj"));
+    assert_ne!(text_font(&body, "(1) Tj"), text_font(&body, "(2) Tj"));
+    assert_eq!(body.matches("/Scope /Column").count(), 2);
+    assert_eq!(body.matches("/Scope /Row").count(), 2);
+    assert_eq!(body.matches("/S /TH").count(), 4);
+}
+
+#[test]
+fn a_row_span_background_fills_each_row_of_the_span() {
+    let cell = |text: &str| vec![Block::Plain(words(text))];
+    let mut table = table_of(
+        vec![cell("A"), cell("B")],
+        vec![vec![cell("Span"), cell("1")], vec![cell("2")]],
+    );
+    if let Block::Table(table) = &mut table {
+        let span = &mut table.bodies[0].body[0].cells[0];
+        span.row_span = 2;
+        span.attr = Attr::new("", vec!["span".into()], vec![]);
+    }
+    let body = text(&table_pdf(table, "td.span { background: #ff0000; }"));
+    let fills = filled_rects(&body, "1 0 0");
+    let [(first, true), (second, true)] = fills[..] else {
+        panic!("a fill for each row {fills:?}");
+    };
+    assert_eq!((first[0], first[2]), (second[0], second[2]), "{fills:?}");
+    assert!((second[1] + second[3] - first[1]).abs() < 0.01, "{fills:?}");
+}
+
+#[test]
+fn a_cell_background_fills_each_page_of_a_split_row() {
+    let cell = |text: &str| vec![Block::Plain(words(text))];
+    let long = (1..=90).map(|line| para(&format!("Line {line}"))).collect();
+    let table = table_of(vec![cell("A"), cell("B")], vec![vec![long, cell("short")]]);
+    let pages = content_streams(&table_pdf(table, "td { background: #ffeeee; }"));
+    let split: Vec<&String> = pages.iter().filter(|page| page.contains("(Line")).collect();
+    assert!(split.len() > 1, "the row splits");
+    for page in split {
+        let fills = filled_rects(page, "1 0.93 0.93");
+        assert_eq!(fills.len(), 2, "a fill for each cell {fills:?}");
+        assert!(fills.iter().all(|(_, artifact)| *artifact), "{fills:?}");
+        let fill = page.find("1 0.93 0.93 rg").unwrap();
+        assert!(fill < page.find("(Line").unwrap(), "the text is on top");
+    }
+}
+
+#[test]
+fn a_banner_cell_background_is_clipped_to_each_column_band() {
+    let cells = |label: &str| {
+        (1..=40)
+            .map(|column| vec![Block::Plain(words(&format!("{label}{column}")))])
+            .collect::<Vec<_>>()
+    };
+    let mut table = table_of(cells("Head"), vec![cells("Value")]);
+    if let Block::Table(table) = &mut table {
+        let banner = &mut table.head.rows[0].cells;
+        banner.truncate(1);
+        banner[0].col_span = 40;
+    }
+    let body = text(&table_pdf(table, "th { background: #eeeeff; }"));
+    let page_width: f64 = body
+        .split_once("/MediaBox [0 0 ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|width| width.parse().ok())
+        .expect("a media box");
+    let fills = filled_rects(&body, "0.93 0.93 1");
+    assert!(fills.len() > 1, "a fill for each band {fills:?}");
+    let left = fills[0].0[0];
+    for ([x, _, width, _], artifact) in &fills {
+        assert!(*artifact && *x == left, "{fills:?}");
+        assert!(x + width <= page_width - left + 0.01, "{fills:?}");
+    }
+}

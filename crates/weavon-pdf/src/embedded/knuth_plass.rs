@@ -149,7 +149,7 @@ enum BoxPayload {
     Image {
         index: usize,
         height: f64,
-        alt: String,
+        alt: super::layout::ImageAlt,
         style: StyleId,
         align: Option<super::css::VerticalAlign>,
         /// The baseline that the image states for itself, scaled to `height`.

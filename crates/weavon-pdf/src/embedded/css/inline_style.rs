@@ -45,33 +45,41 @@ pub(super) fn is_mono(family: &str) -> bool {
         .any(|word| family.contains(word))
 }
 
-/// Returns `true` when `name` is a CSS generic family, the short alias
-/// `sans` or `mono`, or a CSS-wide keyword. None of these names an
-/// installed font file.
-pub(in super::super) fn is_generic_family(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "serif"
-            | "sans-serif"
-            | "sans"
-            | "monospace"
-            | "mono"
-            | "cursive"
-            | "fantasy"
-            | "system-ui"
-            | "ui-serif"
-            | "ui-sans-serif"
-            | "ui-monospace"
-            | "ui-rounded"
-            | "math"
-            | "emoji"
-            | "fangsong"
-            | "inherit"
-            | "initial"
-            | "unset"
-            | "revert"
-            | "revert-layer"
-    )
+/// A CSS generic family or a CSS-wide keyword in a `font-family` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(in super::super) enum GenericFamily {
+    Serif,
+    SansSerif,
+    Monospace,
+    Emoji,
+    Math,
+    /// A generic family that selects no face of the engine, or a CSS-wide
+    /// keyword such as `inherit`.
+    Other,
+}
+
+impl GenericFamily {
+    /// Reads an unquoted name. Returns `None` for a family name.
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "serif" | "ui-serif" => Self::Serif,
+            "sans-serif" | "sans" | "system-ui" | "ui-sans-serif" | "ui-rounded" => Self::SansSerif,
+            "monospace" | "mono" | "ui-monospace" => Self::Monospace,
+            "emoji" => Self::Emoji,
+            "math" => Self::Math,
+            "cursive" | "fantasy" | "fangsong" | "inherit" | "initial" | "unset" | "revert"
+            | "revert-layer" => Self::Other,
+            _ => return None,
+        })
+    }
+}
+
+/// One name of a `font-family` list. A quoted name is always a family name,
+/// so `"serif"` names a family and `serif` the generic family.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(in super::super) enum FamilyName {
+    Literal(String),
+    Generic(GenericFamily),
 }
 
 /// The longest `font-family` list the parser keeps, in names.
@@ -82,13 +90,12 @@ pub(super) const MAX_FONT_FAMILY_BYTES: usize = 512;
 
 /// A parsed CSS `font-family` list.
 ///
-/// The list keeps the family names in CSS order, without quotes, and a mono
-/// flag that selects the bundled monospaced face. A value with no family
-/// name is not a declaration.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// The list keeps the names in CSS order, and a mono flag that selects the
+/// bundled monospaced face. A value with no name is not a declaration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in super::super) struct FontFamily {
-    /// The family names, in CSS order, without quotes or surrounding spaces.
-    pub(in super::super) names: Vec<String>,
+    /// The names, in CSS order, without quotes or surrounding spaces.
+    pub(in super::super) names: Vec<FamilyName>,
     /// `true` when the list asks for a monospaced face.
     pub(in super::super) mono: bool,
 }
@@ -108,7 +115,8 @@ impl FontFamily {
             if i >= bytes.len() {
                 break;
             }
-            let name = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quoted = bytes[i] == b'"' || bytes[i] == b'\'';
+            let name = if quoted {
                 let (text, next) = parse_css_string(value, i)?;
                 i = next;
                 text
@@ -127,13 +135,27 @@ impl FontFamily {
             if total > MAX_FONT_FAMILY_BYTES {
                 break;
             }
-            names.push(name.to_owned());
+            names.push(match GenericFamily::parse(name).filter(|_| !quoted) {
+                Some(generic) => FamilyName::Generic(generic),
+                None => FamilyName::Literal(name.to_owned()),
+            });
         }
         if names.is_empty() {
             return None;
         }
-        let mono = names.iter().any(|name| is_mono(name));
+        let mono = names.iter().any(|name| match name {
+            FamilyName::Literal(name) => is_mono(name),
+            FamilyName::Generic(generic) => *generic == GenericFamily::Monospace,
+        });
         Some(FontFamily { names, mono })
+    }
+
+    /// The family names of the list, without the generic families.
+    pub(in super::super) fn literals(&self) -> impl Iterator<Item = &str> {
+        self.names.iter().filter_map(|name| match name {
+            FamilyName::Literal(name) => Some(name.as_str()),
+            FamilyName::Generic(_) => None,
+        })
     }
 }
 

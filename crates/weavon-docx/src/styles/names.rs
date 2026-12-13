@@ -51,18 +51,18 @@ pub(super) struct StyleNameNode {
 /// heap allocations. Derived styles share their parent's `Arc` tail directly,
 /// keeping per-style resolution O(1) in allocations even over deep base chains.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StyleNames(pub(super) Option<Arc<StyleNameNode>>);
+pub(crate) struct StyleNames(pub(super) Option<Arc<StyleNameNode>>);
 
 impl StyleNames {
     /// Creates an empty style-name ancestry without allocating.
     #[inline(always)]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(None)
     }
 
     /// Prepends `name` onto an existing shared parent ancestry in O(1).
     #[inline]
-    pub fn cons(name: Arc<str>, parent: StyleNames) -> Self {
+    pub(crate) fn cons(name: Arc<str>, parent: StyleNames) -> Self {
         let mut flags = parent
             .0
             .as_deref()
@@ -130,7 +130,7 @@ impl StyleNames {
     }
 
     /// Creates a shared ancestry from an owned vector of style names (most specific first).
-    pub fn from_vec(names: Vec<Text>) -> Self {
+    pub(crate) fn from_vec(names: Vec<Text>) -> Self {
         let mut out = Self::new();
         for name in names.into_iter().rev() {
             out = Self::cons(Arc::from(name), out);
@@ -140,14 +140,14 @@ impl StyleNames {
 
     /// Returns the most specific style name, if any.
     #[inline]
-    pub fn first(&self) -> Option<&str> {
+    pub(crate) fn first(&self) -> Option<&str> {
         self.0.as_deref().map(|node| node.name.as_ref())
     }
 
     /// Iterates style names from most specific to least specific.
     #[cfg(test)]
     #[inline]
-    pub fn iter(&self) -> StyleNamesIter<'_> {
+    pub(crate) fn iter(&self) -> StyleNamesIter<'_> {
         StyleNamesIter(self.0.as_deref())
     }
 
@@ -226,7 +226,7 @@ impl StyleNames {
 
 /// Iterator over a [`StyleNames`] ancestry chain (most specific first).
 #[cfg(test)]
-pub struct StyleNamesIter<'a>(Option<&'a StyleNameNode>);
+pub(crate) struct StyleNamesIter<'a>(Option<&'a StyleNameNode>);
 
 #[cfg(test)]
 impl<'a> Iterator for StyleNamesIter<'a> {

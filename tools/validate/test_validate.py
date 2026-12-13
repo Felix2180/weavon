@@ -199,6 +199,25 @@ class ComplianceTests(unittest.TestCase):
         self.assertEqual(len(receipt["problems"]), 1)
         self.assertIn("PDF/UA-1", receipt["problems"][0])
 
+    def test_standard_in_the_xmp_metadata_is_claimed_without_the_option(self):
+        both = "<pdfaid:part>2</pdfaid:part><pdfaid:conformance>U</pdfaid:conformance><pdfuaid:part>1</pdfuaid:part>"
+        archive_only = "<pdfaid:part>2</pdfaid:part><pdfaid:conformance>U</pdfaid:conformance>"
+        documents = {
+            "both.json": {"xmp": f"<x:xmpmeta>{both}</x:xmpmeta>", "verapdf": {"ua1": "fail"}},
+            "archive.json": {"xmp": f"<x:xmpmeta>{archive_only}</x:xmpmeta>", "verapdf": {"ua1": "fail"}},
+            "attribute.json": {"xmp": "<rdf:Description pdfaid:part='2' pdfaid:conformance='A'/>"},
+        }
+        run = self.run_corpus(documents, ["pdf DOC/both.json", "pdf DOC/archive.json", "pdf DOC/attribute.json"])
+        code, receipt = run.compliance("--fail-on-claimed")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            receipt["problems"],
+            ["attribute-json.pdf: no verapdf PDF/A-2a record", "both-json.pdf: breaks the claimed PDF/UA-1 (6.2.11.4.1-1)"],
+        )
+        claimed = {(r["id"], r["profile"]): r["claimed"] for r in receipt["records"]}
+        self.assertEqual(claimed[("archive-json.pdf", "PDF/A-2u")], True)
+        self.assertEqual(claimed[("archive-json.pdf", "PDF/UA-1")], False)
+
     def test_epubcheck_error_fails_only_with_fail_on_claimed(self):
         run = self.run_corpus({"latin.json": {"epubcheck": "fail"}}, ["epub DOC/latin.json"])
         code, receipt = run.compliance()

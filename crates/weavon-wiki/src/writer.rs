@@ -1,19 +1,20 @@
 mod inlines;
 mod lists;
+mod tables;
 
 use std::cell::RefCell;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Alignment, Attr, Block, Inline, Pandoc, Row, Table, Text};
+use weavon_ast::{Attr, Block, Inline, Pandoc, Text};
 use weavon_core::shared::is_html5_attribute;
 use weavon_core::shared::meta_context::meta_to_context;
 use weavon_core::shared::stringify;
-use weavon_core::{Context, Extension, LogMessage, WriterOptions};
+use weavon_core::{Context, Extension, FormatId, LogMessage, WriterOptions};
 use weavon_layout::literal;
 use weavon_templates::Val;
 
 use crate::inline::url_start;
-use crate::{Wiki, cell_error, depth_error};
+use crate::{Wiki, depth_error};
 use inlines::{escape_doku, jira_args};
 use lists::{WikiList, ends_with_display_math};
 use weavon_core::shared::{Quotes, escape_html};
@@ -55,7 +56,7 @@ pub(crate) fn write(
     } else {
         None
     };
-    let (mut body, ending) = writer.block_run(&doc.blocks, 0, JiraAnchor::None)?;
+    let (mut body, ending) = writer.block_run(&doc.blocks, 0, JiraAnchor::None, 2)?;
     for message in writer.messages.drain(..) {
         context.report(message);
     }
@@ -200,6 +201,9 @@ impl Writer<'_> {
             Block::Para(_) if self.wiki == Wiki::Jira && self.in_list => {
                 text.strip_suffix('\n').unwrap_or(text)
             }
+            Block::RawBlock(_) if self.wiki == Wiki::Jira => {
+                text.strip_suffix("\n\n").unwrap_or(text)
+            }
             Block::Plain(_) | Block::Para(_) | Block::LineBlock(_) => text
                 .strip_suffix("\n\n")
                 .or_else(|| text.strip_suffix('\n'))
@@ -209,22 +213,27 @@ impl Writer<'_> {
     }
 
     fn blocks(&mut self, blocks: &[Block], depth: usize) -> Result<String> {
-        self.block_run(blocks, depth, JiraAnchor::None)
+        self.block_run(blocks, depth, JiraAnchor::None, 2)
             .map(|(text, _)| text)
     }
 
+    /// Renders `blocks` one after the other. `start` is the number of
+    /// newlines that MediaWiki output counts before the first block: 2 at
+    /// the start of a document, 1 in a `<div>`.
     fn block_run(
         &mut self,
         blocks: &[Block],
         depth: usize,
         mut anchor: JiraAnchor,
+        start: usize,
     ) -> Result<(String, BlockEnd)> {
         self.depth(depth)?;
         let mut out = String::new();
         let mut ending = BlockEnd::Line;
         let mut skipped_raw = false;
+        let mut previous = None;
         for block in blocks {
-            let (text, block_end) = if self.wiki == Wiki::Jira
+            let (mut text, block_end) = if self.wiki == Wiki::Jira
                 && let Block::Div(b) = block
             {
                 let (attr, children) = &**b;
@@ -232,6 +241,9 @@ impl Writer<'_> {
             } else {
                 (self.block(block, depth)?, self.block_end(block))
             };
+            if self.wiki == Wiki::Media {
+                media_join(&mut out, &mut previous, block, &mut text, start);
+            }
             if !text.is_empty() {
                 out.push_str(anchor.take_separator(block));
                 ending = block_end;
@@ -244,9 +256,7 @@ impl Writer<'_> {
                 continue;
             }
             skipped_raw = false;
-            if matches!(block, Block::HorizontalRule)
-                && !out.is_empty()
-                && (self.wiki == Wiki::Doku || self.wiki == Wiki::Media && !out.ends_with("\n\n"))
+            if matches!(block, Block::HorizontalRule) && !out.is_empty() && self.wiki == Wiki::Doku
             {
                 out.push('\n');
             }
@@ -258,6 +268,9 @@ impl Writer<'_> {
     fn block_end(&self, block: &Block) -> BlockEnd {
         match (self.wiki, block) {
             (Wiki::Jira, Block::RawBlock(..)) => BlockEnd::Raw,
+            (Wiki::Jira, Block::BlockQuote(blocks)) if jira_raw_quote(blocks).is_some() => {
+                BlockEnd::Line
+            }
             (Wiki::Jira, Block::Header(..) | Block::HorizontalRule)
             | (Wiki::Media, Block::Plain(_))
             | (Wiki::Jira | Wiki::Media, Block::CodeBlock(..) | Block::BlockQuote(_)) => {
@@ -282,15 +295,20 @@ impl Writer<'_> {
                     body.insert_str(0, "<nowiki></nowiki>");
                 }
                 if !body.is_empty() {
-                    body.push_str(
-                        if matches!(block, Block::Plain(_)) && self.wiki != Wiki::Jira
-                            || self.in_list && self.wiki == Wiki::Jira
-                        {
-                            "\n"
-                        } else {
-                            "\n\n"
-                        },
-                    );
+                    let end = if matches!(block, Block::Plain(_)) && self.wiki != Wiki::Jira
+                        || self.in_list && self.wiki == Wiki::Jira
+                    {
+                        "\n"
+                    } else {
+                        "\n\n"
+                    };
+                    // A MediaWiki `<br />` ends its line already.
+                    let end = if self.wiki == Wiki::Media && body.ends_with('\n') {
+                        &end[1..]
+                    } else {
+                        end
+                    };
+                    body.push_str(end);
                 }
                 body
             }
@@ -368,27 +386,31 @@ impl Writer<'_> {
                 let (attr, code) = &**b;
                 self.code(attr, code)
             }
-            Block::RawBlock(b) if self.wiki == Wiki::Jira && b.0 == "jira" => {
+            Block::RawBlock(b) if self.wiki == Wiki::Jira && b.0 == FormatId::Jira => {
+                let (_, text) = &**b;
+                weavon_data::concat2(text, "\n\n")
+            }
+            Block::RawBlock(b)
+                if self.wiki == Wiki::Media
+                    && matches!(
+                        FormatId::from_name(b.0.as_str()),
+                        Some(FormatId::Mediawiki | FormatId::Html)
+                    ) =>
+            {
                 let (_, text) = &**b;
                 if text.is_empty() {
                     String::new()
                 } else {
-                    weavon_data::concat2(text, "\n\n")
+                    weavon_data::concat2(text.strip_suffix('\n').unwrap_or(text), "\n")
                 }
-            }
-            Block::RawBlock(b)
-                if self.wiki == Wiki::Media && matches!(b.0.as_str(), "mediawiki" | "html") =>
-            {
-                let (_, text) = &**b;
-                weavon_data::concat2(text.strip_suffix('\n').unwrap_or(text), "\n")
             }
             Block::RawBlock(b) if b.0.0 == self.wiki.name() => {
                 let (_, text) = &**b;
-                weavon_data::concat2(text.trim_end_matches('\n'), "\n")
+                weavon_data::concat2(text, "\n")
             }
             Block::RawBlock(b)
                 if self.wiki == Wiki::Doku
-                    && b.0.0 == "html"
+                    && b.0.0 == FormatId::Html
                     && self.options.extensions.contains(Extension::RawHtml) =>
             {
                 let (_, text) = &**b;
@@ -428,18 +450,14 @@ impl Writer<'_> {
             }
             Block::Div(b) => {
                 let (attr, blocks) = &**b;
-                let content = self.blocks(blocks, depth + 1)?;
+                let (content, _) = self.block_run(blocks, depth + 1, JiraAnchor::None, 1)?;
                 match self.wiki {
                     Wiki::Media => weavon_data::concat5(
                         "<div",
                         &html_attr(attr),
                         ">\n",
-                        &(if content.trim_matches('\n').is_empty()
-                            && blocks
-                                .iter()
-                                .all(|b| matches!(b, Block::Plain(_) | Block::RawBlock(_)))
-                        {
-                            String::new()
+                        &(if content.is_empty() {
+                            content
                         } else {
                             ensure_newline(content)
                         }),
@@ -475,7 +493,7 @@ impl Writer<'_> {
         } else {
             JiraAnchor::None
         };
-        let (content, ending) = self.block_run(blocks, depth, inner_anchor)?;
+        let (content, ending) = self.block_run(blocks, depth, inner_anchor, 2)?;
         let content = if has_anchor {
             let content = if content.is_empty() { "\n\n" } else { &content };
             weavon_data::concat4("{anchor:", &attr.id, "}", content)
@@ -589,10 +607,16 @@ impl Writer<'_> {
 
     fn quote(&mut self, blocks: &[Block], depth: usize) -> Result<String> {
         self.depth(depth)?;
+        if self.wiki == Wiki::Jira
+            && let Some(text) = jira_raw_quote(blocks)
+        {
+            return Ok(weavon_data::concat3("bq. ", text, "\n"));
+        }
         let content = if self.wiki == Wiki::Doku {
             String::new()
         } else if self.wiki == Wiki::Media {
             let mut out = String::new();
+            let mut previous = None;
             for (index, block) in blocks.iter().enumerate() {
                 let prev = self.media_trim_start;
                 if index == 0 {
@@ -600,7 +624,9 @@ impl Writer<'_> {
                 }
                 let part = self.block(block, depth);
                 self.media_trim_start = prev;
-                out.push_str(&part?);
+                let mut part = part?;
+                media_join(&mut out, &mut previous, block, &mut part, 0);
+                out.push_str(&part);
             }
             out
         } else {
@@ -636,7 +662,7 @@ impl Writer<'_> {
                 for block in blocks {
                     let content = self.block(block, depth)?;
                     match block {
-                        Block::Plain(_) => out.push_str(&content),
+                        Block::Plain(_) | Block::RawBlock(_) => out.push_str(&content),
                         Block::CodeBlock(_) => {
                             out.push_str("> ");
                             out.push_str(&content);
@@ -745,270 +771,6 @@ impl Writer<'_> {
             _ => self.blocks(blocks, depth),
         }
     }
-
-    fn charge(&mut self, cells: usize) -> Result<()> {
-        self.cells_left = self.cells_left.checked_sub(cells).ok_or_else(cell_error)?;
-        Ok(())
-    }
-
-    fn table(&mut self, table: &Table, depth: usize) -> Result<String> {
-        self.depth(depth)?;
-        let width = table.col_specs.len();
-        let mut rows = Vec::new();
-        for row in &table.head.rows {
-            rows.push((row, width));
-        }
-        for body in &table.bodies {
-            for row in &body.head {
-                rows.push((row, width));
-            }
-            for row in &body.body {
-                rows.push((row, usize::try_from(body.row_head_columns).unwrap_or(0)));
-            }
-        }
-        for row in &table.foot.rows {
-            rows.push((row, width));
-        }
-        for (row, _) in &rows {
-            for cell in &row.cells {
-                let cols = usize::try_from(cell.col_span.max(1)).map_err(|_| cell_error())?;
-                let lines = usize::try_from(cell.row_span.max(1)).map_err(|_| cell_error())?;
-                self.charge(cols.checked_mul(lines).ok_or_else(cell_error)? - 1)?;
-            }
-        }
-        let caption = if self.wiki == Wiki::Media {
-            let mut out = String::new();
-            for (index, block) in table.caption.long.iter().enumerate() {
-                let prev = self.media_trim_start;
-                if index == 0 {
-                    self.media_trim_start = false;
-                }
-                let part = self.block(block, depth);
-                self.media_trim_start = prev;
-                out.push_str(&part?);
-            }
-            out
-        } else if self.wiki != Wiki::Jira {
-            self.blocks(&table.caption.long, depth)?
-        } else {
-            String::new()
-        };
-        if self.wiki == Wiki::Media {
-            let mut attr = table.attr.clone();
-            attr.classes
-                .insert(0, weavon_core::shared::text_from("wikitable"));
-            let mut out = weavon_data::concat3("{|", &html_attr(&attr), "\n");
-            if !caption.trim().is_empty() {
-                weavon_data::push3(&mut out, "|+ ", caption.trim_end_matches('\n'), "\n");
-            }
-            let mut occupancy = vec![0; width];
-            for (index, (row, heads)) in rows.iter().enumerate() {
-                weavon_data::push3(&mut out, "|-", &html_attr(&row.attr), "\n");
-                self.media_row(&mut out, table, row, *heads, &mut occupancy, index, depth)?;
-            }
-            out.push_str("|}\n\n");
-            return Ok(out);
-        }
-        self.pipe_table(table, &rows, &caption, depth)
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the output, the table, the row and the occupancy are separate inputs"
-    )]
-    fn media_row(
-        &mut self,
-        out: &mut String,
-        table: &Table,
-        row: &Row,
-        head_columns: usize,
-        occupancy: &mut [usize],
-        index: usize,
-        depth: usize,
-    ) -> Result<()> {
-        let mut column = 0;
-        for cell in &row.cells {
-            while column < occupancy.len() && occupancy[column] > index {
-                column += 1;
-            }
-            let marker = if column < head_columns { '!' } else { '|' };
-            let align = if cell.align == Alignment::AlignDefault {
-                table
-                    .col_specs
-                    .get(column)
-                    .map_or(Alignment::AlignDefault, |c| c.align)
-            } else {
-                cell.align
-            };
-            let mut attr = cell.attr.clone();
-            if cell.row_span > 1 {
-                attr.attributes.push((
-                    weavon_core::shared::text_from("rowspan"),
-                    cell.row_span.to_string().into(),
-                ));
-            }
-            if cell.col_span > 1 {
-                attr.attributes.push((
-                    weavon_core::shared::text_from("colspan"),
-                    cell.col_span.to_string().into(),
-                ));
-            }
-            if let Some(align) = alignment_name(align) {
-                attr.attributes.push((
-                    weavon_core::shared::text_from("style"),
-                    weavon_core::shared::text_owned(weavon_data::concat3(
-                        "text-align: ",
-                        align,
-                        ";",
-                    )),
-                ));
-            }
-            let body = self.blocks(&cell.content, depth)?;
-            let body = body.trim_end_matches('\n');
-            out.push(marker);
-            if !attr.is_empty() {
-                out.push_str(&html_attr(&attr));
-                out.push('|');
-            }
-            if !body.is_empty() {
-                out.push(' ');
-                out.push_str(body);
-            }
-            out.push('\n');
-            let next = column.saturating_add(cell.col_span.max(1) as usize);
-            let last = next.min(occupancy.len());
-            if column < last {
-                occupancy
-                    .get_mut(column..last)
-                    .unwrap_or_default()
-                    .fill(index.saturating_add(cell.row_span.max(1) as usize));
-            }
-            column = next;
-        }
-        Ok(())
-    }
-
-    fn pipe_table(
-        &mut self,
-        table: &Table,
-        rows: &[(&Row, usize)],
-        caption: &str,
-        depth: usize,
-    ) -> Result<String> {
-        let width = table.col_specs.len();
-        let mut widths = vec![0; width];
-        let mut rendered = Vec::new();
-        let mut occupancy = vec![0; width];
-        for (index, (row, _)) in rows.iter().enumerate() {
-            let mut cells = Vec::new();
-            for cell in &row.cells {
-                while occupancy.get(cells.len()).is_some_and(|&end| end > index) {
-                    cells.push((String::new(), 0));
-                }
-                let column = cells.len();
-                if column == width {
-                    break;
-                }
-                let previous = std::mem::replace(&mut self.in_doku_cell, !self.in_list);
-                let text = self.blocks(&cell.content, depth);
-                self.in_doku_cell = previous;
-                let text = text?;
-                let body = if matches!(self.wiki, Wiki::Doku | Wiki::Jira) {
-                    if let Some(last) = cell.content.last() {
-                        self.strip_block_suffix(last, &text)
-                    } else {
-                        text.trim_end_matches('\n')
-                    }
-                } else {
-                    text.trim_end_matches('\n')
-                };
-                let body = if self.wiki == Wiki::Doku {
-                    let body = if matches!(cell.content.last(), Some(Block::Plain(_))) {
-                        body.strip_suffix("\\\\\n").unwrap_or(body)
-                    } else {
-                        body
-                    };
-                    let normalized = body.replace("\\\\\n", "\\\\ ");
-                    normalized.replace('\n', "\\\\ ")
-                } else {
-                    body.replace("\n\n", "\n")
-                };
-                let offset = literal(&body).offset();
-                if let Some(spec) = table.col_specs.get(column) {
-                    let pad = match spec.align {
-                        Alignment::AlignCenter => 4,
-                        Alignment::AlignDefault => 0,
-                        _ => 2,
-                    };
-                    widths[column] = widths[column].max(offset + pad);
-                }
-                cells.push((body, offset));
-                let next = column
-                    .saturating_add(cell.col_span.max(1) as usize)
-                    .min(width);
-                occupancy
-                    .get_mut(column..next)
-                    .unwrap_or_default()
-                    .fill(index.saturating_add(cell.row_span.max(1) as usize));
-                cells.resize(next, (String::new(), 0));
-            }
-            let padding = occupancy
-                .get(cells.len()..)
-                .unwrap_or_default()
-                .iter()
-                .filter(|&&end| end <= index)
-                .count();
-            self.charge(padding)?;
-            cells.resize(width, (String::new(), 0));
-            rendered.push((index == 0 && !table.head.rows.is_empty(), cells));
-        }
-        let mut out = String::new();
-        if !caption.trim().is_empty() {
-            let cap = if let Some(last) = table.caption.long.last() {
-                self.strip_block_suffix(last, caption)
-            } else {
-                caption.trim_end()
-            };
-            weavon_data::push2(&mut out, cap, "\n");
-        }
-        for (heading, row) in rendered {
-            let mark = match (self.wiki, heading) {
-                (Wiki::Doku, true) => "^",
-                (Wiki::Jira, true) => "||",
-                _ => "|",
-            };
-            out.push_str(mark);
-            for (column, (body, offset)) in row.into_iter().enumerate() {
-                if self.wiki == Wiki::Jira {
-                    out.push(' ');
-                    out.push_str(&body);
-                    out.push(' ');
-                } else {
-                    let gap = widths[column].saturating_sub(offset);
-                    let left = match table.col_specs[column].align {
-                        Alignment::AlignRight => gap,
-                        Alignment::AlignCenter => gap / 2,
-                        _ => 0,
-                    };
-                    if self.wiki == Wiki::Doku {
-                        self.output_size(
-                            out.len()
-                                .saturating_add(body.len())
-                                .saturating_add(gap)
-                                .saturating_add(mark.len() + 2),
-                        )?;
-                    }
-                    out.push_str(&" ".repeat(left));
-                    out.push_str(&body);
-                    out.push_str(&" ".repeat(gap - left));
-                }
-                out.push_str(mark);
-            }
-            out.push('\n');
-        }
-        out.push('\n');
-        Ok(out)
-    }
 }
 
 /// Checks the language names that the Wiki writers support.
@@ -1025,20 +787,67 @@ fn media_starts_with_markup(items: &[Inline]) -> bool {
     matches!(first, Some(Inline::Str(text)) if text.starts_with(['*', '#', ':', ';']))
 }
 
+/// Joins the MediaWiki `text` of `block` to `out` as Pandoc's layout joins
+/// it. An empty paragraph, an empty list or a rule asks for a blank line,
+/// which takes in one final newline of a raw block before it. A raw block
+/// after a blank line drops its leading newlines. `start` is the number of
+/// newlines that count before the first block.
+fn media_join<'a>(
+    out: &mut String,
+    previous: &mut Option<&'a Block>,
+    block: &'a Block,
+    text: &mut String,
+    start: usize,
+) {
+    let blank = matches!(block, Block::HorizontalRule)
+        || text.is_empty()
+            && matches!(
+                block,
+                Block::Para(_) | Block::BulletList(_) | Block::OrderedList(_)
+            );
+    if blank {
+        if matches!(previous, Some(Block::RawBlock(..))) && out.ends_with('\n') {
+            out.pop();
+        }
+        let gap = media_blank_gap(out, start);
+        out.extend(std::iter::repeat_n('\n', gap));
+    } else if matches!(block, Block::RawBlock(..))
+        && previous.is_some_and(|block| !matches!(block, Block::RawBlock(..) | Block::Plain(_)))
+        && media_blank_gap(out, start) == 0
+    {
+        *text = text.trim_start_matches('\n').into();
+    }
+    if blank || !text.is_empty() {
+        *previous = Some(block);
+    }
+}
+
+/// Returns the number of newlines that MediaWiki output needs to end with a
+/// blank line, when `start` newlines count before `out`.
+fn media_blank_gap(out: &str, start: usize) -> usize {
+    let newlines = out.len() - out.trim_end_matches('\n').len();
+    let newlines = if newlines == out.len() {
+        newlines + start
+    } else {
+        newlines
+    };
+    2usize.saturating_sub(newlines)
+}
+
+/// Returns the text of a Jira quote that holds only a raw `jira` block. Pandoc
+/// writes such a quote as `bq. ` and the text.
+fn jira_raw_quote(blocks: &[Block]) -> Option<&str> {
+    match blocks {
+        [Block::RawBlock(b)] if b.0.0 == Wiki::Jira.name() => Some(b.1.as_str()),
+        _ => None,
+    }
+}
+
 fn ensure_newline(mut text: String) -> String {
     if !text.ends_with('\n') {
         text.push('\n');
     }
     text
-}
-
-fn alignment_name(align: Alignment) -> Option<&'static str> {
-    match align {
-        Alignment::AlignLeft => Some("left"),
-        Alignment::AlignRight => Some("right"),
-        Alignment::AlignCenter => Some("center"),
-        Alignment::AlignDefault => None,
-    }
 }
 
 fn html_attr(attr: &Attr) -> String {

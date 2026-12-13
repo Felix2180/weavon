@@ -13,6 +13,7 @@ output also gives exit code 1. docs/BENCHMARKS.md describes the method.
 """
 
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import functools
@@ -23,6 +24,7 @@ import math
 import os
 import pathlib
 import platform
+import select as kernel_events
 import shutil
 import statistics
 import subprocess
@@ -213,55 +215,88 @@ def run_once(argv, stdin_path, stdout_path=os.devnull, stderr_path=os.devnull, t
 
 
 def _wait(pid, timeout):
-    """Waits for a child and returns (status, rusage, timed_out)."""
-    lock = threading.Lock()
-    state = {"exited": False, "killed": False}
+    """Waits for a child and returns (status, rusage, timed_out).
 
-    def kill():
+    The child leads its own process group. The tool sees the exit of the child
+    before it reaps the child, so until then `pid` names only the child and its
+    group, and a kill cannot reach a later process with the same number.
+    """
+    killed = _wait_for_exit(pid, timeout)
+    _, status, usage = os.wait4(pid, 0)
+    return status, usage, timed_out(killed, status)
+
+
+def _wait_with_waitid(pid, timeout):
+    """Waits for the exit of the child with `os.waitid`. Returns True when the time limit killed it."""
+    lock = threading.Lock()
+    state = {"done": False, "killed": False}
+
+    def at_time_limit():
         with lock:
-            # The child is not reaped before `exited` is true, so `pid` still
-            # names the child and its process group.
-            if state["exited"]:
+            if state["done"] or _has_exited(pid):
                 return
             state["killed"] = True
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                # The child moved to another process group or already exited.
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            _kill(pid)
 
-    timer = threading.Timer(timeout, kill) if timeout else None
+    timer = threading.Timer(timeout, at_time_limit) if timeout else None
     if timer:
         timer.start()
-    if hasattr(os, "waitid"):
-        try:
-            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-        except BaseException:
-            kill()
-            os.wait4(pid, 0)
-            raise
-        finally:
-            with lock:
-                state["exited"] = True
-            if timer:
-                timer.cancel()
-        _, status, usage = os.wait4(pid, 0)
-        return status, usage, timed_out(state["killed"], status)
     try:
-        _, status, usage = os.wait4(pid, 0)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
     except BaseException:
-        kill()
+        with lock:
+            state["done"] = True
+            _kill(pid)
         os.wait4(pid, 0)
         raise
     finally:
         with lock:
-            state["exited"] = True
+            state["done"] = True
         if timer:
             timer.cancel()
-    return status, usage, timed_out(state["killed"], status)
+    return state["killed"]
+
+
+def _has_exited(pid):
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+
+
+def _wait_with_kqueue(pid, timeout):
+    """Waits for the exit of the child with a kqueue, for a Python without `os.waitid` (3.11 on macOS).
+
+    Returns True when the time limit killed the child. A kqueue event also
+    comes for a child that exited before the wait started.
+    """
+    queue = kernel_events.kqueue()
+    try:
+        exit_event = kernel_events.kevent(
+            pid,
+            kernel_events.KQ_FILTER_PROC,
+            kernel_events.KQ_EV_ADD | kernel_events.KQ_EV_ONESHOT,
+            kernel_events.KQ_NOTE_EXIT,
+        )
+        if queue.control([exit_event], 1, timeout) or queue.control(None, 1, 0):
+            return False
+        _kill(pid)
+        return True
+    except BaseException:
+        _kill(pid)
+        os.wait4(pid, 0)
+        raise
+    finally:
+        queue.close()
+
+
+_wait_for_exit = _wait_with_waitid if hasattr(os, "waitid") else _wait_with_kqueue
+
+
+def _kill(pid):
+    """Kills the process group of the child, or the child when it left its group."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def timed_out(killed, status):

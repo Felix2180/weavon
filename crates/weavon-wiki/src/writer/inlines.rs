@@ -2,7 +2,7 @@ use crate::CrateResult as Result;
 use weavon_ast::walk::query_inlines;
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
 use weavon_core::shared::stringify;
-use weavon_core::{Extension, LogMessage, WrapOption};
+use weavon_core::{Extension, FormatId, LogMessage, WrapOption};
 
 use super::{Writer, html_attr};
 use crate::Wiki;
@@ -45,7 +45,9 @@ impl Writer<'_> {
                         && items.get(index + 1..).unwrap_or_default().iter().all(
                             |next| match next {
                                 Inline::Space | Inline::SoftBreak => true,
-                                Inline::RawInline(b) => b.0.0 != "mediawiki" && b.0.0 != "html",
+                                Inline::RawInline(b) => {
+                                    b.0.0 != FormatId::Mediawiki && b.0.0 != FormatId::Html
+                                }
                                 _ => false,
                             },
                         );
@@ -164,13 +166,14 @@ impl Writer<'_> {
                 Wiki::Creole => text.to_string(),
             },
             Inline::RawInline(b)
-                if b.0.0 == self.wiki.name() || self.wiki == Wiki::Media && b.0.0 == "html" =>
+                if b.0.0 == self.wiki.name()
+                    || self.wiki == Wiki::Media && b.0.0 == FormatId::Html =>
             {
                 b.1.to_string()
             }
             Inline::RawInline(b)
                 if self.wiki == Wiki::Doku
-                    && b.0.0 == "html"
+                    && b.0.0 == FormatId::Html
                     && self.options.extensions.contains(Extension::RawHtml) =>
             {
                 let (_, text) = &**b;
@@ -261,8 +264,8 @@ impl Writer<'_> {
     fn doku_note_newlines(&self, blocks: &[Block]) -> usize {
         let keeps = |block: &Block| match block {
             Block::RawBlock(b) => {
-                b.0 == "dokuwiki"
-                    || b.0 == "html" && self.options.extensions.contains(Extension::RawHtml)
+                b.0 == FormatId::Dokuwiki
+                    || b.0 == FormatId::Html && self.options.extensions.contains(Extension::RawHtml)
             }
             Block::Div(b) => !b.1.is_empty(),
             _ => true,

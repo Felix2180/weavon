@@ -122,6 +122,31 @@ fn writes_sixteen_default_members_in_order() {
 }
 
 #[test]
+fn native_settings_ask_word_for_its_current_layout_rules() {
+    use weavon_archive::zip::{Archive, ArchiveLimits};
+    use weavon_core::CompatMode;
+
+    let settings = |mode| {
+        let mut context = Context::pure();
+        context.set_compat_mode(mode);
+        let output = super::super::DocxWriter
+            .write(&Pandoc::default(), &WriterOptions::default(), &mut context)
+            .unwrap();
+        let mut archive = Archive::open(&output, ArchiveLimits::default()).unwrap();
+        String::from_utf8(archive.read("word/settings.xml").unwrap().unwrap()).unwrap()
+    };
+    let native = settings(CompatMode::Native);
+    assert!(
+        native.contains(concat!(
+            r#"</w:footnotePr><w:compat><w:compatSetting w:name="compatibilityMode" "#,
+            r#"w:uri="http://schemas.microsoft.com/office/word" w:val="15" /></w:compat></w:settings>"#
+        )),
+        "{native}"
+    );
+    assert!(!settings(CompatMode::Pandoc3_14).contains("compat"));
+}
+
+#[test]
 fn uses_custom_template_and_context_terms() {
     use weavon_archive::zip::{Archive, ArchiveLimits};
     use weavon_ast::{Block, Inline, MetaValue};

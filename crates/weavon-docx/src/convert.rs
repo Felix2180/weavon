@@ -9,6 +9,7 @@ mod formatting;
 mod package;
 mod parts;
 mod runs;
+mod scene;
 mod tables;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,8 +17,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use weavon_archive::opc::resolve_target;
-use weavon_archive::xml::{XmlError, XmlLimits};
-use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits};
+use weavon_archive::xml::{XmlBudget, XmlError, XmlParseError};
+use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveOpenError};
 use weavon_ast::{Attr, Block, Inline, MathType, MetaValue, Pandoc, Table, Target, Text};
 use weavon_core::{
     Context, Error, Extension, OfficeFamily, OfficeShadow, ReaderOptions, Result, SourcePackage,
@@ -42,6 +43,7 @@ use self::parts::{
     load_part_rels, main_child_part, parse_relationships,
 };
 use self::runs::{RawInline, RunAtom, RunMode, make_change_span, parse_change_info};
+use self::scene::SceneFill;
 use crate::ns::DocxNs;
 use crate::numbering::Numbering;
 use crate::omml::{omml_fast_runs_to_tex, omml_to_tex};
@@ -55,8 +57,22 @@ use crate::xml::{
 const DOC_ERROR: &str = "couldn't parse docx file: DocxError";
 const DEFAULT_PAGE_WIDTH: f64 = 9360.0;
 
+fn relationship_base(main_part: &str, native: bool) -> String {
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the relationships of the main part from `word/_rels/`
+    // and resolves their targets against `word/`, wherever the main part is.
+    if native {
+        main_part.to_owned()
+    } else {
+        format!("word/{}", main_part.rsplit('/').next().unwrap_or(main_part))
+    }
+}
+
 /// Reads a DOCX binary archive into a [`Pandoc`] document.
-pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
+pub(crate) fn read_docx(
+    bytes: &[u8],
+    options: &ReaderOptions,
+    context: &mut Context,
+) -> Result<Pandoc> {
     if bytes.len() as u64 > context.limits.max_input_size {
         return Err(Error::Parse(
             format!(
@@ -79,23 +95,14 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         Some(source) => PartSource::Snapshot(source),
         None => PartSource::Zip(Box::new(zip)),
     };
-    let xml_limits = XmlLimits::for_document(context);
+    let xml_budget = XmlBudget::for_document(context);
 
-    let main_part = main_part_path(&mut archive, &xml_limits)?;
+    let main_part = main_part_path(&mut archive, &xml_budget)?;
 
-    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> takes the relationships of the main part from `word/_rels/`
-    // and resolves their targets against `word/`, wherever the main part is.
     let native = mode.is_native();
-    let rels_part = if native {
-        main_part.clone()
-    } else {
-        format!(
-            "word/{}",
-            main_part.rsplit('/').next().unwrap_or(&main_part)
-        )
-    };
-    let doc_rels = load_part_rels(&mut archive, &rels_part, &xml_limits)?;
-    let parts = DocParts::load(&mut archive, &rels_part, &doc_rels, native, &xml_limits)?;
+    let rels_part = relationship_base(&main_part, native);
+    let doc_rels = load_part_rels(&mut archive, &rels_part, &xml_budget)?;
+    let parts = DocParts::load(&mut archive, &rels_part, &doc_rels, native, &xml_budget)?;
 
     let main_bytes = archive
         .read(&main_part)
@@ -112,6 +119,17 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         })
         .map(|source| OfficeShadow::new(OfficeFamily::Docx, Arc::clone(source)));
     let replay = shadow.is_some();
+    let scene = context.capture_scene().then(|| {
+        SceneFill::new(
+            &mut archive,
+            &rels_part,
+            &doc_rels,
+            &xml_budget,
+            options.track_changes,
+            context.conversion_limits().max_xml_memory,
+        )
+    });
+    let collect = replay || scene.is_some();
     let mut conv = Converter::new(
         &mut archive,
         shadow,
@@ -127,20 +145,21 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         conv: &mut conv,
         ns: DocxNs::default(),
         page_width: DEFAULT_PAGE_WIDTH,
-        raw_items: Vec::with_capacity(if replay { capacity } else { 64 }),
-        streamed_blocks: if replay {
+        raw_items: Vec::with_capacity(if collect { capacity } else { 64 }),
+        streamed_blocks: if collect {
             Vec::new()
         } else {
             Vec::with_capacity(capacity)
         },
         list_counters: ListCounters::new(),
         raw_xml: replay.then(Vec::new),
+        scene,
         doc_rels: &doc_rels,
         rels_part: &rels_part,
     };
     let found_body = stream_docx_body(
         main_bytes,
-        &xml_limits,
+        &xml_budget,
         notes_or_comments_have_tables,
         &mut stream,
     )
@@ -153,14 +172,15 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         mut streamed_blocks,
         mut list_counters,
         raw_xml,
+        mut scene,
         ..
     } = stream;
     if !found_body {
         return Err(Error::Some(DOC_ERROR.into()));
     }
     drop(doc_rels);
-    let mut provenance = replay.then(Vec::new);
-    let mut blocks = if replay {
+    let mut provenance = collect.then(Vec::new);
+    let mut blocks = if collect {
         conv.build_blocks_with_origins(raw_items, true, true, provenance.as_mut())?
     } else {
         if !raw_items.is_empty() {
@@ -179,6 +199,9 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
     if let Some(loose) = conv.loose_comments.take().filter(|loose| !loose.is_empty()) {
         blocks.push(Block::Para(loose));
         loose_added = true;
+    }
+    if let Some(scene) = scene.as_mut() {
+        scene.fill_parts(conv.archive, &xml_budget);
     }
     let facts = conv.take_facts();
     let needs_post_trim =
@@ -220,6 +243,10 @@ pub fn read_docx(bytes: &[u8], options: &ReaderOptions, context: &mut Context) -
         nest_comment_ends(&mut doc, context.limits.max_nesting_depth);
     }
 
+    if let (Some(scene), Some(origins)) = (scene, provenance.as_deref()) {
+        let top = origins.get(meta_blocks..).unwrap_or_default();
+        context.scene = scene.finish(&doc, top).map(Arc::new);
+    }
     if let (Some(shadow), Some(raw), Some(origins)) = (shadow, raw_xml, provenance) {
         context.office_shadow = Some(record_shadow(
             shadow,

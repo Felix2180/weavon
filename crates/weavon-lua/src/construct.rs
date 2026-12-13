@@ -168,31 +168,9 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             inline(call, SInlineKind::Code(call.attr(1)?, text))
         }
         "Emph" => inline(call, SInlineKind::Emph(call.sinlines(0, "content")?)),
-        "Image" => {
-            let caption = call.sinlines(0, "caption")?;
-            let src = call.text(1, "src")?;
-            let title = call
-                .optional(2, "title", |v| cx.text(v))?
-                .unwrap_or_default();
-            let attr = call.attr(3)?;
-            inline(
-                call,
-                SInlineKind::Image(attr, caption, Target::new(src, title)),
-            )
-        }
+        "Image" => build_image(call),
         "LineBreak" => inline(call, SInlineKind::LineBreak),
-        "Link" => {
-            let content = call.sinlines(0, "content")?;
-            let target = call.text(1, "target")?;
-            let title = call
-                .optional(2, "title", |v| cx.text(v))?
-                .unwrap_or_default();
-            let attr = call.attr(3)?;
-            inline(
-                call,
-                SInlineKind::Link(attr, content, Target::new(target, title)),
-            )
-        }
+        "Link" => build_link(call),
         "Math" => {
             let math_type = call.required(0, "mathtype", |v| cx.math_type(v))?;
             inline(call, SInlineKind::Math(math_type, call.text(1, "text")?))
@@ -235,33 +213,12 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             let text = call.text(0, "text")?;
             block(call, SBlockKind::CodeBlock(call.attr(1)?, text))
         }
-        "DefinitionList" => {
-            let items = call.required(0, "content", |v| {
-                all_choices(match cx.list(v, |item| cx.sdefinition_item(item)) {
-                    Err(err) if err.is_failure() => cx.sdefinition_item(v).map(|item| vec![item]),
-                    other => other,
-                })
-            })?;
-            block(call, SBlockKind::DefinitionList(items))
-        }
+        "DefinitionList" => build_definition_list(call),
         "Div" => {
             let content = call.sblocks(0, "content")?;
             block(call, SBlockKind::Div(call.attr(1)?, content))
         }
-        "Figure" => {
-            let content = call.sblocks(0, "content")?;
-            let caption = match call.optional(1, "caption", |v| cx.scaption_fuzzy(v))? {
-                Some(cap) => cap,
-                None => SCaption::new(
-                    cx,
-                    SCaptionData {
-                        short: None,
-                        long: Vec::new(),
-                    },
-                )?,
-            };
-            block(call, SBlockKind::Figure(call.attr(2)?, caption, content))
-        }
+        "Figure" => build_figure(call),
         "Header" => {
             let level = call.integral(0, "level")?;
             let content = call.sinlines(1, "content")?;
@@ -285,25 +242,7 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             let format = call.required(0, "format", |v| cx.format(v))?;
             block(call, SBlockKind::RawBlock(format, call.text(1, "text")?))
         }
-        "Table" => {
-            let caption = call.required(0, "caption", |v| cx.scaption_fuzzy(v))?;
-            let col_specs = call.required(1, "colspecs", |v| cx.list(v, |c| cx.col_spec(c)))?;
-            let head = call.required(2, "head", |v| cx.stable_head(v))?;
-            let bodies = call.required(3, "bodies", |v| cx.stable_bodies(v))?;
-            let foot = call.required(4, "foot", |v| cx.stable_foot(v))?;
-            let attr = call.attr(5)?;
-            block(
-                call,
-                SBlockKind::Table(Box::new(STable {
-                    attr,
-                    caption,
-                    col_specs,
-                    head,
-                    bodies,
-                    foot,
-                })),
-            )
-        }
+        "Table" => build_table(call),
         "Blocks" => Ok(push::sblocks(
             lua,
             &call.sblocks(0, "block_like_elements")?,
@@ -317,70 +256,10 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             let pairs = call.required(0, "attribs", |v| cx.attribute_list(v))?;
             object(call, Node::AttributeList(SAttributeList::new(cx, pairs)?))
         }
-        "Caption" => {
-            let long = call.opt_sblocks(0, "long")?;
-            let short = call.opt_sinlines(1, "short")?;
-            let cap = SCaption::new(
-                cx,
-                SCaptionData {
-                    short,
-                    long: long.unwrap_or_default(),
-                },
-            )?;
-            object(call, Node::Caption(cap))
-        }
-        "Cell" => {
-            let content = call.sblocks(0, "blocks")?;
-            let align = call.optional(1, "align", |v| cx.alignment(v))?;
-            let row_span = call.opt_integral(2, "rowspan")?;
-            let col_span = call.opt_integral(3, "colspan")?;
-            let attr = call.attr(4)?;
-            let default = Cell::default();
-            let cell = SCell::new(
-                cx,
-                SCellData {
-                    attr,
-                    align: align.unwrap_or(default.align),
-                    row_span: row_span.unwrap_or(default.row_span),
-                    col_span: col_span.unwrap_or(default.col_span),
-                    content,
-                },
-            )?;
-            object(call, Node::Cell(cell))
-        }
-        "Citation" => {
-            let id = call.text(0, "id")?;
-            let mode = call.required(1, "mode", |v| cx.citation_mode(v))?;
-            let prefix = call.opt_sinlines(2, "prefix")?;
-            let suffix = call.opt_sinlines(3, "suffix")?;
-            let note_num = call.opt_integral(4, "note_num")?;
-            let hash = call.opt_integral(5, "hash")?;
-            let cit = SCitation::new(
-                cx,
-                SCitationData {
-                    id,
-                    prefix: prefix.unwrap_or_default(),
-                    suffix: suffix.unwrap_or_default(),
-                    mode,
-                    note_num: note_num.unwrap_or(0),
-                    hash: hash.unwrap_or(0),
-                },
-            )?;
-            object(call, Node::Citation(cit))
-        }
-        "ListAttributes" => {
-            let start = call.opt_integral(0, "start")?;
-            let style = call.optional(1, "style", |v| cx.number_style(v))?;
-            let delim = call.optional(2, "delimiter", |v| cx.number_delim(v))?;
-            object(
-                call,
-                Node::ListAttributes(ListAttributes {
-                    start: start.unwrap_or(1),
-                    style: style.unwrap_or(ListNumberStyle::DefaultStyle),
-                    delim: delim.unwrap_or(ListNumberDelim::DefaultDelim),
-                }),
-            )
-        }
+        "Caption" => build_caption(call),
+        "Cell" => build_cell(call),
+        "Citation" => build_citation(call),
+        "ListAttributes" => build_list_attributes(call),
         "Meta" => {
             let meta = call.required(0, "meta", |v| cx.smeta(v))?;
             Ok(push::smeta(lua, &meta)?)
@@ -412,74 +291,237 @@ pub(crate) fn construct(call: &Call) -> Peek<Value> {
             Ok(push::smeta_value(lua, &SMetaValue::MetaMap(map.0))?)
         }
         "MetaString" => Ok(push::text(lua, &call.text(0, "s")?)?),
-        "Pandoc" => {
-            let blocks = call.sblocks(0, "blocks")?;
-            let meta = call.optional(1, "meta", |v| cx.smeta(v))?;
-            let doc = SPandoc::new(
-                cx,
-                SPandocData {
-                    meta: meta.unwrap_or_else(SMeta::default),
-                    blocks,
-                },
-            )?;
-            object(call, Node::Pandoc(doc))
-        }
-        "Row" => {
-            let cells = call
-                .optional(0, "cells", |v| cx.list(v, |cell| cx.scell_fuzzy(cell)))?
-                .unwrap_or_default();
-            let row = SRow::new(
-                cx,
-                SRowData {
-                    attr: call.attr(1)?,
-                    cells,
-                },
-            )?;
-            object(call, Node::Row(row))
-        }
-        "TableBody" => {
-            let body = call.srows(0, "body")?;
-            let head = call.srows(1, "head")?;
-            let row_head_columns = call
-                .optional(2, "row_head_columns", |v| cx.integral(v))?
-                .unwrap_or(0);
-            let table_body = STableBody::new(
-                cx,
-                STableBodyData {
-                    attr: call.attr(3)?,
-                    row_head_columns,
-                    head,
-                    body,
-                },
-            )?;
-            object(call, Node::TableBody(table_body))
-        }
-        "TableFoot" => {
-            let rows = call.srows(0, "rows")?;
-            let foot = STableFoot::new(
-                cx,
-                STableSectionData {
-                    attr: call.attr(1)?,
-                    rows,
-                },
-            )?;
-            object(call, Node::TableFoot(foot))
-        }
-        "TableHead" => {
-            let rows = call.srows(0, "rows")?;
-            let head = STableHead::new(
-                cx,
-                STableSectionData {
-                    attr: call.attr(1)?,
-                    rows,
-                },
-            )?;
-            object(call, Node::TableHead(head))
-        }
+        "Pandoc" => build_pandoc(call),
+        "Row" => build_row(call),
+        "TableBody" => build_table_body(call),
+        "TableFoot" => build_table_foot(call),
+        "TableHead" => build_table_head(call),
         other => Err(PeekError::throw(format!(
             "pandoc.{other} is not a constructor of Weavon"
         ))),
     }
+}
+
+fn build_image(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let caption = call.sinlines(0, "caption")?;
+    let src = call.text(1, "src")?;
+    let title = call
+        .optional(2, "title", |v| cx.text(v))?
+        .unwrap_or_default();
+    let attr = call.attr(3)?;
+    inline(
+        call,
+        SInlineKind::Image(attr, caption, Target::new(src, title)),
+    )
+}
+
+fn build_link(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let content = call.sinlines(0, "content")?;
+    let target = call.text(1, "target")?;
+    let title = call
+        .optional(2, "title", |v| cx.text(v))?
+        .unwrap_or_default();
+    let attr = call.attr(3)?;
+    inline(
+        call,
+        SInlineKind::Link(attr, content, Target::new(target, title)),
+    )
+}
+
+fn build_definition_list(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let items = call.required(0, "content", |v| {
+        all_choices(match cx.list(v, |item| cx.sdefinition_item(item)) {
+            Err(err) if err.is_failure() => cx.sdefinition_item(v).map(|item| vec![item]),
+            other => other,
+        })
+    })?;
+    block(call, SBlockKind::DefinitionList(items))
+}
+
+fn build_figure(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let content = call.sblocks(0, "content")?;
+    let caption = match call.optional(1, "caption", |v| cx.scaption_fuzzy(v))? {
+        Some(cap) => cap,
+        None => SCaption::new(
+            cx,
+            SCaptionData {
+                short: None,
+                long: Vec::new(),
+            },
+        )?,
+    };
+    block(call, SBlockKind::Figure(call.attr(2)?, caption, content))
+}
+
+fn build_table(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let caption = call.required(0, "caption", |v| cx.scaption_fuzzy(v))?;
+    let col_specs = call.required(1, "colspecs", |v| cx.list(v, |c| cx.col_spec(c)))?;
+    let head = call.required(2, "head", |v| cx.stable_head(v))?;
+    let bodies = call.required(3, "bodies", |v| cx.stable_bodies(v))?;
+    let foot = call.required(4, "foot", |v| cx.stable_foot(v))?;
+    let attr = call.attr(5)?;
+    block(
+        call,
+        SBlockKind::Table(Box::new(STable {
+            attr,
+            caption,
+            col_specs,
+            head,
+            bodies,
+            foot,
+        })),
+    )
+}
+
+fn build_caption(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let long = call.opt_sblocks(0, "long")?;
+    let short = call.opt_sinlines(1, "short")?;
+    let cap = SCaption::new(
+        cx,
+        SCaptionData {
+            short,
+            long: long.unwrap_or_default(),
+        },
+    )?;
+    object(call, Node::Caption(cap))
+}
+
+fn build_cell(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let content = call.sblocks(0, "blocks")?;
+    let align = call.optional(1, "align", |v| cx.alignment(v))?;
+    let row_span = call.opt_integral(2, "rowspan")?;
+    let col_span = call.opt_integral(3, "colspan")?;
+    let attr = call.attr(4)?;
+    let default = Cell::default();
+    let cell = SCell::new(
+        cx,
+        SCellData {
+            attr,
+            align: align.unwrap_or(default.align),
+            row_span: row_span.unwrap_or(default.row_span),
+            col_span: col_span.unwrap_or(default.col_span),
+            content,
+        },
+    )?;
+    object(call, Node::Cell(cell))
+}
+
+fn build_citation(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let id = call.text(0, "id")?;
+    let mode = call.required(1, "mode", |v| cx.citation_mode(v))?;
+    let prefix = call.opt_sinlines(2, "prefix")?;
+    let suffix = call.opt_sinlines(3, "suffix")?;
+    let note_num = call.opt_integral(4, "note_num")?;
+    let hash = call.opt_integral(5, "hash")?;
+    let cit = SCitation::new(
+        cx,
+        SCitationData {
+            id,
+            prefix: prefix.unwrap_or_default(),
+            suffix: suffix.unwrap_or_default(),
+            mode,
+            note_num: note_num.unwrap_or(0),
+            hash: hash.unwrap_or(0),
+        },
+    )?;
+    object(call, Node::Citation(cit))
+}
+
+fn build_list_attributes(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let start = call.opt_integral(0, "start")?;
+    let style = call.optional(1, "style", |v| cx.number_style(v))?;
+    let delim = call.optional(2, "delimiter", |v| cx.number_delim(v))?;
+    object(
+        call,
+        Node::ListAttributes(ListAttributes {
+            start: start.unwrap_or(1),
+            style: style.unwrap_or(ListNumberStyle::DefaultStyle),
+            delim: delim.unwrap_or(ListNumberDelim::DefaultDelim),
+        }),
+    )
+}
+
+fn build_pandoc(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let blocks = call.sblocks(0, "blocks")?;
+    let meta = call.optional(1, "meta", |v| cx.smeta(v))?;
+    let doc = SPandoc::new(
+        cx,
+        SPandocData {
+            meta: meta.unwrap_or_else(SMeta::default),
+            blocks,
+        },
+    )?;
+    object(call, Node::Pandoc(doc))
+}
+
+fn build_row(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let cells = call
+        .optional(0, "cells", |v| cx.list(v, |cell| cx.scell_fuzzy(cell)))?
+        .unwrap_or_default();
+    let row = SRow::new(
+        cx,
+        SRowData {
+            attr: call.attr(1)?,
+            cells,
+        },
+    )?;
+    object(call, Node::Row(row))
+}
+
+fn build_table_body(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let body = call.srows(0, "body")?;
+    let head = call.srows(1, "head")?;
+    let row_head_columns = call
+        .optional(2, "row_head_columns", |v| cx.integral(v))?
+        .unwrap_or(0);
+    let table_body = STableBody::new(
+        cx,
+        STableBodyData {
+            attr: call.attr(3)?,
+            row_head_columns,
+            head,
+            body,
+        },
+    )?;
+    object(call, Node::TableBody(table_body))
+}
+
+fn build_table_foot(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let rows = call.srows(0, "rows")?;
+    let foot = STableFoot::new(
+        cx,
+        STableSectionData {
+            attr: call.attr(1)?,
+            rows,
+        },
+    )?;
+    object(call, Node::TableFoot(foot))
+}
+
+fn build_table_head(call: &Call) -> Peek<Value> {
+    let cx = call.cx;
+    let rows = call.srows(0, "rows")?;
+    let head = STableHead::new(
+        cx,
+        STableSectionData {
+            attr: call.attr(1)?,
+            rows,
+        },
+    )?;
+    object(call, Node::TableHead(head))
 }
 
 /// Reads the version specifier of `pandoc.types.Version`: a string of

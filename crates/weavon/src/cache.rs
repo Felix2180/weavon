@@ -162,6 +162,14 @@ enum CacheKey {
     Template(TemplateDigestKey),
 }
 
+/// The single-flight lock of one template key, and the number of callers
+/// that use it. The count changes only under the lock of the gate list.
+struct TemplateGate {
+    key: CacheKey,
+    lock: Arc<Mutex<()>>,
+    users: usize,
+}
+
 enum CacheVal {
     Bytes(Arc<[u8]>),
     Seen,
@@ -172,7 +180,7 @@ enum CacheVal {
 pub struct BatchCache {
     entries: RwLock<HashMap<CacheKey, CacheVal>>,
     /// Per-key gates preventing duplicate concurrent template compilations.
-    template_gates: Mutex<Vec<(CacheKey, Arc<Mutex<()>>)>>,
+    template_gates: Mutex<Vec<TemplateGate>>,
     seen_count: AtomicUsize,
     parsed_count: AtomicUsize,
     template_count: AtomicUsize,
@@ -288,43 +296,42 @@ impl BatchCache {
     /// for the same template key compile at most once, while distinct keys
     /// compile in parallel.
     fn with_template_gate<R>(&self, key: CacheKey, f: impl FnOnce() -> R) -> R {
-        type GateList = Vec<(CacheKey, Arc<Mutex<()>>)>;
-        struct Cleanup<'a> {
-            gates: &'a Mutex<GateList>,
+        struct Leave<'a> {
+            gates: &'a Mutex<Vec<TemplateGate>>,
             key: CacheKey,
-            gate: Arc<Mutex<()>>,
         }
-        impl Drop for Cleanup<'_> {
+        impl Drop for Leave<'_> {
             fn drop(&mut self) {
                 let mut list = lock(self.gates);
-                if let Some(pos) = list.iter().position(|(k, _)| k == &self.key)
-                    && Arc::ptr_eq(&list[pos].1, &self.gate)
-                    && Arc::strong_count(&list[pos].1) == 2
-                {
-                    list.swap_remove(pos);
+                if let Some(pos) = list.iter().position(|gate| gate.key == self.key) {
+                    list[pos].users -= 1;
+                    if list[pos].users == 0 {
+                        list.swap_remove(pos);
+                    }
                 }
             }
         }
         let gate = {
             let mut list = lock(&self.template_gates);
-            if let Some((_, existing)) = list.iter().find(|(k, _)| k == &key) {
-                Arc::clone(existing)
+            if let Some(gate) = list.iter_mut().find(|gate| gate.key == key) {
+                gate.users += 1;
+                Arc::clone(&gate.lock)
             } else {
-                let g = Arc::new(Mutex::new(()));
-                list.push((key.clone(), Arc::clone(&g)));
-                g
+                let gate = Arc::new(Mutex::new(()));
+                list.push(TemplateGate {
+                    key: key.clone(),
+                    lock: Arc::clone(&gate),
+                    users: 1,
+                });
+                gate
             }
         };
-        let cleanup = Cleanup {
+        let _leave = Leave {
             gates: &self.template_gates,
             key,
-            gate,
         };
-        let _guard = lock(&cleanup.gate);
-        let out = f();
-        drop(_guard);
-        drop(cleanup);
-        out
+        let _guard = lock(&gate);
+        f()
     }
 
     /// Returns the bytes of a file. The first call for a file version

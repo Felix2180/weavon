@@ -108,6 +108,7 @@ gpr.xml: licence MIT (license="MIT")
 graphql.xml: licence MIT (license="MIT")
   Copyright: Volker Krause (vkrause@kde.org)
 haxe.xml: licence MIT (license="MIT")
+  Author: Chad Joan
   Copyright: Chad Joan
 javascript-react.xml: licence MIT (license="MIT")
   Copyright 2018-2020 Nibaldo González S. (nibgonz@gmail.com)
@@ -115,7 +116,7 @@ javascript-react.xml: licence MIT (license="MIT")
 jinja.xml: licence MIT (license="MIT")
   Copyright: zoltan.gera@qt.io
 julia.xml: licence MIT (license="MIT")
-  Copyright: the authors of the KDE syntax-highlighting project
+  Author: Timothy E. Holy, Washington University in St. Louis
 llvm.xml: licence NCSA (license="LLVM Release License")
   Copyright: LLVM Team
 logfile.xml: licence MIT (license="MIT")
@@ -165,6 +166,7 @@ rust.xml: licence MIT (license="MIT")
   Copyright: The Rust Project Developers
 sas.xml: licence MIT (license="MIT")
   SPDX-FileCopyrightText: 2026 Michael Walshe <michael.j.t.walshe@gmail.com>
+  Author: Michael Walshe
   Copyright: Michael Walshe (michael.j.t.walshe@gmail.com)
 sass.xml: licence MIT (license="MIT")
   Copyright: Jonathan Poelen (jonathan.poelen@gmail.com)

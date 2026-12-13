@@ -241,7 +241,12 @@ impl<'a> Parser<'a> {
             let first = self.tokens.tokens.get(self.pos)?.start_byte();
             let last = self.tokens.tokens.get(end.checked_sub(1)?)?.end_byte();
             let source = self.input.get(first..last)?;
-            mathml_str_to_tex(source, &self.xml_limits, true).map(|s| Text::new(&s))
+            let options = XmlOptions {
+                html_entities: true,
+                ..XmlOptions::default()
+            };
+            let doc = self.xml_budget.parse(source, options).ok()?;
+            mathml_to_tex(&doc.root, self.xml_budget.limits.max_depth).map(|s| Text::new(&s))
         })?;
         let kind = if self.raw_attr(attr_range, "display") == Some("block") {
             MathType::DisplayMath

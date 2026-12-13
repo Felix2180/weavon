@@ -12,15 +12,15 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    pub fn pos(&self, column: u32) -> SourcePos {
+    pub(crate) fn pos(&self, column: u32) -> SourcePos {
         SourcePos::new(&*self.source, self.number, column)
     }
 
-    pub fn error(&self, message: &str) -> Error {
+    pub(crate) fn error(&self, message: &str) -> Error {
         crate::parse_err_fmt(format_args!("{}: {message}", self.pos(1)))
     }
 
-    pub fn request(&self, man: bool) -> (&str, &str) {
+    pub(crate) fn request(&self, man: bool) -> (&str, &str) {
         if let Some(rest) = self.text.strip_prefix('.').or_else(|| {
             if man {
                 self.text.strip_prefix('\'')

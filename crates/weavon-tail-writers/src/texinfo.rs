@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, ListNumberStyle, MathType, MetaValue, Pandoc, QuoteType, Table};
 use weavon_core::shared::sections::make_sections;
-use weavon_core::{Context, WrapOption, WriterOptions};
+use weavon_core::{Context, FormatId, WrapOption, WriterOptions};
 use weavon_layout::{Doc, blankline, chomp, cr, hcat, inside, literal, space, text, vcat};
 use weavon_templates::Val;
 
@@ -367,6 +367,14 @@ impl Renderer<'_> {
         self.document_blocks(blocks).0
     }
 
+    /// Renders `blocks` without their trailing blank lines, except the blank
+    /// line that ends a code block, a rule, a list or a table, as in Pandoc.
+    fn inner_blocks(&mut self, blocks: &[Block]) -> (Doc, bool) {
+        let (body, line) = self.document_blocks(blocks);
+        let end = if line { blankline() } else { Doc::default() };
+        (chomp(body) + end, line)
+    }
+
     /// Writes the inlines of a header. Pandoc writes a header below level 4
     /// that is empty or holds only code and line breaks as an example, like
     /// such a paragraph.
@@ -375,22 +383,6 @@ impl Renderer<'_> {
             example(items.iter())
         } else {
             self.inlines(items)
-        }
-    }
-
-    fn nested_blocks(&mut self, blocks: &[Block]) -> Doc {
-        self.nested_blocks_and_line(blocks).0
-    }
-
-    /// Renders the blocks inside a quotation, float or div. The empty line
-    /// after a last block that ends with an `@end` line (or a rule) is kept,
-    /// as Pandoc keeps it before the closing line.
-    fn nested_blocks_and_line(&mut self, blocks: &[Block]) -> (Doc, bool) {
-        let (body, line) = self.document_blocks(blocks);
-        if line {
-            (body, line)
-        } else {
-            (chomp(body) + cr(), line)
         }
     }
 
@@ -431,19 +423,21 @@ impl Renderer<'_> {
                     true,
                 );
             }
-            Block::RawBlock(b) if b.0 == "texinfo" => literal(b.1.as_str()) + cr(),
-            Block::RawBlock(b) if b.0 == "tex" || b.0 == "latex" => tex(&b.1) + cr(),
+            Block::RawBlock(b) if b.0 == FormatId::Texinfo => literal(b.1.as_str()) + cr(),
+            Block::RawBlock(b) if b.0 == "tex" || b.0 == FormatId::Latex => tex(&b.1) + cr(),
             Block::RawBlock(..) => Doc::default(),
             Block::BlockQuote(blocks) => {
                 text("@quotation")
                     + cr()
-                    + self.nested_blocks(blocks)
+                    + self.inner_blocks(blocks).0
+                    + cr()
                     + text("@end quotation")
                     + cr()
             }
             Block::Div(b) => {
                 let (_, blocks) = &**b;
-                return self.nested_blocks_and_line(blocks);
+                let (body, line) = self.inner_blocks(blocks);
+                return (body + cr(), line);
             }
             Block::HorizontalRule => {
                 return (
@@ -506,7 +500,8 @@ impl Renderer<'_> {
                 };
                 text(float)
                     + cr()
-                    + self.nested_blocks(blocks)
+                    + self.inner_blocks(blocks).0
+                    + cr()
                     + caption
                     + text("@end float")
                     + cr()
@@ -675,10 +670,10 @@ impl Renderer<'_> {
                     body
                 }
             }
-            Inline::RawInline(b) if b.0 == "texinfo" => literal(b.1.as_str()),
-            Inline::RawInline(b) if b.0 == "tex" || b.0 == "latex" => tex(&b.1),
+            Inline::RawInline(b) if b.0 == FormatId::Texinfo => literal(b.1.as_str()),
+            Inline::RawInline(b) if b.0 == "tex" || b.0 == FormatId::Latex => tex(&b.1),
             Inline::RawInline(..) => Doc::default(),
-            Inline::Note(blocks) => command("footnote", chomp(self.blocks(blocks))),
+            Inline::Note(blocks) => command("footnote", self.inner_blocks(blocks).0),
             Inline::Link(b) => {
                 let (_, items, target) = &**b;
                 let previous = std::mem::replace(&mut self.link_label, true);

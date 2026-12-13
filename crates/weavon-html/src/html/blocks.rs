@@ -4,6 +4,7 @@ mod divs;
 mod lists;
 
 pub(super) use divs::{csl_styles, is_csl_block_class, is_csl_style_class, never_a_section};
+use weavon_core::FormatId;
 
 impl Html<'_> {
     /// Writes blocks, one after the other on separate lines. Pandoc joins
@@ -27,7 +28,10 @@ impl Html<'_> {
         extra: &[(String, String)],
     ) -> Result<()> {
         let mut first = true;
-        for block in blocks {
+        for (index, block) in blocks.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                self.check_deadline()?;
+            }
             if !self.block_present(block) {
                 self.report_skipped_block(block);
                 continue;
@@ -307,13 +311,13 @@ impl Html<'_> {
     }
 
     fn raw_accepted(&self, format: &Format) -> bool {
-        format == "html"
-            || format == "html4"
-            || (self.html5() && format == "html5")
+        format == FormatId::Html
+            || format == FormatId::Html4
+            || (self.html5() && format == FormatId::Html5)
             || (self.slides.is_some() && SlideFormat::from_name(format.as_str()).is_some())
             || match self.version {
-                Version::Epub2 => format == "epub" || format == "epub2",
-                Version::Epub3 => format == "epub" || format == "epub3",
+                Version::Epub2 => format == FormatId::Epub || format == FormatId::Epub2,
+                Version::Epub3 => format == FormatId::Epub || format == FormatId::Epub3,
                 _ => false,
             }
     }
@@ -321,7 +325,7 @@ impl Html<'_> {
     /// Returns `true` for raw TeX that the writer shows as display math: a
     /// math environment with a math method that can show it.
     fn raw_math(&self, format: &Format, text: &str) -> bool {
-        (format == "tex" || format == "latex")
+        (format == "tex" || format == FormatId::Latex)
             && !matches!(
                 self.options.html_math_method,
                 HtmlMathMethod::PlainMath | HtmlMathMethod::GladTex

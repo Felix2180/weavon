@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://weavon.org/install.sh | sh
 #   curl -fsSL https://weavon.org/install.sh | sh -s -- --as-pandoc
-#   curl -fsSL https://weavon.org/install.sh | sh -s -- --version v0.3.0 --dir ~/.local/bin
+#   curl -fsSL https://weavon.org/install.sh | sh -s -- --version v0.3.1 --dir ~/.local/bin
 #
 # Run with --help for all options. The script needs only a POSIX shell,
 # curl or wget, tar, and sha256sum, shasum or openssl.
@@ -61,12 +61,14 @@ Usage: install.sh [OPTIONS]
        curl -fsSL https://weavon.org/install.sh | sh -s -- [OPTIONS]
 
 Options:
-  --version TAG   Install the release TAG, for example v0.3.0 (default: the latest).
+  --version TAG   Install the release TAG, for example v0.3.1 (default: the latest).
   --dir DIR       Install into DIR (default: ~/.local/bin).
   --as-pandoc        Also make DIR/pandoc a link to weavon (drop-in mode).
-  --force            Replace a DIR/pandoc that is not a link to weavon.
+  --force            Rename a DIR/pandoc that is not a link to weavon to
+                     DIR/pandoc.weavon-saved, then make the link.
   --no-modify-path   Do not add DIR to your shell profile PATH.
-  --uninstall        Remove DIR/weavon, the DIR/pandoc link and the PATH line.
+  --uninstall        Remove DIR/weavon, the DIR/pandoc link and the PATH line,
+                     and rename DIR/pandoc.weavon-saved back to DIR/pandoc.
   -h, --help         Show this text.
 
 Environment:
@@ -173,7 +175,7 @@ latest_tag() {
   esac
   case "$tag" in
     v[0-9]*) printf '%s\n' "$tag" ;;
-    *) fail "could not find the latest release. Use --version TAG, for example --version v0.3.0." ;;
+    *) fail "could not find the latest release. Use --version TAG, for example --version v0.3.1." ;;
   esac
 }
 
@@ -181,10 +183,10 @@ validate_version() {
   nl=$(printf '\n_')
   nl=${nl%_}
   case "$1" in
-    *"$nl"*) fail "invalid version '$1'. Use a release tag such as v0.3.0." ;;
+    *"$nl"*) fail "invalid version '$1'. Use a release tag such as v0.3.1." ;;
   esac
   printf '%s\n' "$1" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
-    fail "invalid version '$1'. Use a release tag such as v0.3.0."
+    fail "invalid version '$1'. Use a release tag such as v0.3.1."
 }
 
 is_android_linux() {
@@ -370,12 +372,19 @@ run_uninstall() {
     say "removed $install_dir/weavon"
     removed=1
   fi
-  if is_weavon_link "$install_dir/pandoc"; then
-    rm -f "$install_dir/pandoc"
-    say "removed the link $install_dir/pandoc"
+  link="$install_dir/pandoc"
+  saved="$install_dir/pandoc.weavon-saved"
+  if is_weavon_link "$link"; then
+    rm -f "$link"
+    say "removed the link $link"
     removed=1
-  elif [ -e "$install_dir/pandoc" ]; then
-    note "kept $install_dir/pandoc, because it is not a link to weavon"
+  elif [ -e "$link" ]; then
+    note "kept $link, because it is not a link to weavon"
+  fi
+  if { [ -e "$saved" ] || [ -L "$saved" ]; } && [ ! -e "$link" ] && [ ! -L "$link" ]; then
+    mv "$saved" "$link"
+    say "restored $link from $saved"
+    removed=1
   fi
   if remove_path_entries; then
     removed=1
@@ -385,28 +394,44 @@ run_uninstall() {
   fi
 }
 
-# Stops before any change when DIR/pandoc exists and is not a link to weavon.
 check_pandoc_link() {
   link="$install_dir/pandoc"
+  saved="$install_dir/pandoc.weavon-saved"
   if [ -d "$link" ] && [ ! -L "$link" ]; then
     fail "$link is a folder. Remove it, or install without --as-pandoc."
   fi
-  if { [ -e "$link" ] || [ -L "$link" ]; } && ! is_weavon_link "$link" && [ "$force" -ne 1 ]; then
-    fail "$link exists and is not a link to weavon. Weavon changed nothing.
-  Run the installer again with --force to replace it, or install into a
-  different folder with --dir DIR."
+  if { [ -e "$link" ] || [ -L "$link" ]; } && ! is_weavon_link "$link"; then
+    if [ "$force" -ne 1 ]; then
+      fail "$link exists and is not a link to weavon. Weavon changed nothing.
+  Run the installer again with --force to rename it to $saved,
+  or install into a different folder with --dir DIR."
+    fi
+    if [ -e "$saved" ] || [ -L "$saved" ]; then
+      fail "$link is not a link to weavon, and $saved already exists.
+  Weavon changed nothing. Move $saved to a different folder, then run the
+  installer again."
+    fi
   fi
 }
 
 link_pandoc() {
   link="$install_dir/pandoc"
-  if [ -e "$link" ] || [ -L "$link" ]; then
-    if ! is_weavon_link "$link"; then
-      note "replacing $link (--force)"
-    fi
+  saved="$install_dir/pandoc.weavon-saved"
+  moved=0
+  if is_weavon_link "$link"; then
     rm -f "$link"
+  elif [ -e "$link" ] || [ -L "$link" ]; then
+    mv "$link" "$saved"
+    moved=1
+    say "saved the old $link as $saved (--force)"
   fi
-  ln -s weavon "$link"
+  if ! ln -s weavon "$link"; then
+    if [ "$moved" = 1 ]; then
+      mv "$saved" "$link"
+      note "put the old $link back"
+    fi
+    fail "could not link $link to weavon."
+  fi
   say "linked $link -> weavon (drop-in mode)"
   found=$(command -v pandoc 2>/dev/null || true)
   if [ -n "$found" ] && [ "$found" != "$link" ]; then

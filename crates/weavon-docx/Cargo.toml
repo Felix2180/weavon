@@ -18,6 +18,7 @@ weavon-data = { workspace = true }
 weavon-highlight = { workspace = true }
 weavon-layout = { workspace = true }
 weavon-math = { workspace = true }
+weavon-scene = { workspace = true }
 weavon-templates = { workspace = true }
 weavon-vector = { workspace = true }
 

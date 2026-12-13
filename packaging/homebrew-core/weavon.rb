@@ -19,9 +19,9 @@ class Weavon < Formula
     <<~EOS
       Weavon runs in Pandoc 3.14 mode when you start it with the name pandoc.
       Turn on drop-in mode by running
-        weavon setup --as-pandoc
+        weavon setup pandoc
       Remove the pandoc link later by running
-        weavon setup --unlink
+        weavon setup pandoc --undo
     EOS
   end
 

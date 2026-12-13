@@ -18,6 +18,7 @@ mod cjk;
 mod css;
 pub(crate) mod font;
 mod font_index;
+mod html;
 mod hyphen;
 mod image;
 mod image_decode;
@@ -30,6 +31,7 @@ mod pack_coverage;
 mod page_import;
 mod pdf;
 mod presets;
+mod source;
 mod system_fonts;
 mod tags;
 
@@ -44,6 +46,7 @@ use weavon_core::{
 use weavon_font::{Direction, reorder_bidi};
 use weavon_highlight::{MAX_THEME_BYTES, Registry, Style as HighlightStyle};
 
+pub use html::{HtmlCoverage, visit_embedded_html};
 pub use latex_boundary::FRAGMENT_ENGINES;
 pub use presets::{PdfFallbackMode, PdfPreset, PdfStandard};
 
@@ -74,9 +77,9 @@ pub use options::{
     BatesSpec, EmbeddedPdfOptions, PDF_FALLBACK_DOCUMENT_CODE, PageSize, embedded_font_meta_text,
 };
 use options::{
-    DocInfo, clean_texts, meta_flag, meta_texts, parse_length, parse_margin,
-    parse_pdf_max_pages_val, parse_points, translated_notes_title, variable_flag, variable_texts,
-    warn_help, warn_help_str,
+    DocInfo, clean_texts, meta_flag, meta_texts, notes_setting, parse_length, parse_margin,
+    parse_pdf_max_image_mib_val, parse_pdf_max_pages_val, parse_points, translated_notes_title,
+    variable_flag, variable_texts, warn_help, warn_help_str,
 };
 pub use render_setup::{EMBEDDED_FONT_FIELDS, embedded_font_pack_paths, embedded_font_path};
 use render_setup::{
@@ -85,6 +88,7 @@ use render_setup::{
     explicit_fonts, first_text, load_highlight_style, parse_bates, resolve_fallback,
     resolve_standards, settings,
 };
+use source::{SourceLayout, apply_source_page, use_source};
 use stamps::build_page_stamps;
 
 /// Writes a document as PDF with the embedded engine.
@@ -113,11 +117,19 @@ use stamps::build_page_stamps;
 /// mode, `mainfont`, `monofont`, `CJKmainfont` and `pdf-font` paths of
 /// `.ttf`, `.otf`, `.ttc` and `.otc` files (with an optional `#N` face index
 /// for a collection) and the font packs of the user data directory extend
-/// the fonts. A
-/// glyph that no font has gives `W_PDF_GLYPH_MISSING`, a script that needs
-/// a complex shaper gives `W_PDF_SCRIPT_NEEDS_SHAPER`, a formula that does
-/// not lay out gives `W_PDF_MATH_FALLBACK`, and raw HTML that the engine
-/// does not style gives `W_PDF_RAW_HTML_IGNORED`.
+/// the fonts. A CSS `font-family` list gives each character the first face
+/// of the list that has it, then the fallback fonts. A glyph that no font
+/// has gives `W_PDF_GLYPH_MISSING`, a script that needs a complex shaper
+/// gives `W_PDF_SCRIPT_NEEDS_SHAPER`, and a formula that does not lay out
+/// gives `W_PDF_MATH_FALLBACK`.
+///
+/// In native mode, the raw HTML elements `<div>`, `<p>`, `<figure>`,
+/// `<table>`, `<a href>`, `<img>` and `<br>` become document nodes, and
+/// another raw HTML tag that the engine does not style gives
+/// `W_PDF_RAW_HTML_IGNORED`. Each note goes at the foot of the page of its
+/// call. The metadata field or variable `pdf-notes` set to `endnotes`, or
+/// its aliases `notes` and `endnotes`, put the notes in one end section,
+/// as compat mode always does. A variable replaces a metadata field.
 ///
 /// Images load from the media bag, from `data:` URIs and through the host,
 /// with the resource path and `context.limits.max_resource_size`. A
@@ -127,11 +139,11 @@ use stamps::build_page_stamps;
 /// An SVG image becomes a vector form XObject; an SVG feature that the
 /// engine does not draw gives `W_SVG_FEATURE_UNSUPPORTED`.
 /// The limits are 8192 pixels for each side, 32 MiB of decoded data for
-/// each PNG image, 64 MiB of image data for each document, 4096
-/// different images, 4096 image sources that load and 1024 image sources
-/// that fail. The `width` and `height` attributes set the image
-/// size. An image without them has its natural size at its own resolution,
-/// or at 72 dpi.
+/// each PNG image, 256 MiB of stored image data for each document (or
+/// the value of `-V pdf-max-image-mib`), 4096 different images, 4096 image
+/// sources that load and 1024 image sources that fail. The `width` and
+/// `height` attributes set the image size. An image without them has its
+/// natural size at its own resolution, or at 72 dpi.
 ///
 /// ```
 /// use weavon_ast::{Block, Inline, Pandoc};
@@ -163,6 +175,7 @@ pub fn write_embedded_pdf(
         None => options.clone(),
     };
     let header = header_includes(doc, None);
+    let notes = notes_setting(|name| lookup(name).into_iter().next(), flag);
     Ok(render(
         doc,
         &options,
@@ -171,6 +184,8 @@ pub fn write_embedded_pdf(
         &lookup,
         &flag,
         &header,
+        None,
+        notes,
         context,
     )?)
 }
@@ -187,7 +202,10 @@ pub fn write_embedded_pdf(
 /// margin that leaves less than 72 points for the content, returns an error.
 /// The `pdf-max-pages` template variable (`-V pdf-max-pages=N`, `1..=10000`)
 /// overrides `max_pages` from caller-supplied variables only; document
-/// metadata never overrides `max_pages`.
+/// metadata never overrides `max_pages`. In the same way, the
+/// `pdf-max-image-mib` template variable (`-V pdf-max-image-mib=N`,
+/// `1..=4096`) sets the image bytes that the PDF can store. The default is
+/// 256 MiB, and the limit is at most `context.limits.max_output_size`.
 /// See [`write_embedded_pdf`] for the errors.
 pub fn write_embedded_pdf_from_writer_options(
     doc: &Pandoc,
@@ -317,6 +335,11 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
     if let Some(raw_max_pages) = writer_options.variables.get("pdf-max-pages") {
         options.max_pages = parse_pdf_max_pages_val(raw_max_pages)?;
     }
+    let image_mib = writer_options
+        .variables
+        .get("pdf-max-image-mib")
+        .map(parse_pdf_max_image_mib_val)
+        .transpose()?;
 
     let mut info = DocInfo::from_meta(&doc.meta);
     for (name, field) in [
@@ -346,8 +369,18 @@ pub fn write_embedded_pdf_from_writer_options_with_assembly(
     let flag =
         |name: &str| variable_flag(writer_options, name).or_else(|| meta_flag(&doc.meta, name));
     let header = header_includes(doc, Some(writer_options));
+    let notes = notes_setting(
+        |name| variable_texts(writer_options, name).into_iter().next(),
+        |name| variable_flag(writer_options, name),
+    )
+    .or_else(|| {
+        notes_setting(
+            |name| meta_texts(&doc.meta, name).into_iter().next(),
+            |name| meta_flag(&doc.meta, name),
+        )
+    });
     Ok(render(
-        doc, &options, preset, &info, &all, &flag, &header, context,
+        doc, &options, preset, &info, &all, &flag, &header, image_mib, notes, context,
     )?)
 }
 
@@ -373,39 +406,11 @@ fn header_includes(doc: &Pandoc, writer_options: Option<&WriterOptions>) -> Vec<
     out
 }
 
-/// Reads the metadata settings of the new features and renders.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "render carries metadata and flag lookups separately"
-)]
-fn render(
-    doc: &Pandoc,
+fn configure_highlighting(
+    settings: &mut layout::Settings,
     options: &EmbeddedPdfOptions,
-    preset: Option<PdfPreset>,
-    info: &DocInfo,
-    lookup: &dyn Fn(&str) -> Vec<String>,
-    flag: &dyn Fn(&str) -> Option<String>,
-    header: &[String],
     context: &mut Context,
-) -> PdfResult<Vec<u8>> {
-    let mut options = options.clone();
-    let native = context.compat_mode().is_native();
-    let (mut standards, explicit_standards) = resolve_standards(&options, lookup, context);
-    let has_attachments = !options.prepend_pdfs.is_empty() || !options.append_pdfs.is_empty();
-    if has_attachments {
-        check_attachment_standards(&mut standards, explicit_standards, context)?;
-    }
-    let fallback = resolve_fallback(&options, lookup, context);
-
-    let preamble = latex_boundary::preamble(header, doc, options.font_size_pt);
-    check_preamble(&preamble, doc, fallback, context)?;
-    apply_preamble_page(&mut options, &preamble);
-
-    let css = document_css(&options, lookup, doc, native, context);
-    let sheet = css::parse_sheet(&css);
-    apply_sheet_options(&mut options, &sheet, lookup, flag);
-
-    let mut settings = settings(&options, &sheet.page.default)?;
+) -> PdfResult<()> {
     settings.highlight_style = load_highlight_style(
         options.highlight_style.as_deref(),
         options.highlight_theme.as_ref(),
@@ -423,15 +428,67 @@ fn render(
             .map_err(pdf_err)?;
         settings.highlight_registry = Some(registry);
     }
+    Ok(())
+}
+
+/// Reads the metadata settings of the new features and renders.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "render carries metadata and flag lookups separately"
+)]
+fn render(
+    doc: &Pandoc,
+    options: &EmbeddedPdfOptions,
+    preset: Option<PdfPreset>,
+    info: &DocInfo,
+    lookup: &dyn Fn(&str) -> Vec<String>,
+    flag: &dyn Fn(&str) -> Option<String>,
+    header: &[String],
+    image_mib: Option<u64>,
+    notes: Option<String>,
+    context: &mut Context,
+) -> PdfResult<Vec<u8>> {
+    let mut options = options.clone();
+    let native = context.compat_mode().is_native();
+    let (mut standards, explicit_standards) = resolve_standards(&options, lookup, context);
+    let has_attachments = !options.prepend_pdfs.is_empty() || !options.append_pdfs.is_empty();
+    if has_attachments {
+        check_attachment_standards(&mut standards, explicit_standards, context)?;
+    }
+    let fallback = resolve_fallback(&options, lookup, context);
+
+    let preamble = latex_boundary::preamble(header, doc, options.font_size_pt);
+    check_preamble(&preamble, doc, fallback, context)?;
+    apply_preamble_page(&mut options, &preamble);
+
+    let css = document_css(&options, lookup, doc, native, context);
+    let prepared = if native {
+        html::prepare(doc, context)?
+    } else {
+        html::Prepared::unchanged(doc)
+    };
+    let doc: &Pandoc = &prepared.doc;
+    let mut sheet = css::parse_sheet(&css);
+    let source = SourceLayout::for_context(context, doc, native);
+    let word_defaults = source.page.is_some() && preset.is_none();
+    if word_defaults {
+        apply_source_page(&mut options, &mut sheet.page.default, &source, lookup);
+    }
+    apply_sheet_options(&mut options, &sheet, lookup, flag);
+
+    let mut settings = settings(&options, &sheet.page.default)?;
+    configure_highlighting(&mut settings, &options, context)?;
     settings.heading_break = preset.map_or(0, PdfPreset::heading_break);
     settings.fallback = fallback;
     settings.pdfa = standards
         .iter()
         .any(|standard| matches!(standard, PdfStandard::A2b | PdfStandard::A2u));
+    settings.image_mib = image_mib;
     settings.macros = preamble.macros.clone();
     settings.preamble = preamble.source.clone();
     settings.lang = hyphen::HyphenLang::from_bcp47(&info.lang);
     settings.notes_title = translated_notes_title(&info.lang, context);
+    settings.notes = layout::note_placement(notes.as_deref(), native, context);
     settings.dir = flag("dir")
         .as_deref()
         .and_then(css::parse_direction)
@@ -442,6 +499,8 @@ fn render(
     let default_microtype = preset.is_none_or(PdfPreset::microtype);
     settings.protrusion = default_microtype;
     settings.expansion = default_microtype;
+    use_source(&mut settings, source, word_defaults);
+    settings.html = prepared.tables;
     apply_typography(&mut settings, &sheet, flag, options.font_size_pt);
     apply_heading_rules(&mut settings, &sheet, options.font_size_pt);
     // Native mode may load the installed font of a CSS family name, so only
@@ -556,7 +615,7 @@ fn render(
     )?;
     if next_profile != profile {
         let mut scratch = Context::pure();
-        scratch.limits = context.limits;
+        scratch.set_conversion_limits(context.conversion_limits());
         return pdf::assemble(
             &rendered,
             &effective_info,
@@ -647,10 +706,7 @@ fn layout_with_font_retry(
         let Some((face, error)) = pdf::unusable_face(&rendered.fonts) else {
             break rendered;
         };
-        let kept = context.diagnostics()[..before_layout].to_vec();
-        context.clear_diagnostics();
-        kept.into_iter()
-            .for_each(|diagnostic| context.emit_diagnostic(diagnostic));
+        context.truncate_diagnostics(before_layout);
         unusable.push(
             Diagnostic::warning(
                 "W_PDF_FONT_DAMAGED",

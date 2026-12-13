@@ -12,10 +12,10 @@ use crate::xml::{CompactDoc, ElemRef, KnownTag};
 mod names;
 mod props;
 
-pub use self::names::StyleNames;
+pub(crate) use self::names::StyleNames;
 pub(super) use self::props::RunFlag;
 use self::props::RunStyle;
-pub use self::props::{NumPr, ParaPrExtras, ParaProps, RunProps, VertAlign};
+pub(crate) use self::props::{NumPr, ParaPrExtras, ParaProps, RunProps, VertAlign};
 
 const MAX_STYLE_CHAIN: usize = 64;
 /// Default cumulative style-resolution step budget per stylesheet.
@@ -39,7 +39,7 @@ const HEADING_IGNORED: u8 = 8;
 
 /// Raw style entry from `styles.xml`.
 #[derive(Debug, Clone)]
-pub struct StyleDef {
+pub(crate) struct StyleDef {
     /// Human-readable style name (`w:name/@w:val`), falling back to `styleId`.
     pub name: Arc<str>,
     /// Parent style ID (`w:basedOn/@w:val`).
@@ -119,7 +119,7 @@ impl StyleCache {
 
 /// Parsed style sheet from `word/styles.xml` with lazy, memoized, budgeted resolution.
 #[derive(Debug, Clone)]
-pub struct StyleSheet {
+pub(crate) struct StyleSheet {
     styles: HashMap<Text, StyleDef>,
     cache: RefCell<StyleCache>,
     default_para_style: Option<Text>,
@@ -219,13 +219,17 @@ fn build_resolved_from_chain(id: &str, chain: &[&StyleDef]) -> ResolvedStyle {
 
 impl StyleSheet {
     /// Parses `styles.xml` with default lazy-resolution budgets.
-    pub fn parse(doc: &CompactDoc) -> Self {
+    pub(crate) fn parse(doc: &CompactDoc) -> Self {
         Self::parse_with_budget(doc, DEFAULT_STYLE_STEP_BUDGET, DEFAULT_STYLE_ENTRY_BUDGET)
     }
 
     /// Parses `styles.xml` without eagerly resolving style chains; each style is
     /// resolved lazily on first lookup within `step_budget` and `entry_budget`.
-    pub fn parse_with_budget(doc: &CompactDoc, step_budget: usize, entry_budget: usize) -> Self {
+    pub(crate) fn parse_with_budget(
+        doc: &CompactDoc,
+        step_budget: usize,
+        entry_budget: usize,
+    ) -> Self {
         let ns = DocxNs::from_doc(doc);
         let root = doc.root();
         let mut sheet = Self {
@@ -444,7 +448,7 @@ impl StyleSheet {
 
     /// Parses an optional `<w:pPr>` element and resolves paragraph properties,
     /// style-name ancestry, and direct `<w:rPr>`/`<w:pBdr>` info in one pass.
-    pub fn resolve_para_el<'a>(
+    pub(crate) fn resolve_para_el<'a>(
         &self,
         p_pr_el: Option<ElemRef<'a>>,
         ns: &DocxNs,
@@ -502,7 +506,7 @@ impl StyleSheet {
     /// Parses an optional `<w:rPr>` element and resolves run properties from
     /// character style (`w:rStyle`) and direct `<w:rPr>` in one step without
     /// allocating a throwaway `style_id` string.
-    pub fn resolve_run_el(
+    pub(crate) fn resolve_run_el(
         &self,
         r_pr_el: Option<ElemRef<'_>>,
         ns: &DocxNs,
@@ -616,7 +620,7 @@ pub(crate) enum FastRunStyle {
 
 /// Returns `true` if a character style name denotes inline code (`Verbatim Char`).
 #[inline]
-pub fn is_code_char_style(name: &str) -> bool {
+pub(crate) fn is_code_char_style(name: &str) -> bool {
     name.eq_ignore_ascii_case("Verbatim Char") || name.eq_ignore_ascii_case("VerbatimChar")
 }
 
@@ -649,7 +653,7 @@ fn strip_heading_prefix(name: &str) -> Option<&str> {
 /// `Header 1..=6`. `heading 0` clamps to level 1 with class `Heading-0`.
 /// Levels 7+ remain normal paragraphs.
 #[inline]
-pub fn heading_info(names: &StyleNames) -> Option<(i64, Option<Text>)> {
+pub(crate) fn heading_info(names: &StyleNames) -> Option<(i64, Option<Text>)> {
     let node = names.0.as_deref()?;
     let (level, was_zero) = match node.heading {
         1..=6 => (i64::from(node.heading), false),
@@ -675,10 +679,9 @@ pub fn heading_info(names: &StyleNames) -> Option<(i64, Option<Text>)> {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use weavon_archive::xml::XmlLimits;
+    use weavon_archive::xml::XmlBudget;
 
     #[test]
     fn lazy_style_resolution_skips_unused_styles_and_shares_deep_base_chains() {
@@ -717,7 +720,7 @@ mod tests {
         xml.push_str("</w:styles>");
 
         let styles_doc =
-            CompactDoc::parse_bytes(xml.into_bytes(), &XmlLimits::default()).expect("parse styles");
+            CompactDoc::parse_bytes(xml.into_bytes(), &XmlBudget::default()).expect("parse styles");
         let sheet = StyleSheet::parse(&styles_doc);
 
         // Lazy parse must not eagerly resolve any style.
@@ -726,7 +729,7 @@ mod tests {
 
         let p_doc = CompactDoc::parse_bytes(
             br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="UsedA"/></w:pPr></w:p><w:p><w:pPr><w:pStyle w:val="UsedB"/></w:pPr></w:p></w:body></w:document>"#.to_vec(),
-            &XmlLimits::default(),
+            &XmlBudget::default(),
         )
         .expect("parse doc");
         let ns = DocxNs::from_doc(&p_doc);
@@ -766,13 +769,13 @@ mod tests {
             <w:style w:type="paragraph" w:styleId="A"><w:name w:val="Style A"/><w:basedOn w:val="B"/><w:pPr><w:ind w:left="100"/></w:pPr></w:style>
             <w:style w:type="paragraph" w:styleId="B"><w:name w:val="Style B"/><w:basedOn w:val="A"/><w:pPr><w:ind w:left="200"/></w:pPr></w:style>
         </w:styles>"#;
-        let styles_doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &XmlLimits::default())
+        let styles_doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &XmlBudget::default())
             .expect("parse cyclic styles");
         let sheet = StyleSheet::parse_with_budget(&styles_doc, 10, 10);
 
         let doc = CompactDoc::parse_bytes(
             br#"<w:doc xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:pPr><w:pStyle w:val="A"/></w:pPr><w:pPr><w:pStyle w:val="B"/></w:pPr></w:doc>"#.to_vec(),
-            &XmlLimits::default(),
+            &XmlBudget::default(),
         )
         .expect("parse doc");
         let ns = DocxNs::from_doc(&doc);
@@ -804,7 +807,7 @@ mod tests {
                 <w:pPr><w:ind w:left="360"/></w:pPr>
             </w:style>
         </w:styles>"#;
-        let styles_doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &XmlLimits::default())
+        let styles_doc = CompactDoc::parse_bytes(xml.as_bytes().to_vec(), &XmlBudget::default())
             .expect("parse styles");
         let sheet = StyleSheet::parse_with_budget(&styles_doc, 100, 1);
 
@@ -816,7 +819,7 @@ mod tests {
                 <w:pPr><w:pStyle w:val="Other"/></w:pPr>
             </w:doc>"#
                 .to_vec(),
-            &XmlLimits::default(),
+            &XmlBudget::default(),
         )
         .expect("parse doc");
         let ns = DocxNs::from_doc(&doc);

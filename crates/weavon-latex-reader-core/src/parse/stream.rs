@@ -98,21 +98,50 @@ impl<'a, 'c> Parser<'a, 'c> {
             Origin::Token(tok) if tok.span.is_source() => {
                 self.offset_line_column(tok.span.byte_start())
             }
-            Origin::Token(_) => (0, 0),
+            Origin::Token(tok) => self
+                .pool
+                .included_position(tok.span)
+                .map_or((0, 0), |(_, line, column)| (line, column)),
+            Origin::Included => (0, 0),
         }
+    }
+
+    /// The name of the file of an origin. This is an included file or the input.
+    pub fn origin_name(&self, origin: Origin) -> &str {
+        match origin {
+            Origin::Token(tok) => self
+                .pool
+                .included_position(tok.span)
+                .map_or(&self.source_name, |(name, _, _)| name),
+            Origin::Pos(..) | Origin::Included => &self.source_name,
+        }
+    }
+
+    /// The position of an origin with the name of its file.
+    pub fn origin_pos(&self, origin: Origin) -> SourcePos {
+        let (line, column) = self.resolve_origin(origin);
+        SourcePos::new(self.origin_name(origin), line, column)
+    }
+
+    /// The position of `tok` with the name of its file.
+    pub fn tok_source_pos(&self, tok: &Tok) -> SourcePos {
+        self.origin_pos(self.tok_origin(tok))
     }
 
     /// Returns the deferred source origin of `tok` without scanning line offsets.
     pub fn tok_origin(&self, tok: &Tok) -> Origin {
         if tok.depth > 0 {
             if let Some(&(_, origin)) = self.pending_origins.last() {
+                if matches!(origin, Origin::Included) {
+                    return Origin::Token(*tok);
+                }
                 return origin;
             }
             if let Some(origin) = self.last_origin {
                 return origin;
             }
         }
-        if tok.span.is_source() {
+        if tok.span.is_source() || self.pool.is_included(tok.span) {
             return Origin::Token(*tok);
         }
         if let Some(&(_, origin)) = self.pending_origins.last() {
@@ -183,13 +212,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         };
         self.expansion_call = None;
+        self.last_depth = tok.depth;
         self.bumps += 1;
         if self.spans.is_some() && tok.depth == 0 && tok.span.is_source() {
             self.source_end = tok.span.byte_start() + tok.span.len();
         }
         if !self.recorders.is_empty() {
             let text = tok.text(self.input, &self.pool);
-            self.recorders.push_str(text);
+            self.recorders.push_token(text);
         }
         Some(tok)
     }
@@ -304,6 +334,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.tokens = expanded;
         self.position = new_pos;
         self.group_ends = std::cell::OnceCell::new();
+        self.group_depths = std::cell::OnceCell::new();
+        self.option_ends = std::cell::OnceCell::new();
         self.next_block_tokens = std::cell::OnceCell::new();
         self.closed_begins = std::cell::OnceCell::new();
         self.conditionals = std::cell::OnceCell::new();
@@ -498,6 +530,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             let saved_branches = std::mem::take(&mut parser.branches);
             let saved_begins = std::mem::take(&mut parser.closed_begins);
             let saved_groups = std::mem::take(&mut parser.group_ends);
+            let saved_depths = std::mem::take(&mut parser.group_depths);
+            let saved_option_ends = std::mem::take(&mut parser.option_ends);
             let saved_block_tokens = std::mem::take(&mut parser.next_block_tokens);
             let saved_failed = parser.failed_arguments.take();
             let saved_delimiters = std::mem::take(&mut parser.failed_delimiters);
@@ -509,6 +543,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             parser.branches = saved_branches;
             parser.closed_begins = saved_begins;
             parser.group_ends = saved_groups;
+            parser.group_depths = saved_depths;
+            parser.option_ends = saved_option_ends;
             parser.next_block_tokens = saved_block_tokens;
             parser.failed_arguments = saved_failed;
             parser.failed_delimiters = saved_delimiters;
@@ -528,15 +564,98 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     /// The position of the next token, or the end of the input.
     pub fn position_of_next(&self) -> SourcePos {
-        let (line, column) = match self.peek_raw() {
-            Some(tok) => self.tok_position(tok),
-            None => self.tokens.last().map_or((1, 1), |tok| {
-                let (line, col) = self.tok_position(tok);
-                let width = u32::try_from(self.tok_text(tok).chars().count()).unwrap_or(0);
-                (line, col + width)
-            }),
+        match self.peek_raw() {
+            Some(tok) => self.tok_source_pos(tok),
+            None => self.tokens.last().map_or_else(
+                || SourcePos::new(self.source_name.clone(), 1, 1),
+                |tok| self.position_after(tok),
+            ),
+        }
+    }
+
+    /// The position after the last character of `tok`. As in Pandoc, a line
+    /// end is one column of its own line, so a token that ends with a line
+    /// end ends on that line.
+    pub fn position_after(&self, tok: &Tok) -> SourcePos {
+        let SourcePos {
+            source,
+            mut line,
+            mut column,
+        } = self.tok_source_pos(tok);
+        let mut chars = self.tok_text(tok).chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\n' && chars.peek().is_some() {
+                line = line.saturating_add(1);
+                column = 1;
+            } else {
+                column = column.saturating_add(1);
+            }
+        }
+        SourcePos::new(source, line, column)
+    }
+}
+
+/// The group depth before each input token, in one pass. With it, a scan
+/// for the close of open groups is one lookup. See
+/// [`Parser::group_word_unclosed_in_input`].
+pub struct GroupDepths {
+    /// The depth before each token, and after the last token.
+    before: Vec<i64>,
+    /// For each depth, the last close after which the depth is that depth.
+    last_close: HashMap<i64, usize>,
+    /// The position of each open, in order.
+    opens: Vec<usize>,
+}
+
+impl GroupDepths {
+    /// Counts the opens and the closes of `tokens` as `kind` gives them.
+    pub fn new(tokens: &[Tok], kind: impl Fn(&Tok) -> Kind) -> Self {
+        let mut before = Vec::with_capacity(tokens.len() + 1);
+        let mut last_close = HashMap::new();
+        let mut opens = Vec::new();
+        let mut depth = 0i64;
+        for (at, tok) in tokens.iter().enumerate() {
+            before.push(depth);
+            match kind(tok) {
+                Kind::Open => {
+                    depth += 1;
+                    opens.push(at);
+                }
+                Kind::Close => {
+                    depth -= 1;
+                    last_close.insert(depth, at);
+                }
+                _ => {}
+            }
+        }
+        before.push(depth);
+        Self {
+            before,
+            last_close,
+            opens,
+        }
+    }
+
+    /// True when the tokens from `position` close `nesting` open groups. A
+    /// close with no open group is not counted, so with `nesting` zero the
+    /// count starts after the next open.
+    pub fn closes(&self, position: usize, nesting: usize) -> bool {
+        let (position, nesting) = if nesting == 0 {
+            let next = self.opens.partition_point(|&open| open < position);
+            match self.opens.get(next) {
+                Some(&open) => (open + 1, 1),
+                None => return false,
+            }
+        } else {
+            (position, nesting)
         };
-        SourcePos::new(self.source_name.clone(), line, column)
+        let Some(&depth) = self.before.get(position) else {
+            return false;
+        };
+        let target = depth - i64::try_from(nesting).unwrap_or(i64::MAX);
+        self.last_close
+            .get(&target)
+            .is_some_and(|&close| close >= position)
     }
 }
 
@@ -731,5 +850,54 @@ pub fn after_document(tokens: &[Tok], input: &str, pool: &TextPool) -> Option<us
             Some(first + 3)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokens::tokenize;
+
+    /// The forward scan that [`GroupDepths::closes`] answers with one
+    /// lookup.
+    fn scan_closes(tokens: &[Tok], position: usize, mut nesting: usize) -> bool {
+        for tok in &tokens[position..] {
+            match tok.kind() {
+                Kind::Open => nesting += 1,
+                Kind::Close if nesting == 1 => return true,
+                Kind::Close => nesting = nesting.saturating_sub(1),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// At each position and for each count of open groups, the depths give
+    /// the answer of the forward scan.
+    #[test]
+    fn group_depths_give_the_answer_of_the_scan() {
+        const PARTS: [&str; 6] = ["{", "}", "a", "\\begingroup ", "\\endgroup ", "\n\n"];
+        let mut state = 12_345u64;
+        let mut next = |bound: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 33).unwrap_or(0) % bound
+        };
+        for _ in 0..2_000 {
+            let input: String = (0..next(24)).map(|_| PARTS[next(PARTS.len())]).collect();
+            let mut pool = TextPool::default();
+            let tokens = tokenize(&input, &mut pool, false).expect("tokens").tokens;
+            let depths = GroupDepths::new(&tokens, Tok::kind);
+            for position in 0..=tokens.len() {
+                for nesting in 0..4 {
+                    assert_eq!(
+                        depths.closes(position, nesting),
+                        scan_closes(&tokens, position, nesting),
+                        "{input:?} at {position} with {nesting} open"
+                    );
+                }
+            }
+        }
     }
 }

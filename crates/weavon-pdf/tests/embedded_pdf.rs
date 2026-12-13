@@ -1136,8 +1136,14 @@ mod document;
 mod font_collections;
 #[path = "embedded_pdf/fonts_math_and_svg.rs"]
 mod fonts_math_and_svg;
+#[path = "embedded_pdf/footnotes.rs"]
+mod footnotes;
 #[path = "embedded_pdf/fragments.rs"]
 mod fragments;
+#[path = "embedded_pdf/html.rs"]
+mod html;
+#[path = "embedded_pdf/image_budget.rs"]
+mod image_budget;
 #[path = "embedded_pdf/images.rs"]
 mod images;
 #[path = "embedded_pdf/images_and_bates.rs"]
@@ -1152,3 +1158,5 @@ mod scripts_and_fonts;
 mod tables_and_toc;
 #[path = "embedded_pdf/tagging.rs"]
 mod tagging;
+#[path = "embedded_pdf/word_layout.rs"]
+mod word_layout;

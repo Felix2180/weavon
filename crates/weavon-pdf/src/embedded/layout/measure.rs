@@ -297,8 +297,7 @@ impl<'d> Layout<'d, '_> {
         style.bold = true;
         style.color = heading.color;
         if let Some(family) = &heading.family {
-            style.mono = family.mono;
-            style.family = self.ts.fonts_mut().resolve_family(&family.names);
+            style.set_family(self.ts.fonts_mut(), family);
         }
         let mut pieces = Vec::new();
         self.measure_inlines_into(inlines, &style, 0, &mut pieces)?;
@@ -358,7 +357,7 @@ impl<'d> Layout<'d, '_> {
             let total = built
                 .flows
                 .first()
-                .map(|(_, cells, _)| {
+                .map(|(cells, _)| {
                     cells
                         .iter()
                         .map(|cell| {
@@ -396,7 +395,7 @@ impl<'d> Layout<'d, '_> {
             });
         }
         let mut total = 0.0f64;
-        for (_, cells, _) in &built.flows {
+        for (cells, _) in &built.flows {
             let mut max_lines = 1usize;
             for cell in cells {
                 let cw: f64 = widths

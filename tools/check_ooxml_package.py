@@ -18,6 +18,17 @@ when one of these is true:
 - a part has no content type
 - an XML part or a relationship part is not well-formed XML
 - a WordprocessingML table cell (`w:tc`) does not end with a paragraph
+- the children of `w:pPr`, `w:rPr`, `w:sectPr`, `w:tblPr` or `w:tcPr` are
+  not in the order of ECMA-376 Part 1, or `w:pPr`, `w:rPr`, `w:tblPr` or
+  `w:tcPr` is not the first child of its element
+- a table has no `w:tblGrid` or no row, a row has no cell, or `w:sectPr` is
+  not the last child of `w:body`
+- an insertion or a deletion in a paragraph holds an element other than a
+  run or a run-level element, for example a hyperlink
+- a revision has no `w:id` or no `w:author`
+- an `r:id`, `r:embed` or `r:link` names no relationship of its part, or a
+  footnote, endnote or comment reference names an id that its part does not
+  define
 
 The tool reads no entry above 64 MiB and no entry above 1 MiB with a
 compression ratio above 1000, as `weavon` does. It prints each fault, then
@@ -77,6 +88,161 @@ RANGE_MARKS = frozenset(
         "customXmlMoveToRangeEnd",
     )
 )
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+REFERENCE_ATTRIBUTES = frozenset(f"{R}{name}" for name in ("id", "embed", "link"))
+
+
+def sequence(*names: str) -> dict[str, int]:
+    return {f"{W}{name}": rank for rank, name in enumerate(names)}
+
+
+# The sequences of ECMA-376 Part 1 (CT_PPr, CT_RPr, CT_ParaRPr, CT_SectPr,
+# CT_TblPr, CT_TcPr).
+RUN_PROPERTIES = (
+    "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline",
+    "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
+    "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText",
+    "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath",
+)
+ORDERS = {
+    f"{W}pPr": sequence(
+        "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+        "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
+        "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+        "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc",
+        "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle",
+        "rPr", "sectPr", "pPrChange",
+    ),
+    f"{W}rPr": sequence(*RUN_PROPERTIES, "rPrChange"),
+    f"{W}sectPr": {
+        f"{W}headerReference": 0,
+        f"{W}footerReference": 0,
+        **{tag: rank + 1 for tag, rank in sequence(
+            "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType",
+            "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi",
+            "rtlGutter", "docGrid", "printerSettings", "sectPrChange",
+        ).items()},
+    },
+    f"{W}tblPr": sequence(
+        "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize",
+        "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar",
+        "tblLook", "tblCaption", "tblDescription", "tblPrChange",
+    ),
+    f"{W}tcPr": sequence(
+        "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar",
+        "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel",
+        "cellMerge", "tcPrChange",
+    ),
+}
+MARK_PROPERTIES = sequence("ins", "del", "moveFrom", "moveTo", *RUN_PROPERTIES, "rPrChange")
+FIRST_CHILD = {f"{W}p": f"{W}pPr", f"{W}r": f"{W}rPr", f"{W}tc": f"{W}tcPr", f"{W}tbl": f"{W}tblPr"}
+RUN_CHANGES = frozenset(f"{W}{name}" for name in ("ins", "del", "moveFrom", "moveTo"))
+# CT_RunTrackChange holds EG_ContentRunContent and EG_RunLevelElements.
+RUN_CHANGE_CHILDREN = RANGE_MARKS | {
+    f"{W}{name}"
+    for name in ("customXml", "smartTag", "sdt", "dir", "bdo", "r", "ins", "del", "moveFrom", "moveTo")
+}
+# In a property element (`w:rPr`, `w:trPr`), ECMA-376 Part 1 makes a change
+# mark (`w:ins`, `w:del`, `w:moveFrom`, `w:moveTo`) empty (CT_TrackChange).
+PARAGRAPH_CONTENT = frozenset(
+    f"{W}{name}"
+    for name in ("p", "hyperlink", "smartTag", "customXml", "sdtContent", "fldSimple", "dir", "bdo", "ins", "del")
+)
+REVISIONS = RUN_CHANGES | {
+    f"{W}{name}"
+    for name in (
+        "pPrChange", "rPrChange", "sectPrChange", "tblPrChange", "tcPrChange", "trPrChange",
+        "cellIns", "cellDel",
+    )
+}
+NOTE_REFERENCES = {
+    f"{W}footnoteReference": "footnote",
+    f"{W}endnoteReference": "endnote",
+    f"{W}commentReference": "comment",
+}
+NOTES = {f"{W}footnote": "footnote", f"{W}endnote": "endnote", f"{W}comment": "comment"}
+
+
+def short(tag: str) -> str:
+    return tag.replace(W, "w:")
+
+
+class PartCheck:
+    def __init__(self) -> None:
+        self.faults: Counter[str] = Counter()
+        self.relationships: set[str] = set()
+        self.note_refs: set[tuple[str, str]] = set()
+        self.note_ids: set[tuple[str, str]] = set()
+
+
+class Element:
+    def __init__(self, tag: str, parent: str | None) -> None:
+        self.tag = tag
+        self.parent = parent
+        self.rank = -1
+        self.last = ""
+        self.children = 0
+        self.kinds: set[str] = set()
+
+
+def check_part_content(data: bytes) -> PartCheck:
+    out = PartCheck()
+    stack: list[tuple[ElementTree.Element, Element]] = []
+    for event, element in ElementTree.iterparse(io.BytesIO(data), events=("start", "end")):
+        tag = element.tag
+        if event == "end":
+            _, done = stack.pop()
+            element.clear()
+            if stack:
+                del stack[-1][0][-1]
+            if done.tag == f"{W}tbl":
+                for need in ("tblGrid", "tr"):
+                    if f"{W}{need}" not in done.kinds:
+                        out.faults[f"w:tbl has no w:{need}"] += 1
+            elif done.tag == f"{W}tr" and not done.kinds & {f"{W}tc", f"{W}sdt", f"{W}customXml"}:
+                out.faults["w:tr has no w:tc"] += 1
+            continue
+        parent = stack[-1][1] if stack else None
+        for name, value in element.attrib.items():
+            if name in REFERENCE_ATTRIBUTES:
+                out.relationships.add(value)
+        if tag in NOTE_REFERENCES:
+            out.note_refs.add((NOTE_REFERENCES[tag], element.get(f"{W}id", "")))
+        if tag in NOTES and parent is not None and parent.parent is None:
+            out.note_ids.add((NOTES[tag], element.get(f"{W}id", "")))
+        if tag in REVISIONS:
+            for need in ("id", "author"):
+                if not element.get(f"{W}{need}"):
+                    out.faults[f"{short(tag)} has no w:{need}"] += 1
+        if parent is not None and tag.startswith(W):
+            child_faults(parent, tag, out.faults)
+        stack.append((element, Element(tag, parent.tag if parent else None)))
+    return out
+
+
+def child_faults(parent: Element, tag: str, faults: Counter[str]) -> None:
+    order = ORDERS.get(parent.tag)
+    if parent.tag == f"{W}rPr" and parent.parent == f"{W}pPr":
+        order = MARK_PROPERTIES
+    rank = order.get(tag) if order else None
+    if rank is not None:
+        if rank < parent.rank:
+            faults[f"{short(tag)} after {parent.last} in {short(parent.tag)}"] += 1
+        parent.rank, parent.last = rank, short(tag)
+    if FIRST_CHILD.get(parent.tag) == tag and parent.children:
+        faults[f"{short(tag)} is not the first child of {short(parent.tag)}"] += 1
+    if (
+        parent.tag in RUN_CHANGES
+        and parent.parent in PARAGRAPH_CONTENT
+        and tag not in RUN_CHANGE_CHILDREN
+    ):
+        faults[f"{short(tag)} in {short(parent.tag)}"] += 1
+    if parent.tag == f"{W}body" and f"{W}sectPr" in parent.kinds and tag not in RANGE_MARKS:
+        faults["w:sectPr is not the last child of w:body"] += 1
+    parent.children += 1
+    parent.kinds.add(tag)
+
+
 READ_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, ValueError)
 
 
@@ -251,6 +417,8 @@ def check_package(package: zipfile.ZipFile) -> list[str]:
 
     main_part = False
     reported: set[str] = set()
+    checks: dict[str, PartCheck] = {}
+    relationship_ids: dict[str, set[str]] = {}
     for name in sorted(entries):
         if counts[key(name)] > 1:
             if key(name) not in reported:
@@ -275,16 +443,29 @@ def check_package(package: zipfile.ZipFile) -> list[str]:
             if lower.endswith(".rels"):
                 tree = ElementTree.fromstring(data)
                 faults += relationship_faults(name, tree, parts)
+                source = posixpath.join(posixpath.dirname(posixpath.dirname(name)), posixpath.basename(name)[:-5])
+                relationship_ids[source] = {r.get("Id", "") for r in tree.iter(f"{REL}Relationship")}
                 if name == ROOT_RELS:
                     main_part = any(
                         r.get("Type") in MAIN_PART_TYPES for r in tree.iter(f"{REL}Relationship")
                     )
-            elif cells := open_cells(data):
-                faults.append(f"{name}: {cells} table cells do not end with a paragraph")
+            else:
+                if cells := open_cells(data):
+                    faults.append(f"{name}: {cells} table cells do not end with a paragraph")
+                checks[name] = check_part_content(data)
+                for fault, count in sorted(checks[name].faults.items()):
+                    faults.append(f"{name}: {fault}" + (f" ({count} times)" if count > 1 else ""))
         except Unreadable as error:
             faults.append(f"{name}: {error}")
         except ElementTree.ParseError as error:
             faults.append(f"{name}: not well-formed XML ({error})")
+
+    note_ids = {note for part in checks.values() for note in part.note_ids}
+    for name, part in sorted(checks.items()):
+        for missing in sorted(part.relationships - relationship_ids.get(name, set())):
+            faults.append(f"{name}: relationship {missing} is not in the relationships of the part")
+        for kind, id_ in sorted(part.note_refs - note_ids):
+            faults.append(f"{name}: a {kind} reference names {kind} {id_}, which is not defined")
 
     if ROOT_RELS not in entries:
         faults.append(f"{ROOT_RELS} is missing, so the package has no main part")

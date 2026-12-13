@@ -232,6 +232,15 @@ impl<H: Host> Host for RecordingHost<H> {
         self.inner.fetch(request)
     }
 
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        self.log.mark_untrackable();
+        self.inner.fetch_with_idle(request, idle_timeout)
+    }
+
     fn current_time(&mut self) -> Timestamp {
         self.log.mark_untrackable();
         self.inner.current_time()

@@ -548,6 +548,34 @@ fn bibliography_cache_keys_separate_formats_and_settings() {
 }
 
 #[test]
+fn template_gate_map_is_empty_after_concurrent_callers_leave_together() {
+    use std::sync::Barrier;
+
+    let cache = BatchCache::new();
+    let threads = 8usize;
+    let barrier = Barrier::new(threads);
+    let key = CacheKey::Template(TemplateDigestKey {
+        name: "gate.html".to_owned(),
+        digest: "digest-gate".to_owned(),
+        max_depth: 64,
+    });
+    for round in 0..2000 {
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    barrier.wait();
+                    cache.with_template_gate(key.clone(), || ());
+                });
+            }
+        });
+        assert!(
+            lock(&cache.template_gates).is_empty(),
+            "round {round} left a gate in the map after all callers finished"
+        );
+    }
+}
+
+#[test]
 fn concurrent_template_misses_single_flight_compile_once() {
     use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;

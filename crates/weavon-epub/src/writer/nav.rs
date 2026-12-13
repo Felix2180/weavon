@@ -14,6 +14,7 @@ pub(super) fn documents(
     cover: Option<&str>,
 ) -> Result<(String, String)> {
     let modern = version == EpubVersion::Epub3;
+    let native = context.compat_mode().is_native();
     let title = escape(&metadata.title);
     let uid = escape(&metadata.identifier);
     let nav_tag = if modern { "nav" } else { "div" };
@@ -44,15 +45,43 @@ pub(super) fn documents(
         "</text>\n  </docTitle>\n  <navMap>\n",
     ]);
     if options.epub_title_page {
-        let label = escape(metadata.document_title.as_deref().unwrap_or_default());
+        let label = match metadata.document_title.as_deref() {
+            Some(text) if !native || !text.trim().is_empty() => escape(text),
+            None if !native => String::new(),
+            _ => title.clone(),
+        };
         nav_point(&mut ncx, 0, 0, &label, "text/title_page.xhtml");
         close_nav_point(&mut ncx, 0);
     }
     nav.push_str("<ol class=\"toc\">");
-    let mut levels = Vec::new();
     let mut fragment_options = options.clone();
     fragment_options.highlight_style = None;
-    for (index, heading) in headings.iter().enumerate() {
+    let book = Heading {
+        level: 1,
+        label: metadata.title.clone(),
+        inlines: Vec::new(),
+        number: None,
+        href: weavon_data::concat2("text/", &super::chapters::name(0)),
+    };
+    let mut entries = Vec::with_capacity(headings.len());
+    for heading in headings {
+        let label = write_epub_chapter(
+            &[Block::Plain(without_links(&heading.inlines))],
+            &fragment_options,
+            context,
+            version,
+        )?
+        .body;
+        if native && heading.number.is_none() && label.trim().is_empty() {
+            continue;
+        }
+        entries.push((heading, label));
+    }
+    if native && entries.is_empty() {
+        entries.push((&book, title.clone().into()));
+    }
+    let mut levels = Vec::new();
+    for (index, (heading, label)) in entries.iter().enumerate() {
         while levels.last().is_some_and(|level| *level >= heading.level) {
             levels.pop();
             nav.push_str("</li>");
@@ -61,19 +90,12 @@ pub(super) fn documents(
                 nav.push_str("</ol>");
             }
         }
-        if !levels.is_empty() && (index == 0 || headings[index - 1].level < heading.level) {
+        if !levels.is_empty() && (index == 0 || entries[index - 1].0.level < heading.level) {
             nav.push_str("<ol class=\"toc\">");
         }
         levels.push(heading.level);
         let id = index + 1;
         let href = escape(&heading.href);
-        let label = write_epub_chapter(
-            &[Block::Plain(without_links(&heading.inlines))],
-            &fragment_options,
-            context,
-            version,
-        )?
-        .body;
         {
             weavon_data::push_wrap_u64(&mut nav, "<li id=\"toc-li-", (id) as u64, "\"><a href=\"");
             nav.push_str(&href);
@@ -91,7 +113,7 @@ pub(super) fn documents(
                     "</span>\u{a0}",
                 );
             }
-            weavon_data::push2(&mut nav, &label, "</a>");
+            weavon_data::push2(&mut nav, label, "</a>");
         }
         let label = match &heading.number {
             Some(number) => weavon_data::concat3(number, " ", &heading.label),

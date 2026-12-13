@@ -25,7 +25,8 @@ use weavon_core::shared::{
     FastIdentifierSet, IdentifierSet, ascii_auto_identifier_into, auto_identifier,
 };
 use weavon_core::{
-    Context, Error, Extension, LogMessage, Reader, ReaderOptions, Result, SourcePos, Sources,
+    Context, Error, Extension, FormatId, LogMessage, Reader, ReaderOptions, Result, SourcePos,
+    Sources,
 };
 
 pub use crate::gdocs::{is_google_docs_html, normalize_google_docs_html, unwrap_google_redirect};
@@ -36,7 +37,7 @@ pub use crate::readability::{
 
 /// Returns the reader when the format name is `html`.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "html").then(|| Reader::Text(Arc::new(read)))
+    (format == FormatId::Html).then(|| Reader::Text(Arc::new(read)))
 }
 
 /// The source name in each position of a message. Pandoc reads the tokens,
@@ -64,7 +65,7 @@ fn read_html(
     options: &ReaderOptions,
     context: &mut Context,
 ) -> Result<Pandoc> {
-    let limits = context.limits;
+    let limits = context.conversion_limits();
     let track = context.track_source_spans();
     let preserve_dir = context.compat_mode().is_native();
     let normalized = (preserve_dir && gdocs::is_google_docs_html(input))
@@ -116,7 +117,7 @@ fn read_document(
     input: &str,
     source: &str,
     options: &ReaderOptions,
-    limits: weavon_core::Limits,
+    limits: weavon_core::ConversionLimits,
     iframes: &mut iframe::Iframes<'_>,
     track: bool,
     preserve_dir: bool,
@@ -157,7 +158,7 @@ fn read_document(
                 let _ = write!(
                     msg,
                     "the tables need more than {} cells that the input does not write",
-                    limits.max_table_cells
+                    limits.limits.max_table_cells
                 );
                 msg
             }
@@ -1325,7 +1326,7 @@ mod tests {
             &tokens,
             extensions,
             Text::default(),
-            &weavon_core::Limits::default(),
+            &weavon_core::ConversionLimits::default(),
         );
         let result = parser.document();
         assert_ne!(result.err(), Some(Stop::Budget), "{unit}");
@@ -1368,10 +1369,8 @@ mod tests {
         if !all_canonical {
             canonicalize_compact(&input, &mut tokens);
         }
-        let limits = weavon_core::Limits {
-            max_nesting_depth: 4 * count,
-            ..Default::default()
-        };
+        let mut limits = weavon_core::ConversionLimits::default();
+        limits.limits.max_nesting_depth = 4 * count;
         let mut parser = Parser::new(
             &input,
             &tokens,

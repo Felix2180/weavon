@@ -27,7 +27,8 @@ SPEC.loader.exec_module(suite)
 
 
 def server_report(units, selected=None):
-    return {"selected": selected, "units": [{"id": key, "status": status} for key, status in units]}
+    return {"selected": selected, "conversion_timeout": 30, "planned": sorted({key for key, _ in units}),
+            "units": [{"id": key, "status": status} for key, status in units]}
 
 
 SERVER_UNITS = [
@@ -99,6 +100,7 @@ class ServerSuiteTests(unittest.TestCase):
     def test_http_batch_reuses_the_connection(self):
         requests = cases.fixed_requests()[:2]
         with patch.object(transport, "local_port", return_value=12345), \
+             patch.object(transport, "environment", return_value={}), \
              patch.object(transport.subprocess, "Popen"), \
              patch.object(transport, "wait_for_listener"), \
              patch.object(transport, "stop"), \
@@ -147,7 +149,7 @@ class ServerSuiteTests(unittest.TestCase):
     def test_batch_and_timeout_requests_have_the_required_inputs(self):
         requests = {request.id: request for request in cases.fixed_requests()}
         self.assertEqual(len(json.loads(requests["batch"].content)), 10)
-        self.assertEqual(requests["option/timeout"].timeout, 1)
+        self.assertEqual(requests["option/timeout"].timeout, 0)
         self.assertEqual(requests["version"].method, "GET")
 
     def test_cgi_result_contains_status_type_and_body_digest(self):

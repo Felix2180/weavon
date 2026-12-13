@@ -5,16 +5,33 @@ use weavon_ast::Block;
 
 impl<'a, 'c> Parser<'a, 'c> {
     pub fn unknown_inline(&mut self, source: &str, out: &mut Inlines) -> R<()> {
+        let after_overlay = self.bumps == self.overlay_end;
+        // Pandoc drops the overlay but keeps the spaces before it.
+        let with_spaces;
+        let source = if after_overlay && !self.overlay_spaces.is_empty() {
+            with_spaces = format!("{source}{}", self.overlay_spaces);
+            with_spaces.as_str()
+        } else {
+            source
+        };
+        // A word such as `\egroup ` that holds its spaces takes no more.
         let skip_spaces = source
             .get(1..)
             .and_then(|rest| rest.chars().next())
             .is_some_and(|ch| ch.is_alphabetic() || ch == '@')
-            && self.bumps != self.overlay_end;
-        let spaces_after_option = matches!(
-            source,
-            "\\linebreak" | "\\nolinebreak" | "\\pagebreak" | "\\nopagebreak"
-        );
-        if !self.finished
+            && !source.ends_with([' ', '\t'])
+            && !after_overlay;
+        // Pandoc reads a star only before the overlay. The spaces and the
+        // overlay after the star are not in the raw text.
+        let star = !after_overlay
+            && self
+                .scan()
+                .find(|tok| !(skip_spaces && tok.kind() == Kind::Space))
+                .is_some_and(|tok| tok.kind() == Kind::Other('*'));
+        let space = !after_overlay && self.space_after_expanded(source);
+        if !star
+            && !space
+            && !self.finished
             && self.recorders.is_empty()
             && self.pending.is_empty()
             && self.skips.is_empty()
@@ -27,10 +44,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if skip_spaces {
                     self.skip_word_spaces();
                 }
-                self.star();
-                self.try_raw_inline_suffix_zero_copy(spaces_after_option)?
+                self.try_raw_inline_suffix_zero_copy()?
             } else {
-                self.skip_raw_inline_suffix_fast(skip_spaces, spaces_after_option)?
+                self.skip_raw_inline_suffix_fast(skip_spaces)?
             };
             if zero_copy_ok {
                 let end_pos = self.position;
@@ -99,11 +115,17 @@ impl<'a, 'c> Parser<'a, 'c> {
         if need_raw {
             self.start_record_with(source);
         }
+        if space {
+            self.recorders.push_str(" ");
+        }
         if skip_spaces {
             self.skip_word_spaces();
         }
-        self.star();
-        let result = (self.cold.raw_inline_suffix)(self, spaces_after_option);
+        if star {
+            self.take_raw_star(&mut Vec::new());
+            self.unrecorded(|parser| parser.skip_overlay(false));
+        }
+        let result = (self.cold.raw_inline_suffix)(self);
         let raw = need_raw.then(|| self.stop_record());
         result?;
         if let Some(raw) = raw {
@@ -117,11 +139,53 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(())
     }
 
-    fn skip_raw_inline_suffix_fast(
-        &mut self,
-        skip_spaces: bool,
-        spaces_after_option: bool,
-    ) -> R<bool> {
+    /// Runs `read`, and keeps the tokens that it reads out of the raw text.
+    pub fn unrecorded<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let mark = self.recorders.mark();
+        let result = read(self);
+        self.recorders.truncate(mark);
+        result
+    }
+
+    /// Reads the star of an unknown command into `consumed`. As in Pandoc,
+    /// the spaces, line ends and comments after the star are not in the raw
+    /// text.
+    pub fn take_raw_star(&mut self, consumed: &mut Vec<Tok>) {
+        self.take_raw(consumed);
+        self.unrecorded(|parser| {
+            parser.take_raw_while(consumed, |tok| is_option_space(tok.tag()));
+        });
+    }
+
+    pub fn take_raw(&mut self, consumed: &mut Vec<Tok>) {
+        if let Some(tok) = self.bump() {
+            consumed.push(tok);
+        }
+    }
+
+    pub fn take_raw_while(&mut self, consumed: &mut Vec<Tok>, keep: impl Fn(&Tok) -> bool) {
+        while self.peek_raw().is_some_and(&keep) {
+            self.take_raw(consumed);
+        }
+    }
+
+    /// True when Pandoc puts a space after the control word `source`. The
+    /// word comes from a macro, and a letter or a digit comes after it.
+    pub fn space_after_expanded(&self, source: &str) -> bool {
+        self.last_depth > 0
+            && !matches!(self.last_origin, Some(Origin::Included))
+            && source.len() > 1
+            && source[1..]
+                .chars()
+                .all(|ch| ch.is_alphabetic() || ch == '@')
+            && self
+                .peek_raw()
+                .is_some_and(|tok| self.tok_text(tok).starts_with(char::is_alphanumeric))
+    }
+
+    /// Scans the arguments of an unknown command without a copy. False when
+    /// an overlay or a line end before an option needs the full grammar.
+    fn skip_raw_inline_suffix_fast(&mut self, skip_spaces: bool) -> R<bool> {
         let tokens = &self.tokens;
         let start_pos = self.position;
         let mut pos = start_pos;
@@ -134,55 +198,21 @@ impl<'a, 'c> Parser<'a, 'c> {
                 pos += 1;
             }
         }
-        if tokens
-            .get(pos)
-            .is_some_and(|tok| tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'*'))
-        {
-            pos += 1;
-        }
-        while let Some(&tok) = tokens.get(pos) {
-            if tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(b'[') {
-                pos += 1;
-                let mut nesting = 0usize;
-                while let Some(&t) = tokens.get(pos) {
-                    pos += 1;
-                    match t.tag() {
-                        KindTag::Open => nesting += 1,
-                        KindTag::Close => nesting = nesting.saturating_sub(1),
-                        KindTag::Other if t.raw_payload() == u32::from(b']') && nesting == 0 => {
-                            break;
-                        }
-                        KindTag::TextRun => {
-                            extra_bumps += t.raw_payload() as usize * 2 - 2;
-                        }
-                        _ => {}
-                    }
-                }
-                if spaces_after_option {
-                    while tokens.get(pos).is_some_and(|t| {
-                        matches!(
-                            t.tag(),
-                            KindTag::Space | KindTag::Newline | KindTag::Comment
-                        )
-                    }) {
-                        pos += 1;
-                    }
-                }
-            } else {
-                break;
-            }
-        }
+        let Some(end) = raw_options_end(tokens, pos, &mut extra_bumps) else {
+            return Ok(false);
+        };
+        pos = end;
         if may_start_raw_dimension(tokens, pos, self.input, &self.pool) {
             return Ok(false);
         }
         while let Some(&tok) = tokens.get(pos) {
-            if tok.tag() == KindTag::Open {
+            if tok.literal_tag() == KindTag::Open {
                 pos += 1;
                 let mut nesting = 0usize;
                 let mut closed = false;
                 while let Some(&t) = tokens.get(pos) {
                     pos += 1;
-                    match t.tag() {
+                    match t.literal_tag() {
                         KindTag::Open => nesting += 1,
                         KindTag::Close if nesting == 0 => {
                             closed = true;
@@ -228,7 +258,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(true)
     }
 
-    fn try_raw_inline_suffix_zero_copy(&mut self, spaces_after_option: bool) -> R<bool> {
+    fn try_raw_inline_suffix_zero_copy(&mut self) -> R<bool> {
         let mut rounds = Rounds::default();
         let initial_gap = self.bracket_gap().map_or(0, |(gap, _)| gap);
         if initial_gap > 0 && self.closed_raw_option(initial_gap) {
@@ -238,19 +268,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         loop {
             self.round(&mut rounds)?;
-            if self
-                .tokens
-                .get(self.position)
-                .is_some_and(|tok| tok.kind() == Kind::Other('['))
-            {
-                if !self.closed_raw_option(0) {
-                    break;
+            match self.tokens.get(self.position).map(Tok::kind) {
+                Some(Kind::Other('<')) => return Ok(false),
+                Some(Kind::Other('[')) if self.closed_raw_option(0) => {
+                    if self.skip_bracket_tokens() {
+                        self.skip_spaces();
+                    }
                 }
-                if self.skip_bracket_tokens() && spaces_after_option {
-                    self.skip_spaces();
-                }
-            } else {
-                break;
+                _ => break,
             }
         }
         if may_start_raw_dimension(&self.tokens, self.position, self.input, &self.pool) {
@@ -262,7 +287,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             if self
                 .tokens
                 .get(self.position)
-                .is_some_and(|tok| tok.kind() == Kind::Open)
+                .is_some_and(|tok| tok.literal_kind() == Kind::Open)
             {
                 let mut p = self.position + 1;
                 let mut nesting = 0usize;
@@ -271,7 +296,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     if !tok.span.is_source() {
                         return Ok(false);
                     }
-                    match tok.kind() {
+                    match tok.literal_kind() {
                         Kind::Open => nesting += 1,
                         Kind::Close if nesting == 0 => {
                             p += 1;
@@ -406,24 +431,17 @@ impl<'a, 'c> Parser<'a, 'c> {
         true
     }
 
+    /// True when a `]` ends the option whose `[` is `offset` tokens ahead,
+    /// before a line end and within `MAX_OPTION_TOKENS` tokens.
     pub fn closed_raw_option(&self, offset: usize) -> bool {
-        let mut depth = 0usize;
-        self.scan()
-            .skip(offset + 1)
-            .take(MAX_OPTION_TOKENS)
-            .take_while(|tok| !matches!(tok.kind(), Kind::Newline | Kind::Par))
-            .any(|tok| match tok.kind() {
-                Kind::Open => {
-                    depth += 1;
-                    false
-                }
-                Kind::Close => {
-                    depth = depth.saturating_sub(1);
-                    false
-                }
-                Kind::Other(']') => depth == 0,
-                _ => false,
-            })
+        self.option_end_ahead(offset).is_some_and(|end| {
+            end < MAX_OPTION_TOKENS
+                && !self
+                    .scan()
+                    .skip(offset + 1)
+                    .take(end)
+                    .any(|tok| matches!(tok.kind(), Kind::Newline | Kind::Par))
+        })
     }
 }
 
@@ -567,4 +585,65 @@ fn is_raw_dimension_unit(unit: &str) -> bool {
         unit,
         "pt" | "pc" | "in" | "bp" | "cm" | "mm" | "dd" | "cc" | "sp" | "em" | "ex" | "mu" | "px"
     )
+}
+
+/// Where the options of an unknown command end, from `scan` after the
+/// spaces of its name. As in Pandoc, an option in brackets holds the spaces,
+/// the line end and the comments after it. None when a star, an overlay, a
+/// space before the first option, or an option that no `]` ends within
+/// `MAX_OPTION_TOKENS` tokens needs the full grammar. `extra` gets the bumps
+/// of the text runs in the options.
+pub(super) fn raw_options_end(tokens: &[Tok], mut scan: usize, extra: &mut usize) -> Option<usize> {
+    let mut gap = scan;
+    while tokens
+        .get(gap)
+        .is_some_and(|tok| is_option_space(tok.tag()))
+    {
+        gap += 1;
+    }
+    if gap > scan && tokens.get(gap).is_some_and(|tok| is_other(tok, b'[')) {
+        return None;
+    }
+    while let Some(tok) = tokens.get(scan) {
+        if is_other(tok, b'*') || is_other(tok, b'<') {
+            return None;
+        }
+        if !is_other(tok, b'[') {
+            break;
+        }
+        scan += 1;
+        let option = scan;
+        let mut nesting = 0usize;
+        loop {
+            if scan - option == MAX_OPTION_TOKENS {
+                return None;
+            }
+            let inner = *tokens.get(scan)?;
+            scan += 1;
+            match inner.literal_tag() {
+                KindTag::Open => nesting += 1,
+                KindTag::Close => nesting = nesting.saturating_sub(1),
+                KindTag::Other if inner.raw_payload() == u32::from(b']') && nesting == 0 => break,
+                KindTag::TextRun => *extra += inner.raw_payload() as usize * 2 - 2,
+                _ => {}
+            }
+        }
+        while tokens
+            .get(scan)
+            .is_some_and(|inner| is_option_space(inner.tag()))
+        {
+            scan += 1;
+        }
+    }
+    Some(scan)
+}
+
+/// True for a token that Pandoc reads before and after an option: a space,
+/// a line end or a comment.
+pub fn is_option_space(tag: KindTag) -> bool {
+    matches!(tag, KindTag::Space | KindTag::Newline | KindTag::Comment)
+}
+
+fn is_other(tok: &Tok, byte: u8) -> bool {
+    tok.tag() == KindTag::Other && tok.raw_payload() == u32::from(byte)
 }

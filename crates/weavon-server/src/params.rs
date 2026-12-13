@@ -25,7 +25,7 @@ pub(crate) struct Params<'a> {
 }
 
 impl<'a> Params<'a> {
-    pub fn new(text: &'a str) -> Self {
+    pub(crate) fn new(text: &'a str) -> Self {
         Self {
             text,
             from: "markdown",
@@ -44,7 +44,7 @@ impl<'a> Params<'a> {
         }
     }
 
-    pub fn parse(value: JsonValue<'a>, path: &str) -> Result<Self, String> {
+    pub(crate) fn parse(value: JsonValue<'a>, path: &str) -> Result<Self, String> {
         let entries = value.as_object().ok_or_else(|| {
             format!(
                 "Error in {path}: parsing Params failed, expected Object, but encountered {}",

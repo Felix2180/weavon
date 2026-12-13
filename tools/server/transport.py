@@ -113,11 +113,12 @@ def missing(reason):
     return {"no_result": str(reason)}
 
 
-def http_run(program, requests):
+def http_run(program, requests, *, timeout=None):
     port = local_port()
     args = ["server", "--port", str(port)]
-    if requests[0].timeout is not None:
-        args.extend(("--timeout", str(requests[0].timeout)))
+    timeout = requests[0].timeout if requests[0].timeout is not None else timeout
+    if timeout is not None:
+        args.extend(("--timeout", str(timeout)))
     results = {}
     with tempfile.TemporaryDirectory(prefix="server-http-") as work, tempfile.TemporaryFile() as stderr:
         with subprocess.Popen(named(program, "pandoc", *args), cwd=work, env=environment(work),
@@ -221,11 +222,12 @@ def cgi_worker(program, workers):
             print(json.dumps(result), flush=True)
 
 
-def cgi_run(program, requests, *, workers=MAX_CGI_PROCESSES):
+def cgi_run(program, requests, *, workers=MAX_CGI_PROCESSES, timeout=None):
     with tempfile.TemporaryFile() as inputs, tempfile.TemporaryFile() as outputs:
         for request in requests:
             values = {"id": request.id, "path": request.path, "method": request.method,
-                      "accept": request.accept, "timeout": request.timeout,
+                      "accept": request.accept,
+                      "timeout": request.timeout if request.timeout is not None else timeout,
                       "body": request.content.decode()}
             inputs.write(json.dumps(values, ensure_ascii=False).encode() + b"\n")
         inputs.seek(0)

@@ -3,8 +3,8 @@ use std::io::Read;
 use weavon::ast::walk::{VisitorMut, walk_mut};
 use weavon::ast::{Attr, Block, Inline, Pandoc};
 use weavon::{
-    Context, Error, FormatSpec, LogMessage, Reader, ReaderOptions, Result, Source, Sources, Text,
-    formats,
+    Context, Error, FormatId, FormatSpec, LogMessage, Reader, ReaderOptions, Result, Source,
+    Sources, Text, formats,
 };
 
 use super::format_from_extension;
@@ -317,11 +317,11 @@ pub(super) fn fetch_input_url(
     let mut request = weavon::FetchRequest::new(wire_url, &headers);
     request.max_bytes = max_bytes;
     request.timeout = None;
-    request.idle_timeout = Some(if context.compat_mode().is_native() {
+    let idle_timeout = if context.compat_mode().is_native() {
         weavon::FetchRequest::NATIVE_IDLE_TIMEOUT
     } else {
         weavon::FetchRequest::DEFAULT_IDLE_TIMEOUT
-    });
+    };
     if let Some(deadline) = context.deadline() {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
@@ -329,13 +329,16 @@ pub(super) fn fetch_input_url(
         }
         request.timeout = Some(remaining);
     }
-    let response = context.host().fetch(&request).map_err(|err| match err {
-        Error::Http { message, .. } => Error::Http {
-            url: url.into(),
-            message,
-        },
-        other => other,
-    })?;
+    let response = context
+        .host()
+        .fetch_with_idle(&request, Some(idle_timeout))
+        .map_err(|err| match err {
+            Error::Http { message, .. } => Error::Http {
+                url: url.into(),
+                message,
+            },
+            other => other,
+        })?;
     if !response.is_success() {
         return Err(Error::Http {
             url: url.into(),
@@ -406,7 +409,10 @@ pub(super) fn read_inputs(
 
 /// The readers that get the tabs of the input unchanged.
 pub(super) fn keeps_tabs(reader: &str) -> bool {
-    matches!(reader, "t2t" | "man" | "tsv" | "mdoc")
+    matches!(
+        FormatId::from_name(reader),
+        Some(FormatId::T2t | FormatId::Man | FormatId::Tsv | FormatId::Mdoc)
+    )
 }
 
 /// Builds the reader options from the settings.
@@ -646,7 +652,7 @@ impl InputReader {
                 Reader::Text(_)
                     if mode.is_native()
                         && settings.native.main_content
-                        && from_spec.name == "html" =>
+                        && from_spec.name == FormatId::Html =>
                 {
                     let main: std::sync::Arc<dyn weavon::TextReader> = std::sync::Arc::new(
                         |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
@@ -681,8 +687,10 @@ impl InputReader {
                 // using `options.tab_stop`, treating 0 as preserving tabs.
                 let mut reader_options_override;
                 let reader_options = if settings.preserve_tabs
-                    && matches!(format, "commonmark" | "gfm" | "commonmark_x")
-                {
+                    && matches!(
+                        FormatId::from_name(format),
+                        Some(FormatId::Commonmark | FormatId::Gfm | FormatId::CommonmarkX)
+                    ) {
                     reader_options_override = options.clone();
                     reader_options_override.tab_stop = 0;
                     &reader_options_override
@@ -735,7 +743,10 @@ impl InputReader {
                     for (source, (_, prefix)) in sources.into_iter().zip(&paths) {
                         let mut part =
                             reader.read_text(&Sources(vec![source]), reader_options, context)?;
-                        if !matches!(format, "json" | "native") {
+                        if !matches!(
+                            FormatId::from_name(format),
+                            Some(FormatId::Json | FormatId::Native)
+                        ) {
                             walk_mut(
                                 &mut part,
                                 &mut FileScope {
@@ -783,8 +794,6 @@ impl InputReader {
 
 #[cfg(test)]
 mod limit_tests {
-    #![allow(clippy::unwrap_used)]
-
     use super::*;
     use std::io::Cursor;
 

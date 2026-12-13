@@ -8,7 +8,7 @@
 //! Each operation:
 //!
 //! - runs on [`PureHost::sandboxed`] with the limits of
-//!   [`Limits::restricted`], so it does not read or write host files, use
+//!   [`ConversionLimits::restricted`], so it does not read or write host files, use
 //!   the network or read the environment;
 //! - sets no deadline, because `std::time::Instant::now` stops the module
 //!   on `wasm32-unknown-unknown`;
@@ -25,7 +25,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use weavon::formats;
 use weavon_ast::json::JsonWriter;
-use weavon_core::{CompatMode, Context, Error, Limits, PureHost, SniffConfidence, templates::Val};
+use weavon_core::{
+    CompatMode, Context, ConversionLimits, Error, FormatId, PureHost, SniffConfidence,
+    templates::Val,
+};
 
 use crate::base64;
 
@@ -184,24 +187,26 @@ fn check_input(name: &str, input: &[u8]) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The limits of each operation: [`Limits::restricted`] with the input and
-/// output limits of the module and lower limits for resources and archives.
-fn wasm_limits() -> Limits {
-    let mut limits = Limits::restricted();
+/// The limits of each operation: [`ConversionLimits::restricted`] with the
+/// input and output limits of the module and lower limits for resources and
+/// archives.
+fn wasm_limits() -> ConversionLimits {
+    let mut conversion = ConversionLimits::restricted();
+    let limits = &mut conversion.limits;
     limits.max_input_size = MAX_INPUT_BYTES as u64;
     limits.max_output_size = MAX_OUTPUT_BYTES as u64;
     limits.max_resource_size = MAX_INPUT_BYTES as u64;
     limits.max_embedded_size = MAX_OUTPUT_BYTES as u64;
     limits.max_archive_size = limits.max_archive_size.min((MAX_OUTPUT_BYTES * 2) as u64);
     limits.max_nesting_depth = MAX_NESTING_DEPTH;
-    limits
+    conversion
 }
 
 /// Returns a context with no system access, the limits of the module and
 /// no deadline.
 fn sandboxed_context(mode: CompatMode, source_date_epoch: Option<i64>) -> Context {
     let mut context = Context::new(Box::new(PureHost::sandboxed()));
-    context.limits = wasm_limits();
+    context.set_conversion_limits(wasm_limits());
     context.set_compat_mode(mode);
     context.set_deadline(None);
     if source_date_epoch.is_some() {
@@ -446,7 +451,7 @@ fn convert_request_with_context(
     let variable_overrides = convert_variables_map(&request.variables)?;
 
     let standalone = request.standalone || request.title_prefix.is_some();
-    let pdf = formats::format_spec_with_mode(&request.to, CompatMode::Native).name == "pdf";
+    let pdf = formats::format_spec_with_mode(&request.to, CompatMode::Native).name == FormatId::Pdf;
     check_pdf_request(pdf, mode, request.pdf_engine.as_deref())?;
     let input = input_bytes(request.input.take(), request.input_base64.as_deref())?;
     let budget = MAX_INPUT_BYTES - input.len();
@@ -487,7 +492,10 @@ fn convert_request_with_context(
     let previous_shadow = context.preserve_office_shadow();
     if mode.is_native() {
         context.set_preserve_office_shadow(
-            matches!(from_spec.name.as_str(), "docx" | "pptx") && from_spec.name == to_spec.name,
+            matches!(
+                FormatId::from_name(from_spec.name.as_str()),
+                Some(FormatId::Docx | FormatId::Pptx)
+            ) && from_spec.name == to_spec.name,
         );
     }
 

@@ -142,8 +142,8 @@ programs, and `--compat=pandoc` serve only the Pandoc routes.
    tables, and emit page drawing operators. Fills go to a background layer and
    text goes to a foreground layer. `embedded/tags.rs` puts each piece of
    content in a marked-content sequence and builds the PDF/UA structure tree.
-   `embedded/image.rs` loads JPEG, PNG, and SVG images within limits on size,
-   decoded bytes, and attempts.
+   `embedded/image.rs` loads JPEG, PNG, GIF, WebP, and SVG images within
+   limits on size, stored bytes, decoded bytes, and attempts.
 3. `embedded/pdf.rs` writes the objects, the page tree, the image objects
    with their `/SMask` soft masks, the link annotations, the `/Outlines`
    tree, the structure tree, the XMP metadata, the cross-reference table,
@@ -323,9 +323,13 @@ default feature `all-formats` turns on all of them.
 | `format-markup` | Native, roff, POD, AsciiDoc, Djot, light formats, and the additional writers |
 | `citeproc` | CSL citation processing |
 | `reader-pdf` | Born-digital PDF reader (opt-in; not included in `all-formats`) |
+| `next` | The code of the next release (opt-in; not included in `all-formats`) |
 
 `cargo check -p weavon --no-default-features` builds the library with no
-format crate. CI (continuous integration) checks the feature sets.
+format crate. CI (continuous integration) checks the feature sets. It also
+checks the size of the dist binary and the minimum Rust version with and
+without `next`, so `main` can hold the code of the next release before it is on
+by default. The `next` feature of `weavon-cli` turns on `next` in `weavon`.
 
 ## Batch cache
 

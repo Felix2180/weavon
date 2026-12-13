@@ -344,7 +344,7 @@ impl Parser<'_> {
     ) -> Result<Vec<Block>> {
         let line = weavon_core::shared::str_range(scan.text, start, first_end).trim_start();
         let first = first_end - line.len();
-        let stop = cell_content_end(scan, first, end);
+        let (stop, closed_block) = cell_content_end(scan, first, end);
         if stop == first && first == end {
             return Ok(Vec::new());
         }
@@ -355,13 +355,14 @@ impl Parser<'_> {
                 first
             };
             self.block_range(scan, allowance, stop, depth)
-        } else if (line.starts_with("{{")
-            || scan.tags.get(&first).is_some_and(|tag| {
-                is_code_block_tag(tag.name)
-                    || tag.name.eq_ignore_ascii_case("blockquote")
-                    || tag.name.eq_ignore_ascii_case("div")
-            }))
-            && scan.region(first, stop).is_some()
+        } else if closed_block
+            || (line.starts_with("{{")
+                || scan.tags.get(&first).is_some_and(|tag| {
+                    is_code_block_tag(tag.name)
+                        || tag.name.eq_ignore_ascii_case("blockquote")
+                        || tag.name.eq_ignore_ascii_case("div")
+                }))
+                && scan.region(first, stop).is_some()
         {
             self.block_range(scan, first, stop, depth)
         } else {
@@ -647,20 +648,25 @@ fn extend_cell(sources: &mut [CellSource], stop: usize) {
     }
 }
 
-fn cell_content_end(scan: &Scan<'_>, start: usize, end: usize) -> usize {
+/// Returns where the text of a cell ends: at an opening code block or
+/// blockquote tag with no closing tag, or at `end`. The flag tells whether a
+/// closed block tag comes before that position.
+fn cell_content_end(scan: &Scan<'_>, start: usize, end: usize) -> (usize, bool) {
     let mut at = start;
-    while let Some(mark) = scan.next_mark(at).filter(|&mark| mark < end) {
-        at = mark;
-        if scan.tags.get(&at).is_some_and(|tag| {
-            !tag.close
-                && (is_code_block_tag(tag.name) || tag.name.eq_ignore_ascii_case("blockquote"))
-        }) && scan.region(at, end).is_none()
-        {
-            return at;
+    let mut closed_block = false;
+    while let Some(tag) = scan.next_cell_break(at).filter(|&tag| tag < end) {
+        at = scan.skip_regions(at, tag, end);
+        if at <= tag {
+            match scan.region(tag, end) {
+                None => return (tag, closed_block),
+                Some(region) => {
+                    closed_block = true;
+                    at = region.end;
+                }
+            }
         }
-        at = scan.skip(at, end);
     }
-    end
+    (end, closed_block)
 }
 
 fn span(value: Option<&str>) -> Result<usize> {

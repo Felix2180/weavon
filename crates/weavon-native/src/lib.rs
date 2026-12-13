@@ -15,7 +15,9 @@ mod value;
 use std::sync::Arc;
 
 use weavon_ast::{Block, Inline, Meta, Pandoc, Text};
-use weavon_core::{Context, Error, Reader, ReaderOptions, Result, Sources, Writer, WriterOptions};
+use weavon_core::{
+    Context, Error, FormatId, Reader, ReaderOptions, Result, Sources, Writer, WriterOptions,
+};
 
 use crate::value::{Builder, Value, show_value};
 
@@ -27,12 +29,12 @@ const VALUE_LEVELS_PER_NODE: usize = 6;
 
 /// Returns the reader when the format name is `native`.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "native").then(|| Reader::Text(Arc::new(read)))
+    (format == FormatId::Native).then(|| Reader::Text(Arc::new(read)))
 }
 
 /// Returns the writer when the format name is `native`.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "native").then(|| Writer::Text(Arc::new(write)))
+    (format == FormatId::Native).then(|| Writer::Text(Arc::new(write)))
 }
 
 /// Shows an inline on one line, as the Haskell function `show` does.

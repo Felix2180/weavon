@@ -9,7 +9,8 @@ use weavon_ast::{
     Attr, Block, Cell, Inline, ListAttributes, MathType, MetaValue, Pandoc, Row, TableHead, Target,
 };
 use weavon_core::{
-    Context, HighlightMethod, Limits, LogMessage, PureHost, ReaderOptions, Result, WriterOptions,
+    Context, ConversionLimits, HighlightMethod, Limits, LogMessage, PureHost, ReaderOptions,
+    Result, WriterOptions,
 };
 
 use crate::package::{A, P, R, RELS};

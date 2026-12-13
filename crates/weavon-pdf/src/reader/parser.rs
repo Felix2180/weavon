@@ -81,7 +81,6 @@ impl Extend<(String, Object)> for Dict {
 impl std::ops::Index<&str> for Dict {
     type Output = Object;
 
-    #[allow(clippy::panic)]
     fn index(&self, key: &str) -> &Self::Output {
         let idx = self
             .0

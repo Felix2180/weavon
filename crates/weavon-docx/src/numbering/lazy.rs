@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn try_parse_lazy(
     source: String,
     start_offset: usize,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
 ) -> Result<NumberingInner, String> {
     let parsed = try_parse_lazy_borrowed(&source, start_offset, limits);
     match parsed {
@@ -41,7 +41,7 @@ enum LazyParts {
 fn try_parse_lazy_borrowed(
     source: &str,
     start_offset: usize,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
 ) -> Option<LazyParts> {
     let bytes = source.as_bytes();
     let len = bytes.len();
@@ -90,10 +90,10 @@ fn try_parse_lazy_borrowed(
         return Some(LazyParts::Empty);
     }
 
-    if limits.max_depth < 4 {
+    if limits.limits.max_depth < 4 {
         return None;
     }
-    let child_max_depth = limits.max_depth.saturating_sub(2);
+    let child_max_depth = limits.limits.max_depth.saturating_sub(2);
     let scan = scan_numbering_children(source, after_root, child_max_depth)?;
     Some(scan.into_parts(source))
 }

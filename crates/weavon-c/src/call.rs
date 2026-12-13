@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use weavon_core::{CompatMode, Context, Error, Limits, PureHost};
+use weavon_core::{CompatMode, Context, ConversionLimits, Error, Limits, PureHost};
 
 use crate::{
     CALL_STACK_BYTES, MAX_NESTING_DEPTH, WEAVON_ERR_CANCELLED, WEAVON_ERR_CONVERT,
@@ -178,7 +178,7 @@ pub(super) fn compat_mode(mode: i32) -> Result<CompatMode, Failure> {
 /// (with `max_nesting_depth` raised to [`MAX_NESTING_DEPTH`]).
 pub(super) fn sandboxed_context(mode: CompatMode) -> Context {
     let mut context = Context::new(Box::new(PureHost::sandboxed()));
-    context.limits = Limits::restricted();
+    context.set_conversion_limits(ConversionLimits::restricted());
     context.limits.max_nesting_depth = MAX_NESTING_DEPTH;
     context.set_compat_mode(mode);
     context

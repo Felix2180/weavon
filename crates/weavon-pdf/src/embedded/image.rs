@@ -5,7 +5,8 @@
 //! the pixels. A PNG file is decoded, then its color samples and its alpha
 //! samples go into the PDF as 8-bit `FlateDecode` streams. An image that the
 //! engine cannot read or that is larger than the limits gives a warning,
-//! and the PDF shows the alt text instead.
+//! and the PDF shows the alt text instead. A limit of the document never
+//! makes an image smaller.
 
 use std::collections::HashMap;
 use std::io::{Read, Write as _};
@@ -37,10 +38,12 @@ use png::{inflate_reserve, paeth, sample, to_8_bits, unfilter};
 pub(super) const MAX_DIMENSION: u32 = 8192;
 /// The largest decoded buffer of one PNG image, in bytes.
 pub(super) const MAX_IMAGE_BYTES: usize = 32 << 20;
-/// The largest sum of the decoded bytes of all images of one document. An
-/// SVG image counts its file bytes, which the store keeps in place of the
-/// parsed image.
-pub(super) const MAX_DOCUMENT_BYTES: usize = 64 << 20;
+/// One MiB, in bytes.
+const MIB: u64 = 1 << 20;
+/// The default limit of the image bytes in one PDF, in MiB.
+const DEFAULT_IMAGE_MIB: u64 = 256;
+/// The largest value of `-V pdf-max-image-mib`.
+pub(super) const MAX_IMAGE_MIB: u64 = 4096;
 /// The largest number of different images in one document, and of image
 /// sources that load. A source with the bytes of an earlier image loads too.
 /// A document can have one SVG image for each formula.
@@ -48,9 +51,6 @@ pub(super) const MAX_IMAGES: usize = 4096;
 /// The largest number of image sources that fail in one document, so many
 /// broken images cannot repeat the work.
 pub(super) const MAX_FAILED_SOURCES: usize = 1024;
-/// The largest sum of the decoded bytes that one document can try to use.
-/// A PNG image that fails after its header check counts too.
-pub(super) const MAX_DECODE_WORK: usize = 4 * MAX_DOCUMENT_BYTES;
 /// The largest width or height of an image on the page, in points. It is
 /// the largest page side.
 pub(super) const MAX_POINTS: f64 = 14_400.0;
@@ -179,6 +179,9 @@ enum FailureKind {
     },
     /// The PDF shows the alt text in place of the image.
     Skip(String),
+    /// The image does not fit in the image limit of the document, so the PDF
+    /// shows the alt text in place of the image.
+    Budget(String),
     /// A CMYK image under the sRGB output intent of PDF/A that could not be
     /// converted to sRGB: the PDF shows the alt text in place of the image.
     PdfaCmyk,
@@ -222,26 +225,91 @@ fn fetch_fail<T>(
     })))
 }
 
-/// The decoded bytes that one more image can use.
+/// The image byte limits of one document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ImageLimit {
+    /// The largest sum of the image bytes that the PDF stores. An SVG image
+    /// counts its file bytes.
+    document: u64,
+    /// The largest sum of the decoded bytes that the document can try to
+    /// use. An image that fails to decode counts too.
+    work: u64,
+    /// A larger `-V pdf-max-image-mib` value gives a larger limit.
+    can_raise: bool,
+}
+
+impl ImageLimit {
+    /// Returns the limits for `requested_mib`, the value of
+    /// `-V pdf-max-image-mib`, or for [`DEFAULT_IMAGE_MIB`]. The PDF limit
+    /// is at most `max_output` bytes, and the work limit is 4 times the PDF
+    /// limit.
+    pub(super) fn new(requested_mib: Option<u64>, max_output: u64) -> Self {
+        let document = requested_mib
+            .unwrap_or(DEFAULT_IMAGE_MIB)
+            .saturating_mul(MIB)
+            .min(max_output);
+        ImageLimit {
+            document,
+            work: document.saturating_mul(4),
+            can_raise: document < max_output.min(MAX_IMAGE_MIB * MIB),
+        }
+    }
+}
+
+/// Returns a number of bytes in MiB, with one decimal place when the number
+/// is not a whole number of MiB.
+fn mib(bytes: u64) -> String {
+    if bytes.is_multiple_of(MIB) {
+        format!("{}", bytes / MIB)
+    } else {
+        format!("{:.1}", bytes as f64 / MIB as f64)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn over_budget(reason: String) -> Failure {
+    Failure(Box::new(FailureKind::Budget(reason)))
+}
+
+/// Returns the bytes that the PDF stores for an image.
+fn stored_len(image: &Image) -> u64 {
+    let alpha = image.alpha.as_ref().map_or(0, Vec::len);
+    (image.data.len() as u64).saturating_add(alpha as u64)
+}
+
+/// The bytes that one more image can use.
 #[derive(Clone, Copy)]
 struct Budget {
-    /// The bytes that are left of [`MAX_DOCUMENT_BYTES`].
-    document: usize,
-    /// The bytes that are left of [`MAX_DECODE_WORK`].
-    work: usize,
+    /// The stored bytes that are left of the PDF limit.
+    document: u64,
+    /// The decoded bytes that are left of the work limit.
+    work: u64,
+    /// The limits of the document, for the messages.
+    limit: ImageLimit,
 }
 
 impl Budget {
-    fn check(self, cost: usize) -> std::result::Result<(), Failure> {
-        if cost > self.document {
-            return skip(format!(
-                "the images of the document need more than {MAX_DOCUMENT_BYTES} bytes"
-            ));
+    /// Fails before a decode that needs `work` decoded bytes and gives at
+    /// least `color` bytes of color samples.
+    fn decode(self, work: u64, color: u64) -> std::result::Result<(), Failure> {
+        if work > self.work {
+            return Err(over_budget(format!(
+                "the images of the document tried to decode more than {} MiB",
+                mib(self.limit.work)
+            )));
         }
-        if cost > self.work {
-            return skip(format!(
-                "the images of the document tried to decode more than {MAX_DECODE_WORK} bytes"
-            ));
+        // Deflate makes data at most 1032 times smaller, and zlib adds 6 bytes.
+        self.store(color / 1032 + 6)
+    }
+
+    /// Fails when the PDF cannot store `stored` more bytes.
+    fn store(self, stored: u64) -> std::result::Result<(), Failure> {
+        if stored > self.document {
+            return Err(over_budget(format!(
+                "the images of the document need more than {} MiB in the PDF",
+                mib(self.limit.document)
+            )));
         }
         Ok(())
     }
@@ -253,7 +321,6 @@ pub(super) type FragmentCacheEntry = std::result::Result<(usize, (f64, f64)), St
 
 /// The images of one document. Each different image loads one time, and
 /// identical image bytes share one PDF object.
-#[derive(Default)]
 pub(super) struct ImageStore {
     images: Vec<Image>,
     by_digest: HashMap<String, usize>,
@@ -261,11 +328,13 @@ pub(super) struct ImageStore {
     /// Cached LaTeX fragment imports keyed by `(preamble, source)` digest so
     /// multi-pass layout reuses imported pages without double-counting slots.
     by_fragment: Vec<(String, FragmentCacheEntry)>,
-    /// The decoded bytes of the images in `images`.
-    decoded: usize,
-    /// The decoded bytes of all PNG images that passed the header check,
-    /// also the images that failed after it.
-    work: usize,
+    /// The stored bytes of the images in `images`.
+    stored: u64,
+    /// The decoded bytes of all images that passed the budget check before
+    /// the decode, also the images that failed after it.
+    work: u64,
+    /// The image byte limits of the document.
+    limit: ImageLimit,
     /// The number of sources that loaded.
     loaded_sources: usize,
     /// The number of sources that failed.
@@ -280,10 +349,19 @@ pub(super) struct ImageStore {
 impl ImageStore {
     /// Returns an empty store. With `pdfa`, a CMYK image gives
     /// `W_PDF_PDFA_CMYK_IMAGE` and the PDF shows its alt text.
-    pub(super) fn new(pdfa: bool) -> Self {
+    pub(super) fn new(pdfa: bool, limit: ImageLimit) -> Self {
         ImageStore {
+            images: Vec::new(),
+            by_digest: HashMap::new(),
+            by_url: Vec::new(),
+            by_fragment: Vec::new(),
+            stored: 0,
+            work: 0,
+            limit,
+            loaded_sources: 0,
+            failed_sources: 0,
+            stopped: false,
             pdfa,
-            ..ImageStore::default()
         }
     }
 
@@ -349,29 +427,23 @@ impl ImageStore {
                     } else {
                         "Check that the image path exists and is readable, or pass --resource-path."
                     };
-                    context.emit_diagnostic(
-                        Diagnostic::warning(
-                            "W_PDF_IMAGE_FALLBACK",
-                            format!(
-                                "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
-                                short_url(url)
-                            ),
-                        )
-                        .with_help(help),
-                    );
+                    warn_fallback(context, url, &reason, help.to_owned());
                     None
                 }
                 FailureKind::Skip(reason) => {
-                    context.emit_diagnostic(
-                        Diagnostic::warning(
-                            "W_PDF_IMAGE_FALLBACK",
-                            format!(
-                                "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
-                                short_url(url)
-                            ),
+                    let help = "Use a JPEG, PNG, GIF, WebP or SVG image within the size limits.";
+                    warn_fallback(context, url, &reason, help.to_owned());
+                    None
+                }
+                FailureKind::Budget(reason) => {
+                    let help = if self.limit.can_raise {
+                        format!(
+                            "Raise the limit with -V pdf-max-image-mib=N (up to {MAX_IMAGE_MIB})."
                         )
-                        .with_help("Use a JPEG, PNG, GIF, WebP or SVG image within the size limits."),
-                    );
+                    } else {
+                        "Use smaller or fewer images.".to_owned()
+                    };
+                    warn_fallback(context, url, &reason, help);
                     None
                 }
             },
@@ -418,13 +490,14 @@ impl ImageStore {
         if self.images.len() >= MAX_IMAGES {
             return skip(format!("the document has more than {MAX_IMAGES} images"));
         }
+        let budget = Budget {
+            document: self.limit.document.saturating_sub(self.stored),
+            work: self.limit.work.saturating_sub(self.work),
+            limit: self.limit,
+        };
         if is_svg(&bytes, trimmed, &mime) {
-            let cost = bytes.len();
-            if cost > MAX_DOCUMENT_BYTES.saturating_sub(self.decoded) {
-                return skip(format!(
-                    "the images of the document need more than {MAX_DOCUMENT_BYTES} bytes"
-                ));
-            }
+            let stored = bytes.len() as u64;
+            budget.store(stored)?;
             let limits = SvgLimits {
                 max_bytes: usize::try_from(limit).unwrap_or(usize::MAX),
                 ..SvgLimits::default()
@@ -462,7 +535,7 @@ impl ImageStore {
                 (w * 0.75).clamp(MIN_POINTS, MAX_POINTS),
                 (h * 0.75).clamp(MIN_POINTS, MAX_POINTS),
             );
-            self.decoded = self.decoded.saturating_add(cost);
+            self.stored = self.stored.saturating_add(stored);
             let baseline = scene.baseline.map(|b| b * natural.1 / h);
             self.images.push(Image::form(
                 Form::Svg {
@@ -477,12 +550,8 @@ impl ImageStore {
             self.by_digest.insert(digest, index);
             return Ok(index);
         }
-        let budget = Budget {
-            document: MAX_DOCUMENT_BYTES.saturating_sub(self.decoded),
-            work: MAX_DECODE_WORK.saturating_sub(self.work),
-        };
-        let (image, cost) = decode(bytes, self.pdfa, context, budget, &mut self.work)?;
-        self.decoded = self.decoded.saturating_add(cost);
+        let image = decode(bytes, self.pdfa, context, budget, &mut self.work)?;
+        self.stored = self.stored.saturating_add(stored_len(&image));
         self.images.push(image);
         let index = self.images.len() - 1;
         self.by_digest.insert(digest, index);
@@ -526,8 +595,9 @@ impl ImageStore {
         }
     }
 
-    pub(super) fn into_images(self) -> Vec<Image> {
-        self.images
+    /// Moves the images out of the store.
+    pub(super) fn take_images(&mut self) -> Vec<Image> {
+        std::mem::take(&mut self.images)
     }
 }
 
@@ -537,17 +607,13 @@ fn pack_decoded(
     orig_height: u32,
     bytes: &[u8],
     context: &Context,
-) -> std::result::Result<(Image, usize), Failure> {
+) -> std::result::Result<Image, Failure> {
     context.check_deadline()?;
-    let cost = decoded
-        .color
-        .len()
-        .saturating_add(decoded.alpha.as_ref().map_or(0, Vec::len));
     let alpha = match decoded.alpha {
         Some(a) if a.iter().any(|&v| v != 255) => Some(zlib(&a)?),
         _ => None,
     };
-    let image = Image {
+    Ok(Image {
         width: decoded.width,
         height: decoded.height,
         color: decoded.color_space,
@@ -558,83 +624,129 @@ fn pack_decoded(
         natural: natural_size(bytes, orig_width, orig_height),
         form: None,
         baseline: None,
-    };
-    Ok((image, cost))
+    })
 }
 
-/// Decodes JPEG, PNG, GIF, or WebP bytes. Returns the image and the bytes that
-/// count against the document budget.
+/// A decoder of [`image_decode`]: bytes, context, and the largest decoded
+/// size of the image.
+type Decoder = fn(&[u8], &Context, usize) -> std::result::Result<DecodedImage, Failure>;
+
+/// Decodes a JPEG, GIF or WebP image of `width` x `height` pixels with
+/// `decoder`. The work counts the decoded bytes, also when the decode fails.
+fn decode_raster(
+    bytes: &[u8],
+    (width, height): (u32, u32),
+    context: &Context,
+    budget: Budget,
+    work: &mut u64,
+    decoder: Decoder,
+) -> std::result::Result<Image, Failure> {
+    // The decoders give at most 3 color samples and 1 alpha sample for each
+    // pixel, so these dimensions have the fewest pixels.
+    let (w, h) = target_dimensions(width, height, 3, true, MAX_IMAGE_BYTES)?;
+    let pixels = u64::from(w) * u64::from(h);
+    budget.decode(pixels * 4, pixels)?;
+    let decoded = match decoder(bytes, context, MAX_IMAGE_BYTES) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            *work = work.saturating_add(pixels * 4);
+            return Err(error);
+        }
+    };
+    let decoded_len = decoded.color.len() + decoded.alpha.as_ref().map_or(0, Vec::len);
+    *work = work.saturating_add(decoded_len as u64);
+    let image = pack_decoded(decoded, width, height, bytes, context)?;
+    budget.store(stored_len(&image))?;
+    Ok(image)
+}
+
+/// Decodes JPEG, PNG, GIF, or WebP bytes.
 fn decode(
     bytes: Vec<u8>,
     pdfa: bool,
     context: &Context,
     budget: Budget,
-    work: &mut usize,
-) -> std::result::Result<(Image, usize), Failure> {
+    work: &mut u64,
+) -> std::result::Result<Image, Failure> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut image = parse_jpeg(&bytes)?;
         let oversized = image.width > MAX_DIMENSION || image.height > MAX_DIMENSION;
         let convert_cmyk = pdfa && image.color == ColorSpace::Cmyk;
         if convert_cmyk || oversized {
             let (orig_w, orig_h) = (image.width, image.height);
-            let max_bytes = budget.document.min(budget.work).min(MAX_IMAGE_BYTES);
-            match image_decode::decode_jpeg(&bytes, context, max_bytes) {
-                Ok(decoded) => {
-                    let (packed, cost) = pack_decoded(decoded, orig_w, orig_h, &bytes, context)?;
-                    *work = work.saturating_add(cost);
-                    budget.check(cost)?;
-                    return Ok((packed, cost));
+            let decoded = decode_raster(
+                &bytes,
+                (orig_w, orig_h),
+                context,
+                budget,
+                work,
+                image_decode::decode_jpeg,
+            );
+            return match decoded {
+                Ok(image) => Ok(image),
+                Err(err) if matches!(*err.0, FailureKind::Stop(_) | FailureKind::Budget(_)) => {
+                    Err(err)
                 }
-                Err(err) => {
-                    if matches!(*err.0, FailureKind::Stop(_)) {
-                        return Err(err);
-                    }
-                    if convert_cmyk {
-                        return Err(Failure(Box::new(FailureKind::PdfaCmyk)));
-                    }
-                    if oversized {
-                        return skip(format!(
-                            "the image is {orig_w} x {orig_h} pixels, and the limit is {MAX_DIMENSION} pixels for each side"
-                        ));
-                    }
-                    return Err(err);
-                }
-            }
+                Err(_) if convert_cmyk => Err(Failure(Box::new(FailureKind::PdfaCmyk))),
+                Err(_) if oversized => skip(format!(
+                    "the image is {orig_w} x {orig_h} pixels, and the limit is {MAX_DIMENSION} pixels for each side"
+                )),
+                Err(err) => Err(err),
+            };
         }
-        let cost = bytes.len();
-        budget.check(cost)?;
+        budget.store(bytes.len() as u64)?;
         image.natural = natural_size(&bytes, image.width, image.height);
         image.data = bytes;
-        return Ok((image, cost));
+        return Ok(image);
     }
     if bytes.starts_with(PNG_SIGNATURE) {
-        let (mut image, cost, orig_w, orig_h) = decode_png(&bytes, context, budget, work)?;
-        budget.check(cost)?;
+        let (mut image, orig_w, orig_h) = decode_png(&bytes, context, budget, work)?;
+        budget.store(stored_len(&image))?;
         image.natural = natural_size(&bytes, orig_w, orig_h);
-        return Ok((image, cost));
+        return Ok(image);
     }
     if image_decode::is_gif(&bytes) {
-        let max_bytes = budget.document.min(budget.work).min(MAX_IMAGE_BYTES);
-        let decoded = image_decode::decode_gif(&bytes, context, max_bytes)?;
-        let (orig_w, orig_h) = (
+        let size = (
             u32::from(u16::from_le_bytes([bytes[6], bytes[7]])),
             u32::from(u16::from_le_bytes([bytes[8], bytes[9]])),
         );
-        let (packed, cost) = pack_decoded(decoded, orig_w, orig_h, &bytes, context)?;
-        *work = work.saturating_add(cost);
-        budget.check(cost)?;
-        return Ok((packed, cost));
+        return decode_raster(
+            &bytes,
+            size,
+            context,
+            budget,
+            work,
+            image_decode::decode_gif,
+        );
     }
     if image_decode::is_webp(&bytes) {
-        let max_bytes = budget.document.min(budget.work).min(MAX_IMAGE_BYTES);
-        let decoded = image_decode::decode_webp(&bytes, context, max_bytes)?;
-        let (orig_w, orig_h) = (decoded.width, decoded.height);
-        let (packed, cost) = pack_decoded(decoded, orig_w, orig_h, &bytes, context)?;
-        *work = work.saturating_add(cost);
-        budget.check(cost)?;
-        return Ok((packed, cost));
+        let Ok(size) = image_size(&bytes, 72) else {
+            return skip("the WebP file has no valid size");
+        };
+        return decode_raster(
+            &bytes,
+            (size.width, size.height),
+            context,
+            budget,
+            work,
+            image_decode::decode_webp,
+        );
     }
     skip("the image is not a JPEG, PNG, GIF, or WebP file")
+}
+
+/// Gives the warning `W_PDF_IMAGE_FALLBACK` for the image at `url`.
+fn warn_fallback(context: &mut Context, url: &str, reason: &str, help: String) {
+    context.emit_diagnostic(
+        Diagnostic::warning(
+            "W_PDF_IMAGE_FALLBACK",
+            format!(
+                "The embedded PDF engine cannot show the image {}: {reason}. The PDF shows the alt text.",
+                short_url(url)
+            ),
+        )
+        .with_help(help),
+    );
 }
 
 /// Returns a URL for a message: a data URI shows only its media type.
@@ -893,16 +1005,40 @@ mod tests {
         let cancel = weavon_core::CancelToken::new();
         cancel.cancel();
         ctx.set_cancel_token(Some(cancel));
+        let limit = ImageLimit::new(None, u64::MAX);
         let budget = Budget {
-            document: MAX_DOCUMENT_BYTES,
-            work: MAX_DECODE_WORK,
+            document: limit.document,
+            work: limit.work,
+            limit,
         };
-        let mut work = 0usize;
+        let mut work = 0;
         let err = decode(cmyk, true, &ctx, budget, &mut work)
             .expect_err("cancelled context must fail decode");
         assert!(
             matches!(*err.0, FailureKind::Stop(_)),
             "deadline/cancel error from decode_jpeg must propagate FailureKind::Stop"
         );
+    }
+
+    #[test]
+    fn the_image_limit_counts_in_u64_up_to_4096_mib() {
+        let default = ImageLimit::new(None, u64::MAX);
+        assert_eq!((default.document, default.work), (256 << 20, 1 << 30));
+        assert!(default.can_raise);
+        let largest = ImageLimit::new(Some(MAX_IMAGE_MIB), u64::MAX);
+        assert_eq!((largest.document, largest.work), (4 << 30, 16 << 30));
+        assert!(!largest.can_raise);
+        let budget = Budget {
+            document: largest.document,
+            work: largest.work,
+            limit: largest,
+        };
+        assert!(budget.decode(15 << 30, 15 << 30).is_ok());
+        assert!(budget.decode((16 << 30) + 1, 0).is_err());
+        let capped = ImageLimit::new(Some(MAX_IMAGE_MIB), 64 << 20);
+        assert_eq!((capped.document, capped.work), (64 << 20, 256 << 20));
+        assert!(!capped.can_raise);
+        assert!(ImageLimit::new(Some(16), 64 << 20).can_raise);
+        assert_eq!(mib(3 << 19), "1.5");
     }
 }

@@ -263,6 +263,33 @@ pub unsafe extern "C" fn weavon_convert_ex(
     to: *const c_char,
     options: *const WeavonConvertOptions,
 ) -> WeavonResult {
+    // SAFETY: The pointer contracts are identical. A null reference selects the defaults.
+    unsafe {
+        weavon_convert_with_reference_doc(input, input_len, from, to, options, std::ptr::null(), 0)
+    }
+}
+
+/// Converts a document with an optional in-memory reference document for DOCX, ODT or PPTX.
+///
+/// # Safety
+/// The arguments follow the requirements of [`weavon_convert_ex`].
+/// `reference` must point to `reference_len` readable bytes for the duration of
+/// the call. Pass null and zero to use the default styles.
+#[allow(
+    unsafe_code,
+    reason = "the C caller supplies input and reference buffers"
+)]
+// SAFETY: The signature matches the unique symbol in weavon.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn weavon_convert_with_reference_doc(
+    input: *const u8,
+    input_len: usize,
+    from: *const c_char,
+    to: *const c_char,
+    options: *const WeavonConvertOptions,
+    reference: *const u8,
+    reference_len: usize,
+) -> WeavonResult {
     guarded(
         || {
             // SAFETY: caller guarantees `options` is null or satisfies `read_convert_options`.
@@ -280,6 +307,14 @@ pub unsafe extern "C" fn weavon_convert_ex(
                 )
             };
             check_input("input", input)?;
+            let reference_doc = if reference.is_null() && reference_len == 0 {
+                None
+            } else {
+                // SAFETY: The caller keeps the reference buffer readable throughout this call.
+                let bytes = unsafe { bytes_arg("reference_doc", reference, reference_len)? };
+                check_input("reference_doc", bytes)?;
+                Some(bytes)
+            };
             let deadline = parse_timeout_deadline(opts.timeout_ms)?;
             let request = ConvertRequest {
                 from,
@@ -293,6 +328,7 @@ pub unsafe extern "C" fn weavon_convert_ex(
                 standalone: opts.standalone != 0,
                 math_method,
                 table_of_contents: opts.table_of_contents != 0,
+                reference_doc,
             };
             Ok((input, request))
         },
@@ -818,6 +854,36 @@ mod tests {
         let message = unsafe { CStr::from_ptr(result.error) }.to_bytes().to_vec();
         assert_eq!(message, b"ab");
         // SAFETY: as above.
+        unsafe { weavon_result_free(&raw mut result) };
+    }
+
+    #[test]
+    fn convert_ex_observes_cancellation_from_another_thread() {
+        let token = WeavonCancelToken {
+            inner: CancelToken::new(),
+        };
+        let mut opts = weavon_convert_options_default();
+        opts.cancel_token = &token;
+        let input = "name,value\n".repeat(65_536);
+        let signal = token.inner.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            signal.cancel();
+        });
+        // SAFETY: The input, options and token outlive the conversion.
+        let mut result = unsafe {
+            weavon_convert_ex(
+                input.as_ptr(),
+                input.len(),
+                c"csv".as_ptr(),
+                c"html".as_ptr(),
+                &opts,
+            )
+        };
+        worker.join().unwrap();
+        assert_eq!(result.status, WEAVON_ERR_CANCELLED);
+        assert!(result.data.is_null());
+        // SAFETY: The conversion returned this result and the test frees it once.
         unsafe { weavon_result_free(&raw mut result) };
     }
 

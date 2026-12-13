@@ -15,6 +15,7 @@ from html import escape
 import brand
 import site_copy
 import site_data as D
+import site_paper
 
 COPY_SVG = (
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">'
@@ -35,7 +36,6 @@ DEFAULT_CASE = "md-html"
 SHEETS = [("md", "Markdown", "md-html"), ("tex", "LaTeX", "latex-json"), ("docx", "Word document", "docx-json"), ("html", "HTML", "html-json"), ("pdf", "PDF", None)]
 PDF_NOTE = "embedded engine · no TeX"
 
-# Featured workloads for the v0.2 vs v0.3 speed comparison bars on the homepage.
 V03_SPOTLIGHT_SLUGS = ["md-html", "docx-json", "md-html-nohl", "html-json", "json-html", "cm-json"]
 
 PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"
@@ -65,22 +65,24 @@ def inline_code(text: str) -> str:
 # Receipts
 
 
-def release_cases() -> dict[str, dict]:
-    """The current release against the current Pandoc target, by workload."""
+def release_cases(bench: dict) -> dict[str, dict]:
     return {
-        slug: {"label": name, "ms": weavon, "rss": w_rss, "pandocMs": pandoc, "pandocRss": p_rss, "x": round(pandoc / weavon, 1)}
-        for slug, (name, weavon, pandoc, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS)
+        slug: {
+            "label": row["name"], "ms": row["weavonMs"], "rss": row["weavonPeakRssMiB"],
+            "pandocMs": row["pandocMs"], "pandocRss": row["pandocPeakRssMiB"], "x": row["speedup"],
+        }
+        for slug, row in zip(D.WALL_SLUGS, bench["wallTime"]["rows"], strict=True)
     }
 
 
-def bench_data() -> dict:
-    """The race data of the current release run against Pandoc."""
-    cases = []
-    for slug, (_name, w_ms, p_ms, w_rss, p_rss) in zip(D.WALL_SLUGS, D.WALL_ROWS):
-        cases.append({"k": slug, "r": [[w_ms, w_rss], [p_ms, p_rss]], "x": round(p_ms / w_ms, 1)})
-    size = [round(D.BINARY_BYTES["weavon"] / 1e6, 2), round(D.BINARY_BYTES["pandoc"] / 1e6, 2)]
-    versions = {"weavon": D.WEAVON_VERSION, "pandoc": D.PANDOC_VERSION}
-    tools = [{"n": key, "v": versions[key], **({flag: True} if flag else {})} for key, flag in LANES]
+def bench_data(bench: dict) -> dict:
+    cases = [
+        {"k": slug, "r": [[case["ms"], case["rss"]], [case["pandocMs"], case["pandocRss"]]], "x": case["x"]}
+        for slug, case in release_cases(bench).items()
+    ]
+    sizes = {item["key"]: item["bytes"] for item in bench["binarySize"]}
+    size = [round(sizes[key] / 1e6, 2) for key, _ in LANES]
+    tools = [{"n": key, "v": bench[key + "Version"], flag: True} for key, flag in LANES]
     return {"tools": tools, "cases": cases, "size": size}
 
 
@@ -170,28 +172,65 @@ SHEET_BODY = {
            '<div><div class="sh-fig"></div><i style="width:84%"></i></div></div>'
            '<i style="width:100%"></i><i style="width:64%"></i><div class="sh-foot"><i style="width:30%"></i><span>1</span></div>',
 }
-SHEET_FRONT = '<svg class="fr" viewBox="0 0 210 280" aria-hidden="true"><path class="pg" d="M1 1H176L209 34V279H1Z"/><path class="dog" d="M176 1V34H209Z"/></svg>'
+SHEET_FRONT = '<svg class="fr" viewBox="0 0 210 280" aria-hidden="true"><path class="pg" d="M1 1H176L209 34V279H1Z"/></svg>'
 SHEET_BACK = (
     '<div class="bk" aria-hidden="true"><svg class="fr" viewBox="0 0 210 280"><path class="pg" d="M34 1H209V279H1V34Z"/>'
-    f'<path class="dog" d="M34 1V34H1Z"/><g transform="translate(63 98) scale(1.32)">{LOGO}</g></svg></div>'
+    f'<path class="dog" d="M34 1V34H1Z"/><g transform="translate(63 98) scale(1.32)">{LOGO}</g></svg><i class="lit"></i></div>'
 )
+SHEET_EAR = (
+    '<div class="ear" aria-hidden="true"><svg class="ea" viewBox="0 0 46.67 23.33"><path class="pg" d="M0 23.33L23.33 0L46.67 23.33"/></svg>'
+    '<svg class="eb" viewBox="0 0 46.67 23.33"><path class="dog" d="M0 0L23.33 23.33L46.67 0Z"/></svg></div>'
+)
+LEAVES = {"md": 3, "tex": 4, "docx": 5, "html": 3, "pdf": 7}
+LEAF = 2
+GEO = {"cx": 310, "cy": 244, "rad": 520, "ang": [0, -9, 9, -17, 17], "gap": 30, "cam": [-13, 7]}
+RULER = {"x0": 40, "step": 18, "n": 31, "zone": 108}
+
+
+def sheet_pose(slot: int) -> str:
+    th = math.radians(GEO["ang"][slot])
+    x, y, z = math.sin(th) * GEO["rad"], (1 - math.cos(th)) * GEO["rad"], -slot * GEO["gap"]
+    rx, ry = GEO["cam"]
+    return (f"rotateX({rx}deg) rotateY({ry}deg) translate3d({x:.2f}px,{y:.2f}px,{z:.2f}px) "
+            f"rotate({GEO['ang'][slot]}deg) rotateX(0deg) rotateY(0deg) scale(1)")
+
+
+def sheet_leaves(leaves: int) -> str:
+    return "".join(
+        f'<svg class="lf" viewBox="0 0 210 280" aria-hidden="true" style="transform:translateZ({-i * LEAF:g}px)"><path d="M1 1H176L209 34V279H1Z"/></svg>'
+        for i in range(1, leaves)
+    )
+
+
+def deck_ruler() -> str:
+    ticks = []
+    for i in range(RULER["n"]):
+        major = i % 6 == 3 or i in (0, RULER["n"] - 1)
+        klass = ' class="m"' if major else ""
+        ticks.append(f'<i{klass} style="left:{RULER["x0"] + i * RULER["step"]}px"></i>')
+    centre = RULER["x0"] + RULER["zone"] / 2
+    return (f'<div class="ruler" id="deckRuler" role="slider" tabindex="0" aria-label="Document format" aria-valuemin="1" aria-valuemax="{len(SHEETS)}" aria-valuenow="1" aria-valuetext="{SHEETS[0][1]}" data-ruler=\'{json.dumps(RULER)}\'><b></b>{"".join(ticks)}'
+            f'<span class="needle" style="transform:translateX({centre:g}px)"></span></div>')
 
 
 def ticker_text(io: str, ms: float | None = None, x: float | None = None, note: str | None = None) -> str:
-    tail = note if note else f"{fmt(ms, 2)} ms · {fmt(x, 1)}× faster"
+    tail = note if note else f"v{D.MEASURED_VERSION} · {fmt(ms, 2)} ms · {fmt(x, 1)}× faster"
     return f"<b>{escape(io)}</b> · {escape(tail)}"
 
 
 def hero(cases: dict[str, dict]) -> str:
     sheets, pills = [], []
-    for key, label, slug in SHEETS:
+    for slot, (key, label, slug) in enumerate(SHEETS):
+        depth = (LEAVES[key] - 1) * LEAF
         sheets.append(
-            f'<div class="sheet" data-f="{key}" role="button" tabindex="0" aria-label="{label}">'
-            f'<div class="fc">{SHEET_FRONT}<div class="sh-in" aria-hidden="true">{SHEET_BODY[key]}</div></div>{SHEET_BACK}</div>'
+            f'<div class="sheet" data-f="{key}" role="button" tabindex="{0 if slot == 0 else -1}" aria-label="{label}" '
+            f'style="--t:{depth:g}px;z-index:{10 - slot};transform:{sheet_pose(slot)}">'
+            f'<i class="cast"></i>{SHEET_BACK}{sheet_leaves(LEAVES[key])}'
+            f'<div class="fc">{SHEET_FRONT}<div class="sh-in" aria-hidden="true">{SHEET_BODY[key]}</div><i class="lit"></i></div>{SHEET_EAR}</div>'
         )
         if slug:
             case = cases[slug]
-            data = {"io": slug.replace("-", " -> "), "ms": case["ms"], "x": case["x"]}
+            data = {"io": slug.replace("-", " -> "), "rel": f"v{D.MEASURED_VERSION}", "ms": case["ms"], "x": case["x"]}
         else:
             data = {"io": "md -> pdf", "note": PDF_NOTE}
         pills.append((key, key, data))
@@ -202,7 +241,7 @@ def hero(cases: dict[str, dict]) -> str:
 <div class="hw">
 <div class="hero-copy">
 <h1 class="mega" id="h1" aria-label="weavon">{letters}</h1>
-<p class="claim">Drop-in Pandoc {D.PANDOC_VERSION} <span>in {D.BINARY_BYTES["weavon"] / 1e6:.2f} MB of Rust.</span></p>
+<p class="claim">Drop-in Pandoc {D.PANDOC_VERSION} <span>in {D.BINARY_BYTES["weavon"] / 1e6:.2f} MB of Rust as of v{D.RELEASE_BINARY_VERSION}.</span></p>
 <div class="term inv slab" id="heroTerm">
 <div class="term-head">
 <div class="seg" role="tablist" aria-label="Installer" data-seg="hero">{tab_buttons(hero_tabs, "sh")}</div>
@@ -215,12 +254,12 @@ def hero(cases: dict[str, dict]) -> str:
 </div>
 <div class="stage-wrap">
 <div class="deck-box" id="deckBox">
-<div class="deck" id="deck">
-<svg class="deck-art" viewBox="0 0 620 460" aria-hidden="true"><g class="reg"><circle cx="24" cy="24" r="6"/><path d="M12 24h24M24 12v24"/><circle cx="596" cy="24" r="6"/><path d="M584 24h24M596 12v24"/></g><path class="ink-h" id="deckRuler" d=""/></svg>
+<div class="deck" id="deck" data-geo='{json.dumps(GEO)}'>
+<svg class="deck-art" viewBox="0 0 620 460" aria-hidden="true"><g class="reg"><circle cx="24" cy="24" r="6"/><path d="M12 24h24M24 12v24"/><circle cx="596" cy="24" r="6"/><path d="M584 24h24M596 12v24"/></g></svg>
 <div class="floor" id="floor" aria-hidden="true"></div>
 {"".join(sheets)}
+{deck_ruler()}
 </div>
-<canvas class="fx-cv" id="fxcv" aria-hidden="true"></canvas>
 </div>
 <div class="deck-ui">
 <p class="ticker num" id="ticker">{ticker_text(first["io"], first["ms"], first["x"])}</p>
@@ -231,54 +270,63 @@ def hero(cases: dict[str, dict]) -> str:
 </section>"""
 
 
-# --------------------------------------------------------------------------
-# Plain-language overview and v0.2 vs v0.3 comparison
+def axis_ticks(top: float, most: int) -> list[float]:
+    """Tick values from zero to the first round value at or above `top`, with at most `most` intervals."""
+    mag = 10 ** math.floor(math.log10(top / most))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if math.ceil(top / (m * mag)) <= most)
+    return [round(step * i, 9) for i in range(math.ceil(top / step) + 1)]
 
 
-def delta_rows(rows: list[tuple[str, float, float, str]], compact: bool = False) -> str:
-    """Hairline before and after rows: the old time as a hatched track, the new time as an ink bar."""
+def axis(ticks: list[float], klass: str, unit: str, extra: str = "") -> str:
+    """A tick row under a chart. The last tick carries the unit."""
+    top = ticks[-1]
+    digits = 0 if all(float(t).is_integer() for t in ticks) else 1
+    spans = "".join(f'<span style="--x:{t / top:.4f}">{fmt(t, digits)}{unit if t == top else ""}</span>' for t in ticks)
+    return f'<div class="{klass} num" aria-hidden="true"{extra}>{spans}</div>'
+
+
+def delta_rows(rows: list[tuple[str, float, float]]) -> str:
+    """Compare both tools on a shared scale that starts at zero."""
+    ticks = axis_ticks(max(max(old, new) for _, old, new in rows), 5)
+    top = ticks[-1]
     items = []
-    for i, (name, old_ms, new_ms, note) in enumerate(rows):
-        share = max(0.04, new_ms / old_ms)
+    for i, (name, old_ms, new_ms) in enumerate(rows):
         items.append(
             f'<li class="dl" style="--i:{i}"><span class="dl-n">{escape(name)}</span>'
-            f'<span class="dl-bar" aria-hidden="true"><i class="dl-old"></i><i class="dl-new" style="--w:{share:.4f}"></i></span>'
+            f'<span class="dl-bar" aria-hidden="true"><i class="dl-old" style="--o:{old_ms / top:.4f}"></i><i class="dl-new" style="--w:{new_ms / top:.4f}"></i></span>'
             f'<span class="dl-t num">{fmt(old_ms, 2)} <s>→</s> {fmt(new_ms, 2)} ms</span>'
             f'<b class="dl-x num">{old_ms / new_ms:.2f}×</b>'
-            + (f'<span class="dl-note num">{escape(note)}</span>' if note else "")
-            + "</li>"
+            "</li>"
         )
-    klass = "delta compact" if compact else "delta"
-    return f'<ol class="{klass}">{"".join(items)}</ol>'
+    return f'<ol class="delta">{"".join(items)}</ol>' + axis(ticks, "dl-ax", " ms")
 
 
 def v03_section(facts: dict, cases: dict[str, dict]) -> str:
-    """The v0.3.0 release spread: one sentence, a ledger of deltas, the speed jump, and the change index."""
     ledger = [
-        (facts["units_pct"], f'Pandoc {D.PANDOC_VERSION} parity, {D.CONFORMANCE_REGRESSIONS} regressions'),
-        (f"{D.ratio_num(D.HEADLINE_SUMMARY['speedGeomean'])}<i>×</i>", f"Faster than Pandoc {D.PANDOC_VERSION}, geometric mean on {D.WALL_METHOD['platform']}"),
-        (f'{facts["speed_min"]} to {facts["speed_max"]}<i>×</i>', f"Range of the {len(D.WALL_ROWS)} workloads"),
-        (f'{D.BINARY_BYTES["weavon"] / 1e6:.2f}<i>MB</i>', "macOS ARM64 release binary"),
+        (facts["units_pct"], f'Stored Pandoc {D.PANDOC_VERSION} conformance tests passed, {D.CONFORMANCE_REGRESSIONS} regressions'),
+        (f"{D.ratio_num(D.HEADLINE_SUMMARY['speedGeomean'])}<i>×</i>", f"Weavon {D.MEASURED_VERSION} against Pandoc {D.HEADLINE_BENCH['versions']['pandoc']}, geometric mean on {D.WALL_METHOD['platform']}"),
+        (f'{facts["speed_min"]} to {facts["speed_max"]}<i>×</i>', f"Range of the {len(D.WALL_ROWS)} workloads in v{D.MEASURED_VERSION}"),
+        (f'{D.BINARY_BYTES["weavon"] / 1e6:.2f}<i>MB</i>', f"macOS ARM64 v{D.RELEASE_BINARY_VERSION} release binary"),
     ]
     cells = "".join(f'<div class="v3-cell"><dt>{escape(cap)}</dt><dd class="num">{val}</dd></div>' for val, cap in ledger)
     rows = []
     for slug in V03_SPOTLIGHT_SLUGS:
         c = cases[slug]
-        rows.append((c["label"], c["pandocMs"], c["ms"], ""))
+        rows.append((c["label"], c["pandocMs"], c["ms"]))
     log = "".join(
         f'<details class="fold"><summary><span class="v3-n num">{i:02d}</span><span class="v3-t">{escape(title)}</span></summary>'
-        f'<p>{inline_code(body)}</p></details>'
-        for i, (_glyph, title, body) in enumerate(D.V03_HIGHLIGHTS, 1)
+        f'<p>{inline_code(body)}</p><pre class="v3-ex"><span class="ps" aria-hidden="true">$ </span><kbd>{escape(command)}</kbd></pre></details>'
+        for i, (title, body, command) in enumerate(D.V03_HIGHLIGHTS, 1)
     )
     side = '<a class="link" href="./benchmarks.html#wall-time">All benchmarks</a>'
     return f"""<section class="sec v03-sec" id="v03" aria-labelledby="v03-h">
 <div class="hw">
 {sec_head("v03", "v0.3", side)}
-<p class="v3-lead rv">Version {D.WEAVON_VERSION} matches {facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} test units. <span>Each of the other 46 is an intentional GPL exclusion or an upstream Haskell crash.</span></p>
+<p class="v3-lead rv">Version {D.WEAVON_VERSION} matches {facts["units_pass"]} of {facts["units_total"]} Pandoc {D.PANDOC_VERSION} test units. <span>The report lists <a href="./dashboard.html">{facts["deliberate_units"]} intentional differences</a>.</span></p>
 <dl class="v3-ledger rv">{cells}</dl>
 <div class="v3-grid">
 <div class="v3-col rv">
-<h3 class="v3-k">Median wall time, Pandoc {D.PANDOC_VERSION} to Weavon {D.WEAVON_VERSION}</h3>
+<h3 class="v3-k">Median wall time, Pandoc {D.HEADLINE_BENCH["versions"]["pandoc"]} to Weavon {D.MEASURED_VERSION}</h3>
 {delta_rows(rows)}
 </div>
 <div class="v3-col rv">
@@ -297,16 +345,23 @@ def v03_section(facts: dict, cases: dict[str, dict]) -> str:
 def bench(data: dict) -> str:
     index = next(i for i, case in enumerate(data["cases"]) if case["k"] == DEFAULT_CASE)
     case = data["cases"][index]
+    ratios = {"time": [c["x"] for c in data["cases"]], "rss": [round(c["r"][-1][1] / c["r"][0][1], 1) for c in data["cases"]]}
+    axes = {mode: axis_ticks(max(values), 5) for mode, values in ratios.items()}
+    top = axes["time"][-1]
     items = []
     for i, c in enumerate(data["cases"]):
         on = "true" if i == index else "false"
-        items.append(f'<li><button type="button" role="radio" aria-checked="{on}" data-i="{i}"><span>{c["k"]}</span><span class="num" data-r>{fmt(c["x"], 1)}×</span></button></li>')
+        items.append(
+            f'<li><button type="button" role="radio" aria-checked="{on}" tabindex="{0 if i == index else -1}" data-i="{i}"><span>{c["k"]}</span><span class="num" data-r>{fmt(c["x"], 1)}×</span>'
+            f'<i class="wl-v" aria-hidden="true" style="--r:{c["x"] / top:.4f};--i:{i}"></i></button></li>'
+        )
+    items.append("<li>" + "".join(axis(ticks, "wl-ax", "×", f' data-m="{mode}" data-top="{ticks[-1]:g}"' + ("" if mode == "time" else " hidden")) for mode, ticks in axes.items()) + "</li>")
     times = [row[0] if row else None for row in case["r"]]
     longest = max(t for t in times if t is not None)
     lanes = []
     for (key, flag), tool, value in zip(LANES, data["tools"], times):
         klass = "lane" + (f" {flag}" if flag else "") + (" na" if value is None else " done")
-        scale = "0" if value is None else f"{max(0.008, value / longest):.4f}"
+        scale = "0" if value is None else f"{value / longest:.4f}"
         shown = "n/a" if value is None else f"{fmt(value, 2)} ms"
         lanes.append(
             f'<div class="{klass}"><div class="nm">{key}<small class="num">{tool["v"]}</small></div>'
@@ -314,7 +369,7 @@ def bench(data: dict) -> str:
         )
     metric = tab_buttons([("time", "time", {}), ("rss", "rss", {}), ("size", "size", {})], "time", role="radio")
     side = (
-        f'<div class="bench-ctrl"><span class="bench-date num">{escape(D.WALL_METHOD["date"])} · Weavon {D.WEAVON_VERSION} · Pandoc {D.PANDOC_VERSION}</span>'
+        f'<div class="bench-ctrl"><span class="bench-date num">{escape(D.WALL_METHOD["date"])} · Weavon {data["tools"][0]["v"]} · Pandoc {data["tools"][1]["v"]}</span>'
         f'<div class="seg" role="radiogroup" aria-label="Metric" data-seg="metric">{metric}</div>'
         f'<button class="copy" id="replay" type="button" aria-label="Replay the race">{REPLAY_SVG}<span>replay</span></button></div>'
     )
@@ -325,7 +380,7 @@ def bench(data: dict) -> str:
 <div class="bench-grid">
 <ul class="wl rv" id="wl" role="radiogroup" aria-label="Workload">{"".join(items)}</ul>
 <div class="rv">
-<div class="readout"><b class="num" id="ro">{fmt(case["x"], 1)}×</b><span id="roLbl">faster than pandoc</span></div>
+<div class="readout" role="status" aria-atomic="true"><b class="num" id="ro">{fmt(case["x"], 1)}×</b><span id="roLbl">faster than pandoc</span></div>
 <div class="lanes" id="lanes">{"".join(lanes)}</div>
 </div>
 </div>
@@ -375,23 +430,13 @@ def try_section() -> str:
         panel("lua", "weavon in.md --lua-filter=strong.lua -o out.html", ("strong.lua", "<pre>function Emph(el)\n  return pandoc.Strong(el.content)\nend</pre>"),
               ("out.html", '<div class="tprose"><p>Written in <strong>Rust</strong>.</p></div>')),
     ]
-    pipe = (
-        '<svg class="pipe" id="pipe" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid meet" aria-hidden="true">'
-        '<g class="node" id="nIn"><path class="ink-s" d="M111 12h12l7 7v19h-19z"/><path class="ink-s" d="M123 12v7h7M115 25h10M115 31h8"/></g>'
-        '<text x="120" y="60" text-anchor="middle">in</text><path class="ink-h" d="M150 25H286"/><path class="ink-s" d="M281 20l6 5-6 5"/>'
-        '<g class="node" id="nAst"><path class="ink-s" d="M320 15v6M320 21l-11 11M320 21l11 11"/><circle class="ink-f" cx="320" cy="13" r="4.5"/>'
-        '<circle class="paper-f" cx="309" cy="34" r="4.5"/><circle class="ink-f" cx="331" cy="34" r="4.5"/></g>'
-        '<text x="320" y="60" text-anchor="middle">AST</text><path class="ink-h" d="M354 25H486"/><path class="ink-s" d="M481 20l6 5-6 5"/>'
-        '<g class="node" id="nOut"><path class="ink-s" d="M509 12h22v26h-22z"/><path class="ink-f" d="M509 12h22v6h-22z"/><path class="ink-s" d="M513 25h14M513 31h10"/></g>'
-        '<text x="520" y="60" text-anchor="middle">out</text><g id="pipeFx"></g></svg>'
-    )
     return f"""<section class="sec" id="try" aria-labelledby="try-h">
 <span id="workbench" class="sr-only" aria-hidden="true"></span>
 <div class="hw">
 {sec_head("try", "try")}
 <div class="frame rv">
 <div class="tabs" role="tablist" aria-label="Examples" id="tryTabs">{buttons}</div>
-{pipe}
+{site_paper.pipe()}
 {"".join(panels)}
 <div class="cmd"><span class="ps" aria-hidden="true">$</span><code id="tryCmd">weavon in.md -o out.html</code>{copy_button("tryCmd", "Copy command")}</div>
 </div>
@@ -403,64 +448,18 @@ def try_section() -> str:
 # Spec
 
 
-DIORAMA = """<svg class="dio" id="dio" viewBox="0 0 440 440">
-<defs><clipPath id="planetClip"><circle cx="220" cy="190" r="46"/></clipPath><clipPath id="slotClip"><rect x="100" y="20" width="240" height="248"/></clipPath></defs>
-<circle class="d-hair" cx="220" cy="196" r="170" stroke-dasharray="1 5"/>
-<g class="reg"><circle cx="24" cy="24" r="6"/><path d="M12 24h24M24 12v24"/><circle cx="416" cy="24" r="6"/><path d="M404 24h24M416 12v24"/></g>
-<path class="ink-h" d="M16 386H424"/><path class="ink-h" id="dioTicks" d=""/>
-<g class="dio-axis-marks" aria-hidden="true"><path class="ink-h" d="M220 378v16M96 382v8M158 382v8M282 382v8M344 382v8"/><path class="d-k" d="M220 382 224 386 220 390 216 386Z"/></g>
-<g class="vg on" data-s="0"><circle class="d-ht" cx="306" cy="100" r="42"/><path class="d-hair dr" pathLength="1" d="M57.4 167.4A230 230 0 0 1 382.6 167.4M61.6 171.6L53.1 163.1M378.4 171.6L386.9 163.1M220 106V94"/><g id="fan">FAN</g></g>
-<g class="vg" data-s="1"><circle class="d-ht" cx="128" cy="270" r="40"/><path class="d-pg" d="M150 150H272L290 168V306H150Z"/><path class="d-kl" d="M272 150V168H290Z"/><path class="d-ln2" d="M168 178H238M168 192H262M168 206H222"/>
-<g id="imprint"><circle class="d-ln imp" pathLength="1" cx="220" cy="250" r="27"/><path class="d-ln imp imp-eq" pathLength="1" d="M208 244H232M208 256H232"/></g>
-<text class="lbl" id="pct" x="220" y="294">PCT</text><ellipse class="d-ht" id="stampSh" cx="220" cy="252" rx="38" ry="8"/>
-<g id="stamp"><circle class="d-k" cx="220" cy="98" r="13"/><rect class="d-k" x="214" y="104" width="12" height="28" rx="3"/><rect class="d-k" x="186" y="128" width="68" height="20" rx="5"/><rect class="d-pg" x="190" y="148" width="60" height="8" rx="2"/><path class="d-sp" d="M196 138H244"/></g></g>
-<g class="vg" data-s="2"><path class="d-hair d-dash" d="M96 190A124 34 0 0 1 344 190" transform="rotate(-12 220 190)"/><g id="orbBack"></g><circle class="d-pg planet" cx="220" cy="190" r="46"/>
-<g clip-path="url(#planetClip)"><circle class="d-ht" cx="250" cy="210" r="48"/><path class="d-hair" d="M172 176Q220 162 268 176M174 206Q220 218 266 206"/></g>
-<path class="d-ln orbit" d="M96 190A124 34 0 0 0 344 190" transform="rotate(-12 220 190)"/><g id="orbFront"><text class="brace" id="braceL">{</text><text class="brace" id="braceR">}</text></g>
-<path class="ink-s twinkle" d="M84 104v12M78 110h12"/><path class="ink-s twinkle tw2" d="M356 268v10M351 273h10"/><path class="ink-s twinkle tw3" d="M330 84v8M326 88h8"/></g>
-<g class="vg" data-s="3"><g clip-path="url(#slotClip)"><g id="pressPage"><path class="d-pg" d="M168 112H252L268 128V268H168Z"/><path class="d-kl" d="M252 112V128H268Z"/><rect class="d-k" x="182" y="130" width="52" height="9" rx="1.5"/><path class="d-ln2" d="M182 152H250M182 162H238"/><path class="d-ln2" d="M182 180H212M182 190H214M182 200H208M182 210H214M182 220H200"/><rect class="d-ht framed" x="222" y="176" width="32" height="26"/><path class="d-ln2" d="M222 212H254M222 222H244"/><path class="d-ln" d="M244 248H254"/></g></g>
-<rect class="d-k" x="146" y="262" width="148" height="34" rx="9"/><path class="d-sp" d="M162 268H278"/><path class="d-k" d="M156 296h22v7h-22zM262 296h22v7h-22z"/>
-<g id="gearA"><circle class="d-pg gear" cx="146" cy="279" r="19"/><path class="d-ln" d="M146 264v30M131 279h30"/><circle class="d-k" cx="146" cy="279" r="3.5"/></g>
-<g id="gearB"><circle class="d-pg gear" cx="294" cy="279" r="19"/><path class="d-ln" d="M294 264v30M279 279h30"/><circle class="d-k" cx="294" cy="279" r="3.5"/></g></g>
-<g class="vg" data-s="4"><circle class="d-hair d-dash" cx="220" cy="196" r="66"/><circle class="d-hair dr" pathLength="1" cx="220" cy="196" r="124"/><g id="spokes">SPOKES</g><g id="packets">PACKETS</g><g id="hubNodes">NODES</g>
-<circle class="d-pg hub" cx="220" cy="196" r="40"/><g class="hub-mark" transform="translate(193.8 169.3) scale(.82)">LOGO</g></g>
-</svg>"""
-
-HUB = [(99.7, 160.4, "MCP"), (146.6, 110.8, "LSP"), (220, 92, "WASM"), (293.4, 110.8, "Py"), (340.3, 160.4, "Node")]
-
-
-def diorama(pct: str) -> str:
-    fan = "".join(
-        '<g class="card"><path class="d-pg" d="M189 118H237L251 132V206H189Z"/><path class="d-kl" d="M237 118V132H251Z"/>'
-        f'<text class="lbl start" x="199" y="146">{label}</text><path class="d-ln2" d="M199 164H239M199 174H231M199 184H237M199 194H219"/></g>'
-        for label in ("MD", "TEX", "DOCX", "PDF", "EPUB")
-    )
-    spokes, nodes, packets = [], [], []
-    for x, y, label in HUB:
-        dx, dy = x - 220, y - 196
-        d = math.hypot(dx, dy)
-        sx, sy = 220 + dx / d * 44, 196 + dy / d * 44
-        spokes.append(f'<path class="d-hair d-dash" d="M{sx:.1f} {sy:.1f}L{x:g} {y:g}"/>')
-        nodes.append(f'<g data-x="{x:g}" data-y="{y:g}" data-sx="{sx:.1f}" data-sy="{sy:.1f}"><rect class="d-pg" x="{x - 28:g}" y="{y - 12:g}" width="56" height="24" rx="12"/><text class="lbl" x="{x:g}" y="{y + 4:g}">{label}</text></g>')
-        packets.append('<path class="d-k" d="M0-4.5 4.5 0 0 4.5-4.5 0Z" transform="scale(0)"/>')
-    return (
-        DIORAMA.replace("FAN", fan).replace("SPOKES", "".join(spokes)).replace("PACKETS", "".join(packets))
-        .replace("NODES", "".join(nodes)).replace("LOGO", LOGO).replace("PCT", pct)
-    )
-
-
 def spec(facts: dict, modes: dict) -> str:
     rows = [
-        ("formats", "56 native readers · 83 native writers", f'{facts["in_total"]} readers and {facts["out_total"]} writers in Pandoc {D.PANDOC_VERSION} compat mode'),
-        ("parity", f'{facts["units_pass"]} / {facts["units_total"]} units', ""),
+        ("formats", f'{facts["native_in"]} native readers · {facts["native_out"]} native writers', f'{facts["in_total"]} readers and {facts["out_total"]} writers in Pandoc {D.PANDOC_VERSION} compat mode'),
+        ("parity", f'{facts["units_pass"]} / {facts["units_total"]} stored tests', ""),
         ("filters", f'{facts["lua_equal"]} / {facts["lua_total"]} Lua 5.4', ""),
         ("pdf", "CSS Paged Media · Knuth-Plass", ""),
         ("surfaces", "Books · Diff · RAG · MCP · HTTP", ""),
     ]
     srows = "".join(
-        f'<div class="srow"><span class="k">{k}</span><span class="v num">{escape(v)}</span>'
-        + (f'<p class="srow-note">{escape(note)}</p>' if note else "")
-        + "</div>"
+        f'<button type="button" class="srow"><span class="k">{k}</span><span class="v num">{escape(v)}</span>'
+        + (f'<span class="srow-note">{escape(note)}</span>' if note else "")
+        + "</button>"
         for k, v, note in rows
     )
     lines = "".join(f'<div class="mline"><code>{escape(cmd)}</code><span class="r">{escape(result)}</span></div>' for cmd, result in modes["weavon"])
@@ -470,7 +469,7 @@ def spec(facts: dict, modes: dict) -> str:
 <div class="hw">
 {sec_head("spec", "spec", '<a class="link" href="./dashboard.html">Full compatibility report</a>')}
 <div class="spec-grid">
-<div class="spec-art" aria-hidden="true">{diorama(facts["units_pct"])}</div>
+<div class="spec-art">{site_paper.diorama([k for k, _, _ in rows], facts["units_pct"])}</div>
 <div>
 <div class="rows" id="rows">{srows}</div>
 <div class="modes inv slab rv" id="modes" data-modes="{attr(modes)}">
@@ -500,8 +499,8 @@ def install() -> str:
 </section>"""
 
 
-def home_main(facts: dict) -> str:
-    cases = release_cases()
+def home_main(facts: dict, results: dict) -> str:
+    cases = release_cases(results)
     md = cases[DEFAULT_CASE]
     modes = {
         "pandoc": [
@@ -509,11 +508,11 @@ def home_main(facts: dict) -> str:
             ["$ pandoc in.md -o out.pdf", "needs a TeX engine"],
         ],
         "weavon": [
-            ["$ weavon in.md -o out.html", f"{fmt(md['ms'], 2)} ms · {md['rss']:.1f} MiB · same bytes"],
+            ["$ weavon in.md -o out.html", f"v{D.MEASURED_VERSION} · {fmt(md['ms'], 2)} ms · {md['rss']:.1f} MiB · same bytes"],
             ["$ weavon in.md -o out.pdf", PDF_NOTE],
         ],
     }
-    return "\n".join([hero(cases), v03_section(facts, cases), bench(bench_data()), try_section(), spec(facts, modes), install()])
+    return "\n".join([hero(cases), v03_section(facts, cases), bench(bench_data(results)), try_section(), spec(facts, modes), install()])
 
 
 def colophon() -> str:

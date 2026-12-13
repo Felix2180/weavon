@@ -233,7 +233,7 @@ impl<'a> Layout<'a> {
             Exp::Stack { base, under, over } => {
                 self.stack(base, under.as_deref(), over.as_deref(), ctx)
             }
-            Exp::Space(space) => Ok(LayoutBox::space(space_width(space.width) * ctx.s())),
+            Exp::Space(space) => Ok(LayoutBox::space(space_width(&space.width) * ctx.s())),
             Exp::Text(style, text) => self.text(*style, text, ctx),
             Exp::Styled(alphabet, items) => self.list(
                 items,

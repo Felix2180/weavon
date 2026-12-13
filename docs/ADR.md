@@ -1591,3 +1591,86 @@ and the [local licence](../third_party/licences/typst-codex.txt).
   `RUST_MIN_STACK=67108864`, and run
   `cargo test --target aarch64-apple-darwin -p weavon-lua`. The `--target`
   option keeps the runtime out of build scripts and procedural macros.
+
+## ADR 42: Art and progress on the terminal of the native program (2026-12-11)
+
+- **Context.** The native program greets a person who runs `weavon` with
+  no arguments, and it draws the progress of a long conversion, `build`,
+  `watch` and `setup --fonts`. Pipes, files, scripts and compat mode must
+  get the same bytes as before.
+- **Decision.**
+  - One module, `crates/weavon-cli/src/terminal.rs`, decides what each
+    stream can show: plain bytes, styles, still art, or motion. A pipe,
+    `NO_COLOR`, `TERM=dumb`, `CI`, `WEAVON_MOTION=off` and a locale without
+    UTF-8 turn the art off. Compat mode never draws.
+  - A drawing writes only printable text, carriage returns, line feeds,
+    cursor up, line erase, erase below, bold, faint and the colours of the
+    mark. It never reads input, never changes a terminal mode, never hides
+    the cursor, never sets a background colour, and catches no signal. An
+    interrupt leaves the last frame as ordinary text.
+  - Only the mark has colours, and it takes them from the environment only.
+    `COLORTERM` and `TERM` tell whether the terminal shows 24-bit, indexed
+    or theme colours, and `COLORFGBG` tells whether the background is dark
+    or light. A dark background gets the Iris colours and a light background
+    gets the Apricot colours. `WEAVON_THEME=iris` or `WEAVON_THEME=apricot`
+    chooses the colours, and another value has no effect. Iris on a light
+    background and Apricot on a dark background take a variant of their
+    colours for that background. With no choice and an unknown background,
+    or with theme colours only, the paper keeps the colour of the text and
+    the accents take the magenta of the theme. The program never asks the
+    terminal for its colours, because the answer comes on the input of the
+    terminal. The text, the spinner, the bar and the diagnostics keep the
+    colours of the terminal.
+  - `rustix` 1.1.6 gives the size of the terminal on Unix through the safe
+    function `termios::tcgetwinsize`. The tree has no safe size call on
+    Windows, so Windows Terminal gets still art and no motion, and an
+    older console gets no art.
+  - `weavon::set_stream_writer` sends the writes of `NativeHost` to the
+    standard streams through the drawing, so that a warning or the standard
+    error of a child process never breaks a frame. With no writer,
+    `NativeHost` writes the same bytes as before.
+  - A Lua script can write to the terminal itself, and a person can type
+    the input of a conversion on the terminal. A conversion with a Lua
+    script, or one that reads standard input from a terminal, draws
+    nothing.
+  - The child of `--max-memory` sends the stages of its conversion to the
+    parent as marked lines only when the parent draws.
+  - The first greeting makes the empty file `weavon/welcomed` in the state
+    folder with an exclusive create. Later runs show a still greeting with
+    no wait.
+- **Why.** A wrapper of the `Host` trait in the program would have to
+  forward each method. Most methods have a default body, so a missed
+  method would fail with no error. A process-wide signal mask stays across
+  `exec` in a child that `system` or `popen` starts, so a filter could
+  ignore an interrupt.
+- **Licence.** `rustix` as in ADR 39. No code is copied.
+- **Consequences.** `crates/weavon-cli/tests/terminal_art.rs` runs the
+  program on a pseudo terminal and replays its bytes on a screen model.
+  A terminal that does not wrap a long row again after it gets narrower
+  can show a damaged frame during a resize.
+
+## ADR 43: Open fonts with the widths of the Office fonts (2026-12-11)
+
+- **Context.** A Word file names fonts such as Calibri and Cambria. A
+  machine without Office does not have them, so the PDF of the file uses
+  other fonts and breaks its lines at other places than Word.
+- **Decision.** `weavon setup --fonts office` installs open fonts whose
+  projects state the widths of an Office font: Carlito (Calibri), Caladea
+  1.002 (Cambria), Liberation Sans, Serif and Mono (Arial, Times New Roman,
+  Courier New), Gelasio (Georgia) and Selawik (Segoe UI). Each file is
+  pinned by URL and SHA-256. Liberation and Selawik exist only as release
+  archives, so the installer reads one file from a `.tar.gz` or `.zip`
+  archive, and follows one redirect from `github.com` to the release file
+  host of GitHub. A Word to PDF conversion uses the Regular and Bold faces
+  of the open font of the body font as `mainfont` when they are installed.
+  A matching open font causes no warning. Other substitutions give
+  `W_FONT_SUBSTITUTED`. If the page count differs from the value in
+  `docProps/app.xml`, Weavon gives `W_PAGE_COUNT_DRIFT` as information.
+  Aptos has no entry.
+- **Rejected options.** The compatifont, Intos and open-metric-fonts
+  projects have equal widths for more fonts, but two of them copy layout
+  values from the Microsoft font files, so Weavon only measures them
+  (`tools/fonts/README.md`). Caladea 1.001 has other widths than Cambria.
+- **Consequences.** `tools/fonts/README.md` gives the measured widths of
+  each pair. Only Liberation is equal to its Office font on each test
+  string in each face.

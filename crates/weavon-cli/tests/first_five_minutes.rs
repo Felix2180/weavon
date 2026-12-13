@@ -255,6 +255,60 @@ fn readme_quick_start_sequence_succeeds_in_empty_folder() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn readme_pandoc_setup_saves_an_old_pandoc_and_undo_puts_it_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let readme = fs::read_to_string(repo_root().join("README.md")).unwrap();
+    let section = "### Use Weavon as `pandoc`";
+    assert_eq!(
+        extract_sh_commands(&readme, section),
+        vec![vec!["setup", "pandoc"]]
+    );
+    let prose = &readme[readme.find(section).unwrap()..];
+    for name in ["`pandoc.weavon-saved`", "`weavon setup pandoc --undo`"] {
+        assert!(prose.contains(name), "the README section must name {name}");
+    }
+
+    let work = Work::new("readme-pandoc-setup");
+    let bin = work.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(WEAVON, bin.join("weavon")).unwrap();
+    let old = b"#!/bin/sh\necho old pandoc\n";
+    fs::write(bin.join("pandoc"), old).unwrap();
+    fs::set_permissions(bin.join("pandoc"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let output = Command::new(bin.join(program))
+            .args(args)
+            .current_dir(&work.0)
+            .env("PATH", &bin)
+            .env("HOME", work.0.join("home"))
+            .env_remove("WEAVON_COMPAT")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    run("weavon", &["setup", "pandoc"]);
+    assert_eq!(fs::read(bin.join("pandoc.weavon-saved")).unwrap(), old);
+    assert_eq!(
+        fs::read_link(bin.join("pandoc")).unwrap(),
+        Path::new("weavon")
+    );
+    assert!(run("pandoc", &["--version"]).starts_with("pandoc 3.14\nWeavon "));
+
+    run("weavon", &["setup", "pandoc", "--undo"]);
+    assert_eq!(fs::read(bin.join("pandoc")).unwrap(), old);
+    assert!(!bin.join("pandoc.weavon-saved").exists());
+    assert_eq!(run("pandoc", &["--version"]), "old pandoc\n");
+}
+
 #[test]
 fn build_clean_matches_v030_across_six_commands_and_warns_deprecated() {
     let work = Work::new("build-clean-v030");

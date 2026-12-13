@@ -9,6 +9,7 @@ use weavon_ast::{
     Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target, Text,
 };
 use weavon_core::Extension;
+use weavon_core::FormatId;
 use weavon_core::options::Abbreviations;
 use weavon_latex_reader::{CommandClass, RawKind};
 
@@ -18,8 +19,8 @@ mod abbreviations;
 mod attributes;
 mod scripts;
 
-pub use abbreviations::join_abbreviations;
-pub use attributes::parse_attributes;
+pub(crate) use abbreviations::join_abbreviations;
+pub(crate) use attributes::parse_attributes;
 
 impl<'a, 's> ColdInl<'_, 'a, 's> {
     #[inline(always)]
@@ -27,7 +28,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         self.0.widened(|inl| f(&mut ColdInl(inl)))
     }
 
-    pub fn mark(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn mark(&mut self, out: &mut Vec<Inline>) -> bool {
         self.delimited(
             2,
             Stop::Mark,
@@ -36,7 +37,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         )
     }
 
-    pub fn double_quoted(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn double_quoted(&mut self, out: &mut Vec<Inline>) -> bool {
         if is_space(self.peek(1)) {
             return false;
         }
@@ -93,7 +94,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         false
     }
 
-    pub fn single_quote(&mut self, out: &mut Vec<Inline>) {
+    pub(crate) fn single_quote(&mut self, out: &mut Vec<Inline>) {
         let start = self.i;
         if !self.after_word()
             && !is_space(self.peek(1))
@@ -122,7 +123,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         out.push(Inline::Str("\u{2019}".into()));
     }
 
-    pub fn dash(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn dash(&mut self, out: &mut Vec<Inline>) -> bool {
         if self.ext(Extension::OldDashes) {
             if self.starts_with("--") {
                 self.i += 2;
@@ -149,7 +150,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         false
     }
 
-    pub fn at_sign(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn at_sign(&mut self, out: &mut Vec<Inline>) -> bool {
         if is_alnum(self.prev()) || self.prev() == Some('.') {
             return false;
         }
@@ -257,7 +258,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         true
     }
 
-    pub fn suppress_cite(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn suppress_cite(&mut self, out: &mut Vec<Inline>) -> bool {
         let start = self.i;
         self.i += 1;
         let mark = out.len();
@@ -274,7 +275,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         true
     }
 
-    pub fn bare_uri(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn bare_uri(&mut self, out: &mut Vec<Inline>) -> bool {
         if !self.ext(Extension::AutolinkBareUris) || is_alnum(self.prev()) {
             return false;
         }
@@ -565,7 +566,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         ends
     }
 
-    pub fn entity(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn entity(&mut self, out: &mut Vec<Inline>) -> bool {
         let limit = self.s.ceil_char_boundary(self.i + 40);
         let window = self.slice(self.i, limit);
         let Some((text, byte_len)) = entity_at(window) else {
@@ -576,7 +577,7 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
         true
     }
 
-    pub fn emoji(&mut self, out: &mut Vec<Inline>) -> bool {
+    pub(crate) fn emoji(&mut self, out: &mut Vec<Inline>) -> bool {
         let mut k = self.i + 1;
         while self
             .s
@@ -600,11 +601,11 @@ impl<'a, 's> ColdInl<'_, 'a, 's> {
     }
 }
 
-pub fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
+pub(crate) fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
     let strip = |c: Vec<Inline>| strip_comments(c);
     let strip_text = |c: Vec<Inline>| {
         let had = c.iter().any(
-            |x| matches!(x, Inline::RawInline(b) if b.0.as_str() == "html" && is_one_comment(&b.1)),
+            |x| matches!(x, Inline::RawInline(b) if b.0.as_str() == FormatId::Html && is_one_comment(&b.1)),
         );
         let c = strip_comments(c);
         if had { normalize(c) } else { c }
@@ -614,7 +615,7 @@ pub fn strip_comments(xs: Vec<Inline>) -> Vec<Inline> {
     for x in xs {
         crate::step(1);
         out.push(match x {
-            Inline::RawInline(b) if b.0.as_str() == "html" && is_one_comment(&b.1) => {
+            Inline::RawInline(b) if b.0.as_str() == FormatId::Html && is_one_comment(&b.1) => {
                 removed = true;
                 continue;
             }

@@ -5,7 +5,7 @@ use weavon::include::{IncludeOptions, expand_includes};
 use weavon::pipeline::PipelineOptions;
 use weavon_ast::{Pandoc, drop_deep};
 use weavon_core::{
-    CompatMode, Context, Error, Extension, Output, Reader, Source, Sources, sniff_format,
+    CompatMode, Context, Error, Extension, FormatId, Output, Reader, Source, Sources, sniff_format,
 };
 use weavon_lua::{
     AST_BYTE_LIMIT_MESSAGE, AST_NODE_LIMIT_MESSAGE, FilterEnvironment, INSTRUCTION_LIMIT_MESSAGE,
@@ -81,7 +81,10 @@ pub(in crate::v1) fn convert(
     writer_options.extensions = to.extensions_with_mode(mode).map_err(fail)?;
     writer_options.native_features = true;
     context.set_preserve_office_shadow(
-        matches!(from.name.as_str(), "docx" | "pptx") && from.name == to.name,
+        matches!(
+            FormatId::from_name(from.name.as_str()),
+            Some(FormatId::Docx | FormatId::Pptx)
+        ) && from.name == to.name,
     );
     context.check_deadline().map_err(fail)?;
     let extensions = reader_options.extensions;
@@ -103,7 +106,10 @@ pub(in crate::v1) fn convert(
     let mut document = read.document;
     // These readers use the standalone option. The shared reader uses defaults.
     if reader_options.standalone
-        && matches!(from.name.as_str(), "rst" | "t2t")
+        && matches!(
+            FormatId::from_name(from.name.as_str()),
+            Some(FormatId::Rst | FormatId::T2t)
+        )
         && let (Some(text), Some(Reader::Text(reader))) =
             (read.text, formats::reader_with_mode(&from.name, mode))
     {
@@ -143,7 +149,7 @@ pub(in crate::v1) fn convert(
         apply(&mut document, source, &to.name, context, scope)?;
         clean_or_resolve(
             &mut document,
-            options.clean || to.name == "llm-markdown",
+            options.clean || to.name == FormatId::LlmMarkdown,
             options.base_url.as_deref(),
         );
         context.check_deadline().map_err(fail)?;

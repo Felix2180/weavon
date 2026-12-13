@@ -3,8 +3,8 @@ use std::ops::{Deref, DerefMut};
 
 use crate::CrateResult as Result;
 use weavon_archive::opc::{self, Relationship};
-use weavon_archive::xml::{self, XmlDoc, XmlElement, XmlError, XmlLimits, XmlOptions};
-use weavon_archive::zip::{Archive, ArchiveLimits};
+use weavon_archive::xml::{self, XmlBudget, XmlDoc, XmlElement, XmlOptions, XmlParseError};
+use weavon_archive::zip::{Archive, ArchiveLimits, ArchiveOpenError};
 use weavon_ast::{Block, ColSpec, Row, Table, TableBody, TableHead, Text};
 use weavon_core::{Context, Error, Limits, PathKind, SourcePackage};
 
@@ -15,7 +15,7 @@ pub(crate) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/mai
 
 pub(crate) struct Package<'a> {
     source: PackageSource<'a>,
-    pub xml_limits: XmlLimits,
+    pub xml_budget: XmlBudget,
     format: &'static str,
 }
 
@@ -25,7 +25,7 @@ enum PackageSource<'a> {
 }
 
 impl<'a> Package<'a> {
-    pub fn open(bytes: &'a [u8], context: &Context, format: &'static str) -> Result<Self> {
+    pub(crate) fn open(bytes: &'a [u8], context: &Context, format: &'static str) -> Result<Self> {
         let mode = context.compat_mode();
         Self::open_with_error(bytes, &context.limits, context, format, |error| {
             error.native_refusal(format, mode).unwrap_or_else(|| {
@@ -36,12 +36,12 @@ impl<'a> Package<'a> {
 
     /// Opens a ZIP package with the archive limits `limits` and the XML
     /// memory of `context`.
-    pub fn open_with_error(
+    pub(crate) fn open_with_error(
         bytes: &'a [u8],
         limits: &Limits,
         context: &Context,
         format: &'static str,
-        on_error: impl FnOnce(weavon_archive::zip::ArchiveError) -> Error,
+        on_error: impl FnOnce(ArchiveOpenError) -> Error,
     ) -> Result<Self> {
         let archive = Archive::open_in_mode(
             bytes,
@@ -51,7 +51,7 @@ impl<'a> Package<'a> {
         .map_err(on_error)?;
         Ok(Self {
             source: PackageSource::Zip(Box::new(archive)),
-            xml_limits: XmlLimits::for_document(context),
+            xml_budget: XmlBudget::for_document(context),
             format,
         })
     }
@@ -68,7 +68,7 @@ impl<'a> Package<'a> {
     ) -> Self {
         Self {
             source: PackageSource::Shadow(source),
-            xml_limits: XmlLimits::for_document(context),
+            xml_budget: XmlBudget::for_document(context),
             format,
         }
     }
@@ -96,7 +96,7 @@ impl<'a> Package<'a> {
         }
     }
 
-    pub fn error(&self, message: impl std::fmt::Display) -> Error {
+    pub(crate) fn error(&self, message: impl std::fmt::Display) -> Error {
         self.error_fmt(format_args!("{message}"))
     }
 
@@ -106,7 +106,7 @@ impl<'a> Package<'a> {
         crate::parse_err_fmt(format_args!("Failed to parse {}: {message}", self.format))
     }
 
-    pub fn read(&mut self, name: &str) -> Result<Vec<u8>> {
+    pub(crate) fn read(&mut self, name: &str) -> Result<Vec<u8>> {
         let entry = match &mut self.source {
             PackageSource::Zip(archive) => archive.read(name).map_err(|error| self.error(error))?,
             PackageSource::Shadow(package) => package.entries.get(name).cloned(),
@@ -115,9 +115,9 @@ impl<'a> Package<'a> {
             .map_err(Into::into)
     }
 
-    pub fn xml(&mut self, name: &str) -> Result<PartXml> {
+    pub(crate) fn xml(&mut self, name: &str) -> Result<PartXml> {
         let bytes = self.read(name)?;
-        (PartXml::from_bytes(&bytes, &self.xml_limits).map_err(|error| {
+        (PartXml::from_bytes(&bytes, &self.xml_budget).map_err(|error| {
             error
                 .native_refusal(self.format)
                 .unwrap_or_else(|| self.error(error.format_pandoc()))
@@ -125,7 +125,7 @@ impl<'a> Package<'a> {
         .map_err(Into::into)
     }
 
-    pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>> {
+    pub(crate) fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>> {
         let path = opc::rels_part_for(part);
         if !self.contains(&path) {
             return Ok(Vec::new());
@@ -172,18 +172,20 @@ const OOXML_DEFAULT_NAMESPACES: &[(&str, &str)] = &[
 pub(crate) struct PartXml(XmlDoc);
 
 impl PartXml {
-    pub fn from_bytes(bytes: &[u8], limits: &XmlLimits) -> std::result::Result<Self, XmlError> {
-        Self::parse(xml::decode_utf8(bytes)?, limits)
+    pub(crate) fn from_bytes(
+        bytes: &[u8],
+        budget: &XmlBudget,
+    ) -> std::result::Result<Self, XmlParseError> {
+        Self::parse(xml::decode_utf8(bytes)?, budget)
     }
 
-    pub fn parse(text: &str, limits: &XmlLimits) -> std::result::Result<Self, XmlError> {
-        xml::parse_with_namespaces(
-            text,
-            limits,
-            XmlOptions::default(),
-            OOXML_DEFAULT_NAMESPACES,
-        )
-        .map(Self)
+    pub(crate) fn parse(
+        text: &str,
+        budget: &XmlBudget,
+    ) -> std::result::Result<Self, XmlParseError> {
+        budget
+            .parse_with_namespaces(text, XmlOptions::default(), OOXML_DEFAULT_NAMESPACES)
+            .map(Self)
     }
 }
 

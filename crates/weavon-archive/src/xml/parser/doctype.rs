@@ -63,7 +63,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             };
             let rest = rest.trim_start();
             if let Some(parameter) = rest.strip_prefix('%') {
-                if self.limits.external_entities == ExternalEntities::Refuse {
+                if self.external_entities == ExternalEntities::Refuse {
                     self.declare_parameter(parameter)?;
                 }
                 continue;
@@ -71,7 +71,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             let (name, after_name) = xml_scan::split_name(rest);
             let after_name = after_name.trim_start();
             let Some(&quote @ (b'"' | b'\'')) = after_name.as_bytes().first() else {
-                if self.limits.external_entities == ExternalEntities::Refuse
+                if self.external_entities == ExternalEntities::Refuse
                     && let Some(system_id) = system_literal(after_name)
                 {
                     self.declare(name, system_id, true)?;
@@ -107,28 +107,30 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         if declared >= self.limits.max_entities {
             return Err(XmlError::EntityBudget);
         }
-        self.dom
-            .charge(ENTITY_BYTES + name.len().saturating_add(system_id.map_or(0, str::len)))?;
+        self.dom.charge_nodes(
+            1,
+            ENTITY_BYTES + name.len().saturating_add(system_id.map_or(0, str::len)),
+        )?;
         self.parameter_entities
             .insert(Text::from(name), system_id.map(Text::from));
         Ok(())
     }
 
-    /// Returns an [`XmlError::ExternalEntity`] when `text`, which is between
-    /// the declarations of the internal subset, references an external
-    /// parameter entity.
+    /// Returns an [`XmlError::UnknownEntity`] named `%name` when `text`,
+    /// which is between the declarations of the internal subset, references
+    /// the external parameter entity `name`. The parse reports it as an
+    /// [`XmlParseError::ExternalEntity`](crate::xml::XmlParseError::ExternalEntity).
     fn check_parameter_references(&self, text: &str, span: &Range<usize>) -> Result<(), XmlError> {
         let mut rest = text;
         while let Some(at) = rest.find('%') {
             rest = &rest[at + 1..];
             if let Some((name, _)) = rest.split_once(';')
-                && let Some(Some(system_id)) = self.parameter_entities.get(name)
+                && let Some(Some(_)) = self.parameter_entities.get(name)
             {
-                return Err(XmlError::ExternalEntity {
+                return Err(XmlError::UnknownEntity {
                     start: XmlPos::at(self.root_input, span.start),
                     end: XmlPos::at(self.root_input, span.end),
                     name: format!("%{name}").into(),
-                    system_id: system_id.clone(),
                 });
             }
         }
@@ -146,7 +148,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             return Err(XmlError::EntityBudget);
         }
         self.dom
-            .charge(ENTITY_BYTES + name.len().saturating_add(value.len()))?;
+            .charge_nodes(1, ENTITY_BYTES + name.len().saturating_add(value.len()))?;
         let table = if external {
             &mut self.external_system_ids
         } else {

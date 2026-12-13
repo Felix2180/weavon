@@ -22,6 +22,7 @@
 //! [`normalize_line_endings`] and [`parse_a1_range`].
 
 use super::emoji::replace_emoji_with_aliases;
+use crate::FormatId;
 use weavon_ast::{Attr, Block, Caption, Format, Inline, MetaValue, QuoteType, Row, Text};
 
 /// Returns the value of a Roman numeral in one case, or `None` when `s` does
@@ -374,7 +375,7 @@ fn push_meta<'a>(value: &'a MetaValue, out: &mut Text, stack: &mut Vec<Node<'a>>
 
 #[inline]
 pub(super) fn is_html_break((format, text): &(Format, Text)) -> bool {
-    format.0 == "html" && text.starts_with("<br")
+    format.0 == FormatId::Html && text.starts_with("<br")
 }
 
 #[cfg(test)]

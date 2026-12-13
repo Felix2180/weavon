@@ -2,7 +2,7 @@ use weavon_archive::xml::{self, XmlElement, XmlLimits, XmlNode, XmlOptions};
 use weavon_ast::{Inline, Meta, MetaValue, sort::SortCold};
 use weavon_core::{
     Context, Error, Result, WriterOptions,
-    shared::{civil_date, meta_context::normalize_date, stringify_meta},
+    shared::{civil_date, meta_context::normalize_date, stringify, stringify_meta},
 };
 
 use super::escape_package as escape;
@@ -21,12 +21,13 @@ pub(super) struct Metadata {
 }
 
 impl Metadata {
-    pub fn new(
+    pub(super) fn new(
         meta: &Meta,
         options: &WriterOptions,
         context: &mut Context,
         modern: bool,
     ) -> Result<Self> {
+        let native = context.compat_mode().is_native();
         let fixed = context.source_date_epoch();
         let timestamp = fixed.unwrap_or_else(|| compat_timestamp(context));
         let extra = extra_metadata(options, context)?;
@@ -47,7 +48,7 @@ impl Metadata {
             }
             entries
         };
-        let title_inlines = match meta
+        let mut title_inlines = match meta
             .get("title")
             .into_iter()
             .flat_map(values)
@@ -58,12 +59,28 @@ impl Metadata {
             Some(value) => vec![Inline::Str(stringify_meta(value))],
             None => Vec::new(),
         };
-        let titles = entries("title", &["file-as", "title-type"]);
+        let mut titles = entries("title", &["file-as", "title-type"]);
         let document_title = meta.get("title").map(title_text);
-        let title = document_title
-            .clone()
-            .or_else(|| extra("title").next().map(element_text))
-            .unwrap_or_else(|| "UNTITLED".into());
+        let title = if native {
+            native_title(document_title.as_deref(), &titles, options, context)
+        } else {
+            document_title
+                .clone()
+                .or_else(|| extra("title").next().map(element_text))
+                .unwrap_or_else(|| "UNTITLED".into())
+        };
+        if native {
+            titles.retain(|entry| !entry.text.trim().is_empty());
+            if titles.is_empty() {
+                titles.push(Entry {
+                    text: title.clone(),
+                    fields: Vec::new(),
+                });
+            }
+            if stringify(&title_inlines).trim().is_empty() {
+                title_inlines = vec![Inline::Str(title.as_str().into())];
+            }
+        }
         let language = extra("language")
             .next()
             .map(element_text)
@@ -73,10 +90,15 @@ impl Metadata {
                     .map(|value| stringify_meta(value).into_string())
             })
             .unwrap_or_else(|| {
-                context.host().environment_variable("LANG").map_or_else(
-                    || "en-US".into(),
-                    |lang| lang.split('.').next().unwrap_or(&lang).replace('_', "-"),
-                )
+                let lang = context.host().environment_variable("LANG");
+                if native {
+                    locale_language(lang.as_deref())
+                } else {
+                    lang.map_or_else(
+                        || "en-US".into(),
+                        |lang| lang.split('.').next().unwrap_or(&lang).replace('_', "-"),
+                    )
+                }
             });
         let mut ids = entries("identifier", &["identifier-type"]);
         if ids.is_empty() {
@@ -186,7 +208,12 @@ impl Metadata {
         })
     }
 
-    pub fn append_package_metadata(&mut self, meta: &Meta, cover_id: Option<&str>, modern: bool) {
+    pub(super) fn append_package_metadata(
+        &mut self,
+        meta: &Meta,
+        cover_id: Option<&str>,
+        modern: bool,
+    ) {
         let xml = &mut self.xml;
         if let Some(id) = cover_id {
             weavon_data::push3(xml, "    <meta name=\"cover\" content=\"", id, "\" />\n");
@@ -272,6 +299,40 @@ pub(super) fn text(meta: &Meta, key: &str) -> Option<String> {
     meta.get(key)
         .map(|value| stringify_meta(value).into_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Returns the title of a native book: the `title` metadata, the first
+/// `dc:title` of `--epub-metadata`, the `pagetitle` variable or the name of
+/// the source file, else `UNTITLED`. EPUB requires a `dc:title`.
+fn native_title(
+    document_title: Option<&str>,
+    titles: &[Entry],
+    options: &WriterOptions,
+    context: &Context,
+) -> String {
+    let named = |text: &&str| !text.trim().is_empty();
+    let page_title = options
+        .variables
+        .get("pagetitle")
+        .and_then(super::resources::value_text);
+    let stem = super::source_stem(options, context);
+    document_title
+        .filter(named)
+        .or_else(|| titles.iter().map(|entry| entry.text.as_str()).find(named))
+        .or_else(|| page_title.as_deref().filter(named))
+        .or_else(|| (stem != "-").then_some(stem.as_str()))
+        .unwrap_or("UNTITLED")
+        .to_owned()
+}
+
+/// Returns the BCP 47 language tag of a POSIX locale name such as
+/// `de_DE.UTF-8@euro`. The locales `C` and `POSIX` name no language, so they
+/// give `en-US`, as an unset `LANG` does.
+fn locale_language(locale: Option<&str>) -> String {
+    match locale.unwrap_or_default().split(['.', '@']).next() {
+        None | Some("" | "C" | "POSIX") => "en-US".into(),
+        Some(name) => name.replace('_', "-"),
+    }
 }
 
 fn values(value: &MetaValue) -> impl Iterator<Item = &MetaValue> {
@@ -483,7 +544,7 @@ fn extra_metadata(options: &WriterOptions, context: &Context) -> Result<Vec<XmlE
             "The EPUB metadata exceeds the input size limit.",
         )));
     }
-    let mut limits = XmlLimits::from_limits(&context.limits);
+    let mut limits = XmlLimits::from_conversion_limits(&context.conversion_limits());
     limits.max_depth = limits.max_depth.min(crate::tree::STACK_DEPTH);
     let fragment =
         xml::parse_fragment(text, &limits, XmlOptions::default()).map_err(|err| Error::Xml {

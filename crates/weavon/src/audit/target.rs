@@ -1,10 +1,15 @@
 //! The losses of the document tree for one target format.
 
+use std::collections::HashMap;
+
 use weavon_ast::source::{NodeKind, NodePath, NodeRef, for_each_node};
 use weavon_ast::{Attr, Block, Inline, Pandoc, Table};
 use weavon_core::{ByteSpan, Context, FileId, PathKind, SourceMap, SpanTable};
 
-use super::{AuditOptions, LossCategory, LossEvent, LossLocation, LossOrigin, LossSeverity};
+use super::{
+    AuditOptions, LossCategory, LossEvent, LossLocation, LossOrigin, LossSeverity,
+    ancestor_location, loss_location,
+};
 use crate::shared::{auto_identifier, commonmark_auto_identifier};
 use crate::util::{has_scheme, join_path, percent_decode};
 
@@ -25,6 +30,7 @@ pub fn analyze_document(
     context: &mut Context,
 ) -> Vec<LossEvent> {
     let (target, profile) = target_profile(&options.target);
+    let html = embedded_html(doc, &target, context);
     let mut walker = Walker {
         target: &target,
         profile,
@@ -33,6 +39,7 @@ pub fn analyze_document(
         sources: context.source_map(),
         events: Vec::new(),
         images: Vec::new(),
+        html,
     };
     if !profile.lossless {
         walker.metadata(&doc.meta.0);
@@ -55,6 +62,54 @@ pub fn analyze_document(
     events
 }
 
+/// What the embedded PDF engine shows of one raw HTML node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "reader-pdf"),
+    allow(dead_code, reason = "only the embedded PDF engine reports coverage")
+)]
+enum HtmlShown {
+    Complete,
+    Partial,
+    /// A link keeps its text, but its destination gets no action.
+    LostDestination,
+    Unsupported,
+}
+
+/// The coverage and the URLs of each raw HTML node, by path.
+type HtmlEffects = HashMap<NodePath, Vec<(HtmlShown, Vec<String>)>>;
+
+/// Returns what the embedded PDF engine shows of each raw HTML node in
+/// native mode. A failed pass returns nothing, so each raw node keeps its
+/// loss.
+#[cfg(feature = "reader-pdf")]
+fn embedded_html(doc: &Pandoc, target: &str, context: &Context) -> HtmlEffects {
+    use weavon_pdf::HtmlCoverage;
+    let mut effects = HtmlEffects::new();
+    if target != "embedded" {
+        return effects;
+    }
+    let visited = weavon_pdf::visit_embedded_html(doc, context, &mut |path, coverage, urls| {
+        let shown = match coverage {
+            HtmlCoverage::Complete => HtmlShown::Complete,
+            HtmlCoverage::Partial => HtmlShown::Partial,
+            HtmlCoverage::LostDestination => HtmlShown::LostDestination,
+            _ => HtmlShown::Unsupported,
+        };
+        let urls = urls.to_vec();
+        effects.entry(path.clone()).or_default().push((shown, urls));
+    });
+    if visited.is_err() {
+        effects.clear();
+    }
+    effects
+}
+
+#[cfg(not(feature = "reader-pdf"))]
+fn embedded_html(_doc: &Pandoc, _target: &str, _context: &Context) -> HtmlEffects {
+    HtmlEffects::new()
+}
+
 /// The facts of one image for the media check.
 struct ImageRef {
     url: String,
@@ -70,6 +125,7 @@ struct Walker<'a> {
     sources: &'a SourceMap,
     events: Vec<LossEvent>,
     images: Vec<ImageRef>,
+    html: HtmlEffects,
 }
 
 impl Walker<'_> {
@@ -88,22 +144,14 @@ impl Walker<'_> {
             .filter(|entry| entry.kind.matches(kind))
             .and_then(|entry| self.sources.map_reader_span(entry.span));
         if let Some(span) = exact {
-            return self.location(span, true);
+            return loss_location(self.sources, span, true);
         }
         if let Some(found) = needle.and_then(|needle| self.search(needle)) {
             return Some(found);
         }
         // A later step of the reader can wrap a node, for example an
         // implicit figure. The nearest recorded ancestor holds the node.
-        let mut parent = path.parent();
-        while let Some(ancestor) = parent {
-            if let Some(entry) = self.spans.entry(&ancestor) {
-                let span = self.sources.map_reader_span(entry.span)?;
-                return self.location(span, false);
-            }
-            parent = ancestor.parent();
-        }
-        None
+        ancestor_location(path, self.spans, self.sources)
     }
 
     /// Returns the range of the first match of the first line of `needle`
@@ -121,19 +169,7 @@ impl Walker<'_> {
             u32::try_from(start).ok()?,
             u32::try_from(start + needle.len()).ok()?,
         );
-        self.location(span, false)
-    }
-
-    fn location(&self, span: ByteSpan, exact: bool) -> Option<LossLocation> {
-        let range = self.sources.lookup_range(span)?;
-        Some(LossLocation {
-            file: range.file_name,
-            start_line: range.start.line,
-            start_col: range.start.col,
-            end_line: range.end.line,
-            end_col: range.end.col,
-            exact,
-        })
+        loss_location(self.sources, span, false)
     }
 
     #[allow(
@@ -160,6 +196,83 @@ impl Walker<'_> {
         self.events.push(event);
     }
 
+    /// Reports a raw node that the target does not keep. The embedded PDF
+    /// engine shows common raw HTML, so for it the coverage of the node
+    /// decides the event, and the images of the node go to the media check.
+    fn raw(&mut self, path: &NodePath, kind: NodeKind, format: &str, text: &str, block: bool) {
+        let target = self.target;
+        if keeps_raw(target, self.profile.raw, format) {
+            return;
+        }
+        let mut shown = HtmlShown::Unsupported;
+        for (coverage, urls) in self.html.remove(path).unwrap_or_default() {
+            if coverage != HtmlShown::LostDestination {
+                shown = coverage;
+                let location = self.locate(path, kind, Some(text));
+                for url in urls {
+                    let path = path.clone();
+                    let location = location.clone();
+                    self.images.push(ImageRef {
+                        url,
+                        path,
+                        location,
+                    });
+                }
+                continue;
+            }
+            for url in urls {
+                self.emit(
+                    path,
+                    kind,
+                    "link-destination-dropped",
+                    LossSeverity::Dropped,
+                    LossCategory::Element,
+                    format!(
+                        "the {target} writer drops the link destination {url} and keeps only its text"
+                    ),
+                    Some(url.clone()),
+                    Some(&url),
+                );
+            }
+        }
+        let preview = preview(text);
+        let (code, severity, message) = match (shown, block) {
+            (HtmlShown::Complete, _) => return,
+            (HtmlShown::Partial, true) => (
+                "raw-block-degraded",
+                LossSeverity::Degraded,
+                format!("the {target} writer shows only a part of a raw {format} block: {preview}"),
+            ),
+            (HtmlShown::Partial, false) => (
+                "raw-inline-degraded",
+                LossSeverity::Degraded,
+                format!("the {target} writer shows only a part of raw {format} text: {preview}"),
+            ),
+            (_, true) => (
+                "raw-block-dropped",
+                LossSeverity::Dropped,
+                format!("the {target} writer drops a raw {format} block: {preview}"),
+            ),
+            (_, false) => (
+                "raw-inline-dropped",
+                LossSeverity::Dropped,
+                format!("the {target} writer drops raw {format} text: {preview}"),
+            ),
+        };
+        let category = LossCategory::RawContent;
+        let subject = Some(format.to_owned());
+        self.emit(
+            path,
+            kind,
+            code,
+            severity,
+            category,
+            message,
+            subject,
+            Some(text),
+        );
+    }
+
     fn metadata(
         &mut self,
         meta: &std::collections::BTreeMap<weavon_ast::Text, weavon_ast::MetaValue>,
@@ -170,7 +283,8 @@ impl Walker<'_> {
         let target = self.target;
         for key in meta.keys() {
             if self.profile.metadata == MetadataSupport::StandardOnly
-                && is_standard_metadata_key(key)
+                && (is_standard_metadata_key(key)
+                    || target == "embedded" && is_embedded_pdf_metadata_key(key))
             {
                 continue;
             }
@@ -193,24 +307,7 @@ impl Walker<'_> {
         let kind = node.kind();
         match node {
             NodeRef::Block(block) => match block {
-                Block::RawBlock(raw) => {
-                    let format = raw.0.as_str();
-                    if !keeps_raw(target, self.profile.raw, format) {
-                        self.emit(
-                            path,
-                            kind,
-                            "raw-block-dropped",
-                            LossSeverity::Dropped,
-                            LossCategory::RawContent,
-                            format!(
-                                "the {target} writer drops a raw {format} block: {}",
-                                preview(&raw.1)
-                            ),
-                            Some(format.to_owned()),
-                            Some(&raw.1),
-                        );
-                    }
-                }
+                Block::RawBlock(raw) => self.raw(path, kind, raw.0.as_str(), &raw.1, true),
                 Block::Header(header) => {
                     let attr = &header.1;
                     let auto_id = !attr.id.is_empty()
@@ -288,24 +385,7 @@ impl Walker<'_> {
 
     fn inline(&mut self, path: &NodePath, kind: NodeKind, inline: &Inline, target: &str) {
         match inline {
-            Inline::RawInline(raw) => {
-                let format = raw.0.as_str();
-                if !keeps_raw(target, self.profile.raw, format) {
-                    self.emit(
-                        path,
-                        kind,
-                        "raw-inline-dropped",
-                        LossSeverity::Dropped,
-                        LossCategory::RawContent,
-                        format!(
-                            "the {target} writer drops raw {format} text: {}",
-                            preview(&raw.1)
-                        ),
-                        Some(format.to_owned()),
-                        Some(&raw.1),
-                    );
-                }
-            }
+            Inline::RawInline(raw) => self.raw(path, kind, raw.0.as_str(), &raw.1, false),
             Inline::Span(span) => self.attributes(path, kind, &span.0, "Span"),
             Inline::Link(link) => {
                 self.attributes(path, kind, &link.0, "Link");
@@ -632,6 +712,55 @@ fn is_standard_metadata_key(key: &str) -> bool {
             | "reference-section-title"
             | "link-citations"
             | "suppress-bibliography"
+    )
+}
+
+/// Returns `true` for a metadata field that the embedded PDF engine reads
+/// as a setting.
+fn is_embedded_pdf_metadata_key(key: &str) -> bool {
+    matches!(
+        key,
+        "pdf-align"
+            | "pdf-bates"
+            | "pdf-columns"
+            | "pdf-css"
+            | "pdf-fallback"
+            | "pdf-font"
+            | "pdf-microtype"
+            | "pdf-notes"
+            | "notes"
+            | "endnotes"
+            | "pdf-preset"
+            | "pdf-standard"
+            | "pdf-watermark"
+            | "mainfont"
+            | "monofont"
+            | "CJKmainfont"
+            | "papersize"
+            | "geometry"
+            | "margin"
+            | "fontsize"
+            | "pagestyle"
+            | "header-includes"
+            | "columns"
+            | "microtype"
+            | "protrusion"
+            | "expansion"
+            | "font-expansion"
+            | "hyphenate"
+            | "hyphens"
+            | "text-align"
+            | "line-break"
+            | "word-break"
+            | "text-autospace"
+            | "text-spacing-trim"
+            | "hanging-punctuation"
+            | "toc"
+            | "table-of-contents"
+            | "toc-depth"
+            | "number-sections"
+            | "numbersections"
+            | "weavon-suppress-title"
     )
 }
 

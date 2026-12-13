@@ -245,7 +245,11 @@ impl W<'_> {
                 literal("[") + inner + literal("]")
             };
         }
-        let attrs = if has_attrs { attr_doc(attr) } else { empty() };
+        let attrs = if has_attrs {
+            self.attr_doc(attr)
+        } else {
+            empty()
+        };
         literal("[") + inner + literal("](") + destination(target) + literal(")") + attrs
     }
 
@@ -263,7 +267,7 @@ impl W<'_> {
         let attr_key = if attr.is_empty() {
             Text::default()
         } else {
-            attr_text(attr)
+            self.attr_text(attr)
         };
         let key = (target.url.clone(), target.title.clone(), attr_key);
         let key_hash = self.hash_value((key.0.as_str(), key.1.as_str(), key.2.as_str()));

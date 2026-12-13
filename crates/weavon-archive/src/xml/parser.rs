@@ -10,39 +10,30 @@ use weavon_core::shared::xml_scan::{self, AttributeNames, Attributes, Kind, Scan
 
 use super::chars::{first_invalid_xml_char, is_valid_xml_char, is_xml_whitespace};
 use super::{
-    ATTR_BYTES, DomCharge, INITIAL_ATTR_RESERVE_MAX, LINEAR_ATTR_CHECK_MAX, MAX_ENTITY_DEPTH,
-    NODE_BYTES, NS_DECL_BYTES, PiCallback, QName, SHARED_STR_BYTES, XML_NS_URI, XmlElement,
-    XmlError, XmlLimits, XmlNode, XmlOptions, XmlPos, check_xmlns_binding, count_unquoted_eq,
-    syntax_at,
+    ATTR_BYTES, DomCharge, ExternalEntities, INITIAL_ATTR_RESERVE_MAX, LINEAR_ATTR_CHECK_MAX,
+    MAX_ENTITY_DEPTH, NODE_BYTES, NS_DECL_BYTES, PiCallback, QName, SHARED_STR_BYTES, XML_NS_URI,
+    XmlBudget, XmlElement, XmlError, XmlLimits, XmlNode, XmlOptions, XmlParseError, XmlPos,
+    check_xmlns_binding, count_unquoted_eq, syntax_at,
 };
 
 mod doctype;
 
 pub(super) fn parse_nodes(
     input: &str,
-    limits: &XmlLimits,
+    budget: &XmlBudget,
     options: XmlOptions,
     fragment: bool,
     on_pi: Option<PiCallback<'_>>,
     default_namespaces: &[(&str, &str)],
-) -> Result<Vec<XmlNode>, XmlError> {
+) -> Result<Vec<XmlNode>, XmlParseError> {
     if let Some((idx, ch)) = first_invalid_xml_char(input) {
-        return Err(syntax_at(
-            input,
-            idx..idx + ch.len_utf8(),
-            "invalid XML 1.0 character",
-        ));
+        return Err(syntax_at(input, idx..idx + ch.len_utf8(), "invalid XML 1.0 character").into());
     }
-    let mut parser = Parser::new(
-        input,
-        limits.clone(),
-        options,
-        fragment,
-        on_pi,
-        default_namespaces,
-    );
-    parser.parse_stream(input, 0, None)?;
-    limits.commit(parser.dom.used());
+    let mut parser = Parser::new(input, budget, options, fragment, on_pi, default_namespaces);
+    if let Err(error) = parser.parse_stream(input, 0, None) {
+        return Err(parser.external_reference(error));
+    }
+    budget.commit(parser.dom.used());
     Ok(parser.nodes)
 }
 
@@ -60,6 +51,7 @@ type NsBindings = Vec<(Option<Arc<str>>, Vec<Arc<str>>)>;
 struct Parser<'a, 'pi> {
     root_input: &'a str,
     limits: XmlLimits,
+    external_entities: ExternalEntities,
     options: XmlOptions,
     stack: Vec<OpenElement>,
     /// The children of all open elements, the innermost last. A closed
@@ -74,7 +66,7 @@ struct Parser<'a, 'pi> {
     interned: Vec<Arc<str>>,
     entities: BTreeMap<Text, Text>,
     external_system_ids: BTreeMap<Text, Text>,
-    /// The parameter entities under [`ExternalEntities::Refuse`](super::ExternalEntities::Refuse): the system
+    /// The parameter entities under [`ExternalEntities::Refuse`]: the system
     /// identifier of an external one, `None` for an internal one.
     parameter_entities: BTreeMap<Text, Option<Text>>,
     entity_bytes: usize,
@@ -91,16 +83,16 @@ struct Parser<'a, 'pi> {
 impl<'a, 'pi> Parser<'a, 'pi> {
     fn new(
         root_input: &'a str,
-        limits: XmlLimits,
+        budget: &XmlBudget,
         options: XmlOptions,
         fragment: bool,
         on_pi: Option<PiCallback<'pi>>,
         default_namespaces: &[(&str, &str)],
     ) -> Self {
-        let dom = DomCharge::new(&limits);
         let mut parser = Self {
             root_input,
-            limits,
+            limits: budget.limits,
+            external_entities: budget.external_entities,
             options,
             stack: Vec::new(),
             pending: Vec::new(),
@@ -114,7 +106,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             external_system_ids: BTreeMap::new(),
             parameter_entities: BTreeMap::new(),
             entity_bytes: 0,
-            dom,
+            dom: DomCharge::new(budget),
             expanding: Vec::new(),
             seen_doctype: false,
             ns_generation: 0,
@@ -176,20 +168,32 @@ impl<'a, 'pi> Parser<'a, 'pi> {
     }
 
     fn unknown_entity(&self, span: &Range<usize>, name: &str) -> XmlError {
-        let start = XmlPos::at(self.root_input, span.start);
-        let end = XmlPos::at(self.root_input, span.end);
-        match self.external_system_ids.get(name) {
-            Some(system_id) => XmlError::ExternalEntity {
+        XmlError::UnknownEntity {
+            start: XmlPos::at(self.root_input, span.start),
+            end: XmlPos::at(self.root_input, span.end),
+            name: Text::from(name),
+        }
+    }
+
+    /// Returns `error` as a reference to an external entity when it is an
+    /// unknown entity whose name the DTD declares as external. A name after
+    /// `%` is a parameter entity.
+    fn external_reference(&self, error: XmlError) -> XmlParseError {
+        let XmlError::UnknownEntity { start, end, name } = error else {
+            return error.into();
+        };
+        let system_id = match name.strip_prefix('%') {
+            Some(parameter) => self.parameter_entities.get(parameter).cloned().flatten(),
+            None => self.external_system_ids.get(&*name).cloned(),
+        };
+        match system_id {
+            Some(system_id) => XmlParseError::ExternalEntity {
                 start,
                 end,
-                name: Text::from(name),
-                system_id: system_id.clone(),
+                name,
+                system_id,
             },
-            None => XmlError::UnknownEntity {
-                start,
-                end,
-                name: Text::from(name),
-            },
+            None => XmlError::UnknownEntity { start, end, name }.into(),
         }
     }
 
@@ -362,7 +366,7 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                     return Err(self.syntax_span(span.clone(), msg));
                 }
                 let uri = self.intern(&value)?;
-                self.dom.charge(NS_DECL_BYTES)?;
+                self.dom.charge_nodes(1, NS_DECL_BYTES)?;
                 self.push_ns(None, Arc::clone(&uri));
                 bound_prefixes.push(None);
                 self.ns_generation += 1;
@@ -373,14 +377,14 @@ impl<'a, 'pi> Parser<'a, 'pi> {
                 }
                 let p = self.intern(prefix)?;
                 let uri = self.intern(&value)?;
-                self.dom.charge(NS_DECL_BYTES)?;
+                self.dom.charge_nodes(1, NS_DECL_BYTES)?;
                 self.push_ns(Some(Arc::clone(&p)), Arc::clone(&uri));
                 bound_prefixes.push(Some(Arc::clone(&p)));
                 self.ns_generation += 1;
                 ns_decls.push((Some(p), uri));
             } else {
                 self.dom
-                    .charge(ATTR_BYTES + key.len().saturating_add(value.len()))?;
+                    .charge_nodes(1, ATTR_BYTES + key.len().saturating_add(value.len()))?;
                 if attrs.capacity() == 0 {
                     attrs.reserve_exact(attr_bound.min(INITIAL_ATTR_RESERVE_MAX));
                 }
@@ -394,7 +398,8 @@ impl<'a, 'pi> Parser<'a, 'pi> {
         }
 
         let elem_name = self.resolve_qname(raw_name, span)?;
-        self.dom.charge(NODE_BYTES + elem_name.local.len())?;
+        self.dom
+            .charge_nodes(1, NODE_BYTES + elem_name.local.len())?;
         for (name, _) in &mut attrs {
             self.resolve_attr_qname(name, span)?;
         }
@@ -470,8 +475,10 @@ impl<'a, 'pi> Parser<'a, 'pi> {
             return Err(self.syntax_span(span.clone(), "character data outside root element"));
         }
         let adding_node = !matches!(self.last_child(), Some(XmlNode::Text(_)));
-        self.dom
-            .charge(usize::from(adding_node) * NODE_BYTES + text.len())?;
+        self.dom.charge_nodes(
+            usize::from(adding_node),
+            usize::from(adding_node) * NODE_BYTES + text.len(),
+        )?;
         if let Some(XmlNode::Text(prev)) = self.last_child() {
             prev.push_str(text);
         } else {

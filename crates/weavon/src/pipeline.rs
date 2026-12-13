@@ -21,7 +21,7 @@
 
 use weavon_ast::{Pandoc, drop_deep};
 use weavon_core::{
-    CompatMode, Context, Error, Extension, FormatSpec, Output, ProgressEvent, Reader,
+    CompatMode, Context, Error, Extension, FormatId, FormatSpec, Output, ProgressEvent, Reader,
     ReaderOptions, Result, Source, SourceMap, Sources, Stage, WriterOptions,
 };
 
@@ -154,7 +154,10 @@ pub fn convert_bytes(
     let previous = context.preserve_office_shadow();
     if mode.is_native() {
         context.set_preserve_office_shadow(
-            matches!(from_spec.name.as_str(), "docx" | "pptx") && from_spec.name == to_spec.name,
+            matches!(
+                FormatId::from_name(from_spec.name.as_str()),
+                Some(FormatId::Docx | FormatId::Pptx)
+            ) && from_spec.name == to_spec.name,
         );
     }
     let result = convert_with_formats(bytes, source_name, options, context, from_spec, to_spec);
@@ -198,13 +201,14 @@ fn convert_with_formats(
             if mode.is_native() && context.source_map().is_empty() {
                 *context.source_map_mut() = SourceMap::from_sources(&sources);
             }
-            if mode.is_native() && options.main_content && from == "html" {
+            if mode.is_native() && options.main_content && from == FormatId::Html {
                 formats::read_html_main_content(&sources, &reader_options, context)?
             } else {
                 reader.read(&sources, &reader_options, context)?
             }
         }
     };
+    let read_blocks = (!context.span_table().is_empty()).then(|| doc.blocks.clone());
     // A failed step drops the tree without recursion, as a deep tree can
     // overflow the stack in the normal recursive drop.
     let mut transform_and_write = || -> Result<_> {
@@ -256,11 +260,14 @@ fn convert_with_formats(
                 };
                 resolve_crossrefs(&mut doc, &crossref, context)?;
             }
-            if options.clean || to_spec.name == "llm-markdown" {
+            if options.clean || to_spec.name == FormatId::LlmMarkdown {
                 clean_ast_for_llm(&mut doc, options.base_url.as_deref());
             } else if let Some(base) = &options.base_url {
                 resolve_relative_urls(&mut doc, base);
             }
+        }
+        if let Some(read_blocks) = &read_blocks {
+            context.span_table_mut().follow(read_blocks, &doc.blocks);
         }
         context.report_progress(&ProgressEvent::new(Stage::Write));
         context.check_deadline()?;
@@ -274,7 +281,11 @@ fn convert_with_formats(
         let output = writer.write(&doc, &writer_options, context)?;
         Ok((output, included_files))
     };
-    match transform_and_write() {
+    let result = transform_and_write();
+    if let Some(read_blocks) = read_blocks {
+        drop_deep(read_blocks);
+    }
+    match result {
         Ok((output, included_files)) => Ok(PipelineResult {
             output,
             document: doc,
@@ -340,7 +351,7 @@ pub fn read_bytes(
                 text: weavon_core::shared::text_from(&text),
             }]);
             *context.source_map_mut() = SourceMap::from_sources(&sources);
-            let document = if main_content && spec.name == "html" {
+            let document = if main_content && spec.name == FormatId::Html {
                 formats::read_html_main_content(&sources, &options, context)?
             } else {
                 reader.read(&sources, &options, context)?
@@ -348,6 +359,7 @@ pub fn read_bytes(
             (document, Some(text))
         }
     };
+    let read_blocks = (!context.span_table().is_empty()).then(|| document.blocks.clone());
     if options.extensions.contains(Extension::XCrossref) {
         let crossref = CrossrefOptions {
             chapters: chapters_from_meta(&document.meta),
@@ -357,6 +369,11 @@ pub fn read_bytes(
     }
     if clean {
         clean_ast_for_llm(&mut document, None);
+    }
+    if let Some(read_blocks) = read_blocks {
+        context
+            .span_table_mut()
+            .follow(&read_blocks, &document.blocks);
     }
     Ok(ReadDocument { document, text })
 }
@@ -385,7 +402,10 @@ fn decode(bytes: &[u8], name: &str) -> Result<String> {
 
 #[cfg(all(test, feature = "format-office", feature = "format-markdown"))]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(
+        clippy::unwrap_used,
+        reason = "a failed step stops the test with a panic"
+    )]
 
     use std::sync::Arc;
 
@@ -489,7 +509,10 @@ mod tests {
 
 #[cfg(all(test, feature = "format-markdown", feature = "format-html"))]
 mod crlf_tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(
+        clippy::unwrap_used,
+        reason = "a failed step stops the test with a panic"
+    )]
 
     use weavon_ast::Block;
 
@@ -529,5 +552,56 @@ mod crlf_tests {
             read.document.blocks.as_slice(),
             [Block::Header(h1), Block::Header(h2)] if h1.0 == 1 && h2.0 == 3
         ));
+    }
+}
+
+#[cfg(all(test, feature = "format-markdown"))]
+mod span_tests {
+    #![allow(clippy::unwrap_used, reason = "test fixtures")]
+
+    use weavon_core::PureHost;
+
+    use super::*;
+
+    /// Returns the path and the source text of each span of `context`.
+    fn spans(context: &Context, source: &str) -> Vec<String> {
+        context
+            .span_table()
+            .iter()
+            .map(|(path, entry)| format!("{path} {}", &source[entry.span.range()]))
+            .collect()
+    }
+
+    #[test]
+    fn each_span_stays_with_its_node_when_an_include_adds_blocks() {
+        let mut host = PureHost::sandboxed();
+        host.files
+            .insert("part.md".into(), b"One\n\nTwo\n".to_vec());
+        let mut context = Context::new(Box::new(host));
+        context.set_track_source_spans(true);
+        let mut options = PipelineOptions::new(CompatMode::Native, "markdown");
+        options.from = Some("markdown".into());
+        options.enable_include = true;
+        let source = "::: {.include file=\"part.md\"}\n:::\n\nAfter *x*\n";
+        let result = convert_bytes(source.as_bytes(), Some("main.md"), &options, &mut context);
+        assert_eq!(result.unwrap().document.blocks.len(), 3);
+        assert_eq!(spans(&context, source), ["/2 After *x*", "/2/2 *x*"]);
+    }
+
+    #[test]
+    fn each_span_stays_with_its_node_when_clean_removes_blocks() {
+        let mut context = Context::pure();
+        context.set_track_source_spans(true);
+        let source = "<!-- note -->\n\nAfter *x*\n";
+        let read = read_bytes(
+            source.as_bytes(),
+            "doc.md",
+            Some("markdown"),
+            false,
+            true,
+            &mut context,
+        );
+        assert_eq!(read.unwrap().document.blocks.len(), 1);
+        assert_eq!(spans(&context, source), ["/0 After *x*", "/0/2 *x*"]);
     }
 }

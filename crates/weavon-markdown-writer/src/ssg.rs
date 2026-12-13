@@ -6,7 +6,7 @@
 
 use weavon_ast::callout::{Callout, CalloutCollapse, CalloutKind};
 use weavon_ast::{Block, Pandoc, Text};
-use weavon_core::{Context, Extension, Extensions, Result, WriterOptions};
+use weavon_core::{Context, Extension, Extensions, FormatId, Result, WriterOptions};
 use weavon_layout::{Doc, blankline, chomp, cr, literal, nest};
 
 use crate::inlines::longest_run;
@@ -30,12 +30,12 @@ pub enum SsgDialect {
 impl SsgDialect {
     /// Reads a dialect name, for example `docusaurus-mdx` or `mkdocs`.
     pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "docusaurus-mdx" | "docusaurus" => SsgDialect::DocusaurusMdx,
-            "mkdocs-md" | "mkdocs" => SsgDialect::MkDocsMaterial,
-            "hugo-md" | "hugo" => SsgDialect::Hugo,
-            "starlight-md" | "starlight" => SsgDialect::AstroStarlight,
-            "myst-md" | "myst" => SsgDialect::Myst,
+        Some(match (FormatId::from_name(name), name) {
+            (Some(FormatId::DocusaurusMdx), _) | (_, "docusaurus") => SsgDialect::DocusaurusMdx,
+            (Some(FormatId::MkdocsMd), _) | (_, "mkdocs") => SsgDialect::MkDocsMaterial,
+            (Some(FormatId::HugoMd), _) | (_, "hugo") => SsgDialect::Hugo,
+            (Some(FormatId::StarlightMd), _) | (_, "starlight") => SsgDialect::AstroStarlight,
+            (Some(FormatId::MystMd), _) | (_, "myst") => SsgDialect::Myst,
             _ => return None,
         })
     }

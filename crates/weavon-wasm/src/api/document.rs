@@ -6,8 +6,8 @@ use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl};
 use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::drop_deep;
 use weavon_core::{
-    CompatMode, Context, DiagnosticFormat, Extension, Output, WriterOptions, render_human,
-    render_json, render_sarif,
+    CompatMode, Context, DiagnosticFormat, Extension, FormatId, Output, WriterOptions,
+    render_human, render_json, render_sarif,
 };
 
 use super::pipeline::{pdf_available, write_pdf};
@@ -72,13 +72,15 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
     check_input("old", request.old.as_bytes())?;
     check_input("new", request.new.as_bytes())?;
     let to = request.to.as_deref().unwrap_or("criticmarkup");
-    let (writer, extra) = match to {
-        "criticmarkup" => (None, None),
-        "html" | "html5" => (Some("html"), None),
-        "markdown" | "md" => (Some("markdown"), Some(Extension::XCriticmarkup)),
-        "docx" => (Some("docx"), None),
-        "json" => (Some("json"), None),
-        "pdf" => {
+    let (writer, extra) = match (FormatId::from_name(to), to) {
+        (_, "criticmarkup") => (None, None),
+        (Some(FormatId::Html | FormatId::Html5), _) => (Some("html"), None),
+        (Some(FormatId::Markdown), _) | (_, "md") => {
+            (Some("markdown"), Some(Extension::XCriticmarkup))
+        }
+        (Some(FormatId::Docx), _) => (Some("docx"), None),
+        (Some(FormatId::Json), _) => (Some("json"), None),
+        (Some(FormatId::Pdf), _) => {
             pdf_available()?;
             (Some("pdf"), None)
         }
@@ -118,7 +120,7 @@ fn diff_request(request: DiffRequest) -> Result<Vec<u8>, Failure> {
     // colored, underlined and struck-through text.
     let output = match writer {
         None => Ok(Output::Text(render_criticmarkup_diff(&document).into())),
-        Some("pdf") => {
+        Some(name) if name == FormatId::Pdf => {
             let mut options = WriterOptions::default();
             options.native_features = true;
             write_pdf(&document, &options, &mut context).map(Output::Binary)

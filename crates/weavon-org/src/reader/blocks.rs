@@ -1,15 +1,22 @@
+mod boundaries;
+mod greater;
+mod sections;
+
 use weavon_ast::SortCold as _;
 
 use crate::CrateResult as Result;
-use weavon_ast::{Attr, Block, Caption, Format, Inline, ListAttributes, MetaValue};
+use weavon_ast::{Attr, Block, Format, Inline, MetaValue};
 use weavon_core::Extension;
-use weavon_core::shared::auto_identifier;
 
 use super::Parser;
-use super::directives::{Affiliated, attributes, block_parameters, directive, words};
+use super::directives::{Affiliated, block_parameters, directive};
 use super::lists::{ItemTightness, marker};
 use super::tables::grid_table_len;
-use crate::shared::code_line;
+
+pub(super) use self::boundaries::Boundaries;
+use self::greater::{code_attributes, raw_org, result_range};
+pub(super) use self::greater::{language, silent_greater_block};
+use self::sections::{heading_properties, planning_block, property};
 
 pub(super) fn heading(line: &str) -> Option<(i64, &str)> {
     let title = line.trim_start_matches('*');
@@ -176,204 +183,28 @@ fn lookup_pos(entries: &[(usize, usize)], pos: usize) -> Option<usize> {
         .map(|i| entries[i].1)
 }
 
-/// The list that is open while `Boundaries::note_end` reads a definition.
-struct OpenList {
-    indent: usize,
-    on_marker_line: bool,
+struct SourceWalk<'t> {
+    output: Vec<Block>,
+    index: usize,
+    excluded: Option<i64>,
+    selection: Option<Vec<bool>>,
+    selected: bool,
+    step_start: usize,
+    step_len: usize,
+    tightness: Option<(&'t mut ItemTightness, usize)>,
 }
 
-pub(super) struct Boundaries {
-    ends: Vec<(usize, usize)>,
-    drawers: Vec<Option<usize>>,
-    latex: Vec<(usize, usize)>,
-    dynamic: Vec<(usize, usize)>,
-}
-
-impl Boundaries {
-    pub(super) fn new(lines: &[&str]) -> Self {
-        let mut next_end: Vec<(String, usize)> = Vec::new();
-        let mut ends = Vec::new();
-        let mut drawers = vec![None; lines.len()];
-        let mut end_drawer = None;
-        let mut latex = Vec::new();
-        let mut latex_ends: Vec<(&str, usize)> = Vec::new();
-        let mut dynamic = Vec::new();
-        let mut dynamic_close = None;
-        for (index, line) in lines.iter().enumerate().rev() {
-            let bytes = line.as_bytes();
-            let start = bytes
-                .iter()
-                .position(|&b| b != b' ' && b != b'\t')
-                .unwrap_or(bytes.len());
-            let trimmed = weavon_core::shared::str_from(line, start).trim();
-            let trimmed = note_definition(trimmed).map_or(trimmed, |(_, body)| body.trim());
-            if trimmed.is_empty() {
-                continue;
-            }
-            let first = trimmed.as_bytes()[0];
-            if first == b'#' {
-                if dynamic_end(trimmed) {
-                    dynamic_close = Some(index);
-                } else if dynamic_block(trimmed).is_some()
-                    && let Some(end) = dynamic_close
-                {
-                    dynamic.push((index, end));
-                }
-                if let Some((name, _)) = block_mark(trimmed, "#+end_") {
-                    let lower = name.to_ascii_lowercase();
-                    if let Some((_, existing)) = next_end.iter_mut().find(|(k, _)| *k == lower) {
-                        *existing = index;
-                    } else {
-                        next_end.push((lower, index));
-                    }
-                } else if let Some((name, args)) = block_mark(trimmed, "#+begin_")
-                    && (!name.eq_ignore_ascii_case("export") || !args.is_empty())
-                    && let Some(&(_, end)) =
-                        next_end.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
-                {
-                    ends.push((index, end));
-                }
-            }
-            // A LaTeX block ends with a line whose `\\end{NAME}` has no text after it.
-            if trimmed.ends_with('}')
-                && let Some(offset) = trimmed.rfind("\\end{")
-                && let Some(env) = latex_name(weavon_core::shared::str_from(trimmed, offset + 5))
-                && offset + 5 + env.len() + 1 == trimmed.len()
-            {
-                if let Some((_, existing)) = latex_ends.iter_mut().find(|(k, _)| *k == env) {
-                    *existing = index;
-                } else {
-                    latex_ends.push((env, index));
-                }
-            }
-            if first == b'\\'
-                && let Some(env) = latex_env(trimmed)
-                && let Some(&(_, end)) = latex_ends.iter().find(|(k, _)| *k == env)
-            {
-                latex.push((index, end));
-            }
-            if first == b':'
-                && let Some(name) = drawer(trimmed)
-            {
-                drawers[index] = end_drawer;
-                if name.eq_ignore_ascii_case("end") {
-                    end_drawer = Some(index);
-                }
-            }
+impl SourceWalk<'_> {
+    fn push_step(&mut self) {
+        if let Some((ref mut tightness, base)) = self.tightness
+            && self.output.len() > self.step_len
+        {
+            tightness.push_blocks(
+                base + self.step_start,
+                base + self.index,
+                &self.output[self.step_len..],
+            );
         }
-        ends.reverse();
-        latex.reverse();
-        dynamic.reverse();
-        Self {
-            ends,
-            drawers,
-            latex,
-            dynamic,
-        }
-    }
-
-    pub(super) fn block_end(&self, index: usize) -> Option<usize> {
-        lookup_pos(&self.ends, index)
-    }
-
-    pub(super) fn closes_opaque_block(&self, index: usize) -> bool {
-        self.ends
-            .iter()
-            .chain(&self.latex)
-            .chain(&self.dynamic)
-            .any(|&(_, end)| end == index)
-            || self.drawers.contains(&Some(index))
-    }
-
-    pub(super) fn opaque_end(&self, index: usize) -> Option<usize> {
-        self.block_end(index)
-            .or(self.drawers[index])
-            .or_else(|| lookup_pos(&self.latex, index))
-            .or_else(|| lookup_pos(&self.dynamic, index))
-    }
-
-    pub(super) fn headings<'a>(
-        &self,
-        lines: &'a [&'a str],
-    ) -> impl Iterator<Item = (usize, i64, &'a str)> {
-        let mut index = 0;
-        std::iter::from_fn(move || {
-            while let Some(line) = lines.get(index) {
-                let position = index;
-                index = self.opaque_end(index).unwrap_or(index) + 1;
-                if let Some((level, title)) = heading(line) {
-                    return Some((position, level, title));
-                }
-            }
-            None
-        })
-    }
-
-    /// Returns the index after the footnote definition that starts at
-    /// `lines[start]`. In Pandoc, two blank lines end a definition, unless a
-    /// list or a grid table before them takes them. A list takes all of them,
-    /// but only two after an item that is its marker line alone.
-    pub(super) fn note_end(&self, lines: &[&str], start: usize, fancy: bool) -> usize {
-        let blank_lines = |index| {
-            let rest = lines.get(index..).unwrap_or_default();
-            rest.iter()
-                .take_while(|line| line.trim().is_empty())
-                .count()
-        };
-        let marker_line = |indent| OpenList {
-            indent,
-            on_marker_line: true,
-        };
-        let body = lines
-            .get(start)
-            .and_then(|line| note_definition(line))
-            .map_or("", |(_, body)| body);
-        let mut list: Option<OpenList> = None;
-        let mut index = start;
-        while let Some(&source) = lines.get(index) {
-            let line = if index == start { body } else { source };
-            if index > start && (heading(line).is_some() || note_definition(line).is_some()) {
-                break;
-            }
-            let blank = blank_lines(index);
-            if blank > 0 {
-                if blank > 1 {
-                    match &list {
-                        None => break,
-                        Some(open) if open.on_marker_line && blank > 2 => break,
-                        Some(open) if open.on_marker_line => list = None,
-                        Some(_) => {}
-                    }
-                }
-                index += blank;
-                continue;
-            }
-            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-            list = match list {
-                Some(open) if indent > open.indent => Some(OpenList {
-                    on_marker_line: false,
-                    ..open
-                }),
-                _ => marker(line, fancy).map(|item| marker_line(item.indent)),
-            };
-            if let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default()) {
-                index += count;
-                index += blank_lines(index);
-                continue;
-            }
-            if let Some(end) = self
-                .block_end(index)
-                .or_else(|| lookup_pos(&self.dynamic, index))
-            {
-                index = end + 1;
-                if list.is_none() && blank_lines(index) > 0 {
-                    break;
-                }
-                continue;
-            }
-            index = self.opaque_end(index).unwrap_or(index) + 1;
-        }
-        index
     }
 }
 
@@ -464,77 +295,34 @@ impl Parser<'_> {
         depth: usize,
         filter: bool,
         final_plain: bool,
-        mut tightness: Option<(&mut ItemTightness, usize)>,
+        tightness: Option<(&mut ItemTightness, usize)>,
         in_list_item_body: bool,
     ) -> Result<Vec<Block>> {
         self.check_depth(depth)?;
-        let mut output = Vec::new();
-        let mut index = start_index;
-        let mut excluded = None;
         let selection = filter.then(|| self.selected_headings(lines, boundaries));
         let leading = (depth == 0)
             .then(|| lines.iter().position(|line| !comment(line)))
             .flatten();
-        let mut selected = selection.is_none();
-        let mut step_start = start_index;
-        let mut step_len = 0;
-        while let Some(&line) = lines.get(index) {
-            if let Some((ref mut tightness, base)) = tightness
-                && output.len() > step_len
-            {
-                tightness.push_blocks(base + step_start, base + index, &output[step_len..]);
-            }
-            step_start = index;
-            step_len = output.len();
+        let mut walk = SourceWalk {
+            output: Vec::new(),
+            index: start_index,
+            excluded: None,
+            selected: selection.is_none(),
+            selection,
+            step_start: start_index,
+            step_len: 0,
+            tightness,
+        };
+        while let Some(&line) = lines.get(walk.index) {
+            walk.push_step();
+            walk.step_start = walk.index;
+            walk.step_len = walk.output.len();
             if let Some((level, title)) = heading(line) {
-                if excluded.is_some_and(|old| level > old) {
-                    index += 1;
-                    continue;
-                }
-                excluded = None;
-                let (text, tags) = heading_tags(title);
-                if text == "COMMENT"
-                    || text.starts_with("COMMENT ")
-                    || tags
-                        .iter()
-                        .any(|tag| self.exclude.iter().any(|excluded| excluded == tag))
-                    || (tags.contains(&"ARCHIVE") && self.setting("arch", "headline") == "nil")
-                {
-                    excluded = Some(level);
-                    index += 1;
-                    continue;
-                }
-                selected = selection.as_ref().is_none_or(|entries| entries[index]);
-                if !selected {
-                    index += 1;
-                    continue;
-                }
-                index += 1;
-                let planning = lines
-                    .get(index)
-                    .map_or_else(Vec::new, |line| planning_entries(line));
-                index += usize::from(!planning.is_empty());
-                let mut attr = Attr::default();
-                if lines
-                    .get(index)
-                    .and_then(|line| drawer(line))
-                    .is_some_and(|name| name.eq_ignore_ascii_case("properties"))
-                    && let Some(end) = boundaries.drawers[index]
-                {
-                    attr = heading_properties(lines.get(index + 1..end).unwrap_or_default());
-                    index = end + 1;
-                }
-                output.push(self.header(level, text, &tags, attr, depth)?);
-                if !planning.is_empty() && self.setting("p", "nil") == "t" {
-                    output.push(planning_block(planning));
-                }
-                if tags.contains(&"ARCHIVE") && self.setting("arch", "headline") == "headline" {
-                    excluded = Some(level);
-                }
+                self.heading_line(&mut walk, lines, boundaries, level, title, depth)?;
                 continue;
             }
-            if excluded.is_some() || (!selected && directive(line).is_none()) {
-                index = boundaries.opaque_end(index).unwrap_or(index) + 1;
+            if walk.excluded.is_some() || (!walk.selected && directive(line).is_none()) {
+                walk.index = boundaries.opaque_end(walk.index).unwrap_or(walk.index) + 1;
                 continue;
             }
             // A comment line and a fixed-width line need a newline, so the
@@ -542,299 +330,460 @@ impl Parser<'_> {
             if self.is_unterminated_last_line(line)
                 && (comment_with_text(line) || fixed(line).is_some())
             {
-                output.push(Block::Plain(self.inlines(line.trim(), depth + 1)?));
-                index += 1;
+                walk.output
+                    .push(Block::Plain(self.inlines(line.trim(), depth + 1)?));
+                walk.index += 1;
                 continue;
             }
             if line.trim().is_empty() || (comment(line) && !self.is_unterminated_include_end(line))
             {
-                index += 1;
+                walk.index += 1;
                 continue;
             }
             if note_definition(line).is_some() {
-                let end = boundaries.note_end(lines, index, self.enabled(Extension::FancyLists));
-                index += 1;
-                while index < end {
-                    if let Some((key, value)) = directive(lines.get(index).copied().unwrap_or(""))
-                        && super::directives::document_directive(key)
-                    {
-                        self.keyword(lines[index], key, value, depth, index + 1)?;
-                    }
-                    index = boundaries.opaque_end(index).unwrap_or(index) + 1;
-                }
+                self.note_lines(&mut walk, lines, boundaries, depth)?;
                 continue;
             }
-            let start = index;
+            let start = walk.index;
             let mut affiliated = Affiliated::default();
-            while lines.get(index).is_some_and(|line| affiliated.read(line)) {
-                index += 1;
+            while lines
+                .get(walk.index)
+                .is_some_and(|line| affiliated.read(line))
+            {
+                walk.index += 1;
             }
-            let Some(&line) = lines.get(index) else {
-                output.extend(
+            let Some(&line) = lines.get(walk.index) else {
+                walk.output.extend(
                     lines
-                        .get(start..index)
+                        .get(start..walk.index)
                         .unwrap_or_default()
                         .iter()
                         .map(|line| raw_org(line)),
                 );
                 break;
             };
-            // In Pandoc, the first line of a block body inside a bullet or
-            // ordered item cannot start a table. Keywords before a table in
-            // that position stay raw blocks.
-            let first_element = in_list_item_body && start == 0;
-            let table_start = !(first_element && start == index);
-            let no_keywords = Affiliated::default();
-            if table_start
-                && let Some(count) = grid_table_len(lines.get(index..).unwrap_or_default())
-            {
-                if first_element {
-                    output.extend(lines[start..index].iter().map(|line| raw_org(line)));
-                }
-                output.push(self.grid_table(
-                    lines.get(index..index + count).unwrap_or_default(),
-                    if first_element {
-                        &no_keywords
-                    } else {
-                        &affiliated
-                    },
-                    depth,
-                )?);
-                index += count;
+            if self.table_lines(
+                &mut walk,
+                lines,
+                start,
+                in_list_item_body,
+                &affiliated,
+                depth,
+            )? {
                 continue;
             }
-            if table_start && line.trim_start().starts_with('|') {
-                let first = index;
-                while lines
-                    .get(index)
-                    .is_some_and(|line| line.trim_start().starts_with('|'))
-                {
-                    index += 1;
-                }
-                if first_element {
-                    output.extend(lines[start..first].iter().map(|line| raw_org(line)));
-                }
-                output.push(self.table(
-                    lines.get(first..index).unwrap_or_default(),
-                    if first_element {
-                        &no_keywords
-                    } else {
-                        &affiliated
-                    },
-                    depth,
-                )?);
+            if self.begin_block(&mut walk, lines, boundaries, line, &affiliated, depth)? {
                 continue;
             }
-            if let Some((name, args)) = block_mark(line, "#+begin_")
-                && let Some(end) = boundaries.block_end(index)
-            {
-                let parsed = self.greater(
-                    name,
-                    args,
-                    lines.get(index + 1..end).unwrap_or_default(),
-                    &affiliated,
-                    depth,
-                )?;
-                index = end + 1;
-                output.extend(parsed);
-                if name.eq_ignore_ascii_case("src")
-                    && let Some((res_start, res_finish)) = result_range(
-                        lines,
-                        boundaries,
-                        index,
-                        self.enabled(Extension::FancyLists),
-                    )
-                {
-                    if let Some((ref mut tightness, base)) = tightness
-                        && output.len() > step_len
-                    {
-                        tightness.push_blocks(base + step_start, base + index, &output[step_len..]);
-                    }
-                    let attr = code_attributes("src", args, &affiliated).map(|(attr, _)| attr);
-                    if matches!(
-                        attr.as_ref().and_then(|attr| attr.get("exports")),
-                        Some("results" | "both")
-                    ) {
-                        let result_lines = lines.get(res_start..res_finish).unwrap_or_default();
-                        let result_blocks = if let Some((ref mut tightness, base)) = tightness {
-                            let result_boundaries = Boundaries::new(result_lines);
-                            self.source_blocks_inner(
-                                result_lines,
-                                0,
-                                &result_boundaries,
-                                depth + 1,
-                                false,
-                                false,
-                                Some((tightness, base + res_start)),
-                                false,
-                            )?
-                        } else {
-                            self.blocks(result_lines, depth + 1)?
-                        };
-                        output.extend(result_blocks);
-                    }
-                    index = res_finish;
-                    step_start = index;
-                    step_len = output.len();
-                }
-                continue;
-            }
-            if let Some((name, args)) = dynamic_block(line)
-                && let Some(end) = lookup_pos(&boundaries.dynamic, index)
-            {
-                let body =
-                    self.body_blocks(lines.get(index + 1..end).unwrap_or_default(), depth + 1)?;
-                let mut attr = Attr::new("", vec![weavon_core::shared::text_from(name)], vec![]);
-                attr.attributes.extend(block_parameters(args));
-                output.push(Block::div(attr, body));
-                index = end + 1;
-                continue;
-            }
-            if start < index {
+            if start < walk.index {
                 if line.trim_start().starts_with("[[")
                     && line.trim_end().ends_with("]]")
-                    && self.paragraph_end(lines, boundaries, index) == index + 1
-                    && (index + 1 < lines.len()
+                    && self.paragraph_end(lines, boundaries, walk.index) == walk.index + 1
+                    && (walk.index + 1 < lines.len()
                         || self.blank_or_end_after
                         || self.item_parent.is_none())
                 {
                     let inlines = self.inlines(line.trim(), depth + 1)?;
                     if let [Inline::Image(_)] = inlines.as_slice() {
-                        output.push(self.figure(inlines, &affiliated, depth)?);
-                        index += 1;
+                        walk.output.push(self.figure(inlines, &affiliated, depth)?);
+                        walk.index += 1;
                         continue;
                     }
                 }
-                output.extend(lines[start..index].iter().map(|line| raw_org(line)));
+                walk.output
+                    .extend(lines[start..walk.index].iter().map(|line| raw_org(line)));
                 continue;
             }
             if let Some((key, value)) = directive(line) {
-                let blocks = self.keyword(line, key, value, depth, index + 1)?;
+                let blocks = self.keyword(line, key, value, depth, walk.index + 1)?;
                 if key.eq_ignore_ascii_case("include")
                     && !blocks.is_empty()
-                    && let Some((ref mut tightness, _)) = tightness
+                    && let Some((ref mut tightness, _)) = walk.tightness
                 {
                     tightness.separate();
                 }
-                output.extend(blocks);
-                index += 1;
+                walk.output.extend(blocks);
+                walk.index += 1;
                 continue;
             }
             if line.trim_start().starts_with("#+") {
-                output.push(raw_org(line));
-                index += 1;
+                walk.output.push(raw_org(line));
+                walk.index += 1;
                 continue;
             }
-            if let Some(name) = drawer(line)
-                && let Some(end) = boundaries.drawers[index]
-            {
-                let name = name.to_uppercase();
-                let settings = self.setting("d", "(not \"LOGBOOK\")");
-                let names = settings
-                    .trim_matches(['(', ')'])
-                    .split_whitespace()
-                    .map(|name| name.trim_matches('"'));
-                let has_name = names
-                    .into_iter()
-                    .any(|item| item.eq_ignore_ascii_case(&name));
-                if name == "PROPERTIES" {
-                    let properties = if leading == Some(index) {
-                        lines.get(index + 1..end).unwrap_or_default()
-                    } else {
-                        &[]
-                    };
-                    for line in properties {
-                        if let Some((key, value)) = property(line) {
-                            self.meta.insert(
-                                key.to_ascii_lowercase(),
-                                MetaValue::MetaString(weavon_core::shared::text_from(value)),
-                            );
-                        }
-                    }
-                } else if settings == "t"
-                    || (settings.starts_with('(') && (settings.starts_with("(not ") != has_name))
-                {
-                    // In Pandoc, a headline ends the contents, and the lines up to the end line are lost.
-                    let body = lines.get(index + 1..end).unwrap_or_default();
-                    let body = body.split(|line| heading(line).is_some()).next();
-                    let contents = self.blocks(body.unwrap_or_default(), depth + 1)?;
-                    output.push(Block::div(
-                        Attr::new(
-                            "",
-                            vec![
-                                weavon_core::shared::text_owned(name),
-                                weavon_core::shared::text_from("drawer"),
-                            ],
-                            vec![],
-                        ),
-                        contents,
-                    ));
-                }
-                index = end + 1;
+            if self.drawer_block(&mut walk, lines, boundaries, line, leading, depth)? {
                 continue;
             }
-            if fixed(line).is_some() {
-                let mut text = String::new();
-                while let Some(value) = lines
-                    .get(index)
-                    .filter(|line| !self.is_unterminated_last_line(line))
-                    .and_then(|line| fixed(line))
-                {
-                    text.push_str(value);
-                    text.push('\n');
-                    index += 1;
-                }
-                output.push(Block::code_block(
-                    Attr::default(),
-                    weavon_core::shared::text_owned(text),
-                ));
+            if self.fixed_lines(&mut walk, lines, line) {
                 continue;
             }
             if rule(line) && !self.is_unterminated_include_end(line) {
-                output.push(Block::HorizontalRule);
-                index += 1;
+                walk.output.push(Block::HorizontalRule);
+                walk.index += 1;
                 continue;
             }
             if let Some(item) = marker(line, self.enabled(Extension::FancyLists)) {
-                let (block, count, ended) = self.list(lines, index, boundaries, item, depth)?;
-                output.push(block);
-                index += count;
+                let (block, count, ended) =
+                    self.list(lines, walk.index, boundaries, item, depth)?;
+                walk.output.push(block);
+                walk.index += count;
                 if self.in_plain_item && !ended {
-                    index = self.after_nested_list(lines, index, boundaries, &mut output, depth)?;
+                    walk.index = self.after_nested_list(
+                        lines,
+                        walk.index,
+                        boundaries,
+                        &mut walk.output,
+                        depth,
+                    )?;
                 }
                 continue;
             }
-            if self.setting("tex", "t") != "verbatim"
-                && let Some(end) = lookup_pos(&boundaries.latex, index)
-                && latex_env(line).is_some_and(|env| !math_environment(env))
-            {
-                if self.setting("tex", "t") != "nil" {
-                    let text = lines[index..=end].join("\n");
-                    let text = text.trim_start_matches([' ', '\t']);
-                    output.push(Block::raw_block(
-                        Format::new("latex"),
-                        weavon_core::shared::text_owned(weavon_data::concat2(text, "\n")),
-                    ));
-                }
-                index = end + 1;
+            if self.latex_block(&mut walk, lines, boundaries, line) {
                 continue;
             }
-            index = self.paragraph_end(lines, boundaries, index);
-            let paragraph = lines.get(start..index).unwrap_or_default().join("\n");
+            walk.index = self.paragraph_end(lines, boundaries, walk.index);
+            let paragraph = lines.get(start..walk.index).unwrap_or_default().join("\n");
             let inlines = self.inlines(&paragraph, depth + 1)?;
             if !inlines.is_empty() {
-                output.push(if final_plain && index == lines.len() {
-                    Block::Plain(inlines)
-                } else {
-                    Block::Para(inlines)
-                });
+                walk.output
+                    .push(if final_plain && walk.index == lines.len() {
+                        Block::Plain(inlines)
+                    } else {
+                        Block::Para(inlines)
+                    });
             }
         }
-        if let Some((ref mut tightness, base)) = tightness
-            && output.len() > step_len
-        {
-            tightness.push_blocks(base + step_start, base + index, &output[step_len..]);
+        walk.push_step();
+        self.flatten_sections(walk.output, depth)
+    }
+
+    fn heading_line(
+        &mut self,
+        walk: &mut SourceWalk<'_>,
+        lines: &[&str],
+        boundaries: &Boundaries,
+        level: i64,
+        title: &str,
+        depth: usize,
+    ) -> Result<()> {
+        if walk.excluded.is_some_and(|old| level > old) {
+            walk.index += 1;
+            return Ok(());
         }
+        walk.excluded = None;
+        let (text, tags) = heading_tags(title);
+        if text == "COMMENT"
+            || text.starts_with("COMMENT ")
+            || tags
+                .iter()
+                .any(|tag| self.exclude.iter().any(|excluded| excluded == tag))
+            || (tags.contains(&"ARCHIVE") && self.setting("arch", "headline") == "nil")
+        {
+            walk.excluded = Some(level);
+            walk.index += 1;
+            return Ok(());
+        }
+        walk.selected = walk
+            .selection
+            .as_ref()
+            .is_none_or(|entries| entries[walk.index]);
+        if !walk.selected {
+            walk.index += 1;
+            return Ok(());
+        }
+        walk.index += 1;
+        let planning = lines
+            .get(walk.index)
+            .map_or_else(Vec::new, |line| planning_entries(line));
+        walk.index += usize::from(!planning.is_empty());
+        let mut attr = Attr::default();
+        if lines
+            .get(walk.index)
+            .and_then(|line| drawer(line))
+            .is_some_and(|name| name.eq_ignore_ascii_case("properties"))
+            && let Some(end) = boundaries.drawers[walk.index]
+        {
+            attr = heading_properties(lines.get(walk.index + 1..end).unwrap_or_default());
+            walk.index = end + 1;
+        }
+        walk.output
+            .push(self.header(level, text, &tags, attr, depth)?);
+        if !planning.is_empty() && self.setting("p", "nil") == "t" {
+            walk.output.push(planning_block(planning));
+        }
+        if tags.contains(&"ARCHIVE") && self.setting("arch", "headline") == "headline" {
+            walk.excluded = Some(level);
+        }
+        Ok(())
+    }
+
+    fn note_lines(
+        &mut self,
+        walk: &mut SourceWalk<'_>,
+        lines: &[&str],
+        boundaries: &Boundaries,
+        depth: usize,
+    ) -> Result<()> {
+        let end = boundaries.note_end(lines, walk.index, self.enabled(Extension::FancyLists));
+        walk.index += 1;
+        while walk.index < end {
+            if let Some((key, value)) = directive(lines.get(walk.index).copied().unwrap_or(""))
+                && super::directives::document_directive(key)
+            {
+                self.keyword(lines[walk.index], key, value, depth, walk.index + 1)?;
+            }
+            walk.index = boundaries.opaque_end(walk.index).unwrap_or(walk.index) + 1;
+        }
+        Ok(())
+    }
+
+    fn table_lines(
+        &mut self,
+        walk: &mut SourceWalk<'_>,
+        lines: &[&str],
+        start: usize,
+        in_list_item_body: bool,
+        affiliated: &Affiliated<'_>,
+        depth: usize,
+    ) -> Result<bool> {
+        let line = lines[walk.index];
+        // In Pandoc, the first line of a block body inside a bullet or
+        // ordered item cannot start a table. Keywords before a table in
+        // that position stay raw blocks.
+        let first_element = in_list_item_body && start == 0;
+        let table_start = !(first_element && start == walk.index);
+        let no_keywords = Affiliated::default();
+        if table_start
+            && let Some(count) = grid_table_len(lines.get(walk.index..).unwrap_or_default())
+        {
+            if first_element {
+                walk.output
+                    .extend(lines[start..walk.index].iter().map(|line| raw_org(line)));
+            }
+            walk.output.push(
+                self.grid_table(
+                    lines
+                        .get(walk.index..walk.index + count)
+                        .unwrap_or_default(),
+                    if first_element {
+                        &no_keywords
+                    } else {
+                        affiliated
+                    },
+                    depth,
+                )?,
+            );
+            walk.index += count;
+            return Ok(true);
+        }
+        if table_start && line.trim_start().starts_with('|') {
+            let first = walk.index;
+            while lines
+                .get(walk.index)
+                .is_some_and(|line| line.trim_start().starts_with('|'))
+            {
+                walk.index += 1;
+            }
+            if first_element {
+                walk.output
+                    .extend(lines[start..first].iter().map(|line| raw_org(line)));
+            }
+            walk.output.push(self.table(
+                lines.get(first..walk.index).unwrap_or_default(),
+                if first_element {
+                    &no_keywords
+                } else {
+                    affiliated
+                },
+                depth,
+            )?);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn begin_block(
+        &mut self,
+        walk: &mut SourceWalk<'_>,
+        lines: &[&str],
+        boundaries: &Boundaries,
+        line: &str,
+        affiliated: &Affiliated<'_>,
+        depth: usize,
+    ) -> Result<bool> {
+        if let Some((name, args)) = block_mark(line, "#+begin_")
+            && let Some(end) = boundaries.block_end(walk.index)
+        {
+            let parsed = self.greater(
+                name,
+                args,
+                lines.get(walk.index + 1..end).unwrap_or_default(),
+                affiliated,
+                depth,
+            )?;
+            walk.index = end + 1;
+            walk.output.extend(parsed);
+            if name.eq_ignore_ascii_case("src")
+                && let Some((res_start, res_finish)) = result_range(
+                    lines,
+                    boundaries,
+                    walk.index,
+                    self.enabled(Extension::FancyLists),
+                )
+            {
+                walk.push_step();
+                let attr = code_attributes("src", args, affiliated).map(|(attr, _)| attr);
+                if matches!(
+                    attr.as_ref().and_then(|attr| attr.get("exports")),
+                    Some("results" | "both")
+                ) {
+                    let result_lines = lines.get(res_start..res_finish).unwrap_or_default();
+                    let result_blocks = if let Some((ref mut tightness, base)) = walk.tightness {
+                        let result_boundaries = Boundaries::new(result_lines);
+                        self.source_blocks_inner(
+                            result_lines,
+                            0,
+                            &result_boundaries,
+                            depth + 1,
+                            false,
+                            false,
+                            Some((tightness, base + res_start)),
+                            false,
+                        )?
+                    } else {
+                        self.blocks(result_lines, depth + 1)?
+                    };
+                    walk.output.extend(result_blocks);
+                }
+                walk.index = res_finish;
+                walk.step_start = walk.index;
+                walk.step_len = walk.output.len();
+            }
+            return Ok(true);
+        }
+        if let Some((name, args)) = dynamic_block(line)
+            && let Some(end) = lookup_pos(&boundaries.dynamic, walk.index)
+        {
+            let body = self.body_blocks(
+                lines.get(walk.index + 1..end).unwrap_or_default(),
+                depth + 1,
+            )?;
+            let mut attr = Attr::new("", vec![weavon_core::shared::text_from(name)], vec![]);
+            attr.attributes.extend(block_parameters(args));
+            walk.output.push(Block::div(attr, body));
+            walk.index = end + 1;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn drawer_block(
+        &mut self,
+        walk: &mut SourceWalk<'_>,
+        lines: &[&str],
+        boundaries: &Boundaries,
+        line: &str,
+        leading: Option<usize>,
+        depth: usize,
+    ) -> Result<bool> {
+        if let Some(name) = drawer(line)
+            && let Some(end) = boundaries.drawers[walk.index]
+        {
+            let name = name.to_uppercase();
+            let settings = self.setting("d", "(not \"LOGBOOK\")");
+            let names = settings
+                .trim_matches(['(', ')'])
+                .split_whitespace()
+                .map(|name| name.trim_matches('"'));
+            let has_name = names
+                .into_iter()
+                .any(|item| item.eq_ignore_ascii_case(&name));
+            if name == "PROPERTIES" {
+                let properties = if leading == Some(walk.index) {
+                    lines.get(walk.index + 1..end).unwrap_or_default()
+                } else {
+                    &[]
+                };
+                for line in properties {
+                    if let Some((key, value)) = property(line) {
+                        self.meta.insert(
+                            key.to_ascii_lowercase(),
+                            MetaValue::MetaString(weavon_core::shared::text_from(value)),
+                        );
+                    }
+                }
+            } else if settings == "t"
+                || (settings.starts_with('(') && (settings.starts_with("(not ") != has_name))
+            {
+                // In Pandoc, a headline ends the contents, and the lines up to the end line are lost.
+                let body = lines.get(walk.index + 1..end).unwrap_or_default();
+                let body = body.split(|line| heading(line).is_some()).next();
+                let contents = self.blocks(body.unwrap_or_default(), depth + 1)?;
+                walk.output.push(Block::div(
+                    Attr::new(
+                        "",
+                        vec![
+                            weavon_core::shared::text_owned(name),
+                            weavon_core::shared::text_from("drawer"),
+                        ],
+                        vec![],
+                    ),
+                    contents,
+                ));
+            }
+            walk.index = end + 1;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn fixed_lines(&self, walk: &mut SourceWalk<'_>, lines: &[&str], line: &str) -> bool {
+        if fixed(line).is_some() {
+            let mut text = String::new();
+            while let Some(value) = lines
+                .get(walk.index)
+                .filter(|line| !self.is_unterminated_last_line(line))
+                .and_then(|line| fixed(line))
+            {
+                text.push_str(value);
+                text.push('\n');
+                walk.index += 1;
+            }
+            walk.output.push(Block::code_block(
+                Attr::default(),
+                weavon_core::shared::text_owned(text),
+            ));
+            return true;
+        }
+        false
+    }
+
+    fn latex_block(
+        &self,
+        walk: &mut SourceWalk<'_>,
+        lines: &[&str],
+        boundaries: &Boundaries,
+        line: &str,
+    ) -> bool {
+        if self.setting("tex", "t") != "verbatim"
+            && let Some(end) = lookup_pos(&boundaries.latex, walk.index)
+            && latex_env(line).is_some_and(|env| !math_environment(env))
+        {
+            if self.setting("tex", "t") != "nil" {
+                let text = lines[walk.index..=end].join("\n");
+                let text = text.trim_start_matches([' ', '\t']);
+                walk.output.push(Block::raw_block(
+                    Format::new("latex"),
+                    weavon_core::shared::text_owned(weavon_data::concat2(text, "\n")),
+                ));
+            }
+            walk.index = end + 1;
+            return true;
+        }
+        false
+    }
+
+    fn flatten_sections(&self, output: Vec<Block>, depth: usize) -> Result<Vec<Block>> {
         let maximum = self.setting("H", "3").parse().unwrap_or(3);
         let mut blocks = output.into_iter().peekable();
         let mut flattened = Vec::new();
@@ -953,573 +902,4 @@ impl Parser<'_> {
         }
         index
     }
-
-    fn section_list(
-        &self,
-        blocks: &mut std::iter::Peekable<std::vec::IntoIter<Block>>,
-        parent: i64,
-        depth: usize,
-    ) -> Result<Block> {
-        self.check_depth(depth)?;
-        let mut items = Vec::new();
-        while matches!(blocks.peek(), Some(Block::Header(b)) if b.0 > parent) {
-            let Some(Block::Header(b)) = blocks.next() else {
-                break;
-            };
-            let (level, _, title) = *b;
-            let mut item = vec![Block::Para(title)];
-            while blocks
-                .peek()
-                .is_some_and(|block| !matches!(block, Block::Header(_)))
-            {
-                item.extend(blocks.next());
-            }
-            if matches!(blocks.peek(), Some(Block::Header(b)) if b.0 > level) {
-                item.push(self.section_list(blocks, level, depth + 1)?);
-            }
-            items.push(item);
-        }
-        Ok(Block::ordered_list(ListAttributes::default(), items))
-    }
-
-    fn selected_headings(&self, lines: &[&str], boundaries: &Boundaries) -> Vec<bool> {
-        let mut entries = vec![false; lines.len()];
-        let mut ancestors = Vec::<(i64, usize, bool)>::new();
-        for (position, level, title) in boundaries.headings(lines) {
-            while ancestors
-                .last()
-                .is_some_and(|(previous, _, _)| *previous >= level)
-            {
-                ancestors.pop();
-            }
-            let tagged = heading_tags(title)
-                .1
-                .iter()
-                .any(|tag| self.select.iter().any(|item| item == tag));
-            if tagged {
-                for (_, index, _) in ancestors.iter().rev() {
-                    if entries[*index] {
-                        break;
-                    }
-                    entries[*index] = true;
-                }
-            }
-            let active = tagged || ancestors.last().is_some_and(|(_, _, active)| *active);
-            entries[position] = active;
-            ancestors.push((level, position, active));
-        }
-        entries
-    }
-
-    fn header(
-        &mut self,
-        level: i64,
-        title: &str,
-        tags: &[&str],
-        mut attr: Attr,
-        depth: usize,
-    ) -> Result<Block> {
-        let (word, rest) = title.split_once(char::is_whitespace).unwrap_or((title, ""));
-        let keyword = self
-            .keywords
-            .iter()
-            .find(|(k, _)| k == word)
-            .map(|&(_, done)| done)
-            .filter(|_| !rest.is_empty() || !tags.is_empty());
-        let title = if keyword.is_some() {
-            rest.trim_start()
-        } else {
-            title
-        };
-        let text = self.inlines(title, depth + 1)?;
-        if attr.id.is_empty() && self.enabled(Extension::AutoIdentifiers) {
-            let base = auto_identifier(&text, self.options.extensions);
-            if base.is_empty() {
-                self.empty_headings += 1;
-                attr.id = self.ids.unique(&weavon_data::prefix_u64(
-                    "section-",
-                    (self.empty_headings) as u64,
-                ));
-            } else {
-                attr.id = self.ids.unique(&base);
-            }
-        } else if !attr.id.is_empty() {
-            self.ids.register(&attr.id);
-        }
-        let mut content = Vec::new();
-        if let Some(done) = keyword.filter(|_| self.setting("todo", "t") != "nil") {
-            content.push(Inline::span(
-                Attr::new(
-                    "",
-                    vec![
-                        weavon_core::shared::text_from(if done { "done" } else { "todo" }),
-                        weavon_core::shared::text_from(word),
-                    ],
-                    vec![],
-                ),
-                vec![Inline::Str(weavon_core::shared::text_from(word))],
-            ));
-            if !text.is_empty() {
-                content.push(Inline::Space);
-            }
-        }
-        content.extend(text);
-        if !tags.is_empty() && self.setting("tags", "t") != "nil" {
-            content.push(Inline::Space);
-            for (i, tag) in tags.iter().enumerate() {
-                if i > 0 {
-                    content.push(Inline::Str(weavon_core::shared::text_from("\u{a0}")));
-                }
-                content.push(Inline::span(
-                    Attr::new(
-                        "",
-                        vec![weavon_core::shared::text_from("tag")],
-                        vec![(
-                            weavon_core::shared::text_from("tag-name"),
-                            weavon_core::shared::text_from(tag),
-                        )],
-                    ),
-                    vec![Inline::SmallCaps(vec![Inline::Str(
-                        weavon_core::shared::text_from(tag),
-                    )])],
-                ));
-            }
-        }
-        Ok(Block::header(
-            level.saturating_add(self.heading_shift).max(1),
-            attr,
-            content,
-        ))
-    }
-
-    pub(super) fn caption(&mut self, affiliated: &Affiliated<'_>, depth: usize) -> Result<Caption> {
-        let text = self.inlines(&affiliated.caption, depth + 1)?;
-        Ok(Caption {
-            short: None,
-            long: if text.is_empty() {
-                vec![]
-            } else {
-                vec![Block::Plain(text)]
-            },
-        })
-    }
-
-    fn figure(
-        &mut self,
-        mut inlines: Vec<Inline>,
-        affiliated: &Affiliated<'_>,
-        depth: usize,
-    ) -> Result<Block> {
-        if !affiliated.caption.is_empty() {
-            return Ok(Block::figure(
-                affiliated.attr(),
-                self.caption(affiliated, depth)?,
-                vec![Block::Plain(inlines)],
-            ));
-        }
-        if let Some(Inline::Image(b)) = inlines.first_mut() {
-            let (attr, _, target) = &mut **b;
-            *attr = affiliated.attr();
-            if !affiliated.id.is_empty() {
-                target.title = weavon_core::shared::text_from(affiliated.id);
-            }
-        }
-        Ok(Block::Para(inlines))
-    }
-
-    /// Pandoc removes the smallest indentation of the body lines.
-    fn body_blocks(&mut self, lines: &[&str], depth: usize) -> Result<Vec<Block>> {
-        let indent = common_indent(lines);
-        let body: Vec<&str> = lines
-            .iter()
-            .map(|line| {
-                let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
-                weavon_core::shared::str_from(line, leading.min(indent))
-            })
-            .collect();
-        self.blocks(&body, depth)
-    }
-
-    fn greater(
-        &mut self,
-        name: &str,
-        args: &str,
-        lines: &[&str],
-        affiliated: &Affiliated<'_>,
-        depth: usize,
-    ) -> Result<Vec<Block>> {
-        let kind = name.to_ascii_lowercase();
-        let block = match kind.as_str() {
-            "comment" => return Ok(vec![]),
-            "quote" => Block::BlockQuote(self.body_blocks(lines, depth + 1)?),
-            "export" | "html" | "latex" | "ascii" => {
-                let format = if kind == "export" {
-                    args.split_whitespace()
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase()
-                } else {
-                    kind
-                };
-                Block::raw_block(
-                    Format::new(format),
-                    weavon_core::shared::text_owned(block_text(lines, false, false)),
-                )
-            }
-            "src" | "example" => {
-                let (mut attr, preserve) =
-                    code_attributes(&kind, args, affiliated).unwrap_or_default();
-                if matches!(attr.get("exports"), Some("none" | "results")) {
-                    return Ok(vec![]);
-                }
-                if attr.id.is_empty() {
-                    attr.id = weavon_core::shared::text_from(affiliated.id);
-                }
-                let code = Block::code_block(
-                    attr,
-                    weavon_core::shared::text_owned(block_text(lines, preserve, true)),
-                );
-                if affiliated.caption.is_empty() {
-                    code
-                } else {
-                    let title = Block::div(
-                        Attr::new("", vec![weavon_core::shared::text_from("caption")], vec![]),
-                        self.caption(affiliated, depth)?.long,
-                    );
-                    Block::div(
-                        Attr::new(
-                            "",
-                            vec![weavon_core::shared::text_from("captioned-content")],
-                            vec![],
-                        ),
-                        vec![title, code],
-                    )
-                }
-            }
-            "verse" => {
-                let mut verse = Vec::new();
-                let common = common_indent(lines);
-                for line in lines {
-                    let text = line.trim_start_matches([' ', '\t']);
-                    let mut inlines = self.inlines(text, depth + 1)?;
-                    let indent = (line.len() - text.len()).saturating_sub(common);
-                    if indent > 0 && !inlines.is_empty() {
-                        match inlines.first_mut() {
-                            Some(Inline::Str(str)) => str.insert_str(0, &"\u{a0}".repeat(indent)),
-                            _ => inlines.insert(
-                                0,
-                                Inline::Str(weavon_core::shared::text_owned(
-                                    "\u{a0}".repeat(indent),
-                                )),
-                            ),
-                        }
-                    }
-                    verse.push(inlines);
-                }
-                Block::LineBlock(verse)
-            }
-            "abstract" if name == "abstract" => {
-                let body = self.body_blocks(lines, depth + 1)?;
-                self.meta.insert("abstract", MetaValue::MetaBlocks(body));
-                return Ok(vec![]);
-            }
-            _ => {
-                let mut body = self.body_blocks(lines, depth + 1)?;
-                let mut attr = affiliated.attr();
-                if let Some(class) = attr.get("class") {
-                    attr.classes = class.split_whitespace().map(Into::into).collect();
-                    attr.attributes.retain(|(key, _)| key != "class");
-                }
-                if matches!(
-                    kind.as_str(),
-                    "note" | "tip" | "important" | "caution" | "warning"
-                ) {
-                    let title = weavon_data::concat2(
-                        &(weavon_core::shared::str_to(&kind, 1).to_ascii_uppercase()),
-                        weavon_core::shared::str_from(&kind, 1),
-                    );
-                    body.insert(
-                        0,
-                        Block::div(
-                            Attr::new("", vec![weavon_core::shared::text_from("title")], vec![]),
-                            vec![Block::Para(vec![Inline::Str(
-                                weavon_core::shared::text_owned(title),
-                            )])],
-                        ),
-                    );
-                    attr.classes.push(weavon_core::shared::text_owned(kind));
-                } else {
-                    attr.classes.push(weavon_core::shared::text_from(name));
-                    attr.attributes.extend(block_parameters(args));
-                }
-                Block::div(attr, body)
-            }
-        };
-        Ok(vec![block])
-    }
-}
-
-fn planning_block(entries: Vec<(&str, &str)>) -> Block {
-    let mut content = Vec::new();
-    for (key, timestamp) in entries {
-        if !content.is_empty() {
-            content.push(Inline::Space);
-        }
-        content.push(Inline::Strong(vec![Inline::Str(
-            weavon_core::shared::text_from(key),
-        )]));
-        content.push(Inline::Space);
-        content.push(Inline::Emph(vec![Inline::Str(
-            weavon_core::shared::text_from(timestamp),
-        )]));
-    }
-    Block::Plain(content)
-}
-
-fn raw_org(line: &str) -> Block {
-    Block::raw_block(
-        Format::new("org"),
-        weavon_core::shared::text_from(line.trim_start()),
-    )
-}
-
-/// Returns the lines of the results of a source block: the element after a
-/// `#+RESULTS:` line, or an element whose affiliated keywords include one.
-fn result_range(
-    lines: &[&str],
-    boundaries: &Boundaries,
-    index: usize,
-    fancy: bool,
-) -> Option<(usize, usize)> {
-    let offset = lines
-        .get(index..)
-        .unwrap_or_default()
-        .iter()
-        .position(|line| !line.trim().is_empty())?;
-    let mark = index + offset;
-    if results_marker(lines.get(mark).copied().unwrap_or("")) {
-        return Some((mark + 1, result_end(lines, boundaries, mark + 1, fancy)));
-    }
-    let keywords = affiliated_lines(lines.get(mark..).unwrap_or_default());
-    lines
-        .get(mark..mark + keywords)
-        .unwrap_or_default()
-        .iter()
-        .any(|line| results_marker(line))
-        .then(|| (mark, result_end(lines, boundaries, mark, fancy)))
-}
-
-fn results_marker(line: &str) -> bool {
-    !line.starts_with([' ', '\t'])
-        && directive(line)
-            .is_some_and(|(key, value)| key.eq_ignore_ascii_case("results") && value.is_empty())
-}
-
-pub(super) fn silent_greater_block(name: &str, args: &str, affiliated: &Affiliated<'_>) -> bool {
-    if name.eq_ignore_ascii_case("comment") || name == "abstract" {
-        return true;
-    }
-    if name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("example") {
-        let kind = name.to_ascii_lowercase();
-        let (attr, _) = code_attributes(&kind, args, affiliated).unwrap_or_default();
-        return matches!(attr.get("exports"), Some("none" | "results"));
-    }
-    false
-}
-
-fn affiliated_lines(lines: &[&str]) -> usize {
-    let mut affiliated = Affiliated::default();
-    lines
-        .iter()
-        .take_while(|line| affiliated.read(line))
-        .count()
-}
-
-/// Returns the end of the element that starts at `start`. Affiliated keywords
-/// before an element that does not take them are each an element of their own.
-fn result_end(lines: &[&str], boundaries: &Boundaries, start: usize, fancy: bool) -> usize {
-    let keywords = affiliated_lines(lines.get(start..).unwrap_or_default());
-    let element = start + keywords;
-    let first = lines.get(element).copied().unwrap_or_default();
-    if let Some(count) = grid_table_len(lines.get(element..).unwrap_or_default()) {
-        element + count
-    } else if first.trim_start().starts_with('|') {
-        element
-            + lines
-                .get(element..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|line| line.trim_start().starts_with('|'))
-                .count()
-    } else if let Some(end) = lookup_pos(&boundaries.ends, element) {
-        end + 1
-    } else if keywords > 0 {
-        start + 1
-    } else if fixed(first).is_some() {
-        element
-            + lines
-                .get(element..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|line| fixed(line).is_some())
-                .count()
-    } else {
-        element
-            + lines
-                .get(element..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|line| {
-                    !line.trim().is_empty()
-                        && !comment(line)
-                        && directive(line).is_none()
-                        && heading(line).is_none()
-                        && marker(line, fancy).is_none()
-                })
-                .count()
-    }
-}
-
-fn property(line: &str) -> Option<(&str, &str)> {
-    line.trim()
-        .strip_prefix(':')?
-        .split_once(':')
-        .map(|(key, value)| (key, value.trim()))
-}
-
-fn heading_properties(lines: &[&str]) -> Attr {
-    let mut attr = Attr::default();
-    let mut id = "";
-    for line in lines {
-        if let Some((key, value)) = property(line) {
-            match key.to_ascii_lowercase().as_str() {
-                "custom_id" => attr.id = weavon_core::shared::text_from(value),
-                "id" => id = value,
-                "class" => attr
-                    .classes
-                    .extend(value.split_whitespace().map(Into::into)),
-                "unnumbered" if value != "nil" => attr
-                    .classes
-                    .push(weavon_core::shared::text_from("unnumbered")),
-                "unnumbered" => {}
-                key => attr.attributes.push((
-                    weavon_core::shared::text_from(key),
-                    weavon_core::shared::text_from(value),
-                )),
-            }
-        }
-    }
-    if attr.id.is_empty() {
-        attr.id = weavon_core::shared::text_from(id);
-    }
-    attr
-}
-
-fn common_indent(lines: &[&str]) -> usize {
-    lines
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
-        .min()
-        .unwrap_or(0)
-}
-
-fn block_text(lines: &[&str], preserve: bool, unescape: bool) -> String {
-    let indent = if preserve { 0 } else { common_indent(lines) };
-    let mut text = String::new();
-    for line in lines {
-        let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let line = weavon_core::shared::str_from(line, leading.min(indent));
-        if unescape {
-            text.push_str(&code_line(line, false));
-        } else {
-            text.push_str(line);
-        }
-        text.push('\n');
-    }
-    text
-}
-
-/// Adds the classes and attributes for the language of a source block.
-pub(super) fn language(lang: &str, attr: &mut Attr) {
-    if let Some(lang) = lang.strip_prefix("jupyter-") {
-        attr.classes.extend([
-            weavon_core::shared::text_from(lang),
-            weavon_core::shared::text_from("code"),
-        ]);
-        return;
-    }
-    let mapped = match lang {
-        "C" => "c",
-        "R" => "r",
-        "emacs-lisp" | "lisp" => "commonlisp",
-        "js" => "javascript",
-        "sh" => "bash",
-        "sqlite" => "sql",
-        _ => lang,
-    };
-    attr.classes.push(weavon_core::shared::text_from(mapped));
-    if mapped != lang {
-        attr.attributes.push((
-            weavon_core::shared::text_from("org-language"),
-            weavon_core::shared::text_from(lang),
-        ));
-    }
-}
-
-fn code_attributes(kind: &str, args: &str, affiliated: &Affiliated<'_>) -> Option<(Attr, bool)> {
-    let mut attr = Attr::default();
-    let mut args = words(args).peekable();
-    if kind == "src"
-        && let Some(lang) = args.next()
-    {
-        if !lang
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-_".contains(c))
-        {
-            return None;
-        }
-        language(lang, &mut attr);
-    }
-    let mut preserve = false;
-    if args.next_if_eq(&"-i").is_some() {
-        preserve = true;
-    }
-    if args.next_if_eq(&"-l").is_some() {
-        args.next()?;
-    }
-    if let Some(flag) = args.next_if(|word| matches!(*word, "-n" | "+n")) {
-        let start = args
-            .next_if(|word| word.parse::<i64>().is_ok())
-            .unwrap_or_default();
-        if !start.is_empty() && args.peek().is_some() {
-            return None;
-        }
-        attr.classes
-            .push(weavon_core::shared::text_from("numberLines"));
-        if flag == "+n" {
-            attr.classes
-                .push(weavon_core::shared::text_from("continuedSourceBlock"));
-        }
-        attr.attributes.push((
-            weavon_core::shared::text_from("startFrom"),
-            weavon_core::shared::text_from(start),
-        ));
-    }
-    if args.peek().is_some_and(|word| !word.starts_with(':')) {
-        return None;
-    }
-    for (key, value) in &affiliated.html {
-        if key == "id" {
-            attr.id.clone_from(value);
-        } else {
-            attr.attributes.push((key.clone(), value.clone()));
-        }
-    }
-    if !affiliated.id.is_empty() {
-        attr.id = weavon_core::shared::text_from(affiliated.id);
-    }
-    attr.attributes
-        .extend(attributes(&args.collect::<Vec<_>>().join(" ")));
-    Some((attr, preserve))
 }

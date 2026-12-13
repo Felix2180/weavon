@@ -242,6 +242,15 @@ WeavonResult weavon_convert_ex(const uint8_t *input, size_t input_len, const cha
                                const char *to, const WeavonConvertOptions *options);
 
 /*
+ * Uses the same options as weavon_convert_ex. For DOCX, ODT, or PPTX,
+ * reference supplies the bytes of a reference document. Keep the buffer
+ * readable until the call returns. Pass NULL and zero for default styles.
+ */
+WeavonResult weavon_convert_with_reference_doc(
+    const uint8_t *input, size_t input_len, const char *from, const char *to,
+    const WeavonConvertOptions *options, const uint8_t *reference, size_t reference_len);
+
+/*
  * Compares two documents block by block and word by word, in native mode.
  *
  * old_from, new_from  The input formats, or NULL to sniff the input.

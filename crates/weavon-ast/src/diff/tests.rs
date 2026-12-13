@@ -487,14 +487,12 @@ fn raw_block_and_inline_format_case_differences_report_zero_diff() {
     assert_eq!(diff_stats.words_removed, 2);
 }
 
-#[test]
-fn deeply_nested_changes_diff_in_time_linear_in_the_depth() {
-    let quote = |depth: usize, text: &str| {
-        (0..depth).fold(para(text), |block, _| Block::BlockQuote(vec![block]))
-    };
+/// Diffs a changed paragraph under 1,000 and 4,000 levels of `wrap`.
+fn assert_linear_in_the_depth(wrap: fn(Block) -> Block) {
     let run = move |depth: usize| {
-        let old = doc(vec![quote(depth, "a red door")]);
-        let new = doc(vec![quote(depth, "a blue door")]);
+        let tree = |text: &str| (0..depth).fold(para(text), |block, _| wrap(block));
+        let old = doc(vec![tree("a red door")]);
+        let new = doc(vec![tree("a blue door")]);
         let started = std::time::Instant::now();
         let result = diff_documents(&old, &new, &DiffOptions::default());
         let elapsed = started.elapsed().as_secs_f64();
@@ -516,4 +514,14 @@ fn deeply_nested_changes_diff_in_time_linear_in_the_depth() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn deeply_nested_changes_diff_in_time_linear_in_the_depth() {
+    assert_linear_in_the_depth(|block| Block::BlockQuote(vec![block]));
+}
+
+#[test]
+fn an_unchanged_block_beside_each_level_keeps_the_diff_linear_in_the_depth() {
+    assert_linear_in_the_depth(|block| Block::BlockQuote(vec![para("same text"), block]));
 }

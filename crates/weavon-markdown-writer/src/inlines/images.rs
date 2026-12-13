@@ -51,7 +51,11 @@ impl W<'_> {
                 literal("![") + inner + literal("][]")
             };
         }
-        let attrs = if has_attrs { attr_doc(attr) } else { empty() };
+        let attrs = if has_attrs {
+            self.attr_doc(attr)
+        } else {
+            empty()
+        };
         literal("![") + inner + literal("](") + destination(target) + literal(")") + attrs
     }
 

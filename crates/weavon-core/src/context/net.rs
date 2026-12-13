@@ -931,12 +931,22 @@ mod tests {
         assert!(header_lines("u", &[("".into(), "x".into())]).is_err());
 
         let request = FetchRequest::new("https://example.org/-o", &[]);
-        let arguments = curl_arguments(&request, true, None);
+        let arguments = curl_arguments(
+            &request,
+            Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+            true,
+            None,
+        );
         assert!(arguments.iter().any(|arg| arg == "--user-agent"));
 
         let custom_ua = [(Text::from("User-Agent"), Text::from("pandoc/3.14"))];
         let custom_req = FetchRequest::new("https://example.org/a", &custom_ua);
-        let custom_args = curl_arguments(&custom_req, true, None);
+        let custom_args = curl_arguments(
+            &custom_req,
+            Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+            true,
+            None,
+        );
         assert!(!custom_args.iter().any(|arg| arg == "--user-agent"));
         assert_eq!(arguments.first().map(Text::as_str), Some("-q"));
         assert_eq!(
@@ -979,7 +989,12 @@ mod tests {
         assert!(v6_pin.is_literal);
         let req = FetchRequest::new("http://[::1]:8080/a", &[])
             .with_addresses(AddressPolicy::PublicOrLoopback);
-        let args = curl_arguments(&req, false, Some(&v6_pin));
+        let args = curl_arguments(
+            &req,
+            Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+            false,
+            Some(&v6_pin),
+        );
         assert!(!args.iter().any(|a| a == "--resolve"), "{args:?}");
         assert!(args.iter().any(|a| a == "--noproxy"), "{args:?}");
     }
@@ -1096,10 +1111,11 @@ mod tests {
         let mut host =
             crate::context::ConfiguredNativeHost::new(crate::context::NetworkPolicy::Enabled);
         let hang_url = format!("http://127.0.0.1:{port}/hang");
-        let hang_req =
-            FetchRequest::new(&hang_url, &[]).with_idle_timeout(Some(Duration::from_secs(1)));
+        let hang_req = FetchRequest::new(&hang_url, &[]);
         let t0 = Instant::now();
-        let err = host.fetch(&hang_req).unwrap_err();
+        let err = host
+            .fetch_with_idle(&hang_req, Some(Duration::from_secs(1)))
+            .unwrap_err();
         assert_eq!(err.exit_code(), 61, "{err}");
         if std::env::var_os("WEAVON_TIMING").is_some() {
             assert!(
@@ -1111,10 +1127,11 @@ mod tests {
 
         // /slow sends 6 bytes over 1.8s (> 1s idle timeout) and must succeed!
         let slow_url = format!("http://127.0.0.1:{port}/slow");
-        let mut slow_req =
-            FetchRequest::new(&slow_url, &[]).with_idle_timeout(Some(Duration::from_secs(1)));
+        let mut slow_req = FetchRequest::new(&slow_url, &[]);
         slow_req.timeout = None;
-        let resp = host.fetch(&slow_req).unwrap();
+        let resp = host
+            .fetch_with_idle(&slow_req, Some(Duration::from_secs(1)))
+            .unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"aaaaaa");
 

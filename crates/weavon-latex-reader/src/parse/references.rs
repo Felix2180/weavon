@@ -10,7 +10,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         match name {
             "url" => {
                 let url = self.argument_text()?;
-                let url = unescape_owned(self.expand_text(url)?);
+                let url = unescape(&self.expand_text(url)?, URL_ESCAPES);
                 out.push(Inline::link(
                     Attr::new("", vec!["uri".into()], vec![]),
                     vec![Inline::Str(url.clone())],
@@ -18,7 +18,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 ));
             }
             "nolinkurl" => {
-                let url = unescape_owned(self.argument_text()?);
+                let url = unescape(&self.argument_text()?, URL_ESCAPES);
                 out.push(Inline::code(Attr::default(), url));
             }
             "hyperlink" | "hypertarget" | "hyperref" => {
@@ -54,7 +54,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             }
             "href" => {
                 let url = self.argument_text()?;
-                let url = unescape_owned(self.expand_text(url)?);
+                let url = unescape(&self.expand_text(url)?, URL_ESCAPES);
                 self.require_link_text()?;
                 let text = self.argument_inlines_untrimmed()?;
                 out.push(Inline::link(Attr::default(), text, Target::new(url, "")));
@@ -236,10 +236,11 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         self.skip_spaces();
         let has_keys_group = self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Open);
         let keys = self.citation_keys_text()?;
-        let rest = self.stop_record();
         if !has_keys_group && keys.is_empty() {
+            self.recorders.discard();
             return Ok(());
         }
+        let rest = self.stop_record();
         let mut raw = Text::with_capacity(source.len() + rest.len());
         raw.push_str(source);
         raw.push_str(&rest);
@@ -479,26 +480,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             match tokens.next().map(|tok| tok.kind()) {
                 Some(Kind::Open) => return true,
                 Some(Kind::Other('[')) => {
-                    let mut nesting = 0usize;
-                    let closed =
-                        tokens
-                            .by_ref()
-                            .take(MAX_OPTION_TOKENS)
-                            .any(|tok| match tok.kind() {
-                                Kind::Open => {
-                                    nesting += 1;
-                                    false
-                                }
-                                Kind::Close => {
-                                    nesting = nesting.saturating_sub(1);
-                                    false
-                                }
-                                Kind::Other(']') => nesting == 0,
-                                _ => false,
-                            });
-                    if !closed {
+                    let Some(end) = option_end(tokens.clone().take(MAX_OPTION_TOKENS)) else {
                         return false;
-                    }
+                    };
+                    tokens.nth(end);
                     let mut rest = tokens.clone().peekable();
                     while rest
                         .peek()

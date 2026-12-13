@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import string
 import struct
@@ -92,9 +93,13 @@ def steps(char: str) -> int:
     return 1 + ord(char) % 6
 
 
-def run(*args: str) -> subprocess.CompletedProcess[str]:
+def run(*args: str, encoding: str = "utf-8") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-B", str(TOOL), *args], capture_output=True, text=True, timeout=120
+        [sys.executable, "-B", str(TOOL), *args],
+        capture_output=True,
+        encoding=encoding,
+        env=os.environ | {"PYTHONIOENCODING": encoding},
+        timeout=120,
     )
 
 
@@ -244,6 +249,18 @@ class MetricWidthsTests(unittest.TestCase):
         result = run("--pair", "X/Y", "--ref", str(ref), "--open", str(same))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("equal 1000 of 1000", result.stdout)
+
+    def test_a_console_without_the_characters_shows_them_as_escapes(self) -> None:
+        chars = CHARS + "\u0149"
+        ref = build_font(self.tmp / "ref.ttf", "Test Office", 1000, base_width, chars=chars)
+        changed = build_font(
+            self.tmp / "changed.ttf", "Test Open", 1000, lambda c: base_width(c) + 7 * (c == "\u0149"), chars=chars
+        )
+        result = run("--pair", "X/\u014a", "--ref", str(ref), "--open", str(changed), encoding="cp1252")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue(result.stdout.startswith("X / \\u014a  Regular"), result.stdout)
+        self.assertIn("\\u0149", "".join(shown_strings(result.stdout)))
 
     def write_manifest(self, font: Path, sha256: str) -> Path:
         manifest = {

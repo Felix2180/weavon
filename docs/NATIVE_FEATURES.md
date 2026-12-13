@@ -166,6 +166,14 @@ weavon -f markdown+x_crossref paper.md --docx-live-fields --citeproc -o paper.do
 
 In native mode, writing a `.pdf` output file uses Weavon's built-in PDF 1.7 engine (`--pdf-engine=embedded`). Local rendering runs inside the `weavon` process with no TeX installation, no browser, and no external helper program, so it works under `--sandbox` and with an empty `PATH`. When network access is allowed, fetching remote `https://` images uses `curl` from a folder of the `PATH` with an absolute path. Passing `--offline` disables all remote fetches; passing `--sandbox` blocks remote image and secondary resource fetches while still allowing command-line input URLs, as in Pandoc.
 
+### Page and image limits
+
+A document of more than 1,000 pages stops with an error. Set a different page limit with `-V pdf-max-pages=N`, from 1 to 10,000.
+
+The images of one PDF can store 256 MiB, and the engine decodes at most 4 times the stored limit. Set a different image limit with `-V pdf-max-image-mib=N`, a whole number of MiB from 1 to 4,096. The image limit is never more than the output limit of the conversion, for example 64 MiB on a restricted `weavon server`. An image that does not fit gives the warning `W_PDF_IMAGE_FALLBACK`, and the PDF shows its alt text. A limit never makes an image smaller.
+
+Only `-V` and the `variables` of a trusted `weavon.yaml` set these limits. YAML front matter cannot set them, and `weavon merge --sandbox` ignores a data column with these names.
+
 ### Styling with `--css` and `-V pdf-css`
 
 Style the embedded PDF with CSS Paged Media rules. You can pass a `.css` file or inline CSS with `-V pdf-css`, pass `--css` on the command line or in `weavon build` and `weavon merge`, put `pdf-css` in YAML front matter, or include a raw HTML `<style>` block. Under `--sandbox`, external `.css` file paths in `pdf-css` cannot be read and `weavon.yaml` is ignored. A `weavon.yaml` that you did not trust with `weavon trust` cannot set `css`, `variables`, or a `metadata` key other than the plain keys in [Trust boundary and `weavon trust`](#trust-boundary-and-weavon-trust), so it cannot set `pdf-css`. A single conversion skips these keys with a warning, and `weavon build` stops with an error until you run `weavon trust`.
@@ -236,10 +244,24 @@ weavon report.md --css print.css -o report.pdf
 - Leaders (`leader('.')` and `leader(" ")`) at the start of a link `::after` rule. In a table of contents entry (`a::after { content: leader('.') target-counter(attr(href), page); }`), the dots fill the rest of the line and the page number ends at the right edge.
 - Page break controls (`break-before`, `break-inside`, `break-after` and their `page-break-*` aliases).
 - Inline image alignment (`vertical-align` with `baseline`, `middle`, `top`, `bottom`, `text-top`, `text-bottom`, a length in points, `em` or `ex`, or a percentage of the line height) on images in a text line. A tall image extends the line instead of overlapping the line above. Block images ignore the property.
-- Font families (`font-family`) by name. A name selects the first face whose family or PostScript name matches a face loaded by `mainfont`, `monofont`, `CJKmainfont`, or `pdf-font`. In native mode a name that matches no loaded face gets the installed system font of that family, unless `--sandbox` or `WEAVON_NO_SYSTEM_FONTS` disables system fonts. The installed fonts that one document selects this way share the read limit of one font collection. A name that matches no face keeps the bundled faces.
+- Font families (`font-family`) by name. A name selects the first face whose family or PostScript name matches a face loaded by `mainfont`, `monofont`, `CJKmainfont`, or `pdf-font`. In native mode a name that matches no loaded face gets the installed system font of that family, unless `--sandbox` or `WEAVON_NO_SYSTEM_FONTS` disables system fonts. The installed fonts that one document selects this way share the read limit of one font collection. A character that the first face of a list does not have takes the first later face of the list that has it, then the bundled fallback fonts. A named family uses its real bold and italic faces, and the generic families `serif`, `sans-serif`, `monospace`, and `emoji` select a bundled or installed face. A name that matches no face keeps the bundled faces.
+- Inline code styles from the `code` rule (`color`, `background`, `font-family`, `font-size`, `font-weight`, `font-style`, `text-decoration`, `padding`, and `border`).
+- Table cell styles from `th`, `td`, and `tr` rules, class rules such as `td.total`, and the `style` attribute of a cell (`background`, `color`, and `font-family`). A `none` or `transparent` background removes the default header background. The cells of the row head columns (`row_head_columns`) are header cells, so the `th` rule styles them.
 - Typography and columns (`font-size`, `line-height`, `color`, `text-align`, `columns` set to `1` or `2`, `hyphens`, `hanging-punctuation`, `microtype`, `text-indent` including `ic`, `text-autospace`, `text-spacing-trim`, `line-break`, `word-break`, `text-emphasis`, `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position`).
 - CJK layout and annotations: Knuth-Plass line breaking with inter-character spacing for prose and table cells, automatic quarter-em spacing between CJK ideographs or kana and Latin letters or digits (excluding Korean Hangul particles and explicit spaces), adjacent fullwidth punctuation compression and line-edge trimming with freed width used in justification, CLReq/JLReq/KLReq kinsoku and indivisible sequences (`——`, `……`), HTML `<ruby>`/`<rb>`/`<rt>`/`<rp>` annotations, and span-aware column width distribution and horizontal banding for wide portrait tables with merged columns.
 - Flexbox containers and boxes (`display: flex`, `display: none`, `flex-direction`, `flex-wrap`, `flex-flow`, `gap`, `row-gap`, `column-gap`, `justify-content`, `align-items`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `width`, `min-width`, `background`, `border`, `border-radius`, `padding`).
+
+### Footnotes and raw HTML
+
+In native mode, each note goes at the foot of the page that shows its call. This applies to a note in a paragraph, a heading, a table cell, or a 2-column section. A heading or a table row moves to the next page with its notes when the notes do not fit, and a long note continues on the next pages. To put all notes in one section at the end of the document, set `pdf-notes` to `endnotes`.
+
+```sh
+weavon paper.md -V pdf-notes=endnotes -o paper.pdf
+```
+
+The values are `footnotes` (the default) and `endnotes`, and `footnote` and `endnote` also work. You can also set `pdf-notes` in YAML metadata. The aliases `notes` (with the same values) and `endnotes` (`true` or `false`) also work, as variables or metadata. A `-V` value replaces a metadata value, and `pdf-notes` replaces `notes` and `endnotes`. An unknown value gives the warning `W_PDF_NOTES_INVALID` and keeps page footnotes. Compat mode always puts the notes at the end.
+
+In native mode, the engine shows common raw HTML. The elements are `<div>`, `<p>`, `<figure>` with `<figcaption>`, `<table>` with its row groups, rows, and cells, `<a href>`, `<img>`, and `<br>`. The Markdown between their tags stays formatted. A `<th>` cell takes the `th` rule, the header background, and its `scope` attribute in the PDF tags. Another tag gives the warning `W_PDF_RAW_HTML_IGNORED`.
 
 ### Presets, fonts, and assembly
 
@@ -259,6 +281,9 @@ Bundled Croscore Arimo and Cousine subsets cover Latin text with no extra setup.
 ```sh
 # Install optional font packs into your Weavon user data folder
 weavon setup --fonts cjk,arabic,math
+
+# Install open fonts in place of the Office fonts for Word to PDF
+weavon setup --fonts office
 
 # Select custom font files or a specific face inside a font collection
 weavon notes.md -V mainfont=/fonts/Inter.ttf -V CJKmainfont=/fonts/PingFang.ttc#0 -o notes.pdf
@@ -558,6 +583,8 @@ Common CLI flags fall into three groups.
 
 `weavon audit` reports elements that a target format drops, degrades, or flattens, with optional source locations (exact when the input reader records spans, approximate when inferred, or absent when no span is available). You can also emit the same report during a normal conversion with `--loss-report` (`human`, `json`, or `sarif`) and `--loss-report-file=PATH`.
 
+When a filter, an include, or another step adds, removes, or moves nodes, each node keeps the location of its own source text. A node that a step adds has no location of its own, and a node that replaces a node of the same kind gets the location of that node. When Weavon cannot trace a moved node, the node has no location of its own.
+
 ```sh
 # Print a human-readable loss report for converting Markdown to DOCX
 weavon audit paper.md --to docx
@@ -568,7 +595,7 @@ weavon audit paper.md --to docx --format sarif --fail-on degraded > loss.sarif
 
 Options are `-t` (`--to`, required), `-f` (`--from`), `--format` (`human`, `json`, `sarif`), `--fail-on` (`dropped`, `degraded`, `any`, `never`), `--track-changes` (`accept`, `reject`, `all`), and `--sandbox`.
 
-For PDF output with the embedded engine, each formula that the engine cannot typeset gives one `W_PDF_MATH_FALLBACK` event in the `math` category. The `subject` of the event is the full TeX of the formula. When the reader records source spans, the `location` is the exact source range of that occurrence, so two copies of one formula give two events with different ranges.
+For PDF output with the embedded engine, each formula that the engine cannot typeset gives one `W_PDF_MATH_FALLBACK` event in the `math` category. The `subject` of the event is the full TeX of the formula, and `node_path` is the path of the formula in the document tree. When the reader records the span of the formula, the `location` is the exact source range of that occurrence. When the reader records only the span of a node that holds the formula, for example a table, the `location` is the range of that node with the precision `approximate`. With no recorded span, for example for Pandoc JSON input, the `location` is `null`. Two copies of one formula give two events. A raw HTML node that the engine shows in full gives no event. A node that it shows in part gives `raw-block-degraded` or `raw-inline-degraded`, and a node that it drops keeps its drop event.
 
 ### `weavon redact`
 
@@ -646,3 +673,13 @@ Options are `-f` (`--from`), `--diagnostics` (`human`, `json`, `sarif`), `--disa
 ### Sandboxed Lua filters
 
 In native mode with `--sandbox` (`weavon --sandbox`), Lua filters and custom scripts run in `Mode::Sandboxed` with bounded work steps (500 million), combined Lua and host memory (256 MiB), and a 30-second deadline. Scripts receive no host paths, no host environment variables (`os.getenv` returns `nil`), no `pandoc.system` host functions, no `debug` library, no `os.execute` or `io.popen`, and a fixed epoch clock (`os.time() == 0`). `PANDOC_WRITER_OPTIONS.variables.curdir` and `PANDOC_STATE.user_data_dir` are omitted, `PANDOC_STATE.resource_path` is `{ "." }`, and `PANDOC_SCRIPT_FILE`, error source names, `PANDOC_STATE.input_files`, `PANDOC_STATE.output_file`, `sourcefile`, `outputfile`, and `reference_doc` expose only file basenames. `io.open` can read only regular files explicitly passed as document inputs by their basename. Compatibility mode (`pandoc --sandbox`) matches Pandoc 3.14, which runs Lua filters outside the sandbox.
+
+## Terminal output
+
+In a terminal, native mode draws on standard error. Standard output does not change.
+
+- `weavon` with no arguments prints the help, then a short greeting with a command that converts a file and a command that shows the help of `convert`. The first greeting records the empty file `weavon/welcomed` in the state folder (`$XDG_STATE_HOME`, else `~/.local/state`, and `%LOCALAPPDATA%` on Windows). Later greetings do not wait.
+- A conversion to a file that takes more than half a second, `weavon build` of files or book targets, `weavon watch` and `weavon setup --fonts` draw one progress line. A job that takes more than a few seconds also shows the page of the logo above the line. The page reacts only to real events of the job.
+- These settings turn the drawing off: `NO_COLOR` or `TERM=dumb` (these also turn off colour), `CI`, `WEAVON_MOTION=off`, a locale without UTF-8, `--quiet`, and `--diagnostics json` or `sarif`. Pipes, files and compatibility mode never get a drawing. A conversion with a Lua script or with input that you type on the terminal draws nothing.
+- Only the mark has colours. On a terminal with 256 or 24-bit colours, the mark takes the Iris colours on a dark background and the Apricot colours on a light background, when `COLORFGBG` names the background. Set `WEAVON_THEME=iris` or `WEAVON_THEME=apricot` to choose the colours, for example when your terminal does not set `COLORFGBG`. Iris on a light background and Apricot on a dark background take a variant of their colours for that background. In other cases the mark keeps the colour of your text, with magenta accents from your theme. The text, the spinner and the bar keep the colours of your terminal.
+- The drawing never reads input and never changes a mode of the terminal. An interrupt leaves the last frame as ordinary text.

@@ -11,9 +11,9 @@ use super::directory::{
     orphans_data, parse_directory, precheck_eocd_entry_count, set_entry_ends,
 };
 use super::{
-    ArchiveError, ArchiveLimits, DEFLATED, FLAG_DESCRIPTOR, FLAG_ENCRYPTED, FLAGS_MUST_MATCH,
-    Fields, LOCAL_SIG, MAX_EOCD_ATTEMPTS, RATIO_CHECK_MIN_BYTES, SENTINEL32, STORED,
-    ZIP64_EXTRA_ID, corrupt, crc32_bytes, sequential,
+    ArchiveError, ArchiveLimits, ArchiveOpenError, DEFLATED, FLAG_DESCRIPTOR, FLAG_ENCRYPTED,
+    FLAGS_MUST_MATCH, Fields, LOCAL_SIG, MAX_EOCD_ATTEMPTS, RATIO_CHECK_MIN_BYTES, SENTINEL32,
+    STORED, ZIP64_EXTRA_ID, corrupt, crc32_bytes, sequential,
 };
 
 /// How an [`Archive`] found its entries.
@@ -41,7 +41,7 @@ impl<'a> Archive<'a> {
     /// Opens a ZIP archive from `bytes`, validating input size, entry count,
     /// duplicate entry names, and UTF-8 addressability.
     pub fn open(bytes: &'a [u8], limits: ArchiveLimits) -> Result<Self, ArchiveError> {
-        Self::open_in_mode(bytes, limits, CompatMode::Native)
+        Ok(Self::open_in_mode(bytes, limits, CompatMode::Native)?)
     }
 
     /// Opens a ZIP archive from `bytes` as `mode` reads it. In compat mode
@@ -52,21 +52,22 @@ impl<'a> Archive<'a> {
         bytes: &'a [u8],
         mut limits: ArchiveLimits,
         mode: CompatMode,
-    ) -> Result<Self, ArchiveError> {
+    ) -> Result<Self, ArchiveOpenError> {
         let size = bytes.len() as u64;
         if size > limits.max_input {
             return Err(ArchiveError::InputTooLarge {
                 size,
                 limit: limits.max_input,
-            });
+            }
+            .into());
         }
         if bytes.len() < 4 {
-            return Err(ArchiveError::NotEnoughBytes);
+            return Err(ArchiveError::NotEnoughBytes.into());
         }
         // A compound file is not an archive, also when a ZIP archive follows
         // it. <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> does not read such a file either.
         if let Some(file) = cfb::sniff(bytes) {
-            return Err(ArchiveError::CompoundFile(file));
+            return Err(ArchiveOpenError::CompoundFile(file));
         }
         if let Some(ratio) = limits.max_ratio {
             limits.max_total = limits
@@ -112,11 +113,12 @@ impl<'a> Archive<'a> {
             return Err(ArchiveError::TooManyEntries {
                 count,
                 limit: limits.max_entries,
-            });
+            }
+            .into());
         }
         let mut seen = HashSet::with_capacity(count);
         if !entries.iter().all(|entry| seen.insert(entry.raw)) {
-            return Err(ArchiveError::DuplicateNames);
+            return Err(ArchiveError::DuplicateNames.into());
         }
         set_entry_ends(&mut entries, start);
         let index = entries

@@ -1,7 +1,31 @@
 use super::*;
 
+fn line_baseline(top: f64, lh: f64, base: f64) -> f64 {
+    top - (lh - base) / 2.0 - 0.78 * base
+}
+
 impl<'d> Layout<'d, '_> {
     // Lines.
+
+    /// Draws the pending list marker and then one line with its top at
+    /// `top`, so that text extraction gives the marker before the item text.
+    /// The line does not move the flow position.
+    #[expect(clippy::too_many_arguments, reason = "one line box needs each value")]
+    pub(super) fn draw_marked_line(
+        &mut self,
+        line: &Line,
+        x: f64,
+        w: f64,
+        top: f64,
+        lh: f64,
+        base: f64,
+        align: Align,
+    ) {
+        if let Some(marker) = self.marker.take() {
+            self.draw_marker(&marker, line_baseline(top, lh, base));
+        }
+        self.draw_line(line, x, w, top, lh, base, align);
+    }
 
     /// Draws the background and border of a run of `width` points at `x`.
     /// The engine pill is the default; an author `code` box replaces its
@@ -63,9 +87,9 @@ impl<'d> Layout<'d, '_> {
         lh: f64,
         base: f64,
         align: Align,
-    ) -> f64 {
+    ) {
         let x = self.shift_x(x);
-        let baseline = top - (lh - base) / 2.0 - 0.78 * base;
+        let baseline = line_baseline(top, lh, base);
         let align = if line.display() {
             Align::Center
         } else {
@@ -212,7 +236,6 @@ impl<'d> Layout<'d, '_> {
                 }
             }
         }
-        baseline
     }
 
     fn draw_run_group(
@@ -310,7 +333,6 @@ impl<'d> Layout<'d, '_> {
             want_tz,
             line.has_cjk_spacing,
             seg.prefer_cjk_font,
-            style.family,
         );
         if let Some(emphasis) = style.emphasis {
             let mut em_ops = String::new();
@@ -490,17 +512,6 @@ impl<'d> Layout<'d, '_> {
                 (draw_x, y),
                 dir,
             );
-        } else if style.family.is_some() {
-            self.show_text_in_family(
-                mark,
-                part,
-                style.font(),
-                size,
-                style.color,
-                (draw_x, y),
-                dir,
-                style.family,
-            );
         } else if seg.prefer_cjk_font {
             self.show_text_prefer_cjk(
                 mark,
@@ -577,10 +588,7 @@ impl<'d> Layout<'d, '_> {
         let (above, below) = (above.max(0.0), below.max(0.0));
         self.ensure(lh + above + below)?;
         let top = self.y - above;
-        let baseline = self.draw_line(line, x, w, top, lh, base, align);
-        if let Some(marker) = self.marker.take() {
-            self.draw_marker(&marker, baseline);
-        }
+        self.draw_marked_line(line, x, w, top, lh, base, align);
         self.y -= lh + above + below;
         self.check_size()
     }
@@ -658,8 +666,7 @@ impl<'d> Layout<'d, '_> {
         let lh = self.body_lh();
         self.ensure(lh)?;
         let base = self.s.font_size;
-        let baseline = self.y - (lh - base) / 2.0 - 0.78 * base;
-        self.draw_marker(&marker, baseline);
+        self.draw_marker(&marker, line_baseline(self.y, lh, base));
         Ok(())
     }
 }

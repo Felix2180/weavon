@@ -16,14 +16,14 @@ pub(super) struct OpenFrame {
 }
 
 impl ParserState {
-    pub(super) fn new(content_start: usize, limits: XmlLimits) -> Self {
+    pub(super) fn new(content_start: usize, budget: XmlBudget) -> Self {
         let mut ns_bindings = Vec::with_capacity(32);
         ns_bindings.push((XML_PREFIX_ID, XML_NS_ID));
         Self {
             content_start,
             pos: content_start,
-            dom: DomCharge::new(&limits),
-            limits,
+            dom: DomCharge::new(&budget),
+            budget,
             stack: Vec::with_capacity(32),
             ns_bindings,
             w_binding: (0, 0),

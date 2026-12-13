@@ -55,14 +55,7 @@ pub(super) fn div_style_with_base(mut rule: BoxRule, attr: &Attr, body_size: f64
         pad_x: rule.pad_x,
         margin_top: rule.margin_top.map(|sz| sz.resolve(body_size)),
         margin_bottom: rule.margin_bottom.map(|sz| sz.resolve(body_size)),
-        text: DivTextStyle {
-            color: rule.color,
-            bold: rule.bold,
-            italic: rule.italic,
-            family: rule.family,
-            underline: rule.underline,
-            strike: rule.strike,
-        },
+        text: DivTextStyle::of(&rule),
         display: rule.display,
         flex_direction: rule.flex_direction.unwrap_or_default(),
         flex_wrap: rule.flex_wrap.unwrap_or_default(),
@@ -194,6 +187,23 @@ impl<'d> Layout<'d, '_> {
     }
 
     pub(super) fn block_breaks(
+        &self,
+        block: &Block,
+    ) -> (Option<BreakBefore>, Option<BreakInside>, Option<BreakAfter>) {
+        let (before, inside, after) = self.css_block_breaks(block);
+        let Some(format) = self.s.source.block(block) else {
+            return (before, inside, after);
+        };
+        let page_after = format.break_after.then_some(BreakAfter::Page);
+        let keep_next = format.keep_next.then_some(BreakAfter::Avoid);
+        (
+            before.or(format.break_before.then_some(BreakBefore::Page)),
+            inside,
+            after.or(page_after).or(keep_next),
+        )
+    }
+
+    fn css_block_breaks(
         &self,
         block: &Block,
     ) -> (Option<BreakBefore>, Option<BreakInside>, Option<BreakAfter>) {

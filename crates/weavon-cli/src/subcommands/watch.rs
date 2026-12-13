@@ -19,11 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use weavon::ast::SortCold as _;
-use weavon::{ConfiguredNativeHost, Error, RecordingHost, Result};
+use weavon::{Error, GuardedNativeHost, RecordingHost, Result};
 
 use super::document::note;
 use crate::NativeRun;
 use crate::convert::RunHooks;
+use crate::terminal::{Event, Kind, Progress, Status};
 
 /// The default time between two checks for changes.
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(250);
@@ -256,9 +257,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut output = String::new();
     let mut rebuilds: u64 = 0;
     let mut first = true;
+    let mut progress: Option<Progress> = None;
     loop {
         let started = Instant::now();
-        let pass = match build(&options.rest, &tracked) {
+        let pass = match build(&options.rest, &tracked, &mut progress) {
             Step::Exit(code) => return Ok(code),
             Step::Pass(pass) => pass,
         };
@@ -279,6 +281,18 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
                     .filter(|(_, state)| state.is_some_and(|state| state.modified.is_some()))
                     .count();
                 report(&output, first, started, files, error.as_ref());
+                if let Some(progress) = &progress {
+                    progress.react(if failed {
+                        Event::Failure
+                    } else {
+                        Event::Success
+                    });
+                    progress.update(|status| {
+                        status.label =
+                            format!("Watching {}", crate::terminal::count_of(files, "file"));
+                        status.waiting = true;
+                    });
+                }
                 if options.once || options.max_rebuilds.is_some_and(|max| rebuilds >= max) {
                     return Ok(i32::from(failed));
                 }
@@ -292,9 +306,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
 fn report(output: &str, first: bool, started: Instant, tracked: usize, error: Option<&Error>) {
     match error {
         None => note(&format!(
-            "{} {output} in {} ms ({tracked} tracked files)",
+            "{} {output} in {} ms ({tracked} tracked {})",
             if first { "Built" } else { "Rebuilt" },
             started.elapsed().as_millis(),
+            if tracked == 1 { "file" } else { "files" },
         )),
         Some(error) => {
             let kept = if !output.is_empty() && Path::new(output).exists() {
@@ -330,9 +345,12 @@ fn wait_for_change(before: &Snapshot, interval: Duration) {
 
 /// Runs one conversion with a fresh recording host. A failed pass can
 /// stop before it reads each file of the last pass, so it keeps watching
-/// the `previous` files too.
-fn build(rest: &[String], previous: &Snapshot) -> Step {
-    let (mut host, log) = RecordingHost::new(ConfiguredNativeHost::default());
+/// the `previous` files too. The options of each pass decide the drawing
+/// in `progress`. A pass that they do not allow to draw, for example after
+/// `weavon.yaml` changes to JSON diagnostics, removes it before the pass
+/// starts.
+fn build(rest: &[String], previous: &Snapshot, progress: &mut Option<Progress>) -> Step {
+    let (mut host, log) = RecordingHost::new(GuardedNativeHost::default());
     let tracked = |inputs: &[String], output: Option<&str>, failed: bool| -> Snapshot {
         // The conversion does not read the temporary file of the output,
         // so only the output itself can be in the log.
@@ -370,6 +388,23 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
         output,
         inputs,
     } = prepared;
+    if !crate::terminal::may_draw(&settings) {
+        *progress = None;
+    } else if let Some(progress) = progress.as_ref() {
+        progress.react(Event::Poke);
+        progress.begin(|status| {
+            status.label = format!("Rebuilding {}", crate::terminal::file_name(&output));
+            status.waiting = false;
+        });
+    } else {
+        *progress = Progress::start(
+            Kind::Watch,
+            Status {
+                label: format!("Building {}", crate::terminal::file_name(&output)),
+                ..Status::default()
+            },
+        );
+    }
     let mut bytes = None;
     // The options give the network policy of the conversion.
     *host.inner_mut() = crate::native_host(&settings, &inputs);
@@ -399,7 +434,7 @@ fn build(rest: &[String], previous: &Snapshot) -> Step {
 /// exit code as the inner error.
 fn prepare(
     rest: &[String],
-    host: &mut RecordingHost<ConfiguredNativeHost>,
+    host: &mut RecordingHost<GuardedNativeHost>,
 ) -> Result<std::result::Result<Prepared, i32>> {
     let (settings, positional) = match crate::native_settings(
         "weavon",

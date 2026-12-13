@@ -23,10 +23,10 @@ use weavon::templates::{CompileError, Template};
 use weavon_ast::diff::{DiffOptions, diff_documents, render_criticmarkup_diff};
 use weavon_ast::{Pandoc, Text, drop_deep};
 use weavon_core::{
-    CancelToken, CompatMode, Context, Diagnostic, DiagnosticFormat, Error, Extension,
-    FORMAT_EXTENSIONS, FetchRequest, FetchResponse, Host, HtmlMathMethod, Limits, Output,
-    ProgressEvent, ProgressSink, PureHost, Reader, ReaderOptions, Source, SourceMap, Sources,
-    Stage, WriterOptions, default_extensions, render_human, render_sarif, sniff_format,
+    CancelToken, CompatMode, Context, ConversionLimits, Diagnostic, DiagnosticFormat, Error,
+    Extension, FORMAT_EXTENSIONS, FetchRequest, FetchResponse, Host, HtmlMathMethod, Limits,
+    Output, ProgressEvent, ProgressSink, PureHost, Reader, ReaderOptions, Source, SourceMap,
+    Sources, Stage, WriterOptions, default_extensions, render_human, render_sarif, sniff_format,
     templates::Val,
 };
 use weavon_pdf::{EmbeddedPdfOptions, PdfPreset, PdfStandard, write_embedded_pdf};
@@ -328,11 +328,18 @@ impl Host for PyVirtualHost {
         self.fetch.is_none()
     }
 
+    fn write_file(&mut self, path: &str, contents: &[u8]) -> io::Result<()> {
+        self.inner.write_file(path, contents)
+    }
+
     fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
         self.read_file_limited(path, self.max_read_bytes)
     }
 
     fn read_file_limited(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        if self.inner.file_exists(path) {
+            return self.inner.read_file_limited(path, max_bytes);
+        }
         let Some(ref cb) = self.read_file else {
             return self.inner.read_file_limited(path, max_bytes);
         };
@@ -368,6 +375,9 @@ impl Host for PyVirtualHost {
     }
 
     fn file_exists(&mut self, path: &str) -> bool {
+        if self.inner.file_exists(path) {
+            return true;
+        }
         let Some(ref cb) = self.read_file else {
             return self.inner.file_exists(path);
         };
@@ -477,7 +487,7 @@ pub fn build_context(config: ContextConfig) -> (Context, Option<Arc<Mutex<Option
     } else {
         Context::new(Box::new(PureHost::sandboxed()))
     };
-    ctx.limits = Limits::restricted();
+    ctx.set_conversion_limits(ConversionLimits::restricted());
     ctx.limits.max_nesting_depth = MAX_NESTING_DEPTH;
     ctx.set_compat_mode(config.mode);
     if let Some(token) = config.cancel_token {
@@ -796,6 +806,7 @@ pub struct ConvertOpts {
     pub clean: bool,
     pub base_url: Option<String>,
     pub enable_include: bool,
+    pub reference_doc: Option<Vec<u8>>,
 }
 
 /// Converts input bytes to target format, returning `Output` (Text or Binary).
@@ -842,6 +853,14 @@ pub fn convert_direct(
     pipeline.enable_include = opts.enable_include;
     pipeline.writer_options.html_math_method = opts.math.clone();
     pipeline.writer_options.table_of_contents = opts.toc;
+    if let Some(reference) = &opts.reference_doc {
+        check_input_size("reference_doc", reference)?;
+        context
+            .host()
+            .write_file("reference", reference)
+            .map_err(|err| EngineError::Convert(err.to_string()))?;
+        pipeline.writer_options.reference_doc = Some("reference".into());
+    }
     if opts.standalone {
         pipeline.reader_options.standalone = true;
         let writer_name = formats::format_spec_with_mode(&opts.to, mode).name;

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use weavon_ast::walk::{self, VisitorMut};
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc, Text};
+use weavon_core::FormatId;
 
 use crate::MediaBag;
 use crate::shared::{
@@ -295,14 +296,14 @@ impl Scrubber<'_> {
                     link.2.url = format!("#{id}").into();
                 }
             }
-            Inline::RawInline(raw) if raw.0.0 == "html" => {
+            Inline::RawInline(raw) if raw.0.0 == FormatId::Html => {
                 rewrite_raw_fragments(&mut raw.1, &mut fragment);
             }
             _ => {}
         });
         walk::walk_blocks_mut(doc, |block| {
             if let Block::RawBlock(raw) = block
-                && raw.0.0 == "html"
+                && raw.0.0 == FormatId::Html
             {
                 rewrite_raw_fragments(&mut raw.1, &mut fragment);
             }

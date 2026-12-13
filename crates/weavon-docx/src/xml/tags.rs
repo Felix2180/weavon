@@ -13,8 +13,8 @@ impl ParserState {
         if self.stack.is_empty() && self.seen_root {
             return Err(self.syntax(source, tag_start, self.pos, "multiple root elements"));
         }
-        if self.stack.len() >= self.limits.max_depth {
-            return Err(XmlError::Depth(self.limits.max_depth));
+        if self.stack.len() >= self.budget.limits.max_depth {
+            return Err(XmlError::Depth(self.budget.limits.max_depth));
         }
 
         let mut pos = self.pos;
@@ -285,7 +285,7 @@ impl ParserState {
 
             let (val_ref, val_len) = if !has_amp {
                 let vlen = val_end - val_start;
-                if vlen > self.limits.max_attr_bytes {
+                if vlen > self.budget.limits.max_attr_bytes {
                     self.pos = pos;
                     return Err(XmlError::EntityBudget);
                 }
@@ -300,7 +300,7 @@ impl ParserState {
                     raw,
                     val_start,
                     false,
-                    Some(self.limits.max_attr_bytes),
+                    Some(self.budget.limits.max_attr_bytes),
                 )?;
                 let dec_len = arena.decoded.len() - dec_start;
                 if arena.decoded.len() > MAX_INDEX {

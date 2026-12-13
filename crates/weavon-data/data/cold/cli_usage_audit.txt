@@ -1,9 +1,10 @@
 Usage: weavon audit [INPUT] --to FORMAT [OPTIONS]
 
 Converts a document in memory and reports the content that the conversion
-to FORMAT drops, degrades or flattens, with the source line and column of
-each element. It writes no output file. With no input, it reads standard
-input.
+to FORMAT drops, degrades or flattens. When the reader records the source
+location of an element, the report gives its line and column. Some readers,
+for example JSON, record no location. It writes no output file. With no
+input, it reads standard input.
 
 Options:
   -t, --to FORMAT            The output format to audit, for example plain,

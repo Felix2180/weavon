@@ -400,10 +400,44 @@ fn boxes_phantoms_and_spaces_take_their_room() {
 }
 
 #[test]
-fn mathop_takes_an_enclosed_base() {
-    // `\mathop` takes any math list, not only a symbol or plain text.
-    let boxed = svg(InlineMath, r"\mathop{\boxed{x}}\limits^{1}");
-    assert_eq!(boxed.matches("<rect").count(), 1);
+fn mathop_takes_limits_on_a_compound_base() {
+    let positions = |kind, tex: &str| {
+        glyphs(&svg(kind, tex))
+            .into_iter()
+            .map(|(text, x, y, _)| (text, x, y))
+            .collect::<Vec<_>>()
+    };
+    for (base, mark) in [
+        (r"\boxed{x}", "<rect"),
+        (r"\frac{x}{2}", "<line"),
+        (r"\sqrt{x}", "<path"),
+        (r"\left(x\right)", ">(</text>"),
+    ] {
+        let op = format!(r"\mathop{{{base}}}");
+        let limits = format!(r"{op}\limits_n^m");
+        let scripts = format!(r"{op}_n^m");
+        let stacked = svg(InlineMath, &limits);
+        assert!(stacked.contains(mark), "{op}: {stacked}");
+        let (_, y, _) = glyph(&stacked, "x");
+        let (n_x, n_y, _) = glyph(&stacked, "n");
+        let (m_x, m_y, _) = glyph(&stacked, "m");
+        assert!(m_y < y && n_y > y, "{op}: one limit above and one below");
+        let side = svg(InlineMath, &scripts);
+        assert!(
+            glyph(&side, "n").0 > n_x && glyph(&side, "m").0 > m_x,
+            "{op}: inline scripts are at the side"
+        );
+        assert_eq!(
+            positions(DisplayMath, &scripts),
+            positions(DisplayMath, &limits),
+            "{op}: display scripts are limits"
+        );
+        assert_eq!(
+            positions(InlineMath, &format!(r"{op}\nolimits_n^m")),
+            positions(InlineMath, &scripts),
+            "{op}"
+        );
+    }
 }
 
 #[test]

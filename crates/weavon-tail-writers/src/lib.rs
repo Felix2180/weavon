@@ -17,13 +17,15 @@ use std::sync::Arc;
 
 use weavon_ast::{Block, Inline, Pandoc};
 use weavon_core::shared::{chunks::inspect_tree, meta_context::meta_to_context};
-use weavon_core::{Context, Error, Reader, Result, TemplateWriter, Writer, WriterOptions};
+use weavon_core::{
+    Context, Error, FormatId, Reader, Result, TemplateWriter, Writer, WriterOptions,
+};
 use weavon_layout::{Doc, Stream};
 use weavon_templates::{Template, Val};
 
 /// Returns a reader for the requested format, if available.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "xml").then(|| {
+    (format == FormatId::Xml).then(|| {
         Reader::Text(Arc::new(
             |sources: &weavon_core::Sources,
              options: &weavon_core::ReaderOptions,
@@ -37,15 +39,15 @@ pub fn reader(format: &str) -> Option<Reader> {
 /// Returns a writer for the requested format, if available.
 pub fn writer(format: &str) -> Option<Writer> {
     type Render = fn(&Pandoc, &WriterOptions, &mut Context) -> CrateResult<String>;
-    let render: Render = match format {
-        "xml" => xml::write,
-        "chunkedhtml" => return Some(Writer::Binary(Arc::new(chunked::ChunkedHtml))),
-        "ansi" => ansi::write,
-        "context" => context::write,
-        "icml" => icml::write,
-        "texinfo" => texinfo::write,
-        name => {
-            let dialect = bbcode::Dialect::from_name(name)?;
+    let render: Render = match FormatId::from_name(format) {
+        Some(FormatId::Xml) => xml::write,
+        Some(FormatId::Chunkedhtml) => return Some(Writer::Binary(Arc::new(chunked::ChunkedHtml))),
+        Some(FormatId::Ansi) => ansi::write,
+        Some(FormatId::Context) => context::write,
+        Some(FormatId::Icml) => icml::write,
+        Some(FormatId::Texinfo) => texinfo::write,
+        _ => {
+            let dialect = bbcode::Dialect::from_name(format)?;
             return Some(Writer::Text(Arc::new(TemplateWriter(
                 move |doc: &Pandoc, options: &WriterOptions, context: &mut Context| {
                     validate(doc, context)?;

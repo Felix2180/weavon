@@ -25,7 +25,7 @@ mod fonts;
 mod structure;
 mod xmp;
 
-pub use audit::{PdfAuditSurface, extract_pdf_audit_surface};
+pub use audit::{PdfAuditSurface, extract_pdf_audit_surface, pdf_page_count};
 use catalog::{
     check_catalog_lang, check_link_annotations, check_mark_info, check_no_forbidden_actions,
     check_page_tabs, check_viewer_preferences,
@@ -594,7 +594,6 @@ fn check_trailer_id(doc: &mut Document<'_>) -> (bool, String) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::collections::HashMap;
 

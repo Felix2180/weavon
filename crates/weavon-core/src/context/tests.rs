@@ -1,3 +1,5 @@
+mod file_access;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -636,19 +638,55 @@ fn restricted_limits_are_lower_than_the_defaults() {
     // does not change.
     assert_eq!(strict.max_macro_expansions, normal.max_macro_expansions);
     assert!(strict.max_filter_steps < normal.max_filter_steps);
+    assert!(
+        ConversionLimits::restricted().max_xml_memory < ConversionLimits::default().max_xml_memory
+    );
+}
+
+#[test]
+fn a_context_keeps_the_limits_and_the_xml_memory_limit_that_it_gets() {
+    let mut context = Context::pure();
+    assert_eq!(context.conversion_limits(), ConversionLimits::default());
+    context.set_conversion_limits(ConversionLimits::restricted());
+    assert_eq!(context.limits, Limits::restricted());
+    assert_eq!(context.conversion_limits(), ConversionLimits::restricted());
+}
+
+#[test]
+fn restricted_limits_without_an_xml_limit_get_the_restricted_xml_limit() {
+    let mut context = Context::pure();
+    context.limits = Limits::restricted();
+    assert_eq!(context.conversion_limits(), ConversionLimits::restricted());
+    context.limits.max_archive_size = 1 << 20;
+    assert_eq!(
+        context.conversion_limits().max_xml_memory,
+        ConversionLimits::restricted().max_xml_memory
+    );
+    context.limits.max_input_size = Limits::default().max_input_size;
+    assert_eq!(
+        context.conversion_limits().max_xml_memory,
+        ConversionLimits::default().max_xml_memory
+    );
+    let explicit = ConversionLimits::restricted().with_max_xml_memory(1 << 20);
+    context.set_conversion_limits(explicit);
+    context.limits = Limits::default();
+    assert_eq!(context.conversion_limits().max_xml_memory, 1 << 20);
 }
 
 #[test]
 fn local_server_byte_limits_follow_the_input_limit() {
-    let local = Limits::local_server(10 << 20);
-    assert_eq!(local.max_input_size, 10 << 20);
-    assert_eq!(local.max_output_size, 20 << 20);
-    assert_eq!(local.max_archive_size, 40 << 20);
-    assert_eq!(local.max_resource_size, 10 << 20);
+    let local = ConversionLimits::local_server(10 << 20);
+    assert_eq!(local.limits.max_input_size, 10 << 20);
+    assert_eq!(local.limits.max_output_size, 20 << 20);
+    assert_eq!(local.limits.max_archive_size, 40 << 20);
+    assert_eq!(local.limits.max_resource_size, 10 << 20);
     assert_eq!(local.max_xml_memory, 40 << 20);
-    assert_eq!(local.max_table_cells, Limits::restricted().max_table_cells);
-    let widest = Limits::local_server(u64::MAX);
-    assert_eq!(widest.max_archive_size, u64::MAX);
+    assert_eq!(
+        local.limits.max_table_cells,
+        Limits::restricted().max_table_cells
+    );
+    let widest = ConversionLimits::local_server(u64::MAX);
+    assert_eq!(widest.limits.max_archive_size, u64::MAX);
 }
 
 #[test]
@@ -1091,7 +1129,11 @@ impl Host for CurlHost {
             request.max_redirects, 0,
             "the policy host follows redirects"
         );
-        super::net::curl_fetch_once(&mut NativeHost, request)
+        super::net::curl_fetch_once(
+            &mut NativeHost,
+            request,
+            Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+        )
     }
 }
 
@@ -1106,8 +1148,12 @@ fn curl_transport_sends_headers_on_standard_input_and_follows_redirects_in_rust(
     let headers = [(Text::from("X-Token"), Text::from("s3cret"))];
 
     let ok = format!("{base}/ok");
-    let response =
-        super::net::curl_fetch_once(&mut NativeHost, &FetchRequest::new(&ok, &headers)).unwrap();
+    let response = super::net::curl_fetch_once(
+        &mut NativeHost,
+        &FetchRequest::new(&ok, &headers),
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+    )
+    .unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(response.content_type.as_deref(), Some("text/plain"));
     assert_eq!(
@@ -1118,7 +1164,13 @@ fn curl_transport_sends_headers_on_standard_input_and_follows_redirects_in_rust(
     let relative = format!("{base}/relative");
     let followed = follow_redirects(
         &FetchRequest::new(&relative, &headers),
-        |hop| super::net::curl_fetch_once(&mut NativeHost, hop),
+        |hop| {
+            super::net::curl_fetch_once(
+                &mut NativeHost,
+                hop,
+                Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+            )
+        },
         |_| Ok(()),
     )
     .unwrap();
@@ -1126,8 +1178,12 @@ fn curl_transport_sends_headers_on_standard_input_and_follows_redirects_in_rust(
     assert_eq!(followed.final_url, ok);
 
     let missing = format!("{base}/nothing");
-    let not_found =
-        super::net::curl_fetch_once(&mut NativeHost, &FetchRequest::new(&missing, &[])).unwrap();
+    let not_found = super::net::curl_fetch_once(
+        &mut NativeHost,
+        &FetchRequest::new(&missing, &[]),
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+    )
+    .unwrap();
     assert_eq!(not_found.status, 404);
 
     let big = format!("{base}/big");
@@ -1135,8 +1191,54 @@ fn curl_transport_sends_headers_on_standard_input_and_follows_redirects_in_rust(
         max_bytes: 100,
         ..FetchRequest::new(&big, &[])
     };
-    let error = super::net::curl_fetch_once(&mut NativeHost, &limited).unwrap_err();
+    let error = super::net::curl_fetch_once(
+        &mut NativeHost,
+        &limited,
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("exceeds 100 bytes"), "{error}");
+}
+
+#[derive(Default)]
+struct IdleRecorder(Vec<Option<std::time::Duration>>);
+
+impl Host for IdleRecorder {
+    fn supports_single_hop_fetch(&self) -> bool {
+        true
+    }
+
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        self.0.push(idle_timeout);
+        Ok(FetchResponse {
+            status: 200,
+            body: Vec::new(),
+            content_type: None,
+            final_url: request.url.into(),
+            location: None,
+        })
+    }
+}
+
+#[test]
+fn wrapping_hosts_give_the_idle_timeout_to_the_inner_host() {
+    let request = FetchRequest::new("http://127.0.0.1/a", &[]);
+    let quick = Some(std::time::Duration::from_secs(1));
+    let policy = CapabilityPolicy::deny_all().allow_network_host("127.0.0.1");
+    let mut checked = PolicyHost::new(IdleRecorder::default(), policy);
+    checked.fetch_with_idle(&request, quick).unwrap();
+    checked.fetch(&request).unwrap();
+    assert_eq!(
+        checked.inner().0,
+        [quick, Some(FetchRequest::DEFAULT_IDLE_TIMEOUT)]
+    );
+    let (mut recording, _) = crate::context::RecordingHost::new(IdleRecorder::default());
+    recording.fetch_with_idle(&request, None).unwrap();
+    assert_eq!(recording.inner().0, [None]);
 }
 
 #[test]
@@ -1201,240 +1303,6 @@ fn policy_host_compares_ip_addresses_in_canonical_form() {
     assert!(host.fetch_url("https://example.org./a", &[]).is_ok());
     assert!(host.fetch_url("http://[::2]/a", &[]).is_err());
     assert!(host.fetch_url("http://2130706433/", &[]).is_err());
-}
-
-const UNSAFE_MEDIA_PATHS: [&str; 16] = [
-    "C:evil.png",
-    "sub/C:evil.png",
-    "a.png:$DATA",
-    "CON",
-    "NUL.png",
-    "sub/aux.txt",
-    "com9.png",
-    "LPT1",
-    "a\u{1}b.png",
-    "a\u{7f}b.png",
-    "sub\nname/a.png",
-    "trailing.",
-    "trailing ",
-    "dir./a.png",
-    "a\\b.png",
-    "/abs.png",
-];
-
-#[test]
-fn media_segments_that_windows_resolves_elsewhere_are_unsafe() {
-    for path in UNSAFE_MEDIA_PATHS {
-        let error = files::validate_relative_media_path(path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path:?}");
-    }
-    for segment in [
-        "console.png",
-        "com10",
-        "lpt0.txt",
-        "nul_",
-        "a b.png",
-        ".hidden",
-    ] {
-        assert!(is_safe_media_segment(segment), "{segment:?}");
-    }
-    assert_eq!(
-        files::validate_relative_media_path("media/sub/a.png").unwrap(),
-        ("a.png", vec!["media", "sub"])
-    );
-}
-
-#[test]
-fn media_extraction_refuses_unsafe_paths_and_writes_nothing() {
-    let dir = scratch("unsafe-media");
-    for path in UNSAFE_MEDIA_PATHS {
-        let error = write_real_media_file(&dir, path, b"x").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path:?}");
-    }
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    write_real_media_file(&format!("{dir}//"), "media/a.png", b"x").unwrap();
-    assert_eq!(std::fs::read(format!("{dir}/media/a.png")).unwrap(), b"x");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn media_root_keeps_a_root_and_rejects_an_empty_folder() {
-    assert_eq!(files::media_root("/").unwrap(), "/");
-    assert_eq!(files::media_root("///").unwrap(), "/");
-    assert_eq!(files::media_root("out//").unwrap(), "out");
-    assert_eq!(files::media_root("C:/").unwrap(), "C:/");
-    assert_eq!(files::media_root("C:").unwrap(), "C:");
-    #[cfg(windows)]
-    {
-        assert_eq!(files::media_root("C:\\").unwrap(), "C:\\");
-        assert_eq!(files::media_root("out\\").unwrap(), "out");
-    }
-    #[cfg(not(windows))]
-    assert_eq!(files::media_root("out\\").unwrap(), "out\\");
-    for root in ["", "/", "out"] {
-        let result = write_real_media_file(root, "../a.png", b"x");
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
-    }
-    let error = write_real_media_file("", "a.png", b"x").unwrap_err();
-    assert_eq!(error.to_string(), "empty media extraction directory");
-}
-
-#[test]
-fn default_media_write_rejects_an_empty_root_and_unsafe_paths() {
-    let mut host = PureHost::default();
-    let error = host.write_media_file("", "a.png", b"x").unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    for path in UNSAFE_MEDIA_PATHS {
-        let error = host.write_media_file("out", path, b"x").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path:?}");
-    }
-    assert!(host.files.is_empty());
-    host.write_media_file("/", "m/a.png", b"1").unwrap();
-    host.write_media_file("out/", "b.png", b"2").unwrap();
-    host.write_media_file("C:/", "c.png", b"3").unwrap();
-    assert_eq!(
-        host.files.keys().collect::<Vec<_>>(),
-        ["/m/a.png", "C:/c.png", "out/b.png"]
-    );
-}
-
-#[test]
-fn a_copy_to_a_path_without_a_file_name_fails_before_any_write() {
-    let folder = scratch("copy-root");
-    let source = format!("{folder}/a.txt");
-    std::fs::write(&source, "text").unwrap();
-    let mut host = NativeHost;
-    for to in ["/", "..", &format!("{folder}/.."), ""] {
-        let error = host.copy_file(&source, to).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{to:?}");
-    }
-    let leftovers = std::fs::read_dir(".")
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".copyFile"))
-        .count();
-    assert_eq!(leftovers, 0);
-    std::fs::remove_dir_all(&folder).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn a_failed_copy_of_a_read_only_file_removes_its_temporary_file() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let folder = scratch("copy-read-only");
-    let source = format!("{folder}/a.txt");
-    std::fs::write(&source, "text").unwrap();
-    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let target = format!("{folder}/target");
-    std::fs::create_dir(&target).unwrap();
-    std::fs::write(format!("{target}/keep"), "").unwrap();
-    let mut host = NativeHost;
-
-    assert!(host.copy_file(&source, &target).is_err());
-    let names: Vec<_> = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| !name.starts_with("._"))
-        .collect();
-    assert_eq!(names.len(), 2, "{names:?}");
-
-    let copy = format!("{folder}/b.txt");
-    host.copy_file(&source, &copy).unwrap();
-    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "text");
-    let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
-    if std::fs::metadata(&source).unwrap().permissions().mode() & 0o777 == 0o444 {
-        assert_eq!(mode & 0o777, 0o444);
-    }
-    std::fs::remove_dir_all(&folder).unwrap();
-}
-
-#[test]
-fn pure_host_is_not_in_sandbox_mode_unless_asked() {
-    assert!(!PureHost::default().is_sandboxed());
-    assert!(!Context::pure().host().is_sandboxed());
-    assert!(PureHost::sandboxed().is_sandboxed());
-    assert!(!PureHost::sandboxed().with_sandboxed(false).is_sandboxed());
-    assert!(PureHost::default().with_sandboxed(true).is_sandboxed());
-}
-
-#[test]
-fn pure_host_keeps_absolute_and_relative_trees_apart() {
-    let mut host = PureHost::default();
-    for path in ["/a/b.txt", "/c.txt", "d.txt", "e/f.txt"] {
-        host.files.insert(path.into(), Vec::new());
-    }
-    assert_eq!(host.list_directory("/").unwrap(), ["a", "c.txt"]);
-    assert_eq!(host.list_directory("//").unwrap(), ["a", "c.txt"]);
-    assert_eq!(host.list_directory("/a").unwrap(), ["b.txt"]);
-    assert_eq!(host.list_directory(".").unwrap(), ["d.txt", "e"]);
-    assert_eq!(host.list_directory("").unwrap(), ["d.txt", "e"]);
-    for path in ["/", ".", "/a", "e"] {
-        assert_eq!(host.path_kind(path, true).unwrap(), PathKind::Directory);
-    }
-
-    let mut relative = PureHost::default();
-    relative.files.insert("d.txt".into(), Vec::new());
-    assert_eq!(relative.path_kind("/", true).unwrap(), PathKind::Missing);
-    let error = relative.list_directory("/").unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-
-    let mut absolute = PureHost::default();
-    absolute.files.insert("/a.txt".into(), Vec::new());
-    assert_eq!(absolute.path_kind(".", true).unwrap(), PathKind::Missing);
-    let error = absolute.list_directory(".").unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-}
-
-#[test]
-fn pure_host_limited_read_checks_the_size_and_the_path() {
-    let mut host = PureHost::default();
-    host.files.insert("a".into(), b"data".to_vec());
-    assert_eq!(host.read_file_limited("a", 4).unwrap(), b"data");
-    let error = host.read_file_limited("a", 3).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
-    let error = host.read_file_limited("b", 3).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert_eq!(error.to_string(), "b: does not exist");
-}
-
-#[test]
-fn temporary_directory_template_must_be_a_plain_file_name() {
-    let dir = scratch("temp-template");
-    let mut host = NativeHost;
-    for template in [
-        "../escape",
-        "a/b",
-        "a\\b",
-        "C:x",
-        "",
-        ".",
-        "..",
-        "a\0b",
-        "a\nb",
-    ] {
-        let error = host.create_temporary_directory(&dir, template).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{template:?}");
-    }
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    let parent_entries = |dir: &str| {
-        std::fs::read_dir(Path::new(dir).parent().unwrap())
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("escape-"))
-            .count()
-    };
-    assert_eq!(parent_entries(&dir), 0);
-
-    let made = host.create_temporary_directory(&dir, "tpl").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&made).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-    assert_eq!(Path::new(&made).parent(), Some(Path::new(&dir)));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -1772,7 +1640,11 @@ fn ssrf_protection_checks_each_address_and_pins_it() {
     .unwrap();
     let request =
         FetchRequest::new("https://cdn.example/a.png", &[]).with_addresses(AddressPolicy::Public);
-    let arguments = super::net::curl_arguments_for_test(&request, Some(&pinned));
+    let arguments = super::net::curl_arguments_for_test(
+        &request,
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+        Some(&pinned),
+    );
     assert!(
         arguments
             .windows(2)
@@ -1801,8 +1673,11 @@ fn ssrf_protection_checks_each_address_and_pins_it() {
         .is_err()
     );
     // Without a policy, `curl` gets no `--resolve` and keeps the proxy.
-    let plain =
-        super::net::curl_arguments_for_test(&FetchRequest::new("https://cdn.example/", &[]), None);
+    let plain = super::net::curl_arguments_for_test(
+        &FetchRequest::new("https://cdn.example/", &[]),
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+        None,
+    );
     assert!(!plain.iter().any(|a| a == "--resolve" || a == "--noproxy"));
 }
 
@@ -1815,7 +1690,12 @@ fn curl_connects_only_to_the_checked_address() {
     assert_ne!(port, 0);
     let ok = format!("http://127.0.0.1:{port}/ok");
     let public = FetchRequest::new(&ok, &[]).with_addresses(AddressPolicy::Public);
-    let error = super::net::curl_fetch_once(&mut NativeHost, &public).unwrap_err();
+    let error = super::net::curl_fetch_once(
+        &mut NativeHost,
+        &public,
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+    )
+    .unwrap_err();
     assert!(
         error.to_string().contains("not a public address"),
         "{error}"
@@ -1823,19 +1703,28 @@ fn curl_connects_only_to_the_checked_address() {
     // The test toggle permits the loopback server.
     let local = public.with_addresses(AddressPolicy::PublicOrLoopback);
     assert_eq!(
-        super::net::curl_fetch_once(&mut NativeHost, &local)
-            .unwrap()
-            .status,
+        super::net::curl_fetch_once(
+            &mut NativeHost,
+            &local,
+            Some(FetchRequest::DEFAULT_IDLE_TIMEOUT)
+        )
+        .unwrap()
+        .status,
         200
     );
     // A name connects to the address that the check resolved, not to a
     // second answer of the DNS.
     let named = format!("http://pinned.invalid:{port}/ok");
     let request = FetchRequest::new(&named, &[]).with_addresses(AddressPolicy::PublicOrLoopback);
-    let response = super::net::curl_fetch_once_with(&mut NativeHost, &request, |host, _| {
-        assert_eq!(host, "pinned.invalid");
-        Ok(vec!["127.0.0.1".parse().unwrap()])
-    })
+    let response = super::net::curl_fetch_once_with(
+        &mut NativeHost,
+        &request,
+        Some(FetchRequest::DEFAULT_IDLE_TIMEOUT),
+        |host, _| {
+            assert_eq!(host, "pinned.invalid");
+            Ok(vec!["127.0.0.1".parse().unwrap()])
+        },
+    )
     .unwrap();
     assert_eq!(response.status, 200);
 }

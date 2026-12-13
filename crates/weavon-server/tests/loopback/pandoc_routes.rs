@@ -496,24 +496,28 @@ fn aggregate_batch_response_limit() {
 
 #[test]
 fn zero_and_stalled_requests_timeout_without_cors() {
-    let zero = bind_server(&config(0)).unwrap();
-    for (method, path) in [("GET", "/version"), ("POST", "/"), ("POST", "/batch")] {
-        let reply = request(
-            &zero,
-            format!(
-                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.test\r\n\r\n"
-            ),
-        );
-        assert_eq!(reply.status, 504);
-        assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
-        assert!(reply.body.is_empty());
+    // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> answers a request past its time limit with 503, and the native
+    // interface answers 504.
+    for (compat, status) in [(CompatMode::Pandoc3_14, 503), (CompatMode::Native, 504)] {
+        let zero = bind_server(&config(0).with_compat(compat)).unwrap();
+        for (method, path) in [("GET", "/version"), ("POST", "/"), ("POST", "/batch")] {
+            let reply = request(
+                &zero,
+                format!(
+                    "{method} {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.test\r\n\r\n"
+                ),
+            );
+            assert_eq!(reply.status, status, "{compat:?} {method} {path}");
+            assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
+            assert!(reply.body.is_empty());
+        }
     }
     let slow = bind_server(&config(1)).unwrap();
     let reply = request(
         &slow,
         "POST / HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.test\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"text\":",
     );
-    assert_eq!(reply.status, 504);
+    assert_eq!(reply.status, 503);
     assert_eq!(reply.header("Access-Control-Allow-Origin"), None);
     assert!(reply.body.is_empty());
 }
@@ -627,7 +631,7 @@ fn a_stalled_request_times_out_at_the_request_deadline() {
     let server = bind_server(&config(2)).unwrap();
     let start = std::time::Instant::now();
     let reply = request(&server, "GET /version HTTP/1.1\r\n");
-    assert_eq!(reply.status, 504);
+    assert_eq!(reply.status, 503);
     assert!(start.elapsed() >= Duration::from_millis(1_900));
 }
 

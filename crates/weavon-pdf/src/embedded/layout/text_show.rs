@@ -85,26 +85,6 @@ impl<'d> Layout<'d, '_> {
         at: (f64, f64),
         dir: Direction,
     ) {
-        self.show_text_in_family(mark, text, font, size, color, at, dir, None);
-    }
-
-    /// Writes a text object like [`Layout::show_text`] with the face
-    /// `family` when it is set, which shapes the text with that face alone.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one text object needs each value"
-    )]
-    pub(super) fn show_text_in_family(
-        &mut self,
-        mark: Mark,
-        text: &str,
-        font: Font,
-        size: f64,
-        color: Rgb,
-        at: (f64, f64),
-        dir: Direction,
-        family: Option<usize>,
-    ) {
         let index = self.page;
         let Some(page) = self.pages.get_mut(index) else {
             return;
@@ -112,7 +92,7 @@ impl<'d> Layout<'d, '_> {
         self.tags.mark(&mut page.fg, index, mark);
         self.ts
             .fonts
-            .show_in_family(&mut page.fg, text, font, size, color, at, dir, 1.0, family);
+            .show(&mut page.fg, text, font, size, color, at, dir, 1.0);
     }
 
     /// Writes a text object into the foreground like [`Layout::show_text`],
@@ -203,7 +183,6 @@ impl<'d> Layout<'d, '_> {
         tz: f64,
         cjk_precise: bool,
         prefer_cjk: bool,
-        family: Option<usize>,
     ) {
         let index = self.page;
         let Some(page) = self.pages.get_mut(index) else {
@@ -215,7 +194,7 @@ impl<'d> Layout<'d, '_> {
         // glyphs directly without temporary string formatting/re-parsing, uses
         // PDF `Tc` for the line's dominant inter-character spacing, and
         // coalesces consecutive zero-adjustment glyphs into one hex string.
-        if cjk_precise && !pieces.is_empty() && family.is_none() {
+        if cjk_precise && !pieces.is_empty() {
             let (fast_ok, fast_variant, fast_gids) =
                 cjk_single_glyphs(&mut self.ts.fonts, pieces, font, prefer_cjk);
             if fast_ok
@@ -230,19 +209,7 @@ impl<'d> Layout<'d, '_> {
         let mut rendered: Vec<String> = Vec::with_capacity(pieces.len());
         for (text, x, lead_shift, _, _) in pieces {
             let mut buf = String::new();
-            if let Some(family) = family {
-                self.ts.fonts.show_in_family(
-                    &mut buf,
-                    text,
-                    font,
-                    size,
-                    color,
-                    (*x + *lead_shift, y),
-                    Direction::Ltr,
-                    1.0,
-                    Some(family),
-                );
-            } else if prefer_cjk {
+            if prefer_cjk {
                 self.ts.fonts.show_prefer_cjk(
                     &mut buf,
                     text,

@@ -2,8 +2,16 @@ use weavon_core::PureHost;
 
 use super::*;
 
-fn skipped(cfg: &ResolvedConfig) -> Vec<&'static str> {
-    cfg.clone().split().1.skipped_keys()
+fn skipped<C: Clone + Into<ExtendedConfig>>(cfg: &C) -> Vec<&'static str> {
+    cfg.clone().into().split().1.skipped_keys()
+}
+
+fn load(
+    path: &str,
+    profile: Option<&str>,
+    host: &mut PureHost,
+) -> weavon_core::Result<ExtendedConfig> {
+    ProjectFile::read(path, host)?.parse(profile, host)
 }
 
 fn host(files: &[(&str, &str)]) -> PureHost {
@@ -22,7 +30,7 @@ fn discovery_walks_up_to_the_project_file() {
         ("/home/u/repo/docs/guide/page.md", "x"),
     ]);
     assert_eq!(
-        discover_config_path("/home/u/repo/docs/guide", &mut host)
+        discover_config("/home/u/repo/docs/guide", &mut host)
             .path
             .as_deref(),
         Some("/home/u/repo/weavon.yaml")
@@ -38,7 +46,7 @@ fn discovery_prefers_the_nearest_file_and_the_plain_name() {
         ("/r/docs/weavon.yaml", "to: docx\n"),
     ]);
     assert_eq!(
-        discover_config_path("/r/docs", &mut host).path.as_deref(),
+        discover_config("/r/docs", &mut host).path.as_deref(),
         Some("/r/docs/weavon.yaml")
     );
     let mut host = self::host(&[
@@ -46,9 +54,7 @@ fn discovery_prefers_the_nearest_file_and_the_plain_name() {
         ("/r/docs/.weavon.yaml", "to: pdf\n"),
     ]);
     assert_eq!(
-        discover_config_path("/r/docs/sub", &mut host)
-            .path
-            .as_deref(),
+        discover_config("/r/docs/sub", &mut host).path.as_deref(),
         Some("/r/docs/.weavon.yaml")
     );
 }
@@ -61,8 +67,8 @@ fn a_backslash_in_a_folder_name_is_a_name_character_on_unix() {
         ("/r/p/weavon.yaml", "to: docx\n"),
         ("/r/p\\/doc.md", "x"),
     ]);
-    assert_eq!(discover_config_path("/r/p\\", &mut host).path, None);
-    assert_eq!(discover_config_path("/r/p\\/sub\\", &mut host).path, None);
+    assert_eq!(discover_config("/r/p\\", &mut host).path, None);
+    assert_eq!(discover_config("/r/p\\/sub\\", &mut host).path, None);
 }
 
 #[test]
@@ -72,16 +78,13 @@ fn discovery_stops_at_the_git_folder() {
         ("/outer/repo/.git/HEAD", "ref"),
         ("/outer/repo/docs/a.md", "x"),
     ]);
-    assert_eq!(
-        discover_config_path("/outer/repo/docs", &mut host).path,
-        None
-    );
+    assert_eq!(discover_config("/outer/repo/docs", &mut host).path, None);
     let mut host = self::host(&[
         ("/outer/weavon.yaml", "to: html\n"),
         ("/outer/repo/docs/a.md", "x"),
     ]);
     assert_eq!(
-        discover_config_path("/outer/repo/docs", &mut host)
+        discover_config("/outer/repo/docs", &mut host)
             .path
             .as_deref(),
         Some("/outer/weavon.yaml")
@@ -92,11 +95,11 @@ fn discovery_stops_at_the_git_folder() {
 fn discovery_of_relative_folders_without_a_working_folder() {
     let mut host = host(&[("weavon.yaml", "to: html\n"), ("docs/a.md", "x")]);
     assert_eq!(
-        discover_config_path("docs", &mut host).path.as_deref(),
+        discover_config("docs", &mut host).path.as_deref(),
         Some("weavon.yaml")
     );
     let mut host = self::host(&[]);
-    assert_eq!(discover_config_path("docs", &mut host).path, None);
+    assert_eq!(discover_config("docs", &mut host).path, None);
 }
 
 const PROJECT: &str = "\
@@ -138,8 +141,8 @@ fn the_top_level_loads_with_origins() {
     let mut host = host(&[("/p/weavon.yaml", PROJECT)]);
     let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
     let file = ConfigOrigin::ProjectFile("/p/weavon.yaml".into());
-    assert_eq!(cfg.from, Some(FormatValue::parse("markdown")));
-    assert_eq!(cfg.to, Some(FormatValue::parse("html")));
+    assert_eq!(cfg.from.as_deref(), Some("markdown"));
+    assert_eq!(cfg.to.as_deref(), Some("html"));
     assert_eq!(cfg.standalone, Some(true));
     assert_eq!(cfg.columns, Some(72));
     assert_eq!(cfg.bibliography, ["/p/refs.bib"]);
@@ -168,7 +171,7 @@ fn a_profile_overrides_the_top_level() {
         name: "pdf".into(),
     };
     let file = ConfigOrigin::ProjectFile("/p/weavon.yaml".into());
-    assert_eq!(cfg.to, Some(FormatValue::parse("pdf")));
+    assert_eq!(cfg.to.as_deref(), Some("pdf"));
     assert_eq!(cfg.output_file.as_deref(), Some("/p/book.pdf"));
     assert_eq!(cfg.metadata.get("lang").map(String::as_str), Some("de"));
     assert_eq!(cfg.metadata.get("title").map(String::as_str), Some("Guide"));
@@ -178,7 +181,7 @@ fn a_profile_overrides_the_top_level() {
     assert_eq!(cfg.origins.get("from"), Some(&file));
 
     let cfg = load_project_config("/p/weavon.yaml", Some("llm"), &mut host).unwrap();
-    assert_eq!(cfg.to, Some(FormatValue::parse("llm-markdown")));
+    assert_eq!(cfg.to.as_deref(), Some("llm-markdown"));
     assert_eq!(cfg.clean, Some(true));
     assert_eq!(cfg.main_content, Some(true));
     assert_eq!(cfg.base_url.as_deref(), Some("https://example.com/docs/"));
@@ -291,13 +294,11 @@ fn discovery_stops_at_the_home_folder() {
         ("/home/u/docs/a.md", "x"),
     ]);
     host.environment.insert("HOME".into(), "/home/u".into());
-    assert_eq!(discover_config_path("/home/u/docs", &mut host).path, None);
+    assert_eq!(discover_config("/home/u/docs", &mut host).path, None);
     host.files
         .insert("/home/u/weavon.yaml".into(), b"to: html\n".to_vec());
     assert_eq!(
-        discover_config_path("/home/u/docs", &mut host)
-            .path
-            .as_deref(),
+        discover_config("/home/u/docs", &mut host).path.as_deref(),
         Some("/home/u/weavon.yaml")
     );
 }
@@ -343,19 +344,24 @@ fn keys_that_need_trust_are_reported() {
     let explicit_lua = load_project_config("/p/weavon.yaml", None, &mut explicit_lua_host).unwrap();
     assert_eq!(skipped(&explicit_lua), ["lua-filters"]);
     let cfg = ResolvedConfig {
-        from: Some(FormatValue::parse("markdown+smart+x_include+x_charts")),
+        from: Some("markdown+smart+x_include+x_charts".into()),
         ..ResolvedConfig::default()
     };
     assert_eq!(skipped(&cfg), ["from (x_charts)"]);
     assert_eq!(
-        cfg.split().0.from.as_ref().map(BuiltInFormat::as_str),
+        ExtendedConfig::from(cfg)
+            .split()
+            .0
+            .from
+            .as_ref()
+            .map(BuiltInFormat::as_str),
         Some("markdown+smart+x_include")
     );
     assert!(!enables_include("markdown+x_include-x_include"));
     assert_eq!(strip_include("markdown+x_include+smart"), "markdown+smart");
     assert_eq!(strip_include("gfm-smart+X_INCLUDE"), "gfm-smart");
     let chart_cfg = ResolvedConfig {
-        from: Some(FormatValue::parse("markdown+x_charts")),
+        from: Some("markdown+x_charts".into()),
         ..ResolvedConfig::default()
     };
     assert_eq!(skipped(&chart_cfg), ["from (x_charts)"]);
@@ -535,7 +541,7 @@ targets:
         skipped(&cfg),
         ["output-file", "reference-doc", "template", "css"]
     );
-    let cfg = cfg.split().0.into_config();
+    let cfg = ExtendedConfig::from(cfg).split().0.into_config().base;
     assert!(cfg.template.is_none());
     assert!(cfg.css.is_empty());
     assert_eq!(cfg.targets.len(), 2);
@@ -555,7 +561,7 @@ fn raw_template_keys_include_in_header_and_program_engines_need_trust() {
                    profiles:\n  tex:\n    pdf-engine: xelatex\n";
     let mut host = host(&[("/p/weavon.yaml", project)]);
     let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
-    assert_eq!(cfg.pdf_engine, Some(PdfEngine::Embedded));
+    assert_eq!(cfg.pdf_engine.as_deref(), Some(EMBEDDED_PDF_ENGINE));
     assert_eq!((cfg.toc, cfg.number_sections), (Some(true), Some(true)));
     assert_eq!(cfg.include_in_header, ["/p/head.html"]);
     assert_eq!(
@@ -605,7 +611,7 @@ targets:
         printed.contains("syntax-definitions:  # book/weavon.yaml\n  - book/syntax/custom.xml\n"),
         "{printed}"
     );
-    let cfg = cfg.split().0.into_config();
+    let cfg = ExtendedConfig::from(cfg).split().0.into_config().base;
     assert!(cfg.syntax_definitions.is_empty());
     assert!(cfg.targets[0].syntax_definitions.is_empty());
     assert!(skipped(&cfg).is_empty());
@@ -659,7 +665,7 @@ fn each_known_key_is_data_or_needs_trust_or_has_no_effect() {
         "document",
         "fragment",
     ];
-    let data_of = |cfg: ResolvedConfig| {
+    let data_of = |cfg: ExtendedConfig| {
         let mut data = cfg.split().0;
         data.origins.clear();
         data.available_profiles.clear();
@@ -667,12 +673,12 @@ fn each_known_key_is_data_or_needs_trust_or_has_no_effect() {
         data
     };
     let mut empty = host(&[("/p/weavon.yaml", "")]);
-    let base = data_of(load_project_config("/p/weavon.yaml", None, &mut empty).unwrap());
+    let base = data_of(load("/p/weavon.yaml", None, &mut empty).unwrap());
     for key in KNOWN_KEYS.split_whitespace() {
         for value in values {
             let text = format!("{key}: {value}\n");
             let mut host = host(&[("/p/weavon.yaml", text.as_str())]);
-            let Ok(cfg) = load_project_config("/p/weavon.yaml", None, &mut host) else {
+            let Ok(cfg) = load("/p/weavon.yaml", None, &mut host) else {
                 continue;
             };
             let trusted = cfg.clone().split().1;
@@ -716,19 +722,19 @@ fn values_that_run_code_need_trust() {
         PdfEngine::parse("/usr/bin/xelatex"),
         PdfEngine::Program("/usr/bin/xelatex".into())
     );
-    let cfg = ResolvedConfig {
-        to: Some(FormatValue::parse("w.lua+smart")),
-        pdf_engine: Some(PdfEngine::parse("xelatex")),
-        pdf_fallback: PdfFallback::parse("fragment"),
+    let mut cfg = ExtendedConfig::from(ResolvedConfig {
+        to: Some("w.lua+smart".into()),
+        pdf_engine: Some("xelatex".into()),
         ..ResolvedConfig::default()
-    };
+    });
+    cfg.pdf_fallback = PdfFallback::parse("fragment");
     assert_eq!(skipped(&cfg), ["to", "pdf-engine", "pdf-fallback"]);
-    let cfg = ResolvedConfig {
-        to: Some(FormatValue::parse("pdf")),
-        pdf_engine: Some(PdfEngine::Embedded),
-        pdf_fallback: PdfFallback::parse("document"),
+    let mut cfg = ExtendedConfig::from(ResolvedConfig {
+        to: Some("pdf".into()),
+        pdf_engine: Some(EMBEDDED_PDF_ENGINE.into()),
         ..ResolvedConfig::default()
-    };
+    });
+    cfg.pdf_fallback = PdfFallback::parse("document");
     assert!(skipped(&cfg).is_empty());
     let data = cfg.split().0;
     assert!(data.embedded_pdf_engine);
@@ -744,8 +750,7 @@ filters: [./f.py, pandoc-crossref, g.lua]
 pdf-engine: bin/engine
 ";
     let mut host = host(&[("/p/weavon.yaml", yaml), ("/p/reader.lua", "")]);
-    let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
-    let trusted = cfg.split().1;
+    let trusted = load("/p/weavon.yaml", None, &mut host).unwrap().split().1;
     let scripts: Vec<(ScriptKind, &str)> = trusted
         .local_scripts()
         .into_iter()
@@ -771,7 +776,7 @@ fn one_read_keeps_the_bytes_that_the_program_parses() {
     host.files.clear();
     assert_eq!(file.bytes, b"to: html\n");
     let cfg = file.parse(None, &mut host).unwrap();
-    assert_eq!(cfg.to, Some(FormatValue::parse("html")));
+    assert_eq!(cfg.base.to.as_deref(), Some("html"));
 }
 
 #[test]
@@ -797,4 +802,100 @@ fn yaml_structure_cannot_add_or_hide_settings() {
     let mut host = self::host(&[("/p/weavon.yaml", alias)]);
     let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
     assert_eq!(skipped(&cfg), ["to"]);
+}
+
+#[test]
+fn native_pdf_and_docx_keys_load_into_the_extended_config() {
+    let project = "pdf-preset: report\npdf-standard: [a-2u, ua-1]\n\
+                   pdf-fallback: Document\ndocx-live-fields: true\n\
+                   profiles:\n  tex:\n    pdf-fallback: fragment\n";
+    let mut host = host(&[("/p/weavon.yaml", project)]);
+    let cfg = load("/p/weavon.yaml", None, &mut host).unwrap();
+    assert_eq!(cfg.pdf_preset.as_deref(), Some("report"));
+    assert_eq!(cfg.pdf_standard.as_deref(), Some("a-2u,ua-1"));
+    assert_eq!(cfg.pdf_fallback, Some(PdfFallback::Document));
+    assert_eq!(cfg.docx_live_fields, Some(true));
+    let file = ConfigOrigin::ProjectFile("/p/weavon.yaml".into());
+    for key in [
+        "pdf-preset",
+        "pdf-standard",
+        "pdf-fallback",
+        "docx-live-fields",
+    ] {
+        assert_eq!(cfg.base.origins.get(key), Some(&file), "{key}");
+    }
+    assert!(cfg.base.unknown_key_warnings.is_empty());
+    let printed = format_extended_config(&cfg);
+    for line in [
+        "pdf-preset: report  # /p/weavon.yaml\n",
+        "pdf-standard: a-2u,ua-1  # /p/weavon.yaml\n",
+        "pdf-fallback: document  # /p/weavon.yaml\n",
+        "docx-live-fields: true  # /p/weavon.yaml\n",
+    ] {
+        assert!(printed.contains(line), "{line}: {printed}");
+    }
+    assert!(skipped(&cfg).is_empty());
+    let data = cfg.clone().split().0;
+    assert_eq!(data.pdf_preset.as_deref(), Some("report"));
+    assert_eq!(data.pdf_fallback, Some(EmbeddedFallback::Document));
+    assert_eq!(data.into_config(), cfg);
+
+    let tex = load("/p/weavon.yaml", Some("tex"), &mut host).unwrap();
+    assert_eq!(tex.pdf_fallback, Some(PdfFallback::Fragment));
+    assert_eq!(skipped(&tex), ["pdf-fallback"]);
+    assert_eq!(tex.split().0.into_config().pdf_fallback, None);
+}
+
+#[test]
+fn the_api_of_0_3_0_keeps_its_settings_and_gives_no_native_key() {
+    let mut host = host(&[(
+        "/p/weavon.yaml",
+        "to: pdf\npdf-preset: book\npdf-fallback: fragment\n",
+    )]);
+    let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
+    assert_eq!(cfg.to.as_deref(), Some("pdf"));
+    assert_eq!(cfg.unsafe_keys_present(), Vec::<&str>::new());
+    let printed = format_resolved_config(&cfg);
+    assert!(!printed.contains("pdf-preset"), "{printed}");
+    assert!(cfg.unknown_key_warnings.is_empty());
+}
+
+#[test]
+fn unsafe_keys_present_reports_each_key_that_needs_trust() {
+    let project = "from: r.lua\nto: w.lua\nbase-url: https://x.test/\n\
+                   clean: true\nmetadata:\n  note: x\n";
+    let mut host = host(&[("/p/weavon.yaml", project)]);
+    let cfg = load_project_config("/p/weavon.yaml", None, &mut host).unwrap();
+    assert_eq!(
+        cfg.unsafe_keys_present(),
+        ["from", "to", "metadata", "base-url", "clean"]
+    );
+    let raw = ResolvedConfig {
+        from: Some("markdown+x_include".into()),
+        variables: BTreeMap::from([("header-includes".into(), "<s>".into())]),
+        ..ResolvedConfig::default()
+    };
+    assert_eq!(
+        raw.unsafe_keys_present(),
+        ["from (x_include)", "variables.header-includes", "variables"]
+    );
+}
+
+#[test]
+fn each_unsafe_key_needs_trust_with_each_value() {
+    let values = ["x", "true", "800", "[x]", "{a: x}"];
+    for key in UNSAFE_KEYS {
+        for value in values {
+            let text = format!("{key}: {value}\n");
+            let mut host = host(&[("/p/weavon.yaml", text.as_str())]);
+            let Ok(cfg) = load_project_config("/p/weavon.yaml", None, &mut host) else {
+                continue;
+            };
+            if cfg.origins.is_empty() {
+                continue;
+            }
+            assert!(cfg.unsafe_keys_present().contains(key), "{text}");
+            assert!(skipped(&cfg).contains(key), "{text}");
+        }
+    }
 }

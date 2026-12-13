@@ -15,9 +15,10 @@
 //! - [`fold_conversion_messages`] changes the reader and writer warnings
 //!   (log messages and structured diagnostics, for example
 //!   `W_PDF_GLYPH_MISSING`) into events.
-//! - [`attach_nodes`] gives a writer event the node at its exact source
-//!   range: the node path, the node kind and, for math, the TeX. For
-//!   example, `W_PDF_MATH_FALLBACK` gives the range of its formula.
+//! - [`fold_context_messages`] does the same with the warnings of a
+//!   [`Context`]. A writer warning about one node, for example
+//!   `W_PDF_MATH_FALLBACK`, gives the node path, the node kind and, for
+//!   math, the full TeX.
 //!
 //! [`LossReport::render`] writes a report as text, JSON or SARIF 2.1.0.
 //!
@@ -30,13 +31,13 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use weavon_ast::source::{NodeKind, NodePath, resolve};
+use weavon_ast::source::{NodeKind, NodePath, NodeRef, resolve};
 use weavon_ast::{Inline, Pandoc};
 use weavon_core::{
-    Context, Diagnostic, DiagnosticFormat, LogMessage, ReaderOptions, Result, Severity, SourceMap,
-    SourceRange, TerminalText,
+    ByteSpan, Context, Diagnostic, DiagnosticFormat, LogMessage, ReaderOptions, Result, Severity,
+    SourceMap, SpanTable, TerminalText,
 };
 
 pub use target::analyze_document;
@@ -183,7 +184,7 @@ impl LossOrigin {
 
 /// A range of source text. Lines and columns start at 1, and columns count
 /// characters. The end is the position after the last character.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LossLocation {
     /// The file name. An empty name means standard input.
     pub file: String,
@@ -521,52 +522,77 @@ pub fn fold_conversion_messages(
     events.extend(
         diagnostics
             .iter()
-            .filter(|diagnostic| matches!(diagnostic.severity, Severity::Error | Severity::Warning))
+            .filter(|diagnostic| is_loss(diagnostic))
             .map(|diagnostic| fold_diagnostic(diagnostic, sources)),
     );
     events
 }
 
-/// Gives each writer event the node of `doc` at its location. A writer
-/// event whose exact location is the source range that the reader recorded
-/// for a node gets the path and the kind of the node. The TeX of a math
-/// node becomes the subject of the event. When two nodes have the same
-/// range, the deepest node wins.
-pub fn attach_nodes(events: &mut [LossEvent], doc: &Pandoc, context: &Context) {
-    let mut events_at: HashMap<LossLocation, Vec<usize>> = HashMap::new();
-    for (index, event) in events.iter().enumerate() {
-        if let Some(location) = &event.location
-            && location.exact
-            && event.origin == LossOrigin::Writer
-        {
-            events_at.entry(location.clone()).or_default().push(index);
+/// Returns the events of the log messages and the diagnostics of
+/// `context`, as [`fold_conversion_messages`] does. An event of a diagnostic
+/// about one node (see [`Context::diagnostic_node`]) gets the path of the
+/// node. When `doc` is the document that the writer got, the event also
+/// gets the kind of the node, and a math node gives its full TeX as the
+/// subject. When the diagnostic has no source span, the event gets the
+/// approximate location of the nearest ancestor of the node with a recorded
+/// span.
+pub fn fold_context_messages(context: &Context, doc: Option<&Pandoc>) -> Vec<LossEvent> {
+    let mut events: Vec<LossEvent> = context.log().iter().filter_map(fold_log_message).collect();
+    for (index, diagnostic) in context.diagnostics().iter().enumerate() {
+        if !is_loss(diagnostic) {
+            continue;
         }
-    }
-    if events_at.is_empty() {
-        return;
-    }
-    let sources = context.source_map();
-    for (path, entry) in context.span_table().iter() {
-        let Some(indices) = sources
-            .map_reader_span(entry.span)
-            .and_then(|span| sources.lookup_range(span))
-            .and_then(|range| events_at.get(&exact_location(range)))
-        else {
-            continue;
-        };
-        let Some(node) = resolve(&doc.blocks, path).filter(|node| entry.kind.matches(node.kind()))
-        else {
-            continue;
-        };
-        for &index in indices {
-            let event = &mut events[index];
-            event.node_path = Some(path.clone());
-            event.node_kind = Some(node.kind());
-            if let Some(Inline::Math(_, tex)) = node.as_inline() {
+        let mut event = fold_diagnostic(diagnostic, context.source_map());
+        if let Some(path) = context.diagnostic_node(index) {
+            let node = doc.and_then(|doc| resolve(&doc.blocks, path));
+            event.node_kind = node.map(NodeRef::kind);
+            if let Some(Inline::Math(_, tex)) = node.and_then(NodeRef::as_inline) {
                 event.subject = Some(tex.to_string());
             }
+            if event.location.is_none() {
+                event.location =
+                    ancestor_location(path, context.span_table(), context.source_map());
+            }
+            event.node_path = Some(path.clone());
         }
+        events.push(event);
     }
+    events
+}
+
+/// Returns `true` for a diagnostic that tells of a loss: a warning or an
+/// error.
+fn is_loss(diagnostic: &Diagnostic) -> bool {
+    matches!(diagnostic.severity, Severity::Error | Severity::Warning)
+}
+
+/// Returns the approximate location of the nearest ancestor of `path` with
+/// a recorded span.
+fn ancestor_location(
+    path: &NodePath,
+    spans: &SpanTable,
+    sources: &SourceMap,
+) -> Option<LossLocation> {
+    let mut parent = path.parent();
+    while let Some(ancestor) = parent {
+        if let Some(entry) = spans.entry(&ancestor) {
+            return loss_location(sources, sources.map_reader_span(entry.span)?, false);
+        }
+        parent = ancestor.parent();
+    }
+    None
+}
+
+fn loss_location(sources: &SourceMap, span: ByteSpan, exact: bool) -> Option<LossLocation> {
+    let range = sources.lookup_range(span)?;
+    Some(LossLocation {
+        file: range.file_name,
+        start_line: range.start.line,
+        start_col: range.start.col,
+        end_line: range.end.line,
+        end_col: range.end.col,
+        exact,
+    })
 }
 
 fn fold_log_message(message: &LogMessage) -> Option<LossEvent> {
@@ -625,17 +651,23 @@ fn fold_log_message(message: &LogMessage) -> Option<LossEvent> {
 }
 
 /// Removes each writer event about dropped raw content that pairs with a
-/// tree event about a dropped raw element. A tree event pairs first with a
-/// writer event whose code names its raw format (`html` in
-/// `W_PDF_RAW_HTML_IGNORED`), else with any writer event.
+/// tree event about a dropped or degraded raw element. A tree event pairs
+/// first with a writer event whose code names its raw format (`html` in
+/// `W_PDF_RAW_HTML_IGNORED`). A tree event of another format than HTML
+/// else pairs with a writer event that does not name HTML.
 fn drop_paired_raw_events(events: Vec<LossEvent>) -> Vec<LossEvent> {
-    let is_raw = |event: &LossEvent| {
-        event.category == LossCategory::RawContent && event.severity == LossSeverity::Dropped
-    };
+    let is_raw = |event: &LossEvent| event.category == LossCategory::RawContent;
     let mut drop = vec![false; events.len()];
     let tree: Vec<&LossEvent> = events
         .iter()
-        .filter(|event| is_raw(event) && event.origin == LossOrigin::Target)
+        .filter(|event| {
+            is_raw(event)
+                && event.origin == LossOrigin::Target
+                && matches!(
+                    event.severity,
+                    LossSeverity::Dropped | LossSeverity::Degraded
+                )
+        })
         .collect();
     for target in tree {
         let format = target
@@ -645,14 +677,18 @@ fn drop_paired_raw_events(events: Vec<LossEvent>) -> Vec<LossEvent> {
             .to_ascii_uppercase();
         let candidates = || {
             events.iter().enumerate().filter(|(index, event)| {
-                !drop[*index] && is_raw(event) && event.origin == LossOrigin::Writer
+                !drop[*index]
+                    && is_raw(event)
+                    && event.severity == LossSeverity::Dropped
+                    && event.origin == LossOrigin::Writer
             })
         };
+        let names = |event: &LossEvent, format: &str| {
+            !format.is_empty() && event.code.to_ascii_uppercase().contains(format)
+        };
         let pair = candidates()
-            .find(|(_, event)| {
-                !format.is_empty() && event.code.to_ascii_uppercase().contains(&format)
-            })
-            .or_else(|| candidates().next())
+            .find(|(_, event)| names(event, &format))
+            .or_else(|| candidates().find(|(_, event)| format != "HTML" && !names(event, "HTML")))
             .map(|(index, _)| index);
         if let Some(index) = pair {
             drop[index] = true;
@@ -717,8 +753,7 @@ fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
     };
     let location = diagnostic
         .primary
-        .and_then(|span| sources.lookup_range(span))
-        .map(exact_location);
+        .and_then(|span| loss_location(sources, span, true));
     LossEvent::new(
         diagnostic.code.clone(),
         severity,
@@ -727,15 +762,4 @@ fn fold_diagnostic(diagnostic: &Diagnostic, sources: &SourceMap) -> LossEvent {
         diagnostic.message.clone(),
     )
     .with_location(location)
-}
-
-fn exact_location(range: SourceRange) -> LossLocation {
-    LossLocation {
-        file: range.file_name,
-        start_line: range.start.line,
-        start_col: range.start.col,
-        end_line: range.end.line,
-        end_col: range.end.col,
-        exact: true,
-    }
 }

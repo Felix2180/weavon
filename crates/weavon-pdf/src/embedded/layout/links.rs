@@ -36,6 +36,11 @@ pub(super) fn link_target(url: &str) -> Option<LinkTarget> {
         .then(|| LinkTarget::Uri(url.to_owned()))
 }
 
+/// Returns `true` for a link destination that the PDF gives an action.
+pub(in super::super) fn accepts_link(url: &str) -> bool {
+    link_target(url).is_some()
+}
+
 impl<'d> Layout<'d, '_> {
     /// The printed page number of 0-based `page_index`: the page counter of
     /// the final layout, plus the pages prepended before the body.

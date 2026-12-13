@@ -14,7 +14,7 @@ use weavon_archive::{
 };
 use weavon_ast::*;
 use weavon_core::{
-    Context, Extension, HtmlMathMethod, LogMessage, Result, TextWriter, TopLevelDivision,
+    Context, Extension, FormatId, HtmlMathMethod, LogMessage, Result, TextWriter, TopLevelDivision,
     WrapOption, WriterOptions,
     shared::{
         Quotes, escape_html,
@@ -315,7 +315,7 @@ impl Write<'_> {
         for block in blocks {
             if self.dialect.docbook()
                 && let Block::RawBlock(b) = block
-                && b.0 == "html"
+                && b.0 == FormatId::Html
             {
                 let raw = &b.1;
                 if raw.trim_start().starts_with("<table>") {
@@ -476,9 +476,10 @@ impl Write<'_> {
                 let (a, caption, body) = &**b;
                 self.figure(a, caption, body, level)?
             }
-            Block::RawBlock(b) if self.fb() && b.0 == "fb2" => {
+            Block::RawBlock(b) if self.fb() && b.0 == FormatId::Fb2 => {
                 let raw = &b.1;
-                let mut limits = XmlLimits::from_limits(&self.context.limits);
+                let mut limits =
+                    XmlLimits::from_conversion_limits(&self.context.conversion_limits());
                 limits.max_depth = self.depth;
                 let body =
                     parse_fragment(raw, &limits, XmlOptions::default()).map_err(xml_error)?;

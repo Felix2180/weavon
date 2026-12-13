@@ -2,6 +2,7 @@ use std::fmt;
 
 use weavon_ast::Text;
 
+use crate::FormatId;
 use crate::compat::CompatMode;
 use crate::error::{Error, Result};
 pub use crate::extensions_data::Extension;
@@ -39,15 +40,17 @@ pub const NATIVE_EXTENSIONS: &[Extension] = &[
 /// native extension in native mode.
 fn is_markdown_format(format: &str) -> bool {
     matches!(
-        format,
-        "commonmark"
-            | "commonmark_x"
-            | "gfm"
-            | "markdown"
-            | "markdown_github"
-            | "markdown_mmd"
-            | "markdown_phpextra"
-            | "markdown_strict"
+        FormatId::from_name(format),
+        Some(
+            FormatId::Commonmark
+                | FormatId::CommonmarkX
+                | FormatId::Gfm
+                | FormatId::Markdown
+                | FormatId::MarkdownGithub
+                | FormatId::MarkdownMmd
+                | FormatId::MarkdownPhpextra
+                | FormatId::MarkdownStrict
+        )
     )
 }
 
@@ -234,7 +237,7 @@ pub fn supported_extensions_for_mode(format: &str, mode: CompatMode) -> Extensio
     }
     let native: &[Extension] = if is_markdown_format(format) {
         NATIVE_EXTENSIONS
-    } else if format == "docx" {
+    } else if format == FormatId::Docx {
         &[
             Extension::XCharts,
             Extension::XCrossref,

@@ -10,11 +10,11 @@ mod writer;
 
 use std::sync::Arc;
 
-use weavon_core::{Reader, TemplateWriter, Writer};
+use weavon_core::{FormatId, Reader, TemplateWriter, Writer};
 
 /// Returns the Djot reader for `djot`.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "djot").then(|| {
+    (format == FormatId::Djot).then(|| {
         Reader::Text(Arc::new(
             |s: &weavon_core::Sources,
              o: &weavon_core::ReaderOptions,
@@ -27,7 +27,7 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the Djot writer for `djot`.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "djot").then(|| {
+    (format == FormatId::Djot).then(|| {
         Writer::Text(Arc::new(TemplateWriter::from_fn(
             |doc: &weavon_ast::Pandoc,
              options: &weavon_core::WriterOptions,

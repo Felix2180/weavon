@@ -1,4 +1,5 @@
 use super::*;
+use weavon_core::FormatId;
 
 /// `fixPunct`: the punctuation where two parts meet, by the table of
 /// `citeproc-js`.
@@ -112,7 +113,7 @@ impl<'a> Iterator for EdgeChars<'a> {
                     let (_, text) = &**b;
                     self.current = text.chars();
                 }
-                Inline::RawInline(b) if b.0.0 == "html" && b.1.starts_with("<br") => {
+                Inline::RawInline(b) if b.0.0 == FormatId::Html && b.1.starts_with("<br") => {
                     self.current = " ".chars();
                 }
                 Inline::Quoted(kind, parts) => {

@@ -341,11 +341,6 @@ const KNOWN_WORDS: &[&str] = &[
     "footcites",
     "textcites",
     "Textcites",
-    // unknown_inline special spaces_after_option + pageref
-    "linebreak",
-    "nolinebreak",
-    "pagebreak",
-    "nopagebreak",
     "pageref",
 ];
 
@@ -377,8 +372,7 @@ const KNOWN_WORD_FILTER: [u64; 32] = {
 
 /// Fast conservative Bloom filter over every control word that has special
 /// handling in inline, block, definition, or argument-grammar dispatch.
-/// Returning `false` guarantees the command goes straight to `unknown_inline`
-/// without `spaces_after_option`.
+/// Returning `false` guarantees the command goes straight to `unknown_inline`.
 #[inline(always)]
 pub fn is_maybe_known_word(bytes: &[u8]) -> bool {
     is_maybe_known_word_for(bytes, true)

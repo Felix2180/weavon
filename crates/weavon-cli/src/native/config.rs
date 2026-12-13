@@ -13,10 +13,10 @@
 use std::sync::Arc;
 
 use weavon::config::{
-    ConfigOrigin, FormatValue, PdfEngine, PdfFallback, ProjectFile, ResolvedConfig,
-    discover_config_path, format_resolved_config,
+    ConfigOrigin, ExtendedConfig, PdfFallback, ProjectFile, ResolvedConfig, discover_config,
+    format_extended_config,
 };
-use weavon::{DiagnosticFormat, Host, Result, WrapOption};
+use weavon::{DiagnosticFormat, FormatId, Host, Result, WrapOption};
 
 use crate::cli::metadata_value;
 use crate::opts::{Opt, Parsed};
@@ -53,7 +53,7 @@ pub struct Loaded {
     /// The path and the bytes that the settings come from.
     pub file: ProjectFile,
     /// The settings of the file and of the selected profile.
-    pub config: ResolvedConfig,
+    pub config: ExtendedConfig,
     /// Why the settings that need trust apply, or that they do not.
     pub trust: Trust,
 }
@@ -65,7 +65,7 @@ pub struct Applied {
     pub name: String,
     /// All settings of a trusted file, or only the pure data of a file
     /// without trust.
-    pub config: ResolvedConfig,
+    pub config: ExtendedConfig,
     /// The keys that need trust and were skipped.
     pub skipped: Vec<&'static str>,
     /// Why the keys were skipped.
@@ -154,9 +154,9 @@ struct Untrusted {
 
 impl ConfigTo {
     pub(crate) fn of(applied: &Applied) -> Option<ConfigTo> {
-        let format = applied.config.to.as_ref()?.as_str().to_owned();
+        let format = applied.config.base.to.clone()?;
         let from_profile = matches!(
-            applied.config.origins.get("to"),
+            applied.config.base.origins.get("to"),
             Some(ConfigOrigin::Profile { .. })
         );
         let untrusted = applied.refusal.as_ref().map(|_| Untrusted {
@@ -176,7 +176,7 @@ impl ConfigTo {
         match (output_format, self.untrusted) {
             (None, _) => Some(self.format),
             (Some(_), _) if !self.from_profile => None,
-            (Some(out @ "pdf"), Some(file)) if name != out => {
+            (Some(out), Some(file)) if out == FormatId::Pdf && name != out => {
                 warn(&format!("{}: 'to' needs trust and was skipped", file.name));
                 if !file.hinted {
                     warn(&format!(
@@ -297,7 +297,7 @@ pub(crate) fn select(
     if native.config.is_none()
         && native.profile.is_none()
         && !native.print_config
-        && loaded.config.is_multi_target()
+        && loaded.config.base.is_multi_target()
     {
         return Ok(None);
     }
@@ -308,7 +308,7 @@ fn read(
     path: &str,
     profile: Option<&str>,
     host: &mut dyn Host,
-) -> Result<(ProjectFile, ResolvedConfig)> {
+) -> Result<(ProjectFile, ExtendedConfig)> {
     let file = ProjectFile::read(path, host)?;
     let mut config = file.parse(profile, host)?;
     if let Some(raw) = &config.pdf_preset {
@@ -317,7 +317,7 @@ fn read(
     if let Some(raw) = &config.pdf_standard {
         config.pdf_standard = Some(super::parse_pdf_standard(raw)?);
     }
-    for warning in &config.unknown_key_warnings {
+    for warning in &config.base.unknown_key_warnings {
         warn(warning);
     }
     Ok((file, config))
@@ -334,7 +334,7 @@ pub fn parent_folder(path: &str) -> String {
 }
 
 pub(crate) fn discover(start: &str, host: &mut dyn Host) -> Option<String> {
-    let found = discover_config_path(start, host);
+    let found = discover_config(start, host);
     for path in &found.skipped {
         warn(&format!(
             "{path} is not a regular file, so Weavon skipped it"
@@ -350,15 +350,15 @@ pub(crate) fn warn(text: &str) {
 /// Applies the values of a project file to the settings. A style sheet
 /// path of `css` goes into the output as a path from the working folder
 /// `cwd`.
-pub fn apply(config: &ResolvedConfig, settings: &mut Settings, cwd: Option<&str>) {
+pub fn apply(extended: &ExtendedConfig, settings: &mut Settings, cwd: Option<&str>) {
+    let config = &extended.base;
     let set = |target: &mut Option<String>, value: &Option<String>| {
         if value.is_some() {
             target.clone_from(value);
         }
     };
-    let format = |value: &Option<FormatValue>| value.as_ref().map(|f| f.as_str().to_owned());
-    set(&mut settings.from, &format(&config.from));
-    set(&mut settings.to, &format(&config.to));
+    set(&mut settings.from, &config.from);
+    set(&mut settings.to, &config.to);
     set(&mut settings.output_file, &config.output_file);
     set(&mut settings.csl, &config.csl);
     set(&mut settings.reference_doc, &config.reference_doc);
@@ -453,10 +453,10 @@ pub fn apply(config: &ResolvedConfig, settings: &mut Settings, cwd: Option<&str>
     {
         native.filter_api = Some(api);
     }
-    native.docx_live_fields |= config.docx_live_fields.unwrap_or(false);
-    set(&mut native.pdf_preset, &config.pdf_preset);
-    set(&mut native.pdf_standard, &config.pdf_standard);
-    if let Some(fallback) = config.pdf_fallback {
+    native.docx_live_fields |= extended.docx_live_fields.unwrap_or(false);
+    set(&mut native.pdf_preset, &extended.pdf_preset);
+    set(&mut native.pdf_standard, &extended.pdf_standard);
+    if let Some(fallback) = extended.pdf_fallback {
         native.pdf_fallback = Some(fallback.as_str().to_owned());
     }
 }
@@ -472,8 +472,9 @@ fn parse_wrap(value: &str) -> Option<WrapOption> {
 
 /// Returns the text of `--print-config`: the project settings with the
 /// values of the command line and the origin of each value.
-pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Settings) -> String {
-    let mut config = config.unwrap_or_default();
+pub fn print(config: Option<ExtendedConfig>, parsed: &Parsed, settings: &Settings) -> String {
+    let mut extended = config.unwrap_or_default();
+    let config = &mut extended.base;
     let typed: Vec<Opt> = parsed.actions.iter().map(|action| action.opt).collect();
     let native: Vec<&str> = parsed.native.iter().map(|action| action.name).collect();
     let mut cli = |key: &str| {
@@ -523,16 +524,16 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
     let native_opts = native;
     let native = &settings.native;
     if native_opts.contains(&"docx-live-fields") {
-        config.docx_live_fields = Some(true);
+        extended.docx_live_fields = Some(true);
     }
     if native_opts.contains(&"pdf-preset") {
-        config.pdf_preset.clone_from(&native.pdf_preset);
+        extended.pdf_preset.clone_from(&native.pdf_preset);
     }
     if native_opts.contains(&"pdf-standard") {
-        config.pdf_standard.clone_from(&native.pdf_standard);
+        extended.pdf_standard.clone_from(&native.pdf_standard);
     }
     if native_opts.contains(&"pdf-fallback") {
-        config.pdf_fallback = native.pdf_fallback.as_deref().and_then(PdfFallback::parse);
+        extended.pdf_fallback = native.pdf_fallback.as_deref().and_then(PdfFallback::parse);
     }
     for key in [
         "docx-live-fields",
@@ -544,8 +545,8 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
             config.origins.insert(key.to_owned(), ConfigOrigin::Cli);
         }
     }
-    config.from = settings.from.as_deref().map(FormatValue::parse);
-    config.to = settings.to.as_deref().map(FormatValue::parse);
+    config.from.clone_from(&settings.from);
+    config.to.clone_from(&settings.to);
     config.output_file.clone_from(&settings.output_file);
     config.csl.clone_from(&settings.csl);
     config.reference_doc.clone_from(&settings.reference_doc);
@@ -560,7 +561,7 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
     if changed.contains(&"number-sections") || config.number_sections.is_some() {
         config.number_sections = Some(settings.number_sections);
     }
-    config.pdf_engine = settings.pdf_engine.as_deref().map(PdfEngine::parse);
+    config.pdf_engine.clone_from(&settings.pdf_engine);
     config
         .include_in_header
         .clone_from(&settings.include_in_header);
@@ -604,8 +605,8 @@ pub fn print(config: Option<ResolvedConfig>, parsed: &Parsed, settings: &Setting
             ConfigOrigin::BuiltIn
         },
     );
-    shorten_config_paths(&mut config);
-    format_resolved_config(&config)
+    shorten_config_paths(config);
+    format_extended_config(&extended)
 }
 
 /// Shortens config file paths in `config` relative to the current working

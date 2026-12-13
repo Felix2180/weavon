@@ -47,7 +47,7 @@ pub(crate) use scoped_api::{current as current_lua_api_version, enter as scope_l
 /// The environment variables that the filter search and the filter runner
 /// read through the host: `PATH`, and the variables that a filter gets.
 /// Native mode also gives a filter `PANDOC_API_VERSION`.
-pub const ENVIRONMENT_VARIABLES: [&str; 4] = [
+pub(crate) const ENVIRONMENT_VARIABLES: [&str; 4] = [
     "PATH",
     "PANDOC_VERSION",
     "PANDOC_READER_OPTIONS",
@@ -75,7 +75,7 @@ pub(crate) fn interpreter(path: &str) -> Option<&'static str> {
 /// `PANDOC_DATA_DIRS` folders, and for a name without `/` each folder of
 /// `path_variable`.
 #[cfg(test)]
-pub fn candidates(path: &str, data_dir: &str, path_variable: &str) -> Vec<String> {
+pub(crate) fn candidates(path: &str, data_dir: &str, path_variable: &str) -> Vec<String> {
     candidates_with_extra(path, data_dir, &[], path_variable)
 }
 
@@ -221,7 +221,7 @@ fn on_path(name: &str, context: &mut Context) -> bool {
 const NOT_EXECUTABLE_FORMAT: i32 = 8;
 
 /// Runs the JSON filter `path` on the document with the given arguments.
-pub fn run(
+pub(crate) fn run(
     path: &str,
     doc: &Pandoc,
     args: &[Text],
@@ -293,8 +293,15 @@ pub fn run(
     let doc = if context.compat_mode().is_native() {
         read_output(label, &text, use_v1_22, context)?
     } else {
-        weavon::ast::json::from_json_with_limit(&text, context.limits.max_nesting_depth)
-            .map_err(|error| failure(label, error.to_string()))?
+        weavon::ast::json::from_json_with_limit(&text, context.limits.max_nesting_depth).map_err(
+            |error| {
+                if error.stops_scientific() {
+                    weavon::json_format::scientific_stop()
+                } else {
+                    failure(label, error.to_string())
+                }
+            },
+        )?
     };
     // Pandoc checks the JSON syntax first and decodes the bytes of each
     // string strictly: a byte that is not UTF-8 outside a string is a
@@ -662,7 +669,7 @@ fn start_script(
 
 /// Reports the start or the end of a filter. Pandoc makes these records
 /// only at the verbosity `INFO`, so the log file has them only then.
-pub fn report_progress(context: &mut Context, message: LogMessage) {
+pub(crate) fn report_progress(context: &mut Context, message: LogMessage) {
     if context.state.verbosity >= Verbosity::Info {
         context.report(message);
     }

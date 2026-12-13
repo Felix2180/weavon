@@ -1,0 +1,150 @@
+"""The published size, speed, and feature claims name the release that they describe."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import unittest
+from html import unescape
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import site_data as D
+
+SITE = D.ROOT / "site"
+_BYTES = D.BINARY_BYTES["weavon"]
+_SPEED = D.HEADLINE_SUMMARY
+_MIN = "|".join({re.escape(D.ratio_num(_SPEED["speedMin"])), re.escape(f"{_SPEED['speedMin']:.1f}")})
+_MAX = "|".join({re.escape(D.ratio_num(_SPEED["speedMax"])), re.escape(f"{_SPEED['speedMax']:.1f}")})
+
+
+def measured_figures() -> set[str]:
+    """Each conversion, startup, WebAssembly, and archive figure of the measured release."""
+    cold, wasm = D.COLD_START, D.WASM_SPEED
+    figures = {f"{cold['weavonMs']:.2f} ms", f"{cold['pandocMs']:.2f} ms"}
+    figures |= {f"{cold[key]:.2f} MiB" for key in ("weavonRssMiB", "pandocRssMiB")}
+    for _, weavon_ms, pandoc_ms, _, _ in D.WALL_ROWS:
+        figures |= {f"{weavon_ms:.2f} ms", f"{pandoc_ms / weavon_ms:.1f}x"}
+    for _, raw, gzipped in D.WASM_BUNDLES:
+        figures |= {f"{raw / 2**20:.2f} MiB", f"{gzipped / 2**20:.2f} MiB", f"{raw:,}", f"{gzipped:,}"}
+    figures |= {f"{wasm[key]:.2f} ms" for key in wasm if key.endswith("Ms")}
+    figures |= {f"{row[5] / 1e6:.2f} MB" for row in D.RELEASE_BINARY_SIZES}
+    return figures
+
+
+FIGURE = re.compile(
+    "|".join(
+        [
+            re.escape(f"{_BYTES / 1e6:.2f} MB"),
+            re.escape(f"{_BYTES / 2**20:.2f} MiB"),
+            re.escape(f"{_BYTES:,}"),
+            rf"\b{re.escape(D.ratio_num(_SPEED['speedGeomean']))}\s*[x×]",
+            rf"\b(?:{_MIN})\s*[x×]?\s*to\s*(?:{_MAX})\b",
+            rf"\b(?:{_MAX})\s*[x×]",
+            *(rf"(?<![\d.,]){re.escape(figure)}" for figure in sorted(measured_figures())),
+        ]
+    )
+)
+EARLIER_FEATURES = ("Notion", "Confluence", "x_charts", "weavon merge", "mail merge")
+# A chart, a figure, a table, or a fold names its version once, in its title, caption, or legend.
+CONTAINER = re.compile(
+    r'<details class="fold".*?</details>|<figure\b.*?</figure>|<table\b.*?</table>|<svg\b.*?</svg>'
+    r'|<section\b[^>]*\bdata-(?:bench|race)=.*?</section>'
+    r'|<ul class="legend">.*?</ul>\s*<ul class="bars">.*?</ul>'
+    r'|<h3 class="v3-k">[^<]*</h3>\s*<ol class="delta">.*?</ol>',
+    re.S,
+)
+BLOCK = re.compile(
+    r"</?(?:p|li|div|section|h[1-6]|details|summary|figcaption|title|header|footer|nav|ul|ol|dl"
+    r"|article|aside|main|figure|br|tr|caption|blockquote|pre|label|button|a)\b[^>]*>"
+)
+ATTRIBUTE = re.compile(r'\b(?:content|alt|aria-label|title)="([^"]*)"')
+
+
+def text(markup: str) -> str:
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", markup))).strip()
+
+
+def sentences(prose: str) -> list[str]:
+    return re.split(r"(?<=[.?])\s+(?=[A-Z])", prose)
+
+
+def strings(value: object) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in strings(v)]
+    return [value] if isinstance(value, str) else []
+
+
+def html_units(raw: str) -> list[str]:
+    """Each attribute text, structured data string, labelled container, and prose sentence of a page."""
+    units = [unescape(m) for m in ATTRIBUTE.findall(raw)]
+    for data in re.findall(r'<script type="application/ld\+json">(.*?)</script>', raw, re.S):
+        units += strings(json.loads(data))
+    body = re.sub(r"<script\b.*?</script>|<style\b.*?</style>", " ", raw, flags=re.S)
+    units += [text(m) for m in CONTAINER.findall(body)]
+    for block in BLOCK.split(CONTAINER.sub(" ", body)):
+        units += sentences(text(block))
+    return units
+
+
+def text_units(raw: str) -> list[str]:
+    """Each Markdown table with the line above it, and each sentence of the other lines."""
+    units: list[str] = []
+    lines = raw.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("|"):
+            start = i
+            while i < len(lines) and lines[i].startswith("|"):
+                i += 1
+            units.append("\n".join(lines[start:i]))
+        else:
+            units += sentences(lines[i])
+            i += 1
+    return units
+
+
+def claims() -> dict[str, list[str]]:
+    """Each published unit of text, keyed by its file."""
+    out = {page.name: html_units(page.read_text(encoding="utf-8")) for page in sorted(SITE.glob("*.html"))}
+    for name in ("llms.txt", "llms-full.txt"):
+        out[name] = text_units((SITE / name).read_text(encoding="utf-8"))
+    feed = (SITE / "feed.xml").read_text(encoding="utf-8")
+    out["feed.xml"] = [s for m in re.findall(r"<summary>(.*?)</summary>", feed, re.S) for s in sentences(unescape(m))]
+    out["manifest.webmanifest"] = sentences(json.loads((SITE / "manifest.webmanifest").read_text(encoding="utf-8"))["description"])
+    card = (SITE / "assets/og-card.svg").read_text(encoding="utf-8")
+    out["assets/og-card.svg"] = [text(m) for m in re.findall(r"<title>.*?</title>|<tspan\b.*?</tspan>|<text\b[^>]*>[^<]*</text>", card, re.S)]
+    return out
+
+
+class ReleaseAttributionTest(unittest.TestCase):
+    def test_size_and_speed_name_the_measured_release(self) -> None:
+        for name, units in claims().items():
+            for unit in units:
+                if FIGURE.search(unit):
+                    with self.subTest(file=name, claim=unit[:120]):
+                        self.assertIn(D.MEASURED_VERSION, unit)
+
+    def test_conformance_share_names_the_stored_tests(self) -> None:
+        share = f"{100 * D.CONFORMANCE['passing'] / D.CONFORMANCE['total']:.2f}%"
+        for name, units in claims().items():
+            for unit in units:
+                if share in unit:
+                    with self.subTest(file=name, claim=unit[:120]):
+                        self.assertRegex(unit, r"(?i)\bstored\b|\bconformance\b")
+
+    def test_current_release_does_not_claim_earlier_features(self) -> None:
+        added = f"Version {D.WEAVON_VERSION} adds"
+        for name, units in claims().items():
+            for unit in units:
+                if added in unit:
+                    with self.subTest(file=name, claim=unit[:120]):
+                        self.assertFalse([f for f in EARLIER_FEATURES if f in unit])
+
+
+if __name__ == "__main__":
+    unittest.main()

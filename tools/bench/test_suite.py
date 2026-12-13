@@ -26,6 +26,10 @@ import make_inputs  # noqa: E402
 import pdf_engines  # noqa: E402
 import verify_results  # noqa: E402
 
+FIXTURE_VERSION = "9.9.9"
+FIXTURE_TAG = f"v{FIXTURE_VERSION}"
+FIXTURE_WEAVON = f"weavon {FIXTURE_VERSION}"
+
 
 def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
     """Construct a complete, mathematically consistent schema-v2 result against real repo inputs."""
@@ -41,7 +45,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
     # 1. Cold start
     w_cold = bench_suite.build_tool_metrics(
         tool="weavon",
-        version="weavon 0.3.0",
+        version=FIXTURE_WEAVON,
         command=["weavon", "--version"],
         input_record=None,
         warmup=2,
@@ -82,7 +86,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
         inp = bench_suite.input_metadata(spec["input"], root)
         w_t = bench_suite.build_tool_metrics(
             tool="weavon",
-            version="weavon 0.3.0",
+            version=FIXTURE_WEAVON,
             command=["weavon", "--compat=pandoc-3.14", *spec["args"], spec["input"]],
             input_record=dict(inp),
             warmup=2,
@@ -208,7 +212,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
         {
             "platform": spec["platform"],
             "target": spec["target"],
-            "archive_name": f"weavon-v0.3.0-{spec['target']}{spec['archive_ext']}",
+            "archive_name": f"weavon-{FIXTURE_TAG}-{spec['target']}{spec['archive_ext']}",
             "archive_ext": spec["archive_ext"],
             "archive_bytes": 6_000_000,
             "archive_sha256": dummy_sha,
@@ -225,7 +229,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
         "measured_utc": "2026-12-08T12:00:00Z",
         "platform_id": "macos-arm64",
         "weavon": {
-            "version": "weavon 0.3.0",
+            "version": FIXTURE_WEAVON,
             "commit": dummy_commit,
             "short_commit": dummy_commit[:7],
             "dirty": False,
@@ -247,7 +251,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
             "load_avg_end": [1.1, 1.0, 1.0],
         },
         "tools": {
-            "weavon": {"name": "weavon", "version": "weavon 0.3.0", "binary_bytes": 8_995_752, "sha256": dummy_sha},
+            "weavon": {"name": "weavon", "version": FIXTURE_WEAVON, "binary_bytes": 8_995_752, "sha256": dummy_sha},
             "pandoc": {"name": "pandoc", "version": "pandoc 3.14", "binary_bytes": 196_964_448, "sha256": dummy_sha},
         },
         "settings": {
@@ -265,7 +269,7 @@ def _make_valid_result(root: pathlib.Path = ROOT) -> dict:
         },
         "workloads": workloads,
         "release_assets": {
-            "tag": "v0.3.0",
+            "tag": FIXTURE_TAG,
             "repo": "weavon/weavon",
             "source": "github-release",
             "checksums_sha256": dummy_sha,
@@ -409,7 +413,7 @@ class ReleaseAssetCollectionTests(unittest.TestCase):
     def test_collect_release_assets_verifies_sha256_and_binary_sizes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = pathlib.Path(tmp_str)
-            tag = "v0.3.0"
+            tag = FIXTURE_TAG
             sums_lines = []
             expected_bins = {}
             for idx, spec in enumerate(bench_suite.RELEASE_TARGETS):

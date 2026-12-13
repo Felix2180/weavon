@@ -41,6 +41,10 @@ impl HttpJob {
             let name = settings.str()?.to_owned();
             lua_filters.insert(name, settings.str()?.to_owned());
         }
+        let mut cors_allow_origins = Vec::new();
+        for _ in 0..settings.u64()? {
+            cors_allow_origins.push(settings.str()?.to_owned());
+        }
         let max_lua_instructions = settings.u64()?;
         let mut size =
             || -> io::Result<usize> { usize::try_from(settings.u64()?).map_err(io::Error::other) };
@@ -57,6 +61,7 @@ impl HttpJob {
                 compat,
                 lua_filters,
                 allow_inline_lua_filters,
+                cors_allow_origins,
                 ..ServerConfig::default()
             },
             limits,
@@ -71,6 +76,10 @@ impl HttpJob {
         for (name, source) in &config.lua_filters {
             settings.str(name);
             settings.str(source);
+        }
+        settings.u64(config.cors_allow_origins.len() as u64);
+        for origin in &config.cors_allow_origins {
+            settings.str(origin);
         }
         settings.u64(limits.max_lua_instructions);
         for size in [
@@ -284,7 +293,9 @@ impl Pool {
                 }
                 memory_response(self.limit.message(LimitOptions::None), structured)
             }
-            Outcome::Stopped => error_response(504, structured),
+            Outcome::Stopped => {
+                error_response(crate::http::timeout_status(self.native), structured)
+            }
             Outcome::Failed(_) => error_response(500, structured),
         }
     }
@@ -360,7 +371,10 @@ mod tests {
         assert_eq!(time_left, Duration::from_secs(3));
 
         let mut response = Response::with_body(200, "text/html", "<h1>Title</h1>");
-        response.allow_origin();
+        response.cors(crate::http::Cors {
+            origin: Some(crate::http::AllowedOrigin::Wildcard),
+            vary: false,
+        });
         let back = decode_response(&encode_response(&response)).unwrap();
         assert_eq!(back.status, 200);
         assert_eq!(back.headers, response.headers);
@@ -386,6 +400,7 @@ mod tests {
         config
             .lua_filters
             .insert("upper".into(), "return {}".into());
+        config.cors_allow_origins = vec!["https://app.example".into()];
         let limits = ServerLimits {
             max_body_bytes: 7,
             ..ServerLimits::default()
@@ -394,6 +409,7 @@ mod tests {
         assert_eq!(job.config.compat, CompatMode::Native);
         assert!(job.config.allow_inline_lua_filters);
         assert_eq!(job.config.lua_filters, config.lua_filters);
+        assert_eq!(job.config.cors_allow_origins, config.cors_allow_origins);
         assert_eq!(job.limits, limits);
     }
 }

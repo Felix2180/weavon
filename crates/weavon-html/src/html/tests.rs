@@ -9,6 +9,19 @@ fn render(blocks: Vec<Block>, options: &WriterOptions) -> Result<Text> {
 }
 
 #[test]
+fn cancellation_interrupts_an_active_html_writer() {
+    let mut context = Context::pure();
+    let token = weavon_core::CancelToken::new();
+    context.set_cancel_token(Some(token.clone()));
+    let options = WriterOptions::default();
+    let mut writer = Html::new(&options, Version::Html5, &context, 1);
+    writer.inlines(&[Inline::Str("first".into())], 0).unwrap();
+    token.cancel();
+    let inlines = vec![Inline::Space; 4096];
+    assert!(matches!(writer.inlines(&inlines, 0), Err(Error::Cancelled)));
+}
+
+#[test]
 fn text_presentation_arrows_match_pandoc() {
     let input = "↔ ↕ ↖ ↩ ↪ ™ ℹ © ® ‼ ⁉ ⌚ ▶ ◀ ☀ ☎ ✔ ✳ ❤ ⤴ ⬆ 〰 〽";
     let expected = "↔\u{fe0e} ↕ ↖ ↩\u{fe0e} ↪ ™ ℹ © ® ‼ ⁉ ⌚ ▶ ◀ ☀ ☎ ✔ ✳ ❤ ⤴ ⬆ 〰 〽";

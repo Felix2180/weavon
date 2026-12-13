@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn join_abbreviations(
+pub(crate) fn join_abbreviations(
     mut xs: Vec<Inline>,
     _abbreviations: &Abbreviations,
     ends: &AbbreviationEnds,

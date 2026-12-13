@@ -762,7 +762,10 @@ fn is_ascii_unicode_whitespace(b: u8) -> bool {
 }
 
 /// Returns `(byte_len, is_email)` for an automatic link `<...>` at the start of `s`.
-pub fn autolink_info(s: &str, html_tag_len: fn(&str) -> Option<usize>) -> Option<(usize, bool)> {
+pub(super) fn autolink_info(
+    s: &str,
+    html_tag_len: fn(&str) -> Option<usize>,
+) -> Option<(usize, bool)> {
     let inner = s.strip_prefix('<')?;
     let bytes = inner.as_bytes();
     let mut end = None;

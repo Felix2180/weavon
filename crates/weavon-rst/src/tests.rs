@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use weavon_ast::{Attr, Block, ColWidth, Inline, Meta, MetaValue, Pandoc, Target};
+use weavon_ast::{Attr, Block, ColWidth, Inline, Meta, MetaValue, Pandoc, Target, Text};
 use weavon_core::{
     Context, Error, FormatSpec, Host, LogMessage, PureHost, ReaderOptions, Source, Sources,
     WriterOptions,
@@ -565,7 +565,119 @@ fn reference_link_labels_keep_their_case() {
     });
     assert_eq!(
         write(vec![Block::Para(links.to_vec())], &options),
-        "`a`_\\ `A`_\n\n.. _a: one\n.. _A: two\n"
+        "`a`_\\ `A`_\n\n.. _a: one\n.. _A: two"
+    );
+}
+
+#[test]
+fn an_image_in_a_figure_gives_the_fields_of_pandoc() {
+    let figure = |image: Attr, figure: Attr| {
+        let label = || vec![Inline::Str("Cap".into())];
+        let caption = weavon_ast::Caption {
+            short: None,
+            long: vec![Block::Plain(label())],
+        };
+        let image = Inline::image(image, label(), Target::new("b.png", ""));
+        write(
+            vec![Block::figure(
+                figure,
+                caption,
+                vec![Block::Plain(vec![image])],
+            )],
+            &WriterOptions::default(),
+        )
+    };
+    let classes =
+        |names: &[&str]| -> Vec<Text> { names.iter().map(|&name| Text::from(name)).collect() };
+    let head = ".. figure:: b.png\n";
+    let tail = "\n\n   Cap\n";
+    assert_eq!(
+        figure(
+            Attr::new("iid", classes(&["c"]), vec![("width".into(), "5%".into())]),
+            Attr::new("fig", classes(&["fc"]), vec![]),
+        ),
+        format!(
+            "{head}   name: fig\n   :alt: Cap\n   :figclass: c\n   :name: iid\n   :width: 5.0%{tail}"
+        )
+    );
+    for (class, field) in [
+        ("align-center", "   :align: center"),
+        ("align-top", "   :figclass: align-top"),
+    ] {
+        assert_eq!(
+            figure(Attr::new("", classes(&[class]), vec![]), Attr::default()),
+            format!("{head}   :alt: Cap\n{field}{tail}")
+        );
+    }
+    assert_eq!(
+        figure(
+            Attr::new("", classes(&["align-left", "c"]), vec![]),
+            Attr::default()
+        ),
+        format!("{head}   :alt: Cap\n   :figclass: align-left c{tail}")
+    );
+}
+
+#[test]
+fn the_text_ends_with_a_line_end_where_pandoc_ends_it_with_one() {
+    let image = |id: &str, class: &str, attributes: Vec<(Text, Text)>| {
+        let classes: Vec<Text> = (!class.is_empty())
+            .then(|| Text::from(class))
+            .into_iter()
+            .collect();
+        Block::Para(vec![Inline::image(
+            Attr::new(id, classes, attributes),
+            vec![],
+            Target::new("p.png", ""),
+        )])
+    };
+    let raw = |text: &str| Block::raw_block(weavon_ast::Format::new("rst"), text.into());
+    let note = |blocks| Block::Para(vec![Inline::Str("x".into()), Inline::Note(blocks)]);
+    let definition = "|image1|\n\n.. |image1| image:: p.png\n";
+    let cases = [
+        (
+            image("", "", vec![("width".into(), "50%".into())]),
+            format!("{definition}   :width: 50.0%"),
+        ),
+        (
+            image("", "c", vec![]),
+            format!("{definition}   :class: c\n"),
+        ),
+        (
+            image("i", "c", vec![]),
+            format!("{definition}   :class: c\n   :name: i"),
+        ),
+        (
+            image("i", "align-top", vec![]),
+            format!("{definition}   :align: top\n   :name: i"),
+        ),
+        (
+            image("", "align-top", vec![]),
+            format!("{definition}   :align: top\n"),
+        ),
+        (raw("abc"), "abc".to_owned()),
+        (
+            Block::div(Attr::default(), vec![raw("abc")]),
+            ".. container::\n\n   abc\n".to_owned(),
+        ),
+        (
+            note(vec![raw("abc")]),
+            "x [1]_\n\n.. [1]\n   abc".to_owned(),
+        ),
+        (
+            note(vec![Block::Para(vec![Inline::Str("n".into())])]),
+            "x [1]_\n\n.. [1]\n   n\n".to_owned(),
+        ),
+    ];
+    for (block, expected) in cases {
+        assert_eq!(write(vec![block], &WriterOptions::default()), expected);
+    }
+    assert_eq!(
+        write(
+            vec![Block::Para(vec![Inline::Str("x".into())]), raw("abc\n")],
+            &WriterOptions::default()
+        ),
+        "x\n\nabc\n"
     );
 }
 

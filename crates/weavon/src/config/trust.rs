@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use weavon_core::CompatMode;
 
-use super::{ConfigOrigin, ResolvedConfig, TargetConfig, enables_charts, strip_charts};
+use super::{
+    ConfigOrigin, EMBEDDED_PDF_ENGINE, ExtendedConfig, ResolvedConfig, TargetConfig,
+    enables_charts, strip_charts,
+};
 
 /// The metadata keys that a project file can set without trust. Each
 /// default template puts a plain value of these keys in as escaped text.
@@ -79,7 +82,7 @@ impl PdfEngine {
     /// Reads a `pdf-engine` value. Each value other than `embedded` names a
     /// program.
     pub fn parse(value: &str) -> PdfEngine {
-        if value == "embedded" {
+        if value == EMBEDDED_PDF_ENGINE {
             PdfEngine::Embedded
         } else {
             PdfEngine::Program(value.to_owned())
@@ -89,7 +92,7 @@ impl PdfEngine {
     /// Returns the value as the file gives it.
     pub fn as_str(&self) -> &str {
         match self {
-            PdfEngine::Embedded => "embedded",
+            PdfEngine::Embedded => EMBEDDED_PDF_ENGINE,
             PdfEngine::Program(program) => program,
         }
     }
@@ -129,7 +132,7 @@ impl PdfFallback {
     }
 }
 
-impl ResolvedConfig {
+impl ExtendedConfig {
     /// Divides the settings into pure data and the values that need trust.
     ///
     /// `from` goes to both groups when it turns on `x_charts`. The data
@@ -137,6 +140,13 @@ impl ResolvedConfig {
     /// book `title` and the book `author` are data only when the value is
     /// plain (see [`is_plain_metadata`]).
     pub fn split(self) -> (DataConfig, TrustedConfig) {
+        let ExtendedConfig {
+            base,
+            pdf_preset,
+            pdf_standard,
+            pdf_fallback,
+            docx_live_fields,
+        } = self;
         let ResolvedConfig {
             from,
             to,
@@ -152,10 +162,6 @@ impl ResolvedConfig {
             toc,
             number_sections,
             pdf_engine,
-            pdf_preset,
-            pdf_standard,
-            pdf_fallback,
-            docx_live_fields,
             include_in_header,
             css,
             template,
@@ -184,8 +190,8 @@ impl ResolvedConfig {
             config_path,
             available_profiles,
             unknown_key_warnings,
-        } = self;
-        let (data_from, trusted_from) = match from {
+        } = base;
+        let (data_from, trusted_from) = match from.as_deref().map(FormatValue::parse) {
             Some(FormatValue::BuiltIn(spec)) if enables_charts(&spec) => (
                 Some(BuiltInFormat(strip_charts(&spec))),
                 Some(FormatValue::BuiltIn(spec)),
@@ -194,12 +200,12 @@ impl ResolvedConfig {
             Some(script @ FormatValue::Script(_)) => (None, Some(script)),
             None => (None, None),
         };
-        let (data_to, writer_script) = match to {
+        let (data_to, writer_script) = match to.as_deref().map(FormatValue::parse) {
             Some(FormatValue::BuiltIn(spec)) => (Some(BuiltInFormat(spec)), None),
             Some(FormatValue::Script(path)) => (None, Some(path)),
             None => (None, None),
         };
-        let (embedded_pdf_engine, pdf_program) = match pdf_engine {
+        let (embedded_pdf_engine, pdf_program) = match pdf_engine.as_deref().map(PdfEngine::parse) {
             Some(PdfEngine::Embedded) => (true, None),
             Some(PdfEngine::Program(program)) => (false, Some(program)),
             None => (false, None),
@@ -364,6 +370,7 @@ impl From<EmbeddedFallback> for PdfFallback {
 /// that folder. In a single conversion, the include root stays the folder
 /// of the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DataConfig {
     /// The input format, without `x_charts`.
     pub from: Option<BuiltInFormat>,
@@ -426,7 +433,7 @@ pub struct DataConfig {
 
 impl DataConfig {
     /// Returns the settings with no value that needs trust.
-    pub fn into_config(self) -> ResolvedConfig {
+    pub fn into_config(self) -> ExtendedConfig {
         let DataConfig {
             from,
             to,
@@ -457,9 +464,9 @@ impl DataConfig {
             available_profiles,
             unknown_key_warnings,
         } = self;
-        ResolvedConfig {
-            from: from.map(|format| FormatValue::BuiltIn(format.0)),
-            to: to.map(|format| FormatValue::BuiltIn(format.0)),
+        let base = ResolvedConfig {
+            from: from.map(|format| format.0),
+            to: to.map(|format| format.0),
             standalone,
             output_file: None,
             output_dir: None,
@@ -486,11 +493,7 @@ impl DataConfig {
             citeproc,
             toc,
             number_sections,
-            pdf_engine: embedded_pdf_engine.then_some(PdfEngine::Embedded),
-            pdf_preset,
-            pdf_standard,
-            pdf_fallback: pdf_fallback.map(PdfFallback::from),
-            docx_live_fields,
+            pdf_engine: embedded_pdf_engine.then(|| EMBEDDED_PDF_ENGINE.to_owned()),
             include_in_header: Vec::new(),
             css: Vec::new(),
             template: None,
@@ -519,12 +522,20 @@ impl DataConfig {
             config_path,
             available_profiles,
             unknown_key_warnings,
+        };
+        ExtendedConfig {
+            base,
+            pdf_preset,
+            pdf_standard,
+            pdf_fallback: pdf_fallback.map(PdfFallback::from),
+            docx_live_fields,
         }
     }
 }
 
 /// The data settings of one book target.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DataTarget {
     /// The output format. `weavon build` knows a fixed list of formats.
     pub format: String,
@@ -544,6 +555,7 @@ pub struct DataTarget {
 /// write a file, put active content or links into the output, or replace
 /// or remove text of the document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrustedConfig {
     /// `from` when it names a Lua reader or turns on `x_charts`.
     pub from: Option<FormatValue>,
@@ -791,6 +803,7 @@ impl ScriptKind {
 
 /// A local script that a setting names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LocalScript<'a> {
     /// How the converter finds and runs the script.
     pub kind: ScriptKind,
@@ -801,6 +814,7 @@ pub struct LocalScript<'a> {
 
 /// The trusted settings of one book target.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrustedTarget {
     /// The output file name, relative to `output-dir`.
     pub output_file: Option<String>,

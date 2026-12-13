@@ -1,10 +1,7 @@
-//! `weavon setup`: drop-in mode after any install method.
-//!
-//! Drop-in mode means that a program named `pandoc` runs Weavon, which then
-//! selects <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> mode from its name. `--as-pandoc` makes the `pandoc`
-//! link, `--unlink` removes it, and no option prints the status. The
-//! command never replaces or removes a `pandoc` that is another program,
-//! except that `--as-pandoc --force` replaces one.
+//! `weavon setup`: drop-in mode, font packs and shell completions after
+//! any install method.
+
+mod fonts;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -14,96 +11,96 @@ use weavon::{
     AddressPolicy, ConfiguredNativeHost, Error, FetchRequest, Host, NetworkPolicy, Result,
     WEAVON_VERSION,
 };
-use weavon_data::fonts::{FONT_PACK_GROUPS, FONT_PACKS, FontPackSpec};
+use weavon_data::fonts::{FONT_PACK_GROUPS, FONT_PACKS, FontPackSpec, OFFICE_FONTS, OFFICE_GROUP};
 
 use super::args::{Arg, Args};
-use super::doctor::{Pandoc, find_program, folder_of, is_this_program};
+use super::font_archive;
+use fonts::{FontSource, default_fonts_dir, install_font_packs, is_list};
 
-const KNOWN: &str = "as-pandoc unlink fonts from dir force help";
+mod pandoc;
 
-/// Maximum allowed size of a downloaded font pack file (64 MiB).
-const MAX_FONT_PACK_BYTES: u64 = 64 << 20;
+use pandoc::Spelling;
+
+const KNOWN: &str = "undo fonts from dir force help as-pandoc unlink";
 
 /// What `weavon setup` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
     Status,
-    Link,
-    Unlink,
+    Link(Spelling),
+    Undo(Spelling),
     Fonts(String),
-}
-
-/// The file name of the link.
-#[cfg(not(windows))]
-const PANDOC_FILE: &str = "pandoc";
-#[cfg(windows)]
-const PANDOC_FILE: &str = "pandoc.exe";
-
-/// What a folder holds under the name of the link.
-#[derive(Debug, PartialEq, Eq)]
-enum Existing {
-    /// Nothing.
-    Missing,
-    /// A link, a hard link or a copy that runs this program.
-    ThisProgram,
-    /// A link to a program named `weavon` that is not this one, for example
-    /// an older version or a removed one.
-    OtherWeavon,
-    /// Another program, or a file or a folder that is not a program.
-    Other,
 }
 
 #[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let mut args = Args::new("setup", KNOWN, arguments);
     let mut action = Action::Status;
+    let mut undo = false;
     let mut dir = None;
     let mut from = None;
     let mut force = false;
     while let Some(arg) = args.next_arg() {
-        match arg {
-            Arg::Option(name, value) if name == "--as-pandoc" || name == "--unlink" => {
+        let chosen = match arg {
+            Arg::Positional(word) if word == "pandoc" => Action::Link(Spelling::New),
+            Arg::Option(name, value) if name == "--as-pandoc" => {
                 args.flag(&name, value)?;
-                let chosen = if name == "--as-pandoc" {
-                    Action::Link
-                } else {
-                    Action::Unlink
-                };
-                if action != Action::Status && action != chosen {
-                    return Err(usage_error(
-                        "use only one of --as-pandoc, --unlink, or --fonts",
-                    ));
-                }
-                action = chosen;
+                Action::Link(Spelling::Old { force: false })
+            }
+            Arg::Option(name, value) if name == "--unlink" => {
+                args.flag(&name, value)?;
+                Action::Undo(Spelling::Old { force: false })
             }
             Arg::Option(name, value) if name == "--fonts" => {
-                let pack = args.value(&name, value)?;
-                if action != Action::Status {
-                    return Err(usage_error(
-                        "use only one of --as-pandoc, --unlink, or --fonts",
-                    ));
-                }
-                action = Action::Fonts(pack);
+                Action::Fonts(args.value(&name, value)?)
+            }
+            Arg::Option(name, value) if name == "--undo" => {
+                args.flag(&name, value)?;
+                undo = true;
+                continue;
             }
             Arg::Option(name, value) if name == "--dir" => {
                 dir = Some(PathBuf::from(args.value(&name, value)?));
+                continue;
             }
             Arg::Option(name, value) if name == "--from" => {
                 from = Some(PathBuf::from(args.value(&name, value)?));
+                continue;
             }
             Arg::Option(name, value) if name == "--force" => {
                 args.flag(&name, value)?;
                 force = true;
+                continue;
             }
             Arg::Option(name, _) => return Err(args.unknown(&name)),
             Arg::Positional(path) => return Err(args.extra(&path)),
+        };
+        if action != Action::Status && action != chosen {
+            return Err(usage_error(
+                "use only one of pandoc, --fonts, --as-pandoc, or --unlink",
+            ));
         }
+        action = chosen;
+    }
+    if undo {
+        if action != Action::Link(Spelling::New) {
+            return Err(usage_error(
+                "--undo works only with pandoc. Run 'weavon setup pandoc --undo'",
+            ));
+        }
+        action = Action::Undo(Spelling::New);
     }
     let is_fonts = matches!(action, Action::Fonts(_));
-    if force && action != Action::Link && !is_fonts {
-        return Err(usage_error(
-            "--force works only with --as-pandoc or --fonts",
-        ));
+    if force {
+        match &mut action {
+            Action::Link(Spelling::Old { force: forced }) => *forced = true,
+            Action::Fonts(_) => {}
+            _ => {
+                return Err(usage_error(
+                    "--force works only with --as-pandoc or --fonts",
+                ));
+            }
+        }
     }
     if from.is_some() && !is_fonts {
         return Err(usage_error("--from works only with --fonts"));
@@ -112,9 +109,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         return Err(usage_error("--from does not work with --fonts list"));
     }
     if dir.is_some() && action == Action::Status {
-        return Err(usage_error(
-            "--dir works only with --as-pandoc, --unlink, or --fonts",
-        ));
+        return Err(usage_error("--dir works only with pandoc or --fonts"));
     }
     let text = match action {
         Action::Fonts(spec) => {
@@ -135,357 +130,14 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
         Action::Status => {
             let path_var = std::env::var_os("PATH").unwrap_or_default();
-            let program = weavon_program(&path_var)?;
+            let program = pandoc::weavon_program(&path_var)?;
             status(&program, &path_var)
         }
-        Action::Link => {
-            let path_var = std::env::var_os("PATH").unwrap_or_default();
-            let program = weavon_program(&path_var)?;
-            let dir = match dir {
-                Some(dir) => dir,
-                None => default_dir(&program)?,
-            };
-            link(&program, &dir, force, &path_var)?
-        }
-        Action::Unlink => {
-            let path_var = std::env::var_os("PATH").unwrap_or_default();
-            let program = weavon_program(&path_var)?;
-            let dir = match dir {
-                Some(dir) => dir,
-                None => default_dir(&program)?,
-            };
-            unlink(&dir)?
-        }
+        Action::Link(spelling) => pandoc::make(dir, spelling)?,
+        Action::Undo(spelling) => pandoc::undo(dir, spelling)?,
     };
     crate::write_stdout(text.as_bytes())?;
     Ok(0)
-}
-
-fn default_fonts_dir() -> PathBuf {
-    PathBuf::from(crate::default_user_data_dir()).join("fonts")
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = weavon::shared::sha256(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-/// The names that `--fonts` accepts, for the usage errors.
-fn font_pack_choices() -> String {
-    let mut names: Vec<&str> = FONT_PACKS.iter().map(|pack| pack.id).collect();
-    names.extend(FONT_PACK_GROUPS.iter().map(|(group, _)| *group));
-    names.push("all");
-    weavon_data::concat2(&(names.join(", ")), ", or list")
-}
-
-/// Returns the packs that `spec` names: pack names, group names such as
-/// `cjk`, or `all`, separated by commas. Each pack comes once, in the order
-/// of [`FONT_PACKS`].
-fn select_font_packs(spec: &str) -> Result<Vec<&'static FontPackSpec>> {
-    let mut wanted: Vec<&str> = Vec::new();
-    for raw in spec.split(',') {
-        let id = raw.trim().to_ascii_lowercase();
-        if id.is_empty() {
-            continue;
-        }
-        if id == "all" {
-            wanted.extend(FONT_PACKS.iter().map(|pack| pack.id));
-        } else if let Some((_, members)) = FONT_PACK_GROUPS.iter().find(|(group, _)| *group == id) {
-            wanted.extend_from_slice(members);
-        } else if let Some(pack) = FONT_PACKS.iter().find(|pack| pack.id == id) {
-            wanted.push(pack.id);
-        } else {
-            return Err(usage_error(&format!(
-                "unknown font pack '{id}' (choose {})",
-                font_pack_choices()
-            )));
-        }
-    }
-    let selected: Vec<&'static FontPackSpec> = FONT_PACKS
-        .iter()
-        .filter(|pack| wanted.contains(&pack.id))
-        .collect();
-    if selected.is_empty() {
-        return Err(usage_error(&format!(
-            "expected a font pack name ({})",
-            font_pack_choices()
-        )));
-    }
-    Ok(selected)
-}
-
-/// Where `weavon setup --fonts` gets the font files.
-enum FontSource<'a> {
-    /// Downloads each file from its pinned URL.
-    Network(&'a mut dyn Host),
-    /// Reads each file with its pack file name from a local folder
-    /// (`--from DIR`).
-    Folder(&'a Path),
-}
-
-fn install_font_packs(
-    spec: &str,
-    fonts_dir: &Path,
-    force: bool,
-    source: FontSource<'_>,
-) -> Result<String> {
-    if is_list(spec) {
-        return Ok(list_font_packs(fonts_dir));
-    }
-    let packs = select_font_packs(spec)?;
-    install_packs(&packs, fonts_dir, force, source)
-}
-
-/// Returns `true` for the `--fonts` value `list` or `--list`.
-fn is_list(spec: &str) -> bool {
-    let trimmed = spec.trim();
-    trimmed.eq_ignore_ascii_case("list") || trimmed.eq_ignore_ascii_case("--list")
-}
-
-/// Returns `true` when `path` is a regular file with the pinned SHA-256
-/// digest of `pack`. A symbolic link, a FIFO or a file that is too large is
-/// not installed.
-fn is_installed(pack: &FontPackSpec, path: &Path) -> bool {
-    read_bounded_regular_file(path, MAX_FONT_PACK_BYTES)
-        .is_ok_and(|bytes| sha256_hex(&bytes) == pack.sha256)
-}
-
-fn list_font_packs(fonts_dir: &Path) -> String {
-    list_packs(FONT_PACKS, fonts_dir)
-}
-
-fn list_packs(packs: &[FontPackSpec], fonts_dir: &Path) -> String {
-    let mut out = format!("Font pack folder: {}\n", fonts_dir.display());
-    for pack in packs {
-        let installed = is_installed(pack, &fonts_dir.join(pack.filename));
-        let state = if installed {
-            "installed"
-        } else {
-            "not installed"
-        };
-        let _ = writeln!(
-            out,
-            "  {:<9} {:<35} [{state}] ({}) - {}",
-            pack.id, pack.filename, pack.license, pack.description
-        );
-    }
-    out.push_str("Groups:\n");
-    for (group, members) in FONT_PACK_GROUPS {
-        let _ = writeln!(out, "  {group:<9} {}", members.join(", "));
-    }
-    let _ = writeln!(out, "  {:<9} every pack", "all");
-    out
-}
-
-fn install_packs(
-    packs: &[&FontPackSpec],
-    fonts_dir: &Path,
-    force: bool,
-    mut source: FontSource<'_>,
-) -> Result<String> {
-    std::fs::create_dir_all(fonts_dir).map_err(|error| {
-        weavon::error::io_error(&fonts_dir.to_string_lossy(), "createDirectory", &error)
-    })?;
-    let mut out = String::new();
-    for pack in packs {
-        let dest = fonts_dir.join(pack.filename);
-        if !force && is_installed(pack, &dest) {
-            let _ = writeln!(out, "{}: already installed ({})", pack.id, dest.display());
-            continue;
-        }
-        let body = match &mut source {
-            FontSource::Network(host) => download_pack(pack, &mut **host)?,
-            FontSource::Folder(folder) => read_local_pack(pack, folder)?,
-        };
-        let actual = sha256_hex(&body);
-        if actual != pack.sha256 {
-            return Err(crate::app_err_fmt(format_args!(
-                "weavon setup --fonts {}: SHA-256 mismatch (expected {}, got {})",
-                pack.id, pack.sha256, actual
-            )));
-        }
-        let tmp = write_private_temp(fonts_dir, pack.filename, &body).map_err(|error| {
-            weavon::error::io_error(&fonts_dir.to_string_lossy(), "writeFile", &error)
-        })?;
-        std::fs::rename(&tmp, &dest).map_err(|error| {
-            let _ = std::fs::remove_file(&tmp);
-            weavon::error::io_error(&dest.to_string_lossy(), "renameFile", &error)
-        })?;
-        let _ = writeln!(
-            out,
-            "{}: installed {} ({} bytes, {}, SHA-256 verified)",
-            pack.id,
-            dest.display(),
-            body.len(),
-            pack.license
-        );
-    }
-    Ok(out)
-}
-
-/// Downloads a pack file with one request to its pinned URL. The request
-/// follows no redirect, so a server or a proxy cannot send it to another
-/// host; the SHA-256 check of the caller makes the content safe. The fetch
-/// uses [`AddressPolicy::Any`], so `curl` uses the proxy of `HTTPS_PROXY` or
-/// `ALL_PROXY` and accepts the addresses of a fake-IP DNS proxy, for
-/// example `198.18.0.0/15`.
-fn download_pack(pack: &FontPackSpec, host: &mut dyn Host) -> Result<Vec<u8>> {
-    let http_error = |message: String| Error::Http {
-        url: pack.url.into(),
-        message: message.into(),
-    };
-    if !host.supports_single_hop_fetch() {
-        return Err(http_error(format!(
-            "cannot download font pack '{}' without following redirects",
-            pack.id
-        )));
-    }
-    let request = FetchRequest {
-        max_bytes: MAX_FONT_PACK_BYTES,
-        addresses: AddressPolicy::Any,
-        ..FetchRequest::new(pack.url, &[])
-    }
-    .no_redirects();
-    let response = host.fetch(&request)?;
-    if (300..400).contains(&response.status) {
-        return Err(http_error(format!(
-            "HTTP {} redirect while downloading font pack '{}' to {}; font pack downloads follow no redirects",
-            response.status,
-            pack.id,
-            response.location.as_deref().unwrap_or("an unknown URL")
-        )));
-    }
-    if !response.is_success() {
-        return Err(http_error(format!(
-            "HTTP {} while downloading font pack '{}'",
-            response.status, pack.id
-        )));
-    }
-    if response.body.len() as u64 > MAX_FONT_PACK_BYTES {
-        return Err(http_error(format!(
-            "the response exceeds {MAX_FONT_PACK_BYTES} bytes"
-        )));
-    }
-    Ok(response.body)
-}
-
-/// Reads the file of `pack` from `folder` (`--from DIR`), at most
-/// [`MAX_FONT_PACK_BYTES`] bytes.
-fn read_local_pack(pack: &FontPackSpec, folder: &Path) -> Result<Vec<u8>> {
-    let path = folder.join(pack.filename);
-    read_bounded_regular_file(&path, MAX_FONT_PACK_BYTES).map_err(|error| {
-        let shown = path.display();
-        let message = if error.kind() == std::io::ErrorKind::NotFound {
-            format!(
-                "weavon setup --fonts {} --from {}: {shown} does not exist.\n\
-                 Download {} to that folder first.",
-                pack.id,
-                folder.display(),
-                pack.url
-            )
-        } else {
-            format!("weavon setup --fonts {}: {shown}: {error}", pack.id)
-        };
-        Error::App(message.into())
-    })
-}
-
-/// Reads a regular file of at most `max_bytes` bytes. The function refuses a
-/// symbolic link and a file that is not regular, for example a FIFO or a
-/// device, before it reads. On Unix the open also uses `O_NOFOLLOW` and
-/// `O_NONBLOCK`, so a file that changes to a link or a FIFO after the check
-/// does not make the open follow the link or wait for a FIFO writer. The
-/// read stops after `max_bytes + 1` bytes, so a file that grows does not
-/// fill the memory.
-fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let not_regular = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "not a regular file (a symbolic link, a FIFO, a device or a folder)",
-        )
-    };
-    let too_large = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("the file is larger than {max_bytes} bytes"),
-        )
-    };
-    if !std::fs::symlink_metadata(path)?.is_file() {
-        return Err(not_regular());
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits());
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(not_regular());
-    }
-    if metadata.len() > max_bytes {
-        return Err(too_large());
-    }
-    let mut body = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut body)?;
-    if body.len() as u64 > max_bytes {
-        return Err(too_large());
-    }
-    Ok(body)
-}
-
-/// Creates a new file at `path` that only the owner can read and write.
-/// The call fails when anything, also a symbolic link, is at `path`, so it
-/// never follows a link or overwrites a file.
-fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
-/// Writes `bytes` to a new private file in `dir` with a name that no other
-/// process or call uses (`.NAME.part-PID-COUNTER`), and returns its path.
-/// A write error removes the file.
-fn write_private_temp(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    const ATTEMPTS: usize = 64;
-    for _ in 0..ATTEMPTS {
-        let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!(".{name}.part-{}-{count}", std::process::id()));
-        let mut file = match create_private_file(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        return match file.write_all(bytes).and_then(|()| file.sync_all()) {
-            Ok(()) => Ok(path),
-            Err(error) => {
-                drop(file);
-                let _ = std::fs::remove_file(&path);
-                Err(error)
-            }
-        };
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "no free temporary file name",
-    ))
 }
 
 fn usage_error(message: &str) -> Error {
@@ -494,508 +146,15 @@ fn usage_error(message: &str) -> Error {
     ))
 }
 
-/// Returns the `weavon` program that a link points to. A `weavon` on the
-/// PATH that runs this program comes first: a package manager such as
-/// Homebrew keeps that path across upgrades, while the file it points to
-/// changes with each version.
-fn weavon_program(path_var: &OsStr) -> Result<PathBuf> {
-    if let Some(found) = find_program("weavon", path_var)
-        && is_this_program(&found)
-    {
-        return Ok(absolute(&program_file(found)));
-    }
-    std::env::current_exe()
-        .map(|path| absolute(&path))
-        .map_err(|error| weavon::error::io_error("weavon", "getExecutablePath", &error))
-}
-
-/// Returns the file of a program that the PATH search found. On Windows
-/// the search gives the name without `.exe`.
-fn program_file(path: PathBuf) -> PathBuf {
-    if path.is_file() {
-        path
-    } else {
-        path.with_extension("exe")
-    }
-}
-
-fn absolute(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// Returns the default folder of the link: the folder of `program` when the
-/// user can write to it, else the per-user program folder, which the
-/// command makes when it is missing.
-fn default_dir(program: &Path) -> Result<PathBuf> {
-    let own = folder_of(program);
-    if is_writable(own) {
-        return Ok(own.to_path_buf());
-    }
-    let fallback = user_bin_dir().ok_or_else(|| {
-        crate::app_err_fmt(format_args!(
-            "weavon setup: {} is not writable and the home folder is not known.\n\
-             Use --dir DIR to choose the folder of the link.",
-            own.display()
-        ))
-    })?;
-    std::fs::create_dir_all(&fallback).map_err(|error| {
-        weavon::error::io_error(&fallback.to_string_lossy(), "createDirectory", &error)
-    })?;
-    Ok(fallback)
-}
-
-/// Returns the per-user program folder, the folder that the installers use.
-#[cfg(not(windows))]
-fn user_bin_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".local").join("bin"))
-}
-
-#[cfg(windows)]
-fn user_bin_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| {
-            PathBuf::from(dir)
-                .join("Programs")
-                .join("Weavon")
-                .join("bin")
-        })
-}
-
-/// Returns whether the user can make a file in `dir`. The check makes and
-/// removes a probe file, because the permission bits do not show an
-/// access control list or a read-only file system.
-fn is_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".weavon-setup-probe-{}", std::process::id()));
-    let made = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-        .is_ok();
-    if made {
-        let _ = std::fs::remove_file(&probe);
-    }
-    made
-}
-
-/// Returns whether `path` has the exact file name of the Weavon binary
-/// (`weavon` on Unix, `weavon.exe` case-insensitively on Windows), rejecting
-/// unrelated scripts such as `weavon.sh`.
-#[cfg(not(windows))]
-fn is_weavon_binary_name(path: &Path) -> bool {
-    path.file_name() == Some(OsStr::new("weavon"))
-}
-
-#[cfg(windows)]
-fn is_weavon_binary_name(path: &Path) -> bool {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("weavon.exe"))
-}
-
-/// Embedded ASCII marker present in every debug and stripped `weavon` binary.
-const WEAVON_BINARY_MARKER: &[u8] = b"weavon setup --as-pandoc";
-
-/// Upper bound on bytes scanned when verifying a native `weavon` binary.
-const MAX_IDENTITY_SCAN_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Returns whether `header` begins with a native executable binary header
-/// (ELF, Mach-O / fat Mach-O, or Windows PE `MZ`).
-fn has_native_executable_magic(header: &[u8]) -> bool {
-    if header.len() >= 2 && header[0] == b'M' && header[1] == b'Z' {
-        return true;
-    }
-    let Some(magic) = header.get(..4) else {
-        return false;
-    };
-    matches!(
-        magic,
-        [0x7f, b'E', b'L', b'F']
-            | [0xfe, 0xed, 0xfa, 0xcf]
-            | [0xcf, 0xfa, 0xed, 0xfe]
-            | [0xfe, 0xed, 0xfa, 0xce]
-            | [0xce, 0xfa, 0xed, 0xfe]
-            | [0xca, 0xfe, 0xba, 0xbe]
-            | [0xbe, 0xba, 0xfe, 0xca]
-            | [0xca, 0xfe, 0xba, 0xbf]
-            | [0xbf, 0xba, 0xfe, 0xca]
-    )
-}
-
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else {
-        return true;
-    };
-    let mut offset = 0usize;
-    while let Some(pos) = haystack[offset..].iter().position(|&b| b == first) {
-        let after = offset + pos + 1;
-        if haystack.get(after..after + rest.len()) == Some(rest) {
-            return true;
-        }
-        offset = after;
-    }
-    false
-}
-
-/// Returns whether `path` is a native executable binary (ELF, Mach-O / fat
-/// Mach-O, or Windows PE `MZ`) that contains Weavon's embedded identity bytes.
-///
-/// Rejects `#!` scripts, plain text files, and unrelated native executables
-/// without executing them, using a bounded streaming chunk scan.
-fn is_weavon_binary(path: &Path) -> bool {
-    use std::io::Read;
-
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() > MAX_IDENTITY_SCAN_BYTES {
-        return false;
-    }
-
-    const CHUNK_SIZE: usize = 64 * 1024;
-    let overlap = WEAVON_BINARY_MARKER.len().saturating_sub(1);
-    let mut buf = vec![0u8; overlap + CHUNK_SIZE];
-    let mut carry = 0usize;
-    let mut checked_magic = false;
-    let mut total_read = 0u64;
-
-    loop {
-        if total_read >= MAX_IDENTITY_SCAN_BYTES {
-            return false;
-        }
-        let remaining = usize::try_from(MAX_IDENTITY_SCAN_BYTES - total_read)
-            .unwrap_or(CHUNK_SIZE)
-            .min(CHUNK_SIZE);
-        let n = match file.read(&mut buf[carry..carry + remaining]) {
-            Ok(0) => return false,
-            Ok(n) => n,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
-        };
-        total_read = total_read.saturating_add(n as u64);
-        let window_len = carry + n;
-        let window = &buf[..window_len];
-        if !checked_magic {
-            if window_len < 4 && !has_native_executable_magic(window) {
-                carry = window_len;
-                continue;
-            }
-            if !has_native_executable_magic(window) {
-                return false;
-            }
-            checked_magic = true;
-        }
-        if contains_subslice(window, WEAVON_BINARY_MARKER) {
-            return true;
-        }
-        if window_len >= overlap {
-            buf.copy_within(window_len - overlap..window_len, 0);
-            carry = overlap;
-        } else {
-            carry = window_len;
-        }
-    }
-}
-
-/// Returns what `path` is, without following a link for the check of its
-/// existence.
-fn classify(path: &Path) -> Existing {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return Existing::Missing;
-    };
-    if is_this_program(path) {
-        return Existing::ThisProgram;
-    }
-    let names_weavon = if meta.is_symlink() {
-        match std::fs::canonicalize(path) {
-            Ok(resolved) => {
-                resolved.is_file()
-                    && is_weavon_binary_name(&resolved)
-                    && is_weavon_binary(&resolved)
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::fs::read_link(path)
-                .is_ok_and(|target| {
-                    !target.to_string_lossy().ends_with(['/', '\\'])
-                        && is_weavon_binary_name(&target)
-                }),
-            Err(_) => false,
-        }
-    } else if meta.is_file() {
-        // A regular file (for example a Windows hard link or copy left behind
-        // after `weavon.exe` was upgraded) is still Weavon-owned when it has
-        // native executable magic and Weavon's embedded identity marker.
-        is_weavon_binary(path)
-    } else {
-        false
-    };
-    if names_weavon {
-        Existing::OtherWeavon
-    } else {
-        Existing::Other
-    }
-}
-
-/// Returns the target of a new link in `dir`. A link next to the program
-/// uses the bare file name, as `install.sh` does, so the pair can move as
-/// one folder.
-#[cfg(any(not(windows), test))]
-fn link_target(program: &Path, dir: &Path) -> PathBuf {
-    let same_folder = match (
-        std::fs::canonicalize(folder_of(program)),
-        std::fs::canonicalize(dir),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    };
-    match program.file_name() {
-        Some(name) if same_folder => PathBuf::from(name),
-        _ => program.to_path_buf(),
-    }
-}
-
-#[cfg(not(windows))]
-fn make_link(program: &Path, dir: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(link_target(program, dir), link)
-}
-
-/// Windows needs a special right for a symbolic link, so the command makes
-/// a hard link, or a copy when the link is on another drive.
-#[cfg(windows)]
-fn make_link(program: &Path, _dir: &Path, link: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(program, link).or_else(|_| std::fs::copy(program, link).map(|_| ()))
-}
-
-/// Returns whether `path` is a Homebrew-managed `pandoc` formula link or binary.
-fn is_homebrew_pandoc(path: &Path) -> bool {
-    let has_cellar = |p: &Path| {
-        let text = p.to_string_lossy();
-        text.contains("/Cellar/pandoc/") || text.contains("\\Cellar\\pandoc\\")
-    };
-    if let Ok(target) = std::fs::read_link(path)
-        && has_cellar(&target)
-    {
-        return true;
-    }
-    if let Ok(canonical) = std::fs::canonicalize(path)
-        && has_cellar(&canonical)
-    {
-        return true;
-    }
-    let text = path.to_string_lossy();
-    text == "/opt/homebrew/bin/pandoc" || text == "/home/linuxbrew/.linuxbrew/bin/pandoc"
-}
-
-/// Returns the first existing, writable directory on `path_var` that appears
-/// strictly before the folder containing `found`.
-fn earlier_writable_path_dir(found: &Path, path_var: &OsStr) -> Option<PathBuf> {
-    let found_dir = folder_of(found);
-    let found_canon = std::fs::canonicalize(found_dir).ok();
-    for dir in std::env::split_paths(path_var) {
-        let same = match (&found_canon, std::fs::canonicalize(&dir)) {
-            (Some(a), Ok(b)) => a == &b,
-            _ => dir == found_dir,
-        };
-        if same {
-            break;
-        }
-        if dir.is_dir() && is_writable(&dir) {
-            return Some(dir);
-        }
-    }
-    None
-}
-
-fn link(program: &Path, dir: &Path, force: bool, path_var: &OsStr) -> Result<String> {
-    let link = dir.join(PANDOC_FILE);
-    let shown = link.display();
-    let io = |operation: &str, error: std::io::Error| {
-        weavon::error::io_error(&link.to_string_lossy(), operation, &error)
-    };
-    let mut out = String::new();
-    match classify(&link) {
-        Existing::ThisProgram => {
-            let _ = writeln!(out, "{shown} already runs weavon. Nothing changed.");
-        }
-        existing => {
-            if existing == Existing::Other && !force {
-                let homebrew = is_homebrew_pandoc(&link);
-                let kind = if homebrew {
-                    "Homebrew's pandoc"
-                } else {
-                    "another program"
-                };
-                let guidance = if homebrew {
-                    match earlier_writable_path_dir(&link, path_var) {
-                        Some(earlier) => format!(
-                            "Run 'brew unlink pandoc && weavon setup --as-pandoc' to switch,\n\
-                             or run 'weavon setup --as-pandoc --dir {}' to link earlier on the PATH.",
-                            quote(&earlier)
-                        ),
-                        None => "Run 'brew unlink pandoc && weavon setup --as-pandoc' to switch,\n\
-                                 or pass --dir DIR with a folder earlier on the PATH."
-                            .to_owned(),
-                    }
-                } else if let Some(earlier) = earlier_writable_path_dir(&link, path_var) {
-                    format!(
-                        "Run 'weavon setup --as-pandoc --dir {}' to link earlier on the PATH, or use --force to replace it.",
-                        quote(&earlier)
-                    )
-                } else {
-                    "Use --force to replace it, or --dir DIR to make the link in another folder."
-                        .to_owned()
-                };
-                return Err(crate::app_err_fmt(format_args!(
-                    "weavon setup: {shown} is {kind}, so weavon setup left it in place.\n{guidance}"
-                )));
-            }
-            if !dir.is_dir() {
-                return Err(crate::app_err_fmt(format_args!(
-                    "weavon setup: {} is not a folder.",
-                    dir.display()
-                )));
-            }
-            if existing != Existing::Missing {
-                std::fs::remove_file(&link).map_err(|error| io("removeFile", error))?;
-            }
-            make_link(program, dir, &link).map_err(|error| io("createLink", error))?;
-            let _ = writeln!(out, "Created {shown}, which runs weavon as pandoc.");
-        }
-    }
-    let _ = writeln!(out, "{}", path_note(dir, path_var));
-    let _ = writeln!(
-        out,
-        "PDF note: 'pandoc notes.md -o notes.pdf' keeps Pandoc's pdflatex default; run 'weavon notes.md -o notes.pdf' to use the built-in PDF engine with no TeX."
-    );
-    Ok(out)
-}
-
-/// Returns one line that says whether the PATH finds the link.
-fn path_note(dir: &Path, path_var: &OsStr) -> String {
-    let same = |found: &Path| match (std::fs::canonicalize(folder_of(found)), dir.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    };
-    match Pandoc::find(path_var) {
-        Pandoc::Weavon(found) if same(&found) => format!(
-            "Drop-in mode is on. The command pandoc now runs Weavon in Pandoc {} mode.",
-            weavon::PANDOC_VERSION
-        ),
-        Pandoc::Weavon(found) => format!(
-            "Drop-in mode is on, through the link {} that comes first on the PATH.",
-            found.display()
-        ),
-        Pandoc::Other(found) if is_homebrew_pandoc(&found) => format!(
-            "The PATH finds Homebrew's pandoc at {} first. Run 'brew unlink pandoc' to switch, or put {} before {} on the PATH.",
-            found.display(),
-            dir.display(),
-            folder_of(&found).display()
-        ),
-        Pandoc::Other(found) => format!(
-            "The PATH finds {} first. Put {} before {} on the PATH to turn drop-in mode on.",
-            found.display(),
-            dir.display(),
-            folder_of(&found).display()
-        ),
-        Pandoc::Missing => format!(
-            "{} is not on the PATH. Add it to the PATH to turn drop-in mode on.",
-            dir.display()
-        ),
-    }
-}
-
-fn unlink(dir: &Path) -> Result<String> {
-    let link = dir.join(PANDOC_FILE);
-    let shown = link.display();
-    match classify(&link) {
-        Existing::Missing => Ok(format!(
-            "{} has no pandoc link. Nothing changed.\n",
-            dir.display()
-        )),
-        Existing::ThisProgram | Existing::OtherWeavon => {
-            std::fs::remove_file(&link).map_err(|error| {
-                weavon::error::io_error(&link.to_string_lossy(), "removeFile", &error)
-            })?;
-            Ok(format!(
-                "Removed {shown}. Drop-in mode is off in {}.\n",
-                dir.display()
-            ))
-        }
-        Existing::Other => Err(crate::app_err_fmt(format_args!(
-            "weavon setup: {shown} is another program, so weavon setup left it in place."
-        ))),
-    }
-}
-
 fn status(program: &Path, path_var: &OsStr) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "weavon {WEAVON_VERSION} at {}", program.display());
     out.push('\n');
-    match Pandoc::find(path_var) {
-        Pandoc::Weavon(found) => {
-            let _ = writeln!(
-                out,
-                "Drop-in mode is on. The pandoc at {} runs weavon.",
-                found.display()
-            );
-            row(
-                &mut out,
-                "Turn it off",
-                &weavon_data::concat2("weavon setup --unlink --dir ", &(quote(folder_of(&found)))),
-            );
-        }
-        Pandoc::Other(found) => {
-            let homebrew = is_homebrew_pandoc(&found);
-            let kind = if homebrew {
-                "Homebrew's pandoc"
-            } else {
-                "another program"
-            };
-            let _ = writeln!(
-                out,
-                "Drop-in mode is off. The pandoc at {} is {kind}.",
-                found.display()
-            );
-            if homebrew {
-                row(
-                    &mut out,
-                    "Turn it on",
-                    "brew unlink pandoc && weavon setup --as-pandoc",
-                );
-                if let Some(earlier) = earlier_writable_path_dir(&found, path_var) {
-                    row(
-                        &mut out,
-                        "Or link at",
-                        &weavon_data::concat2("weavon setup --as-pandoc --dir ", &quote(&earlier)),
-                    );
-                }
-            } else if let Some(earlier) = earlier_writable_path_dir(&found, path_var) {
-                row(
-                    &mut out,
-                    "Turn it on",
-                    &weavon_data::concat2("weavon setup --as-pandoc --dir ", &quote(&earlier)),
-                );
-            } else {
-                row(&mut out, "Turn it on", "weavon setup --as-pandoc --dir DIR");
-                let _ = writeln!(
-                    out,
-                    "  Pick a folder DIR that comes before {} on the PATH.",
-                    folder_of(&found).display()
-                );
-            }
-        }
-        Pandoc::Missing => {
-            out.push_str("Drop-in mode is off. No pandoc is on the PATH.\n");
-            row(&mut out, "Turn it on", "weavon setup --as-pandoc");
-        }
-    }
+    pandoc::status(&mut out, path_var);
     out.push_str("\nFont packs\n");
     row(&mut out, "List packs", "weavon setup --fonts list");
     row(&mut out, "Install CJK", "weavon setup --fonts cjk");
+    row(&mut out, "Office fonts", "weavon setup --fonts office");
     row(&mut out, "Install all", "weavon setup --fonts all");
     out.push_str("\nShell completions\n");
     let shell = std::env::var_os("SHELL").and_then(|shell| {
@@ -1040,14 +199,31 @@ pub(super) fn quote(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::fonts::{
+        MAX_FONT_PACK_BYTES, create_private_file, install_packs, list_font_packs,
+        read_bounded_regular_file, select_font_packs, sha256_hex, write_private_temp,
+    };
     use super::*;
     use weavon::ast::sort::SortCold;
 
+    #[test]
+    fn the_help_names_each_font_pack() {
+        let usage = super::super::Subcommand::Setup.usage();
+        let packs = FONT_PACKS.iter().map(|pack| pack.id);
+        let groups = FONT_PACK_GROUPS.iter().map(|(group, _)| *group);
+        for name in packs.chain(groups).chain([OFFICE_GROUP]) {
+            assert!(
+                usage.contains(name),
+                "weavon setup --help does not name the font pack {name}"
+            );
+        }
+    }
+
     /// A private folder that `Drop` removes.
-    struct Dir(PathBuf);
+    pub(super) struct Dir(pub(super) PathBuf);
 
     impl Dir {
-        fn new(name: &str) -> Dir {
+        pub(super) fn new(name: &str) -> Dir {
             Dir::under(&std::env::temp_dir(), name)
         }
 
@@ -1083,225 +259,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn a_link_next_to_the_program_uses_the_bare_name() {
-        let dir = Dir::new("target");
-        let program = dir.0.join("weavon");
-        std::fs::write(&program, "x").unwrap_or_default();
-        assert_eq!(link_target(&program, &dir.0), PathBuf::from("weavon"));
-        let other = dir.0.join("other");
-        std::fs::create_dir_all(&other).unwrap_or_default();
-        assert_eq!(link_target(&program, &other), program);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn classify_tells_a_weavon_link_from_another_program() {
-        let dir = Dir::new("classify");
-        let pandoc = dir.0.join("pandoc");
-        assert_eq!(classify(&pandoc), Existing::Missing);
-        std::os::unix::fs::symlink("/nowhere/weavon", &pandoc).unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::OtherWeavon);
-        std::fs::remove_file(&pandoc).unwrap_or_default();
-        std::os::unix::fs::symlink("/nowhere/weavon.sh", &pandoc).unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::Other);
-        std::fs::remove_file(&pandoc).unwrap_or_default();
-        let other_program = dir.0.join("other-tool");
-        std::fs::write(&other_program, "#!/bin/sh\n").unwrap_or_default();
-        std::os::unix::fs::symlink(&other_program, &pandoc).unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::Other);
-        std::fs::remove_file(&pandoc).unwrap_or_default();
-        std::fs::write(&pandoc, "#!/bin/sh\n").unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::Other);
-        let this = std::env::current_exe().unwrap_or_default();
-        std::fs::remove_file(&pandoc).unwrap_or_default();
-        std::os::unix::fs::symlink(&this, &pandoc).unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::ThisProgram);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn setup_refuses_symlink_to_weavon_script_but_accepts_weavon_binary() {
-        let dir = Dir::new("script-refuse");
-        let script = dir.0.join("weavon.sh");
-        std::fs::write(&script, "#!/bin/sh\necho custom\n").unwrap_or_default();
-        let pandoc = dir.0.join("pandoc");
-        std::os::unix::fs::symlink(&script, &pandoc).unwrap_or_default();
-
-        assert_eq!(classify(&pandoc), Existing::Other);
-        let this = std::env::current_exe().unwrap_or_default();
-        assert!(matches!(
-            link(&this, &dir.0, false, OsStr::new("")),
-            Err(Error::App(_))
-        ));
-        assert_eq!(std::fs::read_link(&pandoc).ok(), Some(script.clone()));
-        assert!(matches!(unlink(&dir.0), Err(Error::App(_))));
-        assert_eq!(std::fs::read_link(&pandoc).ok(), Some(script));
-
-        // A symlink pointing to an actual native `weavon` binary containing Weavon's
-        // embedded identity marker succeeds for both link and unlink.
-        std::fs::remove_file(&pandoc).unwrap_or_default();
-        let other_bin = dir.0.join("other");
-        std::fs::create_dir_all(&other_bin).unwrap_or_default();
-        let other_weavon = other_bin.join("weavon");
-        let mut fake_binary = b"\xcf\xfa\xed\xfe\x00\x00\x00\x00".to_vec();
-        fake_binary.extend_from_slice(WEAVON_BINARY_MARKER);
-        std::fs::write(&other_weavon, &fake_binary).unwrap_or_default();
-        std::os::unix::fs::symlink(&other_weavon, &pandoc).unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::OtherWeavon);
-        assert!(link(&this, &dir.0, false, OsStr::new("")).is_ok());
-        assert_eq!(classify(&pandoc), Existing::ThisProgram);
-        assert!(unlink(&dir.0).is_ok());
-        assert_eq!(classify(&pandoc), Existing::Missing);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn setup_refuses_symlink_to_shell_script_or_unrelated_binary_named_weavon() {
-        let dir = Dir::new("script-named-weavon");
-        let other_bin = dir.0.join("other");
-        std::fs::create_dir_all(&other_bin).unwrap_or_default();
-        let fake_weavon = other_bin.join("weavon");
-        let pandoc = dir.0.join("pandoc");
-        std::os::unix::fs::symlink(&fake_weavon, &pandoc).unwrap_or_default();
-        let this = std::env::current_exe().unwrap_or_default();
-
-        // A shell script literally named `weavon` (even if it mentions the marker text)
-        // must be rejected by both link (without --force) and unlink.
-        std::fs::write(&fake_weavon, "#!/bin/sh\necho 'weavon setup --as-pandoc'\n")
-            .unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::Other);
-        assert!(matches!(
-            link(&this, &dir.0, false, OsStr::new("")),
-            Err(Error::App(_))
-        ));
-        assert_eq!(std::fs::read_link(&pandoc).ok(), Some(fake_weavon.clone()));
-        assert!(matches!(unlink(&dir.0), Err(Error::App(_))));
-        assert_eq!(std::fs::read_link(&pandoc).ok(), Some(fake_weavon.clone()));
-
-        // A dummy native executable containing ONLY ELF, Mach-O, or PE magic bytes
-        // without Weavon's embedded identity marker must be refused by both link and unlink.
-        for magic in [
-            &b"\x7fELF\x02\x01\x01\x00unrelated binary"[..],
-            &b"\xcf\xfa\xed\xfe\x00\x00\x00\x00unrelated binary"[..],
-            &b"MZ\x90\x00unrelated binary"[..],
-        ] {
-            std::fs::write(&fake_weavon, magic).unwrap_or_default();
-            assert_eq!(classify(&pandoc), Existing::Other);
-            assert!(matches!(
-                link(&this, &dir.0, false, OsStr::new("")),
-                Err(Error::App(_))
-            ));
-            assert_eq!(std::fs::read_link(&pandoc).ok(), Some(fake_weavon.clone()));
-            assert!(matches!(unlink(&dir.0), Err(Error::App(_))));
-            assert_eq!(std::fs::read_link(&pandoc).ok(), Some(fake_weavon.clone()));
-        }
-
-        // A native executable binary containing Weavon's identity marker (including
-        // when the marker straddles the 64 KiB streaming chunk boundary) is accepted.
-        for magic in [
-            &b"\x7fELF\x02\x01\x01\x00"[..],
-            &b"\xcf\xfa\xed\xfe\x00\x00\x00\x00"[..],
-            &b"MZ\x90\x00"[..],
-        ] {
-            let mut bytes = Vec::with_capacity(64 * 1024 + 64);
-            bytes.extend_from_slice(magic);
-            bytes.resize(64 * 1024 - 5, 0);
-            bytes.extend_from_slice(WEAVON_BINARY_MARKER);
-            std::fs::write(&fake_weavon, &bytes).unwrap_or_default();
-            assert_eq!(classify(&pandoc), Existing::OtherWeavon);
-        }
-        assert!(unlink(&dir.0).is_ok());
-        assert_eq!(classify(&pandoc), Existing::Missing);
-
-        // `current_exe()` itself carries Weavon's identity marker and succeeds.
-        assert!(is_weavon_binary(&this));
-        std::os::unix::fs::symlink(&this, &pandoc).unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::ThisProgram);
-        assert!(unlink(&dir.0).is_ok());
-        assert_eq!(classify(&pandoc), Existing::Missing);
-    }
-
-    #[test]
-    fn regular_file_with_weavon_binary_marker_is_recognized_as_weavon_owned() {
-        let dir = Dir::new("regular-file-weavon");
-        let pandoc = dir.0.join(PANDOC_FILE);
-        let this = std::env::current_exe().unwrap_or_default();
-
-        // A shell script at `pandoc` (even containing the marker text) is refused.
-        std::fs::write(&pandoc, "#!/bin/sh\necho 'weavon setup --as-pandoc'\n").unwrap_or_default();
-        assert_eq!(classify(&pandoc), Existing::Other);
-        assert!(matches!(
-            link(&this, &dir.0, false, OsStr::new("")),
-            Err(Error::App(_))
-        ));
-        assert!(matches!(unlink(&dir.0), Err(Error::App(_))));
-        assert!(pandoc.exists());
-
-        // An unrelated native executable (magic only, no Weavon marker) is refused.
-        for magic in [
-            &b"\x7fELF\x02\x01\x01\x00unrelated pandoc"[..],
-            &b"\xcf\xfa\xed\xfe\x00\x00\x00\x00unrelated pandoc"[..],
-            &b"MZ\x90\x00unrelated pandoc"[..],
-        ] {
-            std::fs::write(&pandoc, magic).unwrap_or_default();
-            assert_eq!(classify(&pandoc), Existing::Other);
-            assert!(matches!(
-                link(&this, &dir.0, false, OsStr::new("")),
-                Err(Error::App(_))
-            ));
-            assert!(matches!(unlink(&dir.0), Err(Error::App(_))));
-            assert!(pandoc.exists());
-        }
-
-        // An older/different regular Weavon binary (native magic + embedded marker,
-        // such as a Windows hard link or copy after upgrading `weavon.exe`) is
-        // recognized as Weavon-owned and accepted by both `unlink` and `link`.
-        for magic in [
-            &b"\x7fELF\x02\x01\x01\x00"[..],
-            &b"\xcf\xfa\xed\xfe\x00\x00\x00\x00"[..],
-            &b"MZ\x90\x00"[..],
-        ] {
-            let mut old_weavon = magic.to_vec();
-            old_weavon.extend_from_slice(b"older weavon build\0");
-            old_weavon.extend_from_slice(WEAVON_BINARY_MARKER);
-            std::fs::write(&pandoc, &old_weavon).unwrap_or_default();
-            assert_eq!(classify(&pandoc), Existing::OtherWeavon);
-            assert!(unlink(&dir.0).is_ok());
-            assert_eq!(classify(&pandoc), Existing::Missing);
-
-            std::fs::write(&pandoc, &old_weavon).unwrap_or_default();
-            assert_eq!(classify(&pandoc), Existing::OtherWeavon);
-            assert!(link(&this, &dir.0, false, OsStr::new("")).is_ok());
-            assert_eq!(classify(&pandoc), Existing::ThisProgram);
-            assert!(unlink(&dir.0).is_ok());
-            assert_eq!(classify(&pandoc), Existing::Missing);
-        }
-    }
-
-    #[test]
-    fn unlink_leaves_another_program_in_place() {
-        let dir = Dir::new("unlink");
-        let pandoc = dir.0.join(PANDOC_FILE);
-        std::fs::write(&pandoc, "not weavon").unwrap_or_default();
-        assert!(matches!(unlink(&dir.0), Err(Error::App(_))));
-        assert!(pandoc.exists());
-        let empty = Dir::new("unlink-empty");
-        assert!(
-            unlink(&empty.0)
-                .unwrap_or_default()
-                .ends_with("has no pandoc link. Nothing changed.\n")
-        );
-    }
-
-    #[test]
-    fn a_probe_tells_a_writable_folder() {
-        let dir = Dir::new("probe");
-        assert!(is_writable(&dir.0));
-        assert!(!is_writable(&dir.0.join("missing")));
-        assert_eq!(std::fs::read_dir(&dir.0).map(Iterator::count).ok(), Some(0));
     }
 
     #[test]
@@ -1422,7 +379,175 @@ mod tests {
         sha256: TEST_FONT_SHA256,
         license: "OFL-1.1",
         description: "test pack",
+        member: None,
     };
+
+    const RELEASE: &str = "https://github.com/example/fonts/releases/download/1.0/Fonts.zip";
+
+    /// Two faces in one release archive on GitHub.
+    const ARCHIVE_PACKS: [FontPackSpec; 2] = [
+        FontPackSpec {
+            filename: "Test-Regular.ttf",
+            url: RELEASE,
+            member: Some("fonts/regular.ttf"),
+            ..TEST_PACK
+        },
+        FontPackSpec {
+            filename: "Test-Bold.ttf",
+            url: RELEASE,
+            member: Some("fonts/bold.ttf"),
+            ..TEST_PACK
+        },
+    ];
+
+    fn release_zip() -> &'static [u8] {
+        static ZIP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        ZIP.get_or_init(|| {
+            let mut zip = weavon_archive::zip::ArchiveWriter::new();
+            for name in ["fonts/regular.ttf", "fonts/bold.ttf"] {
+                zip.write_deflated(name, TEST_FONT).unwrap();
+            }
+            zip.finish().unwrap()
+        })
+    }
+
+    /// A host that answers the first fetch with a redirect to `location`
+    /// and each other fetch with the release archive.
+    struct ReleaseHost {
+        location: &'static str,
+        seen: Vec<String>,
+    }
+
+    impl Host for ReleaseHost {
+        fn supports_single_hop_fetch(&self) -> bool {
+            true
+        }
+        fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<weavon::FetchResponse> {
+            assert_eq!(request.max_redirects, 0);
+            self.seen.push(request.url.to_owned());
+            let first = self.seen.len() == 1;
+            Ok(weavon::FetchResponse {
+                status: if first { 302 } else { 200 },
+                final_url: request.url.into(),
+                content_type: None,
+                body: if first {
+                    Vec::new()
+                } else {
+                    release_zip().to_vec()
+                },
+                location: first.then(|| self.location.into()),
+            })
+        }
+    }
+
+    #[test]
+    fn a_release_archive_downloads_once_after_one_redirect_to_github() {
+        let dir = Dir::new("fonts-release");
+        let location = "https://release-assets.githubusercontent.com/asset/1?sig=x";
+        let mut host = ReleaseHost {
+            location,
+            seen: Vec::new(),
+        };
+        let packs: Vec<&FontPackSpec> = ARCHIVE_PACKS.iter().collect();
+        let out = install_packs(&packs, &dir.0, false, FontSource::Network(&mut host)).unwrap();
+        assert_eq!(host.seen, [RELEASE, location]);
+        assert_eq!(out.matches("test: installed").count(), 2, "{out}");
+        assert_eq!(dir.names(), ["Test-Bold.ttf", "Test-Regular.ttf"]);
+        assert_eq!(
+            std::fs::read(dir.0.join("Test-Bold.ttf")).unwrap(),
+            TEST_FONT
+        );
+    }
+
+    #[test]
+    fn a_second_redirect_after_a_github_asset_is_refused() {
+        let dir = Dir::new("fonts-second-redirect");
+        let target = "https://release-assets.githubusercontent.com/asset/fonts";
+        let mut host = RecordingHost::new(302, Some(target), b"");
+        let error = install_packs(
+            &[&ARCHIVE_PACKS[0]],
+            &dir.0,
+            false,
+            FontSource::Network(&mut host),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(host.seen.len(), 2);
+        assert!(
+            error.contains("HTTP 302 redirect") && !error.contains("follow no redirects"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_release_redirect_to_another_host_fails() {
+        for location in [
+            "https://internal.example/asset",
+            "http://release-assets.githubusercontent.com/asset",
+            "https://release-assets.githubusercontent.com.example/asset",
+        ] {
+            let dir = Dir::new("fonts-release-other");
+            let mut host = ReleaseHost {
+                location,
+                seen: Vec::new(),
+            };
+            let err = install_packs(
+                &[&ARCHIVE_PACKS[0]],
+                &dir.0,
+                false,
+                FontSource::Network(&mut host),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("HTTP 302 redirect"), "{location}: {err}");
+            assert_eq!(host.seen, [RELEASE], "{location}");
+        }
+    }
+
+    #[test]
+    fn from_dir_names_the_archive_file_to_extract() {
+        let dir = Dir::new("fonts-release-from");
+        let err = install_packs(
+            &[&ARCHIVE_PACKS[0]],
+            &dir.0,
+            false,
+            FontSource::Folder(&dir.0),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!(
+                "Extract fonts/regular.ttf of {RELEASE} into that folder first."
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn office_selects_each_office_font_file_and_all_includes_them() {
+        let office = select_font_packs("office").unwrap();
+        assert_eq!(office.len(), 26);
+        assert!(office.iter().all(|file| file.id == OFFICE_GROUP));
+        let all = select_font_packs("all").unwrap();
+        assert_eq!(all.len(), FONT_PACKS.len() + 26);
+        let mixed = select_font_packs("math, OFFICE").unwrap();
+        assert_eq!(mixed[0].id, "math");
+        assert_eq!(mixed.len(), 27);
+        let err = select_font_packs("offices").unwrap_err().to_string();
+        assert!(err.contains("office, all, or list"), "{err}");
+
+        let dir = Dir::new("fonts-office-list");
+        std::fs::write(dir.0.join("Carlito-Regular.ttf"), b"not the font").unwrap();
+        let listed = list_font_packs(&dir.0);
+        assert!(
+            listed.contains("Office fonts (office): 0 of 26 files installed"),
+            "{listed}"
+        );
+        assert!(
+            listed.contains("Carlito, Caladea, Liberation Sans, Liberation Serif, Liberation Mono, Gelasio, Selawik replace Calibri, Cambria, Arial, Times New Roman, Courier New, Georgia, Segoe UI"),
+            "{listed}"
+        );
+    }
 
     /// A host that answers each fetch with `status`, `location` and `body`,
     /// and records the URL, the address policy and the redirect limit of
@@ -1598,6 +723,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_is_never_read_as_a_font_file() {
+        use super::fonts::{is_installed, list_packs};
+
         let real = Dir::new("fonts-link-real");
         let target = real.0.join("Test-Regular.ttf");
         std::fs::write(&target, TEST_FONT).unwrap();
@@ -1773,10 +900,11 @@ mod tests {
             ids("math, korean,cjk"),
             ["japanese", "chinese", "korean", "math"]
         );
-        assert_eq!(ids("all").len(), FONT_PACKS.len());
         let err = select_font_packs("klingon").unwrap_err().to_string();
         assert!(
-            err.contains("japanese, chinese, korean, arabic, math, cjk, hangul, all, or list"),
+            err.contains(
+                "japanese, chinese, korean, arabic, math, cjk, hangul, office, all, or list"
+            ),
             "{err}"
         );
         assert!(select_font_packs(" , ").is_err());
@@ -1795,65 +923,5 @@ mod tests {
             .expect("--fonts --list should succeed");
         assert!(listed.contains("Font pack folder:"), "{listed}");
         assert!(listed.contains("japanese"), "{listed}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn homebrew_pandoc_gives_concrete_unlink_and_earlier_dir_commands() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let root = Dir::new("homebrew-pandoc");
-        let cellar = root.0.join("Cellar/pandoc/3.14/bin");
-        let brew_bin = root.0.join("bin");
-        let earlier = root.0.join("local-bin");
-        std::fs::create_dir_all(&cellar).unwrap();
-        std::fs::create_dir_all(&brew_bin).unwrap();
-        std::fs::create_dir_all(&earlier).unwrap();
-
-        let keg_pandoc = cellar.join("pandoc");
-        std::fs::write(&keg_pandoc, "#!/bin/sh\necho pandoc\n").unwrap();
-        std::fs::set_permissions(&keg_pandoc, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let brew_pandoc = brew_bin.join("pandoc");
-        std::os::unix::fs::symlink("../Cellar/pandoc/3.14/bin/pandoc", &brew_pandoc).unwrap();
-
-        let this_prog = std::env::current_exe().unwrap();
-        let path_only_brew = std::env::join_paths([&brew_bin]).unwrap();
-        let path_with_earlier = std::env::join_paths([&earlier, &brew_bin]).unwrap();
-
-        let err = link(&this_prog, &brew_bin, false, &path_only_brew)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("brew unlink pandoc && weavon setup --as-pandoc"),
-            "{err}"
-        );
-
-        let err_with_dir = link(&this_prog, &brew_bin, false, &path_with_earlier)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err_with_dir.contains("brew unlink pandoc && weavon setup --as-pandoc")
-                && err_with_dir.contains(&format!("--dir {}", quote(&earlier))),
-            "{err_with_dir}"
-        );
-
-        let status_out = status(&this_prog, &path_with_earlier);
-        assert!(
-            status_out.contains("brew unlink pandoc && weavon setup --as-pandoc")
-                && status_out.contains(&format!(
-                    "weavon setup --as-pandoc --dir {}",
-                    quote(&earlier)
-                )),
-            "{status_out}"
-        );
-
-        let note = path_note(&earlier, &path_only_brew);
-        assert!(note.contains("brew unlink pandoc"), "{note}");
-
-        let linked = link(&this_prog, &earlier, false, &path_with_earlier).unwrap();
-        assert!(
-            linked.contains("weavon notes.md -o notes.pdf") && linked.contains("pdflatex"),
-            "{linked}"
-        );
     }
 }

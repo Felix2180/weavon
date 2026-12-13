@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "tools/site"))
 
 import build_site  # noqa: E402
 import check_facts  # noqa: E402
+import published_release  # noqa: E402
 import site_data as D  # noqa: E402
 
 
@@ -152,6 +153,15 @@ def _build_minimal_repo_copy(dst_root: Path) -> None:
     allow_dst.write_text(json.dumps({"entries": filtered}, indent=2) + "\n", encoding="utf-8")
 
 
+def _record_server_matrix_against(mutate, old: str, new: str) -> list:
+    """A new oracle needs a new server matrix run, so a test of an oracle bump also records one."""
+    return [
+        mutate("spec/server-summary.json", lambda s: s.replace(f'"oracle": "Pandoc {old}"', f'"oracle": "Pandoc {new}"')),
+        mutate("docs/SERVER.md", lambda s: s.replace(f"units match <!-- facts:history-start -->Pandoc {old}",
+                                                     f"units match <!-- facts:history-start -->Pandoc {new}")),
+    ]
+
+
 class TestSingleSourceFacts(unittest.TestCase):
     _tmpdir: tempfile.TemporaryDirectory[str]
     tmp_root: Path
@@ -242,7 +252,7 @@ class TestSingleSourceFacts(unittest.TestCase):
     def test_list_facts_reports_zero_stale_and_unrecorded_sources(self) -> None:
         proc = self._run_cli("--list-facts")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        self.assertIn("UNRECORDED_RESULT_FILES (unrecorded run, replace):", proc.stdout)
+        self.assertNotIn("UNRECORDED_RESULT_FILES", proc.stdout)
         self.assertIn("stale=0", proc.stdout.splitlines()[-1])
 
     def test_minimal_temp_copy_passes_clean(self) -> None:
@@ -456,7 +466,7 @@ class TestSingleSourceFacts(unittest.TestCase):
             ("ver_20_og_card_76_out", "site/assets/og-card.svg", "77 out", "76 out"),
             ("ver_21_readme_lua_bound", "README.md", "<!-- fact:lua_of -->468 of 468<!-- /fact -->", "<!-- fact:lua_of -->460 of 468<!-- /fact -->"),
             ("ver_22_readme_hl_bound", "README.md", "<!-- fact:highlight_languages -->194<!-- /fact -->", "<!-- fact:highlight_languages -->190<!-- /fact -->"),
-            ("ver_23_manifest_926", "site/manifest.webmanifest", "8.98 MB binary", "9.26 MB binary"),
+            ("ver_23_manifest_926", "site/manifest.webmanifest", "binary is 8.98 MB", "binary is 9.26 MB"),
             ("ver_24_feed_date", "site/feed.xml", "2026-12-07T", "2026-12-01T"),
         ]
         for label, rel, old, new in verifier_inplace:
@@ -473,19 +483,19 @@ class TestSingleSourceFacts(unittest.TestCase):
                     path.write_text(original, encoding="utf-8")
 
     def test_structured_manifest_drift_fails(self) -> None:
-        """Structured manifests outside docs fail when version drifts."""
+        """A package manifest fails when it leaves the source version, a package-manager manifest when it leaves the published release."""
         self._mutate_file(
             "bindings/python/pyproject.toml",
-            lambda text: text.replace('version = "0.3.0"', 'version = "0.2.0"', 1),
+            lambda text: text.replace(f'version = "{D.WEAVON_VERSION}"', 'version = "0.2.0"', 1),
         )
         self._mutate_file(
             "packaging/scoop/weavon.json",
-            lambda text: text.replace('"version": "0.3.0"', '"version": "0.2.0"', 1),
+            lambda text: text.replace(f'"version": "{json.loads(text)["version"]}"', '"version": "0.2.0"', 1),
         )
         _, findings = check_facts.check_repo(self.tmp_root)
-        stale_paths = {f.path for f in findings if f.status == "stale"}
-        self.assertIn("bindings/python/pyproject.toml", stale_paths)
-        self.assertIn("packaging/scoop/weavon.json", stale_paths)
+        stale = {(f.fact, f.path) for f in findings if f.status == "stale"}
+        self.assertIn(("weavon_version", "bindings/python/pyproject.toml"), stale)
+        self.assertIn(("published_release", "packaging/scoop/weavon.json"), stale)
 
     def test_table_bare_number_and_bracketed_noun_number_fail(self) -> None:
         """Bare numeric cells in triggered tables and bracketed noun/number forms fail."""
@@ -783,7 +793,10 @@ class TestSingleSourceFacts(unittest.TestCase):
             return json.dumps(d, indent=2) + "\n"
 
         def bump_pandoc():
-            return [mut_text("spec/inventory/oracle.json", lambda s: s.replace(pver, "9.99"))]
+            return [
+                mut_text("spec/inventory/oracle.json", lambda s: s.replace(pver, "9.99")),
+                *_record_server_matrix_against(mut_text, pver, "9.99"),
+            ]
 
         def bump_weavon_version():
             return [
@@ -988,7 +1001,7 @@ class TestSingleSourceFacts(unittest.TestCase):
                     # A bound span follows its own source, so a value in it is current.
                     _, span_ranges, _ = check_facts.process_bound_spans(rel, raw, tokens_new, rewrite=False)
                     masked = check_facts._mask_ranges(raw, span_ranges, sentinel="«FACT»")
-                    hist_ranges, _ = check_facts._history_ranges(rel, masked, repo_new["weavonVersion"])
+                    hist_ranges, _ = check_facts._history_ranges(rel, masked)
                     masked = check_facts._mask_ranges(masked, hist_ranges, sentinel=" ") if hist_ranges else masked
                     raw_lines = raw.splitlines()
                     if rel.endswith(".rs"):
@@ -1032,6 +1045,37 @@ class TestSingleSourceFacts(unittest.TestCase):
             if added_from_root:
                 (root / check_facts.ALLOWLIST_REL).write_text(orig_allowlist_text, encoding="utf-8")
         return results
+
+    def test_benchmark_spans_name_the_measured_version(self) -> None:
+        """Timings keep the version that the result files measured, and a span relabelled to the source version is stale."""
+        import re
+
+        repo = D.load_repo_facts(self.tmp_root)
+        source = repo["weavonVersion"]
+        key = lambda version: tuple(int(part) for part in version.split("."))
+        measured = max((v for v in repo["releaseDates"] if key(v) < key(source)), key=key)
+        span = re.compile(r"(<!-- fact:measured_version_v -->)v[0-9.]+(<!-- /fact -->)")
+        self._mutate_file("README.md", lambda text: span.sub(rf"\g<1>v{source}\g<2>", text, count=1))
+        line = next(n for n, text in enumerate((self.tmp_root / "README.md").read_text(encoding="utf-8").splitlines(), 1)
+                    if span.search(text))
+        records = list(published_release.load_records(self.tmp_root))
+        for assets in (measured, source):
+            with self.subTest(timings=measured, assets=assets):
+                for rel in records:
+                    def relabel(text: str) -> str:
+                        doc = json.loads(text)
+                        doc["weavon"]["version"] = re.sub(r"^weavon \S+", f"weavon {measured}", doc["weavon"]["version"])
+                        doc["release_assets"]["tag"] = f"v{assets}"
+                        return json.dumps(doc)
+                    self._mutate_file(rel, relabel)
+                _, findings = check_facts.check_repo(self.tmp_root)
+                stale = [f for f in findings if f.status == "stale"]
+                self.assertIn(("README.md", line, f"v{source}", f"v{measured}"),
+                              [(f.path, f.line, f.found, f.expected) for f in stale if f.fact == "measured_version_v"])
+                for prefix, version in (("measured_", measured), ("release_binary_", assets)):
+                    expected = {f.expected for f in stale if f.fact.startswith(prefix) and f.kind != "manifest"}
+                    self.assertLessEqual(expected, {f"v{version}", f"Weavon v{version}"}, prefix)
+                self.assertFalse([f for f in stale if f.fact == "measured_version"])
 
     def test_bump_each_fact(self) -> None:
         """Bumping each fact source leaves zero unreported non-record/non-history lines holding the old value."""
@@ -1090,6 +1134,7 @@ class TestSingleSourceFacts(unittest.TestCase):
         orig_oracle = oracle_path.read_text(encoding="utf-8")
         try:
             oracle_path.write_text(orig_oracle.replace("3.14", "3.15"), encoding="utf-8")
+            _record_server_matrix_against(self._mutate_file, "3.14", "3.15")
             _, findings = check_facts.check_repo(self.tmp_root)
             help_set = set(check_facts._USER_HELP_PANDOC_FILES)
             stale_help = [f for f in findings if f.status == "stale" and f.path in help_set]
@@ -1184,13 +1229,37 @@ class TestSingleSourceFacts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate entry"):
             D.parse_distinct_json_list(self.tmp_root / "spec/inventory/highlight-languages.json", "highlight-languages")
 
+    def _server_summary(self) -> dict:
+        return json.loads((self.tmp_root / "spec/server-summary.json").read_text(encoding="utf-8"))
+
     def test_server_record_follows_docs_server_and_fails_on_difference(self) -> None:
         """PR 45 defect 3: generator reads docs/SERVER.md and fails when counts drift."""
+        summary = self._server_summary()
+        equal, total = summary["matrixEqual"], summary["matrixTotal"]
+        pct, lower_pct = (f"{100 * n / total:.2f}%" for n in (equal, equal - 1))
         self._mutate_file(
             "docs/SERVER.md",
-            lambda text: text.replace("67,813 of 67,828", "67,812 of 67,828", 1),
+            lambda text: text.replace(f"{equal:,} of {total:,}", f"{equal - 1:,} of {total:,}", 1).replace(f">{pct}<", f">{lower_pct}<", 1),
         )
-        with self.assertRaisesRegex(ValueError, "server deliberate unit count 16"):
+        with self.assertRaisesRegex(ValueError, f"server deliberate unit count {total - equal + 1}"):
+            D.parse_server_record(self.tmp_root / "docs/SERVER.md")
+
+    def test_server_record_of_an_older_oracle_fails(self) -> None:
+        """Issue 151: a server matrix of an older oracle stops the facts until a new run."""
+        current = self._server_summary()["oracle"]
+        self._mutate_file("spec/server-summary.json", lambda text: text.replace(f'"oracle": "{current}"', '"oracle": "Pandoc 3.13"'))
+        self._mutate_file("docs/SERVER.md", lambda text: text.replace(f"units match <!-- facts:history-start -->{current}", "units match <!-- facts:history-start -->Pandoc 3.13"))
+        with self.assertRaisesRegex(ValueError, "recorded against Pandoc 3.13, not against the oracle"):
+            D.load_repo_facts(self.tmp_root)
+
+    def test_server_record_names_the_run_of_the_summary(self) -> None:
+        """Issue 151: docs/SERVER.md names the release and the oracle of spec/server-summary.json."""
+        summary = self._server_summary()
+        self._mutate_file(
+            "docs/SERVER.md",
+            lambda text: text.replace(f"recorded for <!-- facts:history-start -->{summary['recordedFor']}", "recorded for <!-- facts:history-start -->v0.1.0"),
+        )
+        with self.assertRaisesRegex(ValueError, f"server record of v0.1.0 against {summary['oracle']} disagrees"):
             D.parse_server_record(self.tmp_root / "docs/SERVER.md")
 
     def test_missing_result_file_fails_facts_check(self) -> None:
@@ -1220,10 +1289,14 @@ class TestSingleSourceFacts(unittest.TestCase):
         self.assertIn("scripts/gate.py --profile release", release_yml)
         self.assertNotIn("--require-recorded", ci_yml)
 
-        proc = self._run_cli("--check-facts", "--require-recorded", "--root", str(self.tmp_root))
-        self.assertNotEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
-        self.assertIn("unrecorded run, replace", proc.stderr)
-        self.assertIn("server_summary", proc.stderr)
+        self._mutate_file(
+            "spec/server-summary.json",
+            lambda text: json.dumps({**json.loads(text), "measured_by": "unrecorded run, replace"}, indent=2) + "\n",
+        )
+        self.assertEqual(
+            D.unrecorded_result_sources(D.load_repo_facts(self.tmp_root)),
+            [("server_summary", "spec/server-summary.json")],
+        )
 
         for rel in ("spec/server-summary.json",):
             self._mutate_file(
@@ -1354,6 +1427,27 @@ class TestSingleSourceFacts(unittest.TestCase):
             "tools/measure/test_facts.py",
         ):
             self.assertIn(required_path, pages)
+
+
+class ReleasedChangelogSectionTests(unittest.TestCase):
+    """A released section of CHANGELOG.md keeps the numbers of its release."""
+
+    TEXT = (
+        "# Changelog\n\n## [Unreleased]\n\n- Match <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.\n\n"
+        "## [0.3.0] - 2026-12-07\n\n- Match 66,073 of 66,119 units.\n\n"
+        "## [0.2.0] - 2026-12-04\n\n- Match 61,000 units.\n"
+    )
+
+    def test_each_released_section_is_history_and_unreleased_stays_live(self) -> None:
+        ranges, errors = check_facts._history_ranges("CHANGELOG.md", self.TEXT)
+        self.assertEqual(errors, [])
+        headings = [self.TEXT[start:end].split("\n", 1)[0] for start, end in ranges]
+        self.assertEqual(headings, ["## [0.3.0] - 2026-12-07", "## [0.2.0] - 2026-12-04"])
+
+    def test_planted_fact_marker_in_a_released_section_fails(self) -> None:
+        text = self.TEXT.replace("66,073 of 66,119", "<!-- fact:conformance_of -->66,997 of 67,022<!-- /fact -->")
+        _, errors = check_facts._history_ranges("CHANGELOG.md", text)
+        self.assertEqual([(e.fact, e.line, e.status) for e in errors], [("released_changelog_fact", 9, "stale")])
 
 
 if __name__ == "__main__":

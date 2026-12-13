@@ -88,13 +88,9 @@ pub(super) fn css_family_names(doc: &Pandoc, sheet: &css::Sheet) -> Vec<String> 
             let Some(family) = css::inline_style(value).family else {
                 return;
             };
-            for name in family.names {
-                let key = name.trim().to_ascii_lowercase();
-                if key.is_empty() || css::is_generic_family(&name) {
-                    continue;
-                }
-                if self.seen.insert(key) {
-                    self.names.push(name);
+            for name in family.literals() {
+                if self.seen.insert(name.to_ascii_lowercase()) {
+                    self.names.push(name.to_owned());
                 }
             }
         }
@@ -248,11 +244,13 @@ pub(super) fn settings(
         macros: Macros::default(),
         preamble: String::new(),
         pdfa: false,
+        image_mib: None,
         text_align: layout::Align::Justify,
         dir: None,
         hyphens: hyphen::Hyphens::Auto,
         lang: Some(hyphen::HyphenLang::EnUs),
         notes_title: None,
+        notes: layout::NotePlacement::Endnotes,
         protrusion: true,
         expansion: true,
         text_autospace: cjk::TextAutospace::Normal,
@@ -275,6 +273,8 @@ pub(super) fn settings(
         has_bates: false,
         highlight_style: None,
         highlight_registry: None,
+        source: SourceLayout::default(),
+        html: html::HtmlTables::default(),
     })
 }
 

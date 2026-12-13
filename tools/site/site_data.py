@@ -73,10 +73,14 @@ _LUA_SUMMARY_RE = re.compile(
 )
 _SERVER_LINE_RE = re.compile(
     r"In the full server matrix recorded for (v\d+\.\d+\.\d+), "
-    r"([\d,]+) of ([\d,]+) units match (Pandoc \d+\.\d+) \(([0-9.]+)%\), "
-    r"(?:and the other (\d+) units are deliberate differences.*?, )?"
-    r"with (\d+) of (\d+) parity groups equal over both HTTP and CGI "
-    r"and (\d+) of (\d+) contract cases passing\."
+    r"([\d,]+) of ([\d,]+) units match (Pandoc \d+\.\d+) \(([0-9.]+)%\)"
+    r"(?:, and the other (\d+) units are deliberate differences documented in \[ISSUES\.md\]\(ISSUES\.md\) \(([^)]*)\))?\. "
+    r"(\d+) of (\d+) parity groups pass over both HTTP and CGI, "
+    r"and (\d+) of (\d+) contract cases pass\."
+)
+_SERVER_RUN_RE = re.compile(
+    r"The run gives each request a time limit of (\d+) seconds, except the requests that test the time limit\. "
+    r"([\d,]+) units are not comparable, because the oracle stopped or gave two different answers\."
 )
 
 
@@ -263,9 +267,20 @@ def parse_bench_result(root: Path, rel: str) -> dict:
     for suite in ("cold-start", "conversion", "pdf", "wasm"):
         if not by_suite.get(suite):
             raise ValueError(f"{path}: no {suite} workloads")
+    weavon_version = re.match(r"weavon (\d+\.\d+\.\d+)\b", str(doc["weavon"]["version"]))
+    if weavon_version is None:
+        raise ValueError(f"{path}: weavon.version does not start with 'weavon X.Y.Z'")
     machine = doc["machine"]
     settings = doc["settings"]
     tools = doc["tools"]
+
+    versions = {}
+    for key in ("weavon", "pandoc"):
+        banner = str(tools[key]["version"])
+        version = re.match(rf"{key} (\d+(?:\.\d+)+)\b", banner)
+        if version is None:
+            raise ValueError(f"{path}: invalid {key} version {banner!r}")
+        versions[key] = version[1]
 
     conversion = by_suite["conversion"]
     wall_rows = [
@@ -298,6 +313,7 @@ def parse_bench_result(root: Path, rel: str) -> dict:
     return {
         "path": rel,
         "platform": str(doc["platform_id"]),
+        "versions": versions,
         "measuredBy": _suite_v2_measured_by(doc, path),
         "method": {
             "date": str(doc["measured_utc"])[:10],
@@ -354,6 +370,7 @@ def parse_bench_result(root: Path, rel: str) -> dict:
             "distWasmMdMs": float(wasm["wasm-md-html"]["weavon-wasm-dist-wasm"]["median_ms"]),
             "distWasmCmMs": float(wasm["wasm-cm-html"]["weavon-wasm-dist-wasm"]["median_ms"]),
         },
+        "measuredVersion": weavon_version[1],
         "releaseVersion": str(release["tag"]).lstrip("v"),
         "releaseAssets": [
             {
@@ -388,8 +405,9 @@ def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
     deliberate_groups = summary.get("deliberateGroups")
     if not isinstance(deliberate_groups, list) or not deliberate_groups:
         raise ValueError(f"{summary_file}: missing non-empty deliberateGroups list")
-    server_checks = int(summary["checks"])
-    server_checks_equal = int(summary["checksEqual"])
+    for total in ("parityGroups", "checks", "contractCases"):
+        if int(summary[f"{total}PassOrDeliberate"]) != int(summary[total]):
+            raise ValueError(f"{summary_file}: {total}PassOrDeliberate is not equal to {total}")
 
     text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
     match = _SERVER_LINE_RE.search(text)
@@ -401,10 +419,11 @@ def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
     oracle = match.group(4)
     stated_pct = match.group(5)
     stated_deliberate = int(match.group(6)) if match.group(6) is not None else None
-    groups_equal = int(match.group(7))
-    groups_total = int(match.group(8))
-    contracts_equal = int(match.group(9))
-    contracts_total = int(match.group(10))
+    stated_ids = sorted(re.findall(r"`([A-Z0-9-]+)`", match.group(7) or ""))
+    groups_pass = int(match.group(8))
+    groups_total = int(match.group(9))
+    contracts_pass = int(match.group(10))
+    contracts_total = int(match.group(11))
     if matrix_total <= 0 or matrix_equal > matrix_total:
         raise ValueError(f"{path}: invalid server matrix counts {matrix_equal} of {matrix_total}")
     expected_pct = f"{100 * matrix_equal / matrix_total:.2f}"
@@ -425,27 +444,44 @@ def parse_server_record(path: Path, summary_path: Path | None = None) -> dict:
     if (
         int(summary["matrixEqual"]) != matrix_equal
         or int(summary["matrixTotal"]) != matrix_total
-        or int(summary["parityGroupsEqual"]) != groups_equal
+        or int(summary["parityGroupsPass"]) != groups_pass
         or int(summary["parityGroups"]) != groups_total
-        or int(summary["contractCasesEqual"]) != contracts_equal
+        or int(summary["contractCasesPass"]) != contracts_pass
         or int(summary["contractCases"]) != contracts_total
         or int(summary["deliberate"]) != deliberate
     ):
         raise ValueError(
-            f"{path}: docs/SERVER.md figures ({matrix_equal}/{matrix_total}, {groups_equal}/{groups_total} groups, "
-            f"{contracts_equal}/{contracts_total} contracts, {deliberate} deliberate) disagree with {summary_file}"
+            f"{path}: docs/SERVER.md figures ({matrix_equal}/{matrix_total}, {groups_pass}/{groups_total} groups, "
+            f"{contracts_pass}/{contracts_total} contracts, {deliberate} deliberate) disagree with {summary_file}"
+        )
+    group_ids = sorted(str(group["id"]) for group in deliberate_groups)
+    if stated_ids != group_ids:
+        raise ValueError(f"{path}: server deliberate groups {stated_ids} disagree with {summary_file} ({group_ids})")
+    run = _SERVER_RUN_RE.search(text)
+    if not run:
+        raise ValueError(f"{path}: missing server run sentence")
+    if (int(run.group(1)), int(run.group(2).replace(",", ""))) != (summary["conversionTimeout"], int(summary["notComparable"])):
+        raise ValueError(
+            f"{path}: server time limit {run.group(1)} s and {run.group(2)} units not comparable disagree with {summary_file}"
+        )
+    if (recorded_for, oracle) != (summary["recordedFor"], summary["oracle"]):
+        raise ValueError(
+            f"{path}: server record of {recorded_for} against {oracle} disagrees with {summary_file} "
+            f"({summary['recordedFor']} against {summary['oracle']})"
         )
     return {
         "recordedFor": recorded_for,
         "oracle": oracle,
         "parityGroups": groups_total,
-        "parityGroupsEqual": groups_equal,
-        "checks": server_checks,
-        "checksEqual": server_checks_equal,
+        "parityGroupsPass": groups_pass,
+        "checks": int(summary["checks"]),
+        "checksPass": int(summary["checksPass"]),
         "contractCases": contracts_total,
-        "contractCasesEqual": contracts_equal,
+        "contractCasesPass": contracts_pass,
         "matrixEqual": matrix_equal,
         "matrixTotal": matrix_total,
+        "notComparable": int(summary["notComparable"]),
+        "conversionTimeout": int(summary["conversionTimeout"]),
         "deliberate": deliberate,
         "deliberateGroups": [dict(group) for group in deliberate_groups],
         "measured_by": summary["measured_by"],
@@ -576,6 +612,11 @@ def load_repo_facts(root: Path = ROOT) -> dict:
 
     lua = parse_lua_modules(root / "crates/weavon-lua/MODULES.md")
     server = parse_server_record(root / "docs/SERVER.md", root / RESULT_FILES["server_summary"])
+    if server["oracle"] != f"Pandoc {pandoc_version}":
+        raise ValueError(
+            f"{root / RESULT_FILES['server_summary']}: the server matrix was recorded against {server['oracle']}, "
+            f"not against the oracle Pandoc {pandoc_version}. Run the full server matrix again"
+        )
 
     byte_identical = int(units["byte_identical"])
     skipped_units = int(units["skipped"])
@@ -698,6 +739,7 @@ def load_repo_facts(root: Path = ROOT) -> dict:
         "benchmarkedBinaryBytes": head["weavonBinaryBytes"],
         "wasmBundles": head["wasmBundles"],
         "wasmSpeed": head["wasmSpeed"],
+        "measuredVersion": head["measuredVersion"],
         "releaseBinaryVersion": head["releaseVersion"],
         "releaseBinarySizes": release_binary_sizes,
         "releaseAssets": release_assets_raw,
@@ -755,6 +797,7 @@ BINARY_SIZES = _REPO["binarySizes"]
 BINARY_BYTES = _REPO["binaryBytes"]
 HEADLINE_BINARY_BYTES = _REPO["headlineBinaryBytes"]
 BENCHMARKED_BINARY_BYTES = _REPO["benchmarkedBinaryBytes"]
+MEASURED_VERSION = _REPO["measuredVersion"]
 RELEASE_BINARY_VERSION = _REPO["releaseBinaryVersion"]
 RELEASE_BINARY_SIZES = _REPO["releaseBinarySizes"]
 WASM_BUNDLES = _REPO["wasmBundles"]
@@ -775,7 +818,7 @@ DIFFERENCES = [
     ("`--print-default-data-file`", "Templates and some built-in data are available. Pandoc translation files are not.", "Get other files from the Pandoc distribution."),
     ("Shell completion", "Weavon makes its own completion scripts.", "None."),
     ("Limits", "Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input.", "None for normal documents."),
-    ("Error messages", "Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ.", "None."),
+    ("Error messages", "Compat mode prints the Haskell call stack lines of Pandoc only for uncaught file errors, the JSON integer stop and the `mdoc` stop. Some JSON and YAML error texts differ.", "None."),
     ("Native Office round trips", "Same-format conversion can preserve unchanged package parts. Edited content can require regeneration. Cross-format conversion can lose Office-specific features.", "Check the output after a conversion that changes the document."),
     ("Embedded PDF and PDF input", "The embedded engine supports a subset of LaTeX. The PDF reader needs an external OCR (optical character recognition) command for scanned pages.", "Use `lualatex` for unsupported LaTeX or `weavon extract --ocr CMD` for scans."),
 ]
@@ -817,10 +860,13 @@ def bench_summary(bench: dict) -> dict:
 
 HEADLINE_SUMMARY = bench_summary(HEADLINE_BENCH)
 _WALL_SPEEDS = HEADLINE_BENCH["speedups"]
-_WALL_BY_SLUG = dict(zip(WALL_SLUGS, WALL_ROWS))
 INPUT_TEXT = f"{round(HEADLINE_BENCH['inputBytes']['md-html'] / 1e6)} MB"
 INPUT_DOCX = f"{round(HEADLINE_BENCH['inputBytes']['docx-json'] / 1e3)} KB"
 _CONF_PCT = f"{100 * CONFORMANCE['passing'] / CONFORMANCE['total']:.2f}%"
+
+# facts:history-start
+V03_FIRST_RELEASE = "0.3.0"
+# facts:history-end
 
 # Release comparison between previous and current release in plain language.
 # Lead with substantial improvements, additions, and fixes; place speed and size at the end.
@@ -830,7 +876,7 @@ V02_VS_V03_ROWS = [
         # facts:history-start
         "Pandoc 3.13 (65,891 of 65,937 units, 99.93%)",
         # facts:history-end
-        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) via `--compat=pandoc`",
+        f"Pandoc {PANDOC_VERSION} ({CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} stored conformance units, {_CONF_PCT}, {CONFORMANCE['regressions']} regressions) via `--compat=pandoc`",
     ),
     ("Embedded PDF engine", "Croscore fonts, presets, SVG vectors, basic layout", "CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, colored code highlighting, SVG `<text>` and `<tspan>` hardening, `.ttc` font collections, CID CFF CJK fonts, prepend and append, watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks"),
     ("PDF reading and redaction", "Tagged PDF and basic tables, basic redaction", "Layout-aware academic multi-column PDF reader with PDF/UA `/WritingMode` RTL and LTR fidelity and `weavon redact --verify`"),
@@ -846,24 +892,41 @@ V02_VS_V03_ROWS = [
     ),
 ]
 
-# Short feature highlights for release cards on the homepage and release summaries.
-# Lead with substantial improvements, additions, and bug fixes; finish with speed and binary size.
-# Tuple: (icon, title, summary).
 V03_HIGHLIGHTS = [
-    ("equal-ok", f"Pandoc {PANDOC_VERSION} parity at {_CONF_PCT}", f"Matches {CONFORMANCE['passing']:,} of {CONFORMANCE['total']:,} test units with {CONFORMANCE['regressions']} regressions. Every remaining difference is a clean result where Pandoc crashes or prints a Haskell stack trace."),
-    ("pdf", "Print-grade embedded PDF and reading", "Adds CSS Paged Media, Knuth-Plass line breaking, colored code highlighting, SVG `<text>` hardening, `.ttc` font collections, CJK and RTL fixes, PDF merge, watermarks, Bates numbers, PDF/A and PDF/UA checks, and academic multi-column PDF reading."),
-    ("layers", "Books, mail merge, charts, and audits", "Adds persistent incremental builds, book `syntax-definitions` and flexbox columns, cross-chapter `weavon lint`, `weavon fmt` grid-table code blocks, `weavon merge`, live Word citation fields, CriticMarkup, Notion, Confluence, and Google Docs import, `x_charts`, expanded Mermaid diagrams, `weavon audit`, and verified PDF redaction."),
-    ("filter", f"Legacy 1.22 filters, WASM logs, and Rust {MSRV}", f"Adds bidirectional 1.22 JSON filters, WASM `convertWithLog` and Pandoc options, exact LSP and lint spans, `manylinux_2_28` PyPI wheels, Rust {MSRV} support, crates.io installs, C, Python, and Node.js timeouts, and static musl binaries."),
-    ("check", "CLI ergonomics, multilingual, and fixes", "Adds grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and offline `--from DIR` font setup, CJK, Korean, Arabic, Hebrew, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` include checks, and community fixes for WebP, PPTX, SVG gradients, Excel, LSP, MCP, RST, and APFS."),
     (
-        "gauge",
-        f"{HEADLINE_SUMMARY['speedGeomeanText']} faster than Pandoc {PANDOC_VERSION}",
-        f"This is the geometric mean of {len(WALL_ROWS)} speed ratios on {WALL_METHOD['where']}, with a range of {HEADLINE_SUMMARY['speedRangeText']}. Markdown to HTML of a {INPUT_TEXT} file takes {_WALL_BY_SLUG['md-html'][1]:.2f} ms, against {_WALL_BY_SLUG['md-html'][2]:,.2f} ms for Pandoc {PANDOC_VERSION}.",
+        f"{_CONF_PCT} of stored Pandoc {PANDOC_VERSION} conformance tests pass",
+        "Use the same commands and options as Pandoc. The compatibility report lists the test results for each format.",
+        "weavon setup pandoc",
     ),
     (
-        "size",
-        f"{HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary",
-        "The macOS ARM64 release binary keeps all formats, syntax highlighting, and the PDF engine built in.",
+        "Create and read PDF files",
+        "Set page breaks with CSS. Check the PDF during conversion or read text from a document with multiple columns.",
+        "weavon in.md -o out.pdf --pdf-check",
+    ),
+    (
+        "Books, mail merge, charts, and audits",
+        "Build the chapters that changed. Use a template to make a document for each row in a spreadsheet.",
+        "weavon merge letter.md -d people.csv --output-dir out",
+    ),
+    (
+        f"Legacy 1.22 filters, WASM logs, and Rust {MSRV}",
+        "Run an older JSON filter with its original interface. In the browser, use `convertWithLog` to read conversion messages.",
+        "weavon in.md --filter ./legacy.py --filter-api=1.22",
+    ),
+    (
+        "Command help and language support",
+        "Find options by group and get spelling suggestions. Set up fonts from a local folder for use offline.",
+        "weavon --help",
+    ),
+    (
+        f"Weavon {HEADLINE_BENCH['versions']['weavon']} is {HEADLINE_SUMMARY['speedGeomeanText']} faster than Pandoc {HEADLINE_BENCH['versions']['pandoc']}",
+        f"The geometric mean covers {len(WALL_ROWS)} workloads on {WALL_METHOD['where']}. Choose a workload below to compare the measurements.",
+        "weavon --compat=pandoc -f markdown -t html suite-1m.md",
+    ),
+    (
+        f"{HEADLINE_BINARY_BYTES / 1e6:.2f} MB single binary in v{RELEASE_BINARY_VERSION}",
+        f"The macOS ARM64 v{RELEASE_BINARY_VERSION} release binary includes all formats, syntax highlighting, and the PDF engine.",
+        "wc -c < weavon",
     ),
 ]
 
@@ -971,6 +1034,6 @@ COMMANDS = [
     ("weavon lsp", "Run the Language Server Protocol server with diagnostics, outline, and preview.", "./weavon-lsp.html"),
     ("weavon server", "Drop in for `pandoc-server` with sandboxed Lua and raw-byte `/v1/convert` routes.", "./pandoc-server-rust.html"),
     ("weavon git-setup", "Configure Git textconv diffs for Office and PDF files in one command.", "./docx-to-markdown.html"),
-    ("weavon setup", "Link Weavon as `pandoc` (`--as-pandoc`) or download SHA-256 verified font packs.", "./install.html"),
+    ("weavon setup", "Link Weavon as `pandoc` (`weavon setup pandoc`) or download SHA-256 verified font packs.", "./install.html"),
     ("weavon doctor", "Inspect the local environment, PDF engines, and installed font packs.", "./install.html"),
 ]

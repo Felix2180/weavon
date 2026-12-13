@@ -3,78 +3,11 @@
 //! Each expected native output, standalone document, error message, or log line
 //! in this file was captured from the live Pandoc 3.14 oracle.
 
+mod support;
+
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
-
-    use weavon_core::{
-        CompatMode, Context, FormatSpec, PureHost, Reader, ReaderOptions, Sources, Verbosity,
-        Writer, WriterOptions,
-    };
-
-    fn eval(
-        from: &str,
-        input: &str,
-        standalone: bool,
-        verbose: bool,
-        files: &[(&str, &str)],
-    ) -> (i32, String, String) {
-        let Reader::Text(reader) = weavon_latex_reader::reader("latex").expect("latex reader")
-        else {
-            panic!("expected text reader");
-        };
-        let Writer::Text(writer) = weavon_native::writer("native").expect("native writer") else {
-            panic!("expected text writer");
-        };
-        let mut host = PureHost::default();
-        host.environment
-            .insert("SOURCE_DATE_EPOCH".into(), "1700000000".into());
-        for &(name, content) in files {
-            host.files.insert(name.into(), content.as_bytes().to_vec());
-        }
-        let mut context = Context::new(Box::new(host)).with_compat(CompatMode::Pandoc3_14);
-        let verbosity = if verbose {
-            Verbosity::Info
-        } else {
-            Verbosity::Warning
-        };
-        context.state.verbosity = verbosity;
-        let mut reader_opts = ReaderOptions::default();
-        reader_opts.extensions = FormatSpec::parse(from).extensions().expect("extensions");
-        let sources = Sources::from_text(input);
-        match reader.read(&sources, &reader_opts, &mut context) {
-            Ok(doc) => {
-                let mut writer_opts = WriterOptions::default();
-                if standalone {
-                    writer_opts.template = Some(Default::default());
-                }
-                let mut rendered = writer
-                    .write(&doc, &writer_opts, &mut context)
-                    .expect("native write")
-                    .into_string();
-                if !standalone {
-                    rendered.push('\n');
-                }
-                let stderr = format_logs(context.log(), verbosity);
-                (0, rendered, stderr)
-            }
-            Err(error) => {
-                let mut stderr = format_logs(context.log(), verbosity);
-                let _ = writeln!(stderr, "{error}");
-                (error.exit_code(), String::new(), stderr)
-            }
-        }
-    }
-
-    fn format_logs(messages: &[weavon_core::LogMessage], verbosity: Verbosity) -> String {
-        let mut out = String::new();
-        for message in messages {
-            if message.level() <= verbosity {
-                let _ = writeln!(out, "[{}] {}", message.level().label(), message.text());
-            }
-        }
-        out
-    }
+    use crate::support::eval;
 
     fn assert_ok(from: &str, input: &str, expected_native: &str) {
         let (code, stdout, stderr) = eval(from, input, false, false, &[]);
@@ -1417,6 +1350,524 @@ mod tests {
             "latex",
             "\\begin{foo}\n\\caption{Cap}\\label{t1}\nx\n\\end{foo}\n",
             "[ Div ( \"\" , [ \"foo\" ] , [] ) [ Para [ Str \"x\" ] ] ]\n",
+        );
+    }
+
+    #[test]
+    fn def_parameter_text_matches_whole_words() {
+        let cases = [
+            ("\\def\\a b{X}\\a b\n", "[ Para [ Str \"X\" ] ]\n"),
+            ("\\def\\a b{X}\\a c\n", "[ Para [ Str \"c\" ] ]\n"),
+            ("\\def\\a b{(\\a)}\\a b\n", "[ Para [ Str \"()\" ] ]\n"),
+            (
+                "\\def\\a#1end{(#1)}\\a x end z\n",
+                "[ Para [ Str \"(x\" , Space , Str \")\" , Space , Str \"z\" ] ]\n",
+            ),
+            (
+                "\\def\\a#1b{(#1)}\\a xyb z\n",
+                "[ Para [ Str \"xyb\" , Space , Str \"z\" ] ]\n",
+            ),
+            (
+                "\\def\\a#1.b{(#1)}\\a x.b y\n",
+                "[ Para [ Str \"(x)\" , Space , Str \"y\" ] ]\n",
+            ),
+            ("\\def\\a b#1{(#1)}\\a b{y}\n", "[ Para [ Str \"(y)\" ] ]\n"),
+            (
+                "\\def\\a#1#2b{(#1/#2)}\\a xyz b w\n",
+                "[ Para [ Str \"(x/yz\" , Space , Str \")\" , Space , Str \"w\" ] ]\n",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_ok("latex", input, expected);
+        }
+    }
+
+    /// A package file shares its definitions and drops its content. It stops
+    /// at the first item that fails, with a warning.
+    #[test]
+    fn a_package_file_keeps_definitions_up_to_its_first_failure() {
+        type Files = &'static [(&'static str, &'static str)];
+        let main = "\\usepackage{x}\n\\xa\\xb\n";
+        let cases: [(Files, &str, &str); 4] = [
+            (
+                &[("x.sty", "\\def\\xa{A}\n\\textbf{drop}\n\\def\\xb{B}\n")],
+                "[ Para [ Str \"AB\" ] ]\n",
+                "",
+            ),
+            (
+                &[("x.sty", "\\def\\xa{A}\nab}\n\\def\\xb{B}\n")],
+                "[ Para [ Str \"A\" ] ]\n",
+                "[WARNING] Parsing include file x failed at x.sty line 2 column 3\n",
+            ),
+            (
+                &[
+                    ("x.sty", "\\usepackage{y}\n\\def\\xa{A}\n"),
+                    ("y.sty", "\\def\\xb{B}\nq}\n"),
+                ],
+                "[ Para [ Str \"AB\" ] ]\n",
+                "[WARNING] Parsing include file y failed at y.sty line 2 column 2\n",
+            ),
+            (
+                &[(
+                    "x.sty",
+                    "\\def\\xa{A}\n\\newcommand{\\xa}{B}\n\\def\\xb{B}\n",
+                )],
+                "[ Para [ Str \"AB\" ] ]\n",
+                "[WARNING] Macro '\\xa' already defined, ignoring at x.sty line 2 column 1\n",
+            ),
+        ];
+        for (files, native, stderr) in cases {
+            let result = eval("latex", main, false, false, files);
+            assert_eq!(
+                result,
+                (0, native.into(), stderr.into()),
+                "files: {files:?}"
+            );
+        }
+        let result = eval(
+            "latex",
+            "\\usepackage[opt]{x,y}\n\\xa\\xb\n",
+            false,
+            false,
+            &[("x.sty", "\\def\\xa{A}\n"), ("y.sty", "\\def\\xb{B}\n")],
+        );
+        assert_eq!(
+            result,
+            (0, "[ Para [ Str \"AB\" ] ]\n".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn messages_in_an_included_file_name_that_file() {
+        let result = eval(
+            "latex",
+            "a\n\\input{inc}\n",
+            false,
+            false,
+            &[("inc.tex", "b\n\\end{foo}\n")],
+        );
+        assert_eq!(
+            result,
+            (
+                64,
+                String::new(),
+                "Error at \"inc.tex\" (line 2, column 1):\nunexpected Tok \"inc.tex\" (line 2, column 1) (CtrlSeq \"end\") \"\\\\end\"\nexpecting end of input\n".into()
+            )
+        );
+        let (code, _, stderr) = eval(
+            "latex",
+            "a\n\\input{inc}\n",
+            false,
+            true,
+            &[("inc.tex", "b\n  \\foo\n")],
+        );
+        assert_eq!(
+            (code, stderr.as_str()),
+            (0, "[INFO] Skipped '\\foo' at inc.tex line 2 column 7\n")
+        );
+    }
+
+    /// A definition body and a token argument count only `{` and `}` as
+    /// braces. There, a group word such as `\begingroup` is one token. The parser
+    /// reads a group word as a brace, and ignores it when it has no pair.
+    #[test]
+    fn group_words_are_braces_only_to_the_parser() {
+        let cases = [
+            (
+                "\\def\\m{\\begingroup}\\def\\l{L}\\l y\n",
+                "[ Para [ Str \"Ly\" ] ]\n",
+            ),
+            ("\\def\\m{\\endgroup}\\m x\n", "[ Para [ Str \"x\" ] ]\n"),
+            (
+                "\\def\\m#1{(#1)}\\m\\begingroup ab\\endgroup\n",
+                "[ Para [ Str \"(\" , Span ( \"\" , [] , [] ) [ Str \")ab\" ] ] ]\n",
+            ),
+            (
+                "\\AtBeginDocument{a\\begingroup b}c\n",
+                "[ Para [ Str \"c\" ] ]\n",
+            ),
+            ("\\begingroup x\n", "[ Para [ Str \"x\" ] ]\n"),
+            ("a\\begingroup b\n", "[ Para [ Str \"ab\" ] ]\n"),
+            ("a\\begingroup\\def\\x{B}\\x\n", "[ Para [ Str \"aB\" ] ]\n"),
+            ("x\\endgroup y\n", "[ Para [ Str \"xy\" ] ]\n"),
+            (
+                "\\textbf\\begingroup x\\endgroup y\n",
+                "[ Para [ Strong [ Str \"x\" ] , Str \"y\" ] ]\n",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_ok("latex", input, expected);
+        }
+        let main = "\\usepackage{x}\n\\xa\\xb\n";
+        let packages = [
+            ("\\def\\xa{A}\n\\endgroup\n\\def\\xb{B}\n", "AB", ""),
+            ("\\def\\xa{A}\n\\begingroup\n\\def\\xb{B}\n", "AB", ""),
+            (
+                "\\def\\xa{A}\n\\AtBeginDocument{\\def\\m{\\begingroup}}\n}\n\\def\\xb{B}\n",
+                "A",
+                "[WARNING] Parsing include file x failed at x.sty line 3 column 1\n",
+            ),
+        ];
+        for (package, text, stderr) in packages {
+            let native = format!("[ Para [ Str \"{text}\" ] ]\n");
+            let result = eval("latex", main, false, false, &[("x.sty", package)]);
+            assert_eq!(result, (0, native, stderr.into()), "package: {package:?}");
+        }
+    }
+
+    /// A braced definition name is one control sequence, and `@` is not a
+    /// letter of it. The parameter text of `\def` does not go past the end
+    /// of the line.
+    #[test]
+    fn definition_names_stop_at_their_first_token() {
+        let cases = [
+            (
+                "\\newcommand{\\@LN}[2]{}z\n",
+                "Error at (line 1, column 15):\nunexpected LN\n\\newcommand{\\@LN}[2]{}z\n              ^\n",
+            ),
+            (
+                "\\newcommand{\\xa@}{A}z\n",
+                "Error at (line 1, column 16):\nunexpected @\n\\newcommand{\\xa@}{A}z\n               ^\n",
+            ),
+            (
+                "\\def\\xc\n{A}\\xc\n",
+                "Error at (line 1, column 8):\nunexpected \n\n\\def\\xc\n       ^\n",
+            ),
+            (
+                "\\def\\xc %\n{A}\\xc\n",
+                "Error at (line 1, column 9):\nunexpected %\n\\def\\xc %\n        ^\n",
+            ),
+        ];
+        for (input, stderr) in cases {
+            assert_err("latex", input, stderr);
+        }
+    }
+
+    /// A package that stops the document fails the `\usepackage` item of
+    /// the package that loads it. In the preamble of the document, it
+    /// drops each of its definitions without a message.
+    #[test]
+    fn a_failed_package_fails_its_usepackage_item() {
+        let nested = eval(
+            "latex",
+            "\\usepackage{x}\n\\xa\\xb\n",
+            false,
+            false,
+            &[
+                ("x.sty", "\\def\\xa{A}\n\\usepackage{y}\n\\def\\xb{B}\n"),
+                ("y.sty", "\\def\\xc\n"),
+            ],
+        );
+        assert_eq!(
+            nested,
+            (
+                0,
+                "[ Para [ Str \"A\" ] ]\n".into(),
+                "[WARNING] Parsing include file x failed at x.sty line 2 column 1\n".into()
+            )
+        );
+        let preamble = eval(
+            "latex",
+            "\\documentclass{article}\n\\usepackage{x}\n\\begin{document}\n\\xa\\xb\n\\end{document}\n",
+            false,
+            false,
+            &[(
+                "x.sty",
+                "\\def\\xa{A}\n\\newcommand{\\@LN}[2]{}\n\\def\\xb{B}\n",
+            )],
+        );
+        assert_eq!(preamble, (0, "[]\n".into(), String::new()));
+        let unclosed = [
+            ("\\def\\y{", 8),
+            ("\\newcommand{\\y}{", 17),
+            ("\\newcommand\\y{", 15),
+        ];
+        for (definition, column) in unclosed {
+            let file = [("p1.sty", &*format!("\\def\\ok{{OK}}\n{definition}"))];
+            assert_eq!(
+                eval("latex", "\\usepackage{p1}\nx\\ok\n", false, false, &file),
+                (
+                    64,
+                    String::new(),
+                    format!(
+                        "Error at \"p1.sty\" (line 2, column {column}):\nunexpected end of input\n"
+                    )
+                ),
+                "{definition}"
+            );
+            assert_eq!(
+                eval(
+                    "latex",
+                    "\\documentclass{article}\n\\usepackage{p1}\n\\begin{document}\nx\\ok\n\\end{document}\n",
+                    false,
+                    false,
+                    &file,
+                ),
+                (0, "[ Para [ Str \"x\" ] ]\n".into(), String::new()),
+                "{definition}"
+            );
+        }
+    }
+
+    /// A definition stops at the first token that cannot start its name,
+    /// and at the end of the input before its name, body or target. In a
+    /// package file, Pandoc skips an xparse definition that fails.
+    #[test]
+    fn a_definition_stops_where_pandoc_stops() {
+        #[rustfmt::skip]
+        let package = [
+            ("\\def", (64, "", "Error at \"p1.sty\" (line 2, column 5):\nunexpected end of input\n")),
+            ("\\def\n", (64, "", "Error at \"p1.sty\" (line 2, column 5):\nunexpected \n\n")),
+            ("\\def\\y", (64, "", "Error at \"p1.sty\" (line 2, column 7):\nunexpected end of input\n")),
+            ("\\gdef %x\n\\y{b}", (64, "", "Error at \"p1.sty\" (line 2, column 7):\nunexpected %x\n")),
+            ("\\let\\y", (64, "", "Error at \"p1.sty\" (line 2, column 7):\nunexpected end of input\n")),
+            ("\\let\\y=", (64, "", "Error at \"p1.sty\" (line 2, column 8):\nunexpected end of input\n")),
+            ("\\global", (64, "", "Error at \"p1.sty\" (line 2, column 8):\nunexpected end of input\n")),
+            ("\\global\\def", (64, "", "Error at \"p1.sty\" (line 2, column 12):\nunexpected end of input\n")),
+            ("\\newcommand{\\y", (64, "", "Error at \"p1.sty\" (line 2, column 15):\nunexpected end of input\n")),
+            ("\\newcommand{\\y}", (64, "", "Error at \"p1.sty\" (line 2, column 16):\nunexpected end of input\n")),
+            ("\\newcommand{\\y}[1][d]", (64, "", "Error at \"p1.sty\" (line 2, column 22):\nunexpected end of input\n")),
+            ("\\DeclareRobustCommand{\\y}", (64, "", "Error at \"p1.sty\" (line 2, column 26):\nunexpected end of input\n")),
+            ("\\newenvironment{e}", (64, "", "Error at \"p1.sty\" (line 2, column 19):\nunexpected end of input\n")),
+            ("\\newenvironment{e}[1", (0, "[ Para [ Str \"xOK\" ] ]\n", "")),
+            ("\\NewDocumentCommand{\\y}", (0, "[ Para [ Str \"xOK\" ] ]\n", "")),
+            ("\\NewDocumentCommand{\\y}{m}{b#1", (0, "[ Para [ Str \"xOK\" ] ]\n", "[WARNING] Parsing include file p1 failed at p1.sty line 2 column 1\n")),
+            ("A\\NewDocumentCommand \\y{m}{b#1", (0, "[ Para [ Str \"xOK\" ] ]\n", "[WARNING] Parsing include file p1 failed at p1.sty line 2 column 22\n")),
+            ("\\newcommand{\\y}\n\n", (64, "", "Error at \"p1.sty\" (line 3, column 2):\nunexpected end of input\n")),
+            ("\\newcommand{\\y}\n  \n  \n", (64, "", "Error at \"p1.sty\" (line 4, column 4):\nunexpected end of input\n")),
+            ("\\let\\y= %c\n", (64, "", "Error at \"p1.sty\" (line 2, column 12):\nunexpected end of input\n")),
+        ];
+        for (definition, (code, stdout, stderr)) in package {
+            let file = [("p1.sty", &*format!("\\def\\ok{{OK}}\n{definition}"))];
+            assert_eq!(
+                eval("latex", "\\usepackage{p1}\nx\\ok\n", false, false, &file),
+                (code, stdout.into(), stderr.into()),
+                "{definition:?}"
+            );
+        }
+        #[rustfmt::skip]
+        let document = [
+            ("a\\def\n\\y{b} c\\y\n", (64, "", "Error at (line 1, column 6):\nunexpected \n\na\\def\n     ^\n")),
+            ("a\\newcommand %\n\\y{b} c\\y\n", (64, "", "Error at (line 1, column 14):\nunexpected %\na\\newcommand %\n             ^\n")),
+            ("a\\newcommand{\\y\n}{b} c\\y\n", (0, "[ Para [ Str \"a\" , Space , Str \"cb\" ] ]\n", "")),
+            ("a\\newcommand{\\y}\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("a\\newcommand{\\y}[1]\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("a\\let\\y=\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("a\\newcommand{\\y}[1{b} c\\y\n", (0, "[ Para\n    [ Str \"a1\"\n    , Span ( \"\" , [] , [] ) [ Str \"b\" ]\n    , Space\n    , Str \"c[\"\n    ]\n]\n", "")),
+            ("a\\newenvironment{e}[1{b}{c}\\begin{e}x\\end{e}\n", (0, "[ Para\n    [ Str \"a\"\n    , Span ( \"\" , [] , [] ) [ Str \"b\" ]\n    , Span ( \"\" , [] , [] ) [ Str \"c\" ]\n    , Span ( \"\" , [] , [] ) [ Str \"[x1\" ]\n    ]\n]\n", "")),
+            ("a\\let\\y\n\\textbf c\\y{d}\n", (0, "[ Para [ Str \"ac\" , Strong [ Str \"d\" ] ] ]\n", "")),
+            ("a\\NewDocumentCommand{\\y\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("a\\global\n", (64, "", "Error at (line 1, column 9):\nunexpected \n\na\\global\n        ^\n")),
+            ("a\\newcommand{\\y\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("a\\newcommand{\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("a\\newcommand{\\y}\n\n{b} c\\y\n", (0, "[ Para [ Str \"a\" , Space , Str \"cb\" ] ]\n", "")),
+            ("a\\let\\y=\n\n\\textbf c\\y{d}\n", (0, "[ Para [ Str \"ac\" , Strong [ Str \"d\" ] ] ]\n", "")),
+        ];
+        for (input, expected) in document {
+            assert_exit(input, expected);
+        }
+    }
+
+    #[test]
+    fn an_error_from_a_macro_in_an_included_file_names_that_file() {
+        let result = eval(
+            "latex",
+            "a\n\\input{inc}\n",
+            false,
+            false,
+            &[("inc.tex", "\\def\\m{\\global\\xx}\nb\n\\m\n")],
+        );
+        assert_eq!(
+            result,
+            (
+                64,
+                String::new(),
+                "Error at \"inc.tex\" (line 3, column 1):\nunexpected \\xx\n".into()
+            )
+        );
+    }
+
+    /// The glue of `\hskip` and `\vskip`: a length with an optional unit in
+    /// the same word or a control word after it, then `plus` and `minus`
+    /// clauses. A clause that is not glue stays in the text.
+    #[test]
+    fn skip_glue_reads_lengths_as_pandoc_does() {
+        let cases = [
+            (
+                "a\\hskip-0,75cm x\n",
+                "[ Para [ Str \"a,75cm\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip3 pt x\n",
+                "[ Para [ Str \"a\" , Space , Str \"pt\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\vskip3 x\n",
+                "[ Para [ Str \"a\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip3.em x\n",
+                "[ Para [ Str \"a\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip-.em x\n",
+                "[ Para [ Str \"a\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip3. em x\n",
+                "[ Para [ Str \"a.\" , Space , Str \"em\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip -.5\\baselineskip x\n",
+                "[ Para [ Str \"ax\" ] ]\n",
+            ),
+            (
+                "a\\hskip3 \\relax x\n",
+                "[ Para [ Str \"a\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip3pt plus x\n",
+                "[ Para [ Str \"a\" , Space , Str \"plus\" , Space , Str \"x\" ] ]\n",
+            ),
+            (
+                "a\\hskip3pt plus 1fil x\n",
+                "[ Para\n    [ Str \"a\"\n    , Space\n    , Str \"plus\"\n    , Space\n    , Str \"1fil\"\n    , Space\n    , Str \"x\"\n    ]\n]\n",
+            ),
+            (
+                "a\\hskip3pt plus 1pt minus 2pt plus 3pt x\n",
+                "[ Para [ Str \"a\" , Space , Str \"x\" ] ]\n",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_ok("latex", input, expected);
+        }
+        let errors = [
+            (
+                "a\\hskip3cmx y\n",
+                "Error at (line 1, column 12):\nunexpected  \na\\hskip3cmx y\n           ^\n",
+            ),
+            (
+                "a\\hskip3.5x y\n",
+                "Error at (line 1, column 8):\nunexpected 3\na\\hskip3.5x y\n       ^\n",
+            ),
+            (
+                "a\\hskip. y\n",
+                "Error at (line 1, column 9):\nunexpected  \na\\hskip. y\n        ^\n",
+            ),
+            (
+                "a\\hskip+3pt y\n",
+                "Error at (line 1, column 8):\nunexpected +\na\\hskip+3pt y\n       ^\n",
+            ),
+        ];
+        for (input, stderr) in errors {
+            assert_err("latex", input, stderr);
+        }
+    }
+
+    #[test]
+    fn graphics_options_are_a_key_value_list() {
+        let image = "[ Para\n    [ Str \"x\"\n    , Space\n    , Image ( \"\" , [] , [] ) [ Str \"image\" ] ( \"a\" , \"\" )\n    ]\n]\n";
+        for options in ["a b=1,c-d_e=x{,}y, ", "%c\na=1,", "a=1\n\nb", "a=\n\nb"] {
+            assert_ok(
+                "latex",
+                &format!("x \\includegraphics[{options}]{{a}}\n"),
+                image,
+            );
+        }
+        let cases = [
+            (
+                "a=1,, b",
+                "Error at (line 1, column 24):\nunexpected ,\nx \\includegraphics[a=1,, b]{a}\n                       ^\n",
+            ),
+            (
+                " ",
+                "Error at (line 1, column 21):\nunexpected ]\nx \\includegraphics[ ]{a}\n                    ^\n",
+            ),
+            (
+                "a.b=1",
+                "Error at (line 1, column 21):\nunexpected .\nx \\includegraphics[a.b=1]{a}\n                    ^\n",
+            ),
+            (
+                "{a},b",
+                "Error at (line 1, column 20):\nunexpected {\nx \\includegraphics[{a},b]{a}\n                   ^\n",
+            ),
+            (
+                "a=,b",
+                "Error at (line 1, column 22):\nunexpected ,\nx \\includegraphics[a=,b]{a}\n                     ^\n",
+            ),
+            (
+                "a=1, %x\n,b",
+                "Error at (line 2, column 1):\nunexpected ,\n,b]{a}\n^\n",
+            ),
+            (
+                "a=}",
+                "Error at (line 1, column 22):\nunexpected }\nx \\includegraphics[a=}]{a}\n                     ^\n",
+            ),
+        ];
+        for (options, expected) in cases {
+            assert_err(
+                "latex",
+                &format!("x \\includegraphics[{options}]{{a}}\n"),
+                expected,
+            );
+        }
+        #[rustfmt::skip]
+        let ends = [
+            ("x \\includegraphics[=x]{a}\n", (64, "", "Error at (line 1, column 21):\nunexpected Tok (line 1, column 20) Symbol \"=\"\nx \\includegraphics[=x]{a}\n                    ^\n")),
+            ("x \\includegraphics[a=1,\n =x]{a}\n", (64, "", "Error at (line 2, column 3):\nunexpected Tok (line 2, column 2) Symbol \"=\"\n =x]{a}\n  ^\n")),
+            ("x \\includegraphics[a={x}{y}]{a}\n", (64, "", "Error at (line 1, column 25):\nunexpected {\nx \\includegraphics[a={x}{y}]{a}\n                        ^\n")),
+            ("x \\includegraphics[a={x} y{z}]{a}\n", (64, "", "Error at (line 1, column 27):\nunexpected {\nx \\includegraphics[a={x} y{z}]{a}\n                          ^\n")),
+            ("x \\includegraphics[a\n", (64, "", "Error at (line 2, column 2):\nunexpected ()\n\n ^\n")),
+            ("x \\includegraphics[a={x}y\n", (64, "", "Error at (line 2, column 2):\nunexpected ()\n\n ^\n")),
+            ("x \\includegraphics[a=1\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("x \\includegraphics[a=b {x}\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("x \\includegraphics[a={x]]{a}\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("x \\includegraphics[]{a\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("x \\includegraphics{{a}\n", (64, "", "Error at (line 2, column 2):\nunexpected end of input\n\n ^\n")),
+            ("x \\includegraphics[a\n\nb=1]{a}\n", (64, "", "Error at (line 3, column 1):\nunexpected ()\nb=1]{a}\n^\n")),
+            ("x \\includegraphics[a={x}\n\n]{a}\n", (64, "", "Error at (line 3, column 1):\nunexpected ()\n]{a}\n^\n")),
+            ("x \\includegraphics[a=1\n\n,=x]{a}\n", (64, "", "Error at (line 3, column 3):\nunexpected Tok (line 3, column 2) Symbol \"=\"\n,=x]{a}\n  ^\n")),
+            ("x \\includegraphics[a\n\n", (64, "", "Error at (line 3, column 1):\nunexpected ()\n\n^\n")),
+            ("x \\includegraphics[a=1\n\n", (64, "", "Error at (line 3, column 2):\nunexpected end of input\n\n ^\n")),
+            ("x \\includegraphics[a", (64, "", "Error at (line 2, column 2):\nunexpected ()\n\n ^\n")),
+        ];
+        for (input, expected) in ends {
+            assert_exit(input, expected);
+        }
+    }
+
+    #[test]
+    fn a_failed_item_of_the_preamble_is_skipped() {
+        let cases = [
+            (
+                "\\documentclass{article}\n\\newcolumntype{P}[1]{p{#1}}\n\\textbf{#1}\\def\\q{Q}\nx\\end{align}y {a\\end{align}b}\n\\begin{document}\nz\\q\n\\end{document}\n",
+                "[ Para [ Str \"zQ\" ] ]\n",
+            ),
+            (
+                "\\documentclass{article}\n$x\n\\begin{document}\nx\n\\end{document}\n",
+                "[ Para [ Str \"x\" ] ]\n",
+            ),
+            ("\\documentclass{article}\n$x\n", "[]\n"),
+            (
+                "\\documentclass{article}\n{\\gdef\\q{Q}\\end{x}}\n\\begin{document}\nx\\q\n\\end{document}\n",
+                "[ Para [ Str \"x\" ] ]\n",
+            ),
+            (
+                "\\documentclass{article}\n\\begingroup\\def\\q{Q}\n\\begin{document}\nx\\q\n\\end{document}\\endgroup\n",
+                "[ Para [ Str \"x\" ] ]\n",
+            ),
+            (
+                "\\documentclass{article}\n\\begingroup x\n\\endinput\n",
+                "[]\n",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_ok("latex", input, expected);
+        }
+        assert_err(
+            "latex",
+            "\\documentclass{article}\n{\\def\\q{Q}\n\\begin{document}\nx\\q\n\\end{document}\n",
+            "Error at (line 6, column 2):\nunexpected end of input\n\n ^\n",
         );
     }
 }

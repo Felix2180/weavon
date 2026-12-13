@@ -180,14 +180,14 @@ impl<'d> Layout<'d, '_> {
 
     fn band_row_layouts(
         &mut self,
-        flows: &[(bool, Vec<CellFlow>, Vec<SpannedGap>)],
+        flows: &[(Vec<CellFlow>, Vec<SpannedGap>)],
         band: &Range<usize>,
         widths: &[f64],
         pad: f64,
         size: f64,
     ) -> Vec<RowLayout> {
         let mut layouts: Vec<RowLayout> = Vec::with_capacity(flows.len());
-        for (header, cells, spanned_gaps) in flows {
+        for (cells, spanned_gaps) in flows {
             let row_elem = self.tags.create("TR", self.tags.top());
             let mut cell_layouts = Vec::new();
             for cell in cells {
@@ -206,10 +206,12 @@ impl<'d> Layout<'d, '_> {
                     .sum();
                 let elem = self
                     .tags
-                    .create(if *header { "TH" } else { "TD" }, row_elem);
+                    .create(if cell.header.is_some() { "TH" } else { "TD" }, row_elem);
                 let mut attributes = String::from("/O /Table");
-                if *header {
-                    attributes.push_str(" /Scope /Column");
+                match cell.header {
+                    Some(HeaderScope::Column) => attributes.push_str(" /Scope /Column"),
+                    Some(HeaderScope::Row) => attributes.push_str(" /Scope /Row"),
+                    None => {}
                 }
                 if local_span > 1 {
                     {
@@ -223,7 +225,7 @@ impl<'d> Layout<'d, '_> {
                         push_u64(&mut attributes, cell.row_span as u64);
                     }
                 }
-                if *header || local_span > 1 || cell.row_span > 1 {
+                if cell.header.is_some() || local_span > 1 || cell.row_span > 1 {
                     self.tags.set_attributes(elem, attributes);
                 }
                 let cell_dir = paragraph_base_direction(&cell.pieces, self.effective_dir());
@@ -239,6 +241,7 @@ impl<'d> Layout<'d, '_> {
                     span: local_span,
                     row_span: cell.row_span,
                     align: cell.align,
+                    fill: cell.fill,
                     lines: cell_lines,
                     elem,
                 });
@@ -256,11 +259,11 @@ impl<'d> Layout<'d, '_> {
                         col: cs - band.start,
                         col_span: ce - cs,
                         is_bottom: g.is_bottom,
+                        fill: g.fill,
                     })
                 })
                 .collect();
             layouts.push(RowLayout {
-                header: *header,
                 cells: cell_layouts,
                 spanned_gaps: local_gaps,
             });
@@ -271,34 +274,36 @@ impl<'d> Layout<'d, '_> {
     pub(super) fn build_table_flows(
         &mut self,
         table: &'d Table,
-        sections: &[Vec<(&'d Row, bool)>],
+        sections: &[Vec<(&'d Row, RowHeads)>],
         size: f64,
         pad: f64,
         depth: usize,
         measure: bool,
     ) -> Result<BuiltTableFlows> {
-        let mut flows: Vec<(bool, Vec<CellFlow>, Vec<SpannedGap>)> = Vec::new();
+        let mut flows: Vec<(Vec<CellFlow>, Vec<SpannedGap>)> = Vec::new();
         let mut columns = table.col_specs.len().min(MAX_TABLE_COLUMNS);
         let mut truncated_columns = table.col_specs.len() > MAX_TABLE_COLUMNS;
         let mut natural = vec![0.0f64; columns];
         let mut minimum = vec![0.0f64; columns];
         let mut spanned_metrics: Vec<(usize, usize, f64, f64)> = Vec::new();
+        let base_style = self.style(size);
 
         for section in sections {
             let sec_len = section.len();
-            // Active spans from earlier rows in this section: `(col, col_span, remaining_rows)`.
-            let mut active_spans: Vec<(usize, usize, usize)> = Vec::new();
-            for (row_idx, (row, header)) in section.iter().enumerate() {
+            // Active spans from earlier rows in this section:
+            // `(col, col_span, remaining_rows, fill)`.
+            let mut active_spans: Vec<(usize, usize, usize, Option<Rgb>)> = Vec::new();
+            for (row_idx, &(row, heads)) in section.iter().enumerate() {
                 self.ctx.check_deadline()?;
                 let remaining_in_section = sec_len - row_idx;
                 let max_occ = active_spans
                     .iter()
-                    .map(|&(c, cs, _)| c + cs)
+                    .map(|&(c, cs, _, _)| c + cs)
                     .max()
                     .unwrap_or(0);
                 let mut occupied_col = vec![false; max_occ];
                 let mut spanned_gaps = Vec::with_capacity(active_spans.len());
-                for &(c, cs, rem) in &active_spans {
+                for &(c, cs, rem, fill) in &active_spans {
                     if let Some(slots) = occupied_col.get_mut(c..c + cs) {
                         slots.fill(true);
                     }
@@ -306,15 +311,15 @@ impl<'d> Layout<'d, '_> {
                         col: c,
                         col_span: cs,
                         is_bottom: rem == 1,
+                        fill,
                     });
                 }
 
-                let mut style = self.style(size);
-                style.bold = *header;
-                self.apply_classes(&row.attr, &mut style);
+                let row_rule = self.resolve_element_box_rule("tr", &row.attr);
+                let row_text = DivTextStyle::of(&row_rule);
                 let mut col = 0usize;
                 let mut cells = Vec::new();
-                let mut new_spans: Vec<(usize, usize, usize)> = Vec::new();
+                let mut new_spans: Vec<(usize, usize, usize, Option<Rgb>)> = Vec::new();
                 for cell in &row.cells {
                     while occupied_col.get(col).copied().unwrap_or(false) {
                         col += 1;
@@ -361,8 +366,26 @@ impl<'d> Layout<'d, '_> {
                     {
                         align = a;
                     }
-                    let mut cell_style = style.clone();
-                    self.apply_classes(&cell.attr, &mut cell_style);
+                    let header = match self.s.html.cell_role(cell) {
+                        Some(CellRole::Data) => None,
+                        Some(CellRole::ColumnHeader) => Some(HeaderScope::Column),
+                        Some(CellRole::RowHeader) => Some(HeaderScope::Row),
+                        None => heads.scope(col),
+                    };
+                    let cell_tag = if header.is_some() { "th" } else { "td" };
+                    let cell_rule = self.resolve_element_box_rule(cell_tag, &cell.attr);
+                    let mut cell_style = base_style.clone();
+                    cell_style.bold = header.is_some();
+                    self.apply_text_classes(&row.attr, &mut cell_style);
+                    self.apply_text_style(&row_text, &mut cell_style);
+                    self.apply_text_classes(&cell.attr, &mut cell_style);
+                    self.apply_text_style(&DivTextStyle::of(&cell_rule), &mut cell_style);
+                    // A background of the cell or its row replaces the header
+                    // tint, and a transparent cell shows its row.
+                    let fill = match (cell_rule.fill, row_rule.fill) {
+                        (None, None) => header.map(|_| TABLE_HEAD),
+                        (cell_fill, row_fill) => cell_fill.flatten().or(row_fill.flatten()),
+                    };
                     let pieces = if measure {
                         self.measure_flow(&cell.content, &cell_style, depth)?
                     } else {
@@ -382,13 +405,15 @@ impl<'d> Layout<'d, '_> {
                         spanned_metrics.push((col, col_span, cell_nat, cell_min));
                     }
                     if row_span > 1 {
-                        new_spans.push((col, col_span, row_span - 1));
+                        new_spans.push((col, col_span, row_span - 1, fill));
                     }
                     cells.push(CellFlow {
                         col,
                         col_span,
                         row_span,
                         align,
+                        header,
+                        fill,
                         pieces,
                     });
                     col += col_span;
@@ -398,7 +423,7 @@ impl<'d> Layout<'d, '_> {
                     natural.resize(columns, 0.0);
                     minimum.resize(columns, 0.0);
                 }
-                flows.push((*header, cells, spanned_gaps));
+                flows.push((cells, spanned_gaps));
                 active_spans.retain_mut(|span_entry| {
                     span_entry.2 = span_entry.2.saturating_sub(1);
                     span_entry.2 > 0
@@ -439,22 +464,29 @@ impl<'d> Layout<'d, '_> {
             ((self.top() - self.bottom() - 2.0 * self.reserved_bottom_pad() - 2.0 * pad) / lh)
                 .floor();
         let mut start = 0;
-        // After a page break, the row draws at least one line, so the loop
-        // always ends.
+        // After a page break, the row draws at least one line once no earlier
+        // note continues, so the loop always ends.
         let mut fresh = false;
         loop {
             let fit = ((self.y - self.content_bottom() - 2.0 * pad) / lh).floor();
             let remaining = total - start;
-            if remaining as f64 <= fit {
-                return self.table_segment(row, geometry, start, total);
-            }
+            let whole = remaining as f64 <= fit;
             let whole_row_fits_on_new_page = start == 0 && remaining as f64 <= page_lines;
-            if !fresh && !self.at_top() && (fit < 1.0 || whole_row_fits_on_new_page) {
+            if !whole && !fresh && !self.at_top() && (fit < 1.0 || whole_row_fits_on_new_page) {
                 self.table_break(geometry, repeat)?;
                 fresh = true;
                 continue;
             }
-            let count = (fit.max(1.0) as usize).min(remaining);
+            let count = if whole {
+                remaining
+            } else {
+                (fit.max(1.0) as usize).min(remaining)
+            };
+            let Some(count) = self.admit_row_notes(row, geometry, start, count, fresh)? else {
+                self.table_break(geometry, repeat)?;
+                fresh = true;
+                continue;
+            };
             self.table_segment(row, geometry, start, start + count)?;
             start += count;
             if start >= total {
@@ -463,6 +495,44 @@ impl<'d> Layout<'d, '_> {
             self.table_break(geometry, repeat)?;
             fresh = true;
         }
+    }
+
+    /// Returns how many of the `count` lines from `start` stay on this page
+    /// with room for the notes that they call, or `None` when the row must
+    /// go to the next page. With `force`, the lines stay unless an earlier
+    /// note continues on the next pages.
+    fn admit_row_notes(
+        &mut self,
+        row: &RowLayout,
+        geometry: &TableGeometry<'_>,
+        start: usize,
+        count: usize,
+        force: bool,
+    ) -> Result<Option<usize>> {
+        let calls_in = |layout: &Self, to: usize| {
+            layout.note_calls(row.cells.iter().flat_map(|cell| {
+                let end = to.min(cell.lines.len());
+                cell.lines.get(start.min(end)..end).unwrap_or(&[])
+            }))
+        };
+        if calls_in(self, start + count).is_empty() {
+            return Ok(Some(count));
+        }
+        for lines in (1..=count).rev() {
+            let calls = calls_in(self, start + lines);
+            let (_, height) = self.segment_metrics(row, geometry, start, start + lines);
+            if calls.is_empty() || self.reserve_notes(&calls, height, false)? {
+                return Ok(Some(lines));
+            }
+        }
+        if force {
+            let calls = calls_in(self, start + count);
+            let (_, height) = self.segment_metrics(row, geometry, start, start + count);
+            if self.reserve_notes(&calls, height, true)? {
+                return Ok(Some(count));
+            }
+        }
+        Ok(None)
     }
 
     /// Starts a new page and draws the header rows again. The repeated
@@ -496,45 +566,10 @@ impl<'d> Layout<'d, '_> {
             pad,
         } = *geometry;
         let top = self.y;
-        let line_count = to.saturating_sub(from);
-        let mut line_above = vec![0.0f64; line_count];
-        let mut line_below = vec![0.0f64; line_count];
-        for cell in &row.cells {
-            let end = to.min(cell.lines.len());
-            for (offset, line) in cell
-                .lines
-                .get(from.min(end)..end)
-                .unwrap_or(&[])
-                .iter()
-                .enumerate()
-            {
-                let (above, below) = line.line_vertical_extra(size, lh, &self.ts);
-                if let Some(slot) = line_above.get_mut(offset) {
-                    *slot = slot.max(above.max(0.0));
-                }
-                if let Some(slot) = line_below.get_mut(offset) {
-                    *slot = slot.max(below.max(0.0));
-                }
-            }
-        }
-        let mut line_tops = Vec::with_capacity(line_count);
-        let mut cursor_y = top - pad;
-        for offset in 0..line_count {
-            let above = line_above.get(offset).copied().unwrap_or(0.0);
-            let below = line_below.get(offset).copied().unwrap_or(0.0);
-            cursor_y -= above;
-            line_tops.push(cursor_y);
-            cursor_y -= lh + below;
-        }
-        let height = (top - (cursor_y - pad)).max(line_count as f64 * lh + 2.0 * pad);
-        let total_width: f64 = widths.iter().sum();
-        if row.header {
-            let z = self.frame_z + self.frames.len() + 1;
-            let fill_x = self.shift_x(lefts.first().copied().unwrap_or(0.0));
-            let out = self.bg(z);
-            fill(out, TABLE_HEAD, fill_x, top - height, total_width, height);
-        }
+        let (line_offsets, height) = self.segment_metrics(row, geometry, from, to);
+        let line_tops: Vec<f64> = line_offsets.iter().map(|offset| top - offset).collect();
         let mut grid = String::new();
+        let mut fills = String::new();
         for cell in &row.cells {
             let cell_x = lefts.get(cell.col).copied().unwrap_or(0.0);
             let cell_w: f64 = widths
@@ -542,6 +577,10 @@ impl<'d> Layout<'d, '_> {
                 .unwrap_or(&[])
                 .iter()
                 .sum();
+            if let Some(color) = cell.fill {
+                let x = self.shift_x(cell_x);
+                fill(&mut fills, color, x, top - height, cell_w, height);
+            }
             let end = to.min(cell.lines.len());
             self.tags.push(cell.elem);
             for (offset, line) in cell
@@ -595,6 +634,10 @@ impl<'d> Layout<'d, '_> {
                 .unwrap_or(&[])
                 .iter()
                 .sum();
+            if let Some(color) = gap.fill {
+                let x = self.shift_x(cell_x);
+                fill(&mut fills, color, x, top - height, cell_w, height);
+            }
             stroke_cell_edges(
                 &mut grid,
                 GRID,
@@ -606,8 +649,56 @@ impl<'d> Layout<'d, '_> {
                 gap.is_bottom,
             );
         }
+        if !fills.is_empty() {
+            let z = self.frame_z + self.frames.len() + 1;
+            self.bg(z).push_str(&fills);
+        }
         self.fg(Mark::Artifact).push_str(&grid);
         self.y -= height;
         self.check_size()
+    }
+
+    /// Returns the top of each line of a row slice below the row top, and
+    /// the height of the slice with the vertical extras of tall content.
+    fn segment_metrics(
+        &self,
+        row: &RowLayout,
+        geometry: &TableGeometry<'_>,
+        from: usize,
+        to: usize,
+    ) -> (Vec<f64>, f64) {
+        let TableGeometry { size, lh, pad, .. } = *geometry;
+        let line_count = to.saturating_sub(from);
+        let mut line_above = vec![0.0f64; line_count];
+        let mut line_below = vec![0.0f64; line_count];
+        for cell in &row.cells {
+            let end = to.min(cell.lines.len());
+            for (offset, line) in cell
+                .lines
+                .get(from.min(end)..end)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+                let (above, below) = line.line_vertical_extra(size, lh, &self.ts);
+                if let Some(slot) = line_above.get_mut(offset) {
+                    *slot = slot.max(above.max(0.0));
+                }
+                if let Some(slot) = line_below.get_mut(offset) {
+                    *slot = slot.max(below.max(0.0));
+                }
+            }
+        }
+        let mut line_offsets = Vec::with_capacity(line_count);
+        let mut cursor = pad;
+        for offset in 0..line_count {
+            let above = line_above.get(offset).copied().unwrap_or(0.0);
+            let below = line_below.get(offset).copied().unwrap_or(0.0);
+            cursor += above;
+            line_offsets.push(cursor);
+            cursor += lh + below;
+        }
+        let height = (cursor + pad).max(line_count as f64 * lh + 2.0 * pad);
+        (line_offsets, height)
     }
 }

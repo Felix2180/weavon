@@ -371,7 +371,7 @@ impl Expander<'_> {
                 .checked_sub(bytes.len())
                 .ok_or_else(|| line.error("The roff include exceeds the size limit."))?;
             let Ok(text) = std::str::from_utf8(&bytes) else {
-                self.ctx.report(LogMessage::CouldNotParseIncludeFile(
+                self.ctx.report(LogMessage::CouldNotLoadIncludeFile(
                     weavon_core::shared::text_from(file.text),
                     pos,
                 ));

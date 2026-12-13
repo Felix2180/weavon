@@ -216,6 +216,19 @@ fn repeated(text: &str, at: usize, token: &str, other: &str, ch: char, left: Opt
             || weavon_core::shared::str_from(text, at + token.len()).starts_with(ch))
 }
 
+struct InlineScan<'a> {
+    text: &'a str,
+    dialect: Dialect,
+    smart: bool,
+    pending: &'a [Pair],
+    words: AutoWords,
+    macros: MacroIndex,
+    at: usize,
+    plain: String,
+    suppress_until: usize,
+    nonspace_end: usize,
+}
+
 pub(super) fn parse(
     text: &str,
     dialect: Dialect,
@@ -226,12 +239,21 @@ pub(super) fn parse(
     copied: &mut u64,
 ) -> Result<Vec<Inline>> {
     let pairs = pairs(text, dialect, smart);
-    let mut pending = pairs.as_slice();
-    let mut words = AutoWords::default();
-    let macros = if dialect == Dialect::TWiki {
-        MacroIndex::new(text)
-    } else {
-        MacroIndex::default()
+    let mut scan = InlineScan {
+        text,
+        dialect,
+        smart,
+        pending: pairs.as_slice(),
+        words: AutoWords::default(),
+        macros: if dialect == Dialect::TWiki {
+            MacroIndex::new(text)
+        } else {
+            MacroIndex::default()
+        },
+        at: 0,
+        plain: String::new(),
+        suppress_until: 0,
+        nonspace_end: 0,
     };
     let mut frames = vec![Frame {
         end: text.len(),
@@ -239,25 +261,22 @@ pub(super) fn parse(
         wrapper: Wrapper::Root,
         items: Vec::new(),
     }];
-    let mut at = 0;
-    let mut plain = String::new();
-    let mut suppress_until = 0;
-    let mut nonspace_end = 0;
     while let Some(frame) = frames.last_mut() {
-        if at == frame.end {
-            flush(&mut frame.items, &mut plain, dialect, smart);
+        if scan.at == frame.end {
+            flush(&mut frame.items, &mut scan.plain, dialect, smart);
             let Some(frame) = frames.pop() else { break };
             let Some(parent) = frames.last_mut() else {
                 return Ok(frame.items);
             };
             finish(parent, frame.wrapper, frame.items, dialect, copied)?;
-            at = frame.resume;
+            scan.at = frame.resume;
             continue;
         }
+        let at = scan.at;
         let tail = weavon_core::shared::str_range(text, at, frame.end);
         if let Some(ch) = tail.chars().next().filter(|ch| ch.is_whitespace()) {
-            flush(&mut frame.items, &mut plain, dialect, smart);
-            at += ch.len_utf8();
+            flush(&mut frame.items, &mut scan.plain, dialect, smart);
+            scan.at += ch.len_utf8();
             if !matches!(frame.items.last(), Some(Inline::LineBreak)) {
                 if ch == '\n' && dialect == Dialect::Vim {
                     if matches!(frame.items.last(), Some(Inline::Space)) {
@@ -276,69 +295,29 @@ pub(super) fn parse(
             "%BR%"
         };
         if dialect != Dialect::Vim && tail.starts_with(break_token) {
-            flush(&mut frame.items, &mut plain, dialect, smart);
+            flush(&mut frame.items, &mut scan.plain, dialect, smart);
             frame.items.push(Inline::LineBreak);
-            at += break_token.len();
+            scan.at += break_token.len();
             continue;
         }
-        if dialect == Dialect::TWiki {
-            if tail.starts_with("<nop>") || (plain.is_empty() && tail.starts_with('!')) {
-                let marker = if tail.starts_with('<') { 5 } else { 1 };
-                let word = weavon_core::shared::str_from(tail, marker);
-                if marker == 5
-                    || url_start(word)
-                    || words.get(text, at + marker, frame.end).is_some()
-                {
-                    at += marker;
-                    let end = pairs_at(&mut pending, at).next().map_or_else(
-                        || {
-                            if at >= nonspace_end {
-                                nonspace_end = weavon_core::shared::str_from(text, at)
-                                    .find(char::is_whitespace)
-                                    .map_or(text.len(), |offset| at + offset);
-                            }
-                            nonspace_end
-                        },
-                        |(rule, end)| end + rule.1.len(),
-                    );
-                    suppress_until = end.min(frame.end);
-                    continue;
-                }
-            }
-            if at >= suppress_until
-                && tail.starts_with('%')
-                && let Some((len, value)) = macros.parse(text, at, frame.end)
-            {
-                flush(&mut frame.items, &mut plain, dialect, smart);
-                frame.items.push(value);
-                at += len;
-                continue;
-            }
+        if dialect == Dialect::TWiki && scan.twiki_atom(frame, tail) {
+            continue;
         }
-        if dialect == Dialect::Vim && plain.is_empty() {
-            if let Some((len, tags)) = tag_inlines(tail, tag_at_end) {
-                frame.items.extend(tags);
-                at += len;
-                continue;
-            }
-            if tail.starts_with("TODO:") {
-                frame.items.push(Inline::span(
-                    class("todo"),
-                    vec![Inline::Str(weavon_core::shared::text_from("TODO:"))],
-                ));
-                at += 5;
-                continue;
-            }
+        if dialect == Dialect::Vim
+            && scan.plain.is_empty()
+            && scan.vim_atom(frame, tail, tag_at_end)
+        {
+            continue;
         }
-        if at >= suppress_until
-            && let Some((rule, end)) = pairs_at(&mut pending, at).find(|(rule, end)| {
+        if at >= scan.suppress_until
+            && let Some((rule, end)) = pairs_at(&mut scan.pending, at).find(|(rule, end)| {
                 let fits = end + rule.1.len() <= frame.end
                     || *end == frame.end
                         && rule.0.starts_with('<')
                         && matches!(rule.2, Mark::Emph | Mark::Strong | Mark::Underline);
                 fits && !(dialect == Dialect::TWiki
                     && matches!(rule.0, "*" | "_" | "__")
-                    && macros.crosses(at + rule.0.len(), *end, frame.end))
+                    && scan.macros.crosses(at + rule.0.len(), *end, frame.end))
             })
         {
             let Rule(open, close, mark) = *rule;
@@ -346,154 +325,227 @@ pub(super) fn parse(
             let content = weavon_core::shared::str_range(text, start, end);
             // TWiki allows nested HTML style tags to share a closing tag.
             let resume = (end + close.len()).min(frame.end);
-            let nested = match mark {
-                Mark::Link => link_parts(dialect, content).and_then(|(attr, target, label)| {
-                    label.map(|label| (Wrapper::Link(Box::new(attr), target), label))
-                }),
-                Mark::Image if dialect == Dialect::Vim => {
-                    let mut parts = content.splitn(4, '|');
-                    let target = parts.next().unwrap_or("");
-                    let label = parts.next();
-                    let implicit_label = label.is_none();
-                    let label =
-                        label.unwrap_or(weavon_core::shared::str_from(content, content.len()));
-                    let attr = parts.next().map(vim_image_attrs).unwrap_or_default();
-                    Some((
-                        Wrapper::Image(Box::new(attr), target, implicit_label),
-                        label,
-                    ))
-                }
-                Mark::Strong
-                | Mark::Emph
-                | Mark::StrongEmph
-                | Mark::Underline
-                | Mark::Strike
-                | Mark::Sup
-                | Mark::Sub
-                | Mark::Quote(_) => Some((Wrapper::Style(mark), content)),
-                _ => None,
-            };
-            if let Some((wrapper, label)) = nested {
-                flush(&mut frame.items, &mut plain, dialect, smart);
+            if let Some((wrapper, label)) = nested_mark(dialect, mark, content) {
+                flush(&mut frame.items, &mut scan.plain, dialect, smart);
                 if frames.len() > limit {
                     return Err(crate::BoxError::from(depth_error()));
                 }
-                at = label.as_ptr() as usize - text.as_ptr() as usize;
+                scan.at = label.as_ptr() as usize - text.as_ptr() as usize;
                 frames.push(Frame {
-                    end: at + label.len(),
+                    end: scan.at + label.len(),
                     resume,
                     wrapper,
                     items: Vec::new(),
                 });
                 continue;
             }
-            let atom = match mark {
-                Mark::Code => {
-                    let (attr, code) = if open == "<code" {
-                        content
-                            .split_once('>')
-                            .map_or((Attr::default(), content), |(a, c)| (attrs(a), c))
-                    } else {
-                        (Attr::default(), content)
-                    };
-                    let code = Inline::code(attr, weavon_core::shared::text_from(code));
-                    Some(if open == "==" {
-                        Inline::Strong(vec![code])
-                    } else {
-                        code
-                    })
-                }
-                Mark::Link => link_parts(dialect, content).and_then(|(attr, target, label)| {
-                    label.is_none().then(|| {
-                        let url = if dialect == Dialect::Vim {
-                            vim_target(target)
-                        } else {
-                            target.to_owned()
-                        };
-                        link(
-                            attr,
-                            vec![Inline::Str(weavon_core::shared::text_from(target))],
-                            &url,
-                            "",
-                        )
-                    })
-                }),
-                Mark::Math => Some(Inline::Math(
-                    MathType::InlineMath,
-                    weavon_core::shared::text_from(content),
-                )),
-                Mark::Literal => Some(Inline::Str(weavon_core::shared::text_from(content))),
-                Mark::Boxed => {
-                    let prefix = " NOT SUPPORTED: ^ (boxed) BEGIN: ";
-                    let suffix = " :END ";
-                    *copied = copied
-                        .checked_sub((prefix.len() + suffix.len()) as u64)
-                        .ok_or_else(|| crate::parse_err("Wiki inline output limit exceeded"))?;
-                    plain.push_str(prefix);
-                    plain.push_str(weavon_core::shared::str_range(text, at, resume));
-                    plain.push_str(suffix);
-                    at = resume;
-                    continue;
-                }
-                Mark::Image if dialect == Dialect::Tiki => {
-                    let attr = attrs(content);
-                    attr.get("src").map(|src| {
-                        let label = attr.get("alt").unwrap_or(src);
-                        Inline::image(
-                            attr.clone(),
-                            vec![Inline::Str(weavon_core::shared::text_from(label))],
-                            Target::new(src, src),
-                        )
-                    })
-                }
-                _ => None,
-            };
+            if let Mark::Boxed = mark {
+                let prefix = " NOT SUPPORTED: ^ (boxed) BEGIN: ";
+                let suffix = " :END ";
+                *copied = copied
+                    .checked_sub((prefix.len() + suffix.len()) as u64)
+                    .ok_or_else(|| crate::parse_err("Wiki inline output limit exceeded"))?;
+                scan.plain.push_str(prefix);
+                scan.plain
+                    .push_str(weavon_core::shared::str_range(text, at, resume));
+                scan.plain.push_str(suffix);
+                scan.at = resume;
+                continue;
+            }
+            let atom = mark_atom(dialect, open, mark, content);
             if atom.is_some() || matches!(mark, Mark::Comment) {
-                flush(&mut frame.items, &mut plain, dialect, smart);
+                flush(&mut frame.items, &mut scan.plain, dialect, smart);
                 if let Some(atom) = atom {
                     push_inline(&mut frame.items, atom, dialect);
                 }
-                at = resume;
+                scan.at = resume;
                 continue;
             }
         }
-        if auto
-            && at >= suppress_until
-            && dialect != Dialect::Tiki
-            && plain.is_empty()
-            && !matches!(frame.wrapper, Wrapper::Link(..))
+        if auto && scan.auto_word(frame, tail) {
+            continue;
+        }
+        if let Some(ch) = tail.chars().next() {
+            scan.plain.push(ch);
+            scan.at += ch.len_utf8();
+        }
+    }
+    Ok(Vec::new())
+}
+
+impl InlineScan<'_> {
+    fn twiki_atom(&mut self, frame: &mut Frame<'_>, tail: &str) -> bool {
+        let (text, at) = (self.text, self.at);
+        if tail.starts_with("<nop>") || (self.plain.is_empty() && tail.starts_with('!')) {
+            let marker = if tail.starts_with('<') { 5 } else { 1 };
+            let word = weavon_core::shared::str_from(tail, marker);
+            if marker == 5
+                || url_start(word)
+                || self.words.get(text, at + marker, frame.end).is_some()
+            {
+                let at = at + marker;
+                self.at = at;
+                let end = pairs_at(&mut self.pending, at).next().map_or_else(
+                    || {
+                        if at >= self.nonspace_end {
+                            self.nonspace_end = weavon_core::shared::str_from(text, at)
+                                .find(char::is_whitespace)
+                                .map_or(text.len(), |offset| at + offset);
+                        }
+                        self.nonspace_end
+                    },
+                    |(rule, end)| end + rule.1.len(),
+                );
+                self.suppress_until = end.min(frame.end);
+                return true;
+            }
+        }
+        if at >= self.suppress_until
+            && tail.starts_with('%')
+            && let Some((len, value)) = self.macros.parse(text, at, frame.end)
         {
-            let auto_link = if url_start(tail) {
-                let word = url_word(tail);
-                Some((word, Attr::default(), word.to_owned()))
-            } else if dialect == Dialect::TWiki {
-                words.get(text, at, frame.end).map(|(word, email)| {
+            flush(&mut frame.items, &mut self.plain, self.dialect, self.smart);
+            frame.items.push(value);
+            self.at += len;
+            return true;
+        }
+        false
+    }
+
+    fn vim_atom(&mut self, frame: &mut Frame<'_>, tail: &str, tag_at_end: bool) -> bool {
+        if let Some((len, tags)) = tag_inlines(tail, tag_at_end) {
+            frame.items.extend(tags);
+            self.at += len;
+            return true;
+        }
+        if tail.starts_with("TODO:") {
+            frame.items.push(Inline::span(
+                class("todo"),
+                vec![Inline::Str(weavon_core::shared::text_from("TODO:"))],
+            ));
+            self.at += 5;
+            return true;
+        }
+        false
+    }
+
+    fn auto_word(&mut self, frame: &mut Frame<'_>, tail: &str) -> bool {
+        if self.at < self.suppress_until
+            || self.dialect == Dialect::Tiki
+            || !self.plain.is_empty()
+            || matches!(frame.wrapper, Wrapper::Link(..))
+        {
+            return false;
+        }
+        let auto_link = if url_start(tail) {
+            let word = url_word(tail);
+            Some((word, Attr::default(), word.to_owned()))
+        } else if self.dialect == Dialect::TWiki {
+            self.words
+                .get(self.text, self.at, frame.end)
+                .map(|(word, email)| {
                     if email {
                         (word, Attr::default(), weavon_data::concat2("mailto:", word))
                     } else {
                         (word, class("wikilink"), word.to_owned())
                     }
                 })
-            } else {
-                None
-            };
-            if let Some((word, attr, target)) = auto_link {
-                frame.items.push(link(
-                    attr,
-                    vec![Inline::Str(weavon_core::shared::text_from(word))],
-                    &target,
-                    "",
-                ));
-                at += word.len();
-                continue;
-            }
-        }
-        if let Some(ch) = tail.chars().next() {
-            plain.push(ch);
-            at += ch.len_utf8();
-        }
+        } else {
+            None
+        };
+        let Some((word, attr, target)) = auto_link else {
+            return false;
+        };
+        frame.items.push(link(
+            attr,
+            vec![Inline::Str(weavon_core::shared::text_from(word))],
+            &target,
+            "",
+        ));
+        self.at += word.len();
+        true
     }
-    Ok(Vec::new())
+}
+
+fn nested_mark(dialect: Dialect, mark: Mark, content: &str) -> Option<(Wrapper<'_>, &str)> {
+    match mark {
+        Mark::Link => link_parts(dialect, content).and_then(|(attr, target, label)| {
+            label.map(|label| (Wrapper::Link(Box::new(attr), target), label))
+        }),
+        Mark::Image if dialect == Dialect::Vim => {
+            let mut parts = content.splitn(4, '|');
+            let target = parts.next().unwrap_or("");
+            let label = parts.next();
+            let implicit_label = label.is_none();
+            let label = label.unwrap_or(weavon_core::shared::str_from(content, content.len()));
+            let attr = parts.next().map(vim_image_attrs).unwrap_or_default();
+            Some((
+                Wrapper::Image(Box::new(attr), target, implicit_label),
+                label,
+            ))
+        }
+        Mark::Strong
+        | Mark::Emph
+        | Mark::StrongEmph
+        | Mark::Underline
+        | Mark::Strike
+        | Mark::Sup
+        | Mark::Sub
+        | Mark::Quote(_) => Some((Wrapper::Style(mark), content)),
+        _ => None,
+    }
+}
+
+fn mark_atom(dialect: Dialect, open: &str, mark: Mark, content: &str) -> Option<Inline> {
+    match mark {
+        Mark::Code => {
+            let (attr, code) = if open == "<code" {
+                content
+                    .split_once('>')
+                    .map_or((Attr::default(), content), |(a, c)| (attrs(a), c))
+            } else {
+                (Attr::default(), content)
+            };
+            let code = Inline::code(attr, weavon_core::shared::text_from(code));
+            Some(if open == "==" {
+                Inline::Strong(vec![code])
+            } else {
+                code
+            })
+        }
+        Mark::Link => link_parts(dialect, content).and_then(|(attr, target, label)| {
+            label.is_none().then(|| {
+                let url = if dialect == Dialect::Vim {
+                    vim_target(target)
+                } else {
+                    target.to_owned()
+                };
+                link(
+                    attr,
+                    vec![Inline::Str(weavon_core::shared::text_from(target))],
+                    &url,
+                    "",
+                )
+            })
+        }),
+        Mark::Math => Some(Inline::Math(
+            MathType::InlineMath,
+            weavon_core::shared::text_from(content),
+        )),
+        Mark::Literal => Some(Inline::Str(weavon_core::shared::text_from(content))),
+        Mark::Image if dialect == Dialect::Tiki => {
+            let attr = attrs(content);
+            attr.get("src").map(|src| {
+                let label = attr.get("alt").unwrap_or(src);
+                Inline::image(
+                    attr.clone(),
+                    vec![Inline::Str(weavon_core::shared::text_from(label))],
+                    Target::new(src, src),
+                )
+            })
+        }
+        _ => None,
+    }
 }
 
 fn flush(items: &mut Vec<Inline>, plain: &mut String, dialect: Dialect, smart: bool) {

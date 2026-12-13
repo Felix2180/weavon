@@ -11,8 +11,8 @@ use weavon_ast::walk::{walk_blocks_mut, walk_inlines_mut};
 use weavon_ast::{Block, Inline, MetaValue, Pandoc, Text, drop_deep};
 use weavon_core::shared::normalize_line_endings;
 use weavon_core::{
-    CompatMode, Context, Error, Extension, MediaItem, Output, ProgressEvent, Reader, ReaderOptions,
-    Source, SourceMap, Sources, Stage, WriterOptions, is_safe_media_segment,
+    CompatMode, Context, Error, Extension, FormatId, MediaItem, Output, ProgressEvent, Reader,
+    ReaderOptions, Source, SourceMap, Sources, Stage, WriterOptions, is_safe_media_segment,
 };
 
 use super::{ConvertedOutput, Failure, MAX_INPUT_BYTES, MAX_MEDIA_FILES, check_input, invalid};
@@ -50,10 +50,17 @@ pub(super) fn run_conversion_pipeline(
         Reader::Binary(reader) => reader.read(input, &reader_options, context)?,
         Reader::Text(reader) => {
             let mut text = decode_utf8_input(input)?;
-            let is_commonmark = matches!(from, "commonmark" | "gfm" | "commonmark_x");
+            let is_commonmark = matches!(
+                FormatId::from_name(from),
+                Some(FormatId::Commonmark | FormatId::Gfm | FormatId::CommonmarkX)
+            );
             if preserve_tabs && is_commonmark {
                 reader_options.tab_stop = 0;
-            } else if !preserve_tabs && !is_commonmark && !keeps_tabs(from) && from != "json" {
+            } else if !preserve_tabs
+                && !is_commonmark
+                && !keeps_tabs(from)
+                && from != FormatId::Json
+            {
                 let stop = usize::try_from(reader_options.tab_stop).unwrap_or(4);
                 text = expand_tabs_owned(text, stop, MAX_INPUT_BYTES).ok_or_else(|| {
                     invalid(format!(
@@ -68,7 +75,7 @@ pub(super) fn run_conversion_pipeline(
             if mode.is_native() && context.source_map().is_empty() {
                 *context.source_map_mut() = SourceMap::from_sources(&sources);
             }
-            if mode.is_native() && main_content && from == "html" {
+            if mode.is_native() && main_content && from == FormatId::Html {
                 formats::read_html_main_content(&sources, &reader_options, context)?
             } else {
                 reader.read(&sources, &reader_options, context)?
@@ -122,7 +129,7 @@ pub(super) fn run_conversion_pipeline(
                 };
                 resolve_crossrefs(&mut doc, &crossref, context)?;
             }
-            if clean || to_spec.name == "llm-markdown" {
+            if clean || to_spec.name == FormatId::LlmMarkdown {
                 clean_ast_for_llm(&mut doc, base_url);
             } else if let Some(base) = base_url {
                 resolve_relative_urls(&mut doc, base);
@@ -168,20 +175,25 @@ fn decode_utf8_input(bytes: &[u8]) -> Result<String, Failure> {
 }
 
 fn keeps_tabs(reader: &str) -> bool {
-    matches!(reader, "t2t" | "man" | "tsv" | "mdoc")
+    matches!(
+        FormatId::from_name(reader),
+        Some(FormatId::T2t | FormatId::Man | FormatId::Tsv | FormatId::Mdoc)
+    )
 }
 
 fn is_markdown_reader(reader: &str) -> bool {
     matches!(
-        reader,
-        "markdown"
-            | "markdown_strict"
-            | "markdown_phpextra"
-            | "markdown_github"
-            | "markdown_mmd"
-            | "commonmark"
-            | "commonmark_x"
-            | "gfm"
+        FormatId::from_name(reader),
+        Some(
+            FormatId::Markdown
+                | FormatId::MarkdownStrict
+                | FormatId::MarkdownPhpextra
+                | FormatId::MarkdownGithub
+                | FormatId::MarkdownMmd
+                | FormatId::Commonmark
+                | FormatId::CommonmarkX
+                | FormatId::Gfm
+        )
     )
 }
 
@@ -402,7 +414,11 @@ pub(super) fn default_template(
         return Ok(None);
     };
     let owned;
-    let source = if mode.is_native() && matches!(writer, "html" | "html5" | "html4") {
+    let source = if mode.is_native()
+        && matches!(
+            FormatId::from_name(writer),
+            Some(FormatId::Html | FormatId::Html5 | FormatId::Html4)
+        ) {
         owned = source.replacen(
             "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
             &format!(

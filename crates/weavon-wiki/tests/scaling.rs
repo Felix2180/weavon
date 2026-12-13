@@ -18,7 +18,6 @@ fn read(format: &str, input: &str) -> Pandoc {
     let Some(Reader::Text(reader)) = weavon_wiki::reader(format) else {
         panic!("missing wiki reader");
     };
-    // The CLI reads with a nesting limit of 16 384, far above the default.
     let mut context = Context::pure();
     context.limits.max_nesting_depth = 4_096;
     reader
@@ -97,18 +96,26 @@ fn additional_readers_scan_unmatched_delimiters_once() {
 
 #[test]
 fn nested_table_cells_scale_with_input_size() {
-    let nested = |depth: usize, words: usize| {
+    let nested = |depth: usize, cell: &str| {
         format!(
             "{}{}{}",
             "{|\n|\n".repeat(depth),
-            "x ".repeat(words),
+            cell,
             "\n|}".repeat(depth)
         )
     };
-    let (small, large) = (nested(250, 5_000), nested(1_000, 20_000));
     std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(move || assert_linear("mediawiki", "nested tables", &small, &large))
+        .spawn(move || {
+            for unit in ["x ", "[[a]] "] {
+                assert_linear(
+                    "mediawiki",
+                    &format!("nested tables of {unit:?}"),
+                    &nested(250, &unit.repeat(5_000)),
+                    &nested(1_000, &unit.repeat(20_000)),
+                );
+            }
+        })
         .unwrap()
         .join()
         .unwrap();

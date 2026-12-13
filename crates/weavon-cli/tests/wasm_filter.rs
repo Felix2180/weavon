@@ -10,6 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(unix)]
+mod tool_path;
+
 const WEAVON: &str = env!("CARGO_BIN_EXE_weavon");
 
 /// A `no_std` reactor filter: it upper-cases the text of each `Str` element.
@@ -279,8 +282,7 @@ fn compat_mode_starts_a_wasm_filter_as_a_program() {
         return;
     }
     let args = ["-t", "html", "--filter", "wasi.wasm"];
-    #[cfg_attr(not(unix), expect(unused_mut))]
-    let mut runs = vec![
+    let runs = [
         work.run(
             &[
                 "--compat=pandoc-3.14",
@@ -295,14 +297,12 @@ fn compat_mode_starts_a_wasm_filter_as_a_program() {
         work.run(&args, "hello world\n", |command| {
             command.env("WEAVON_COMPAT", "pandoc-3.14");
         }),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        runs.push(work.run(&args, "hello world\n", |command| {
+        #[cfg(unix)]
+        work.run(&args, "hello world\n", |command| {
+            use std::os::unix::process::CommandExt;
             command.arg0("pandoc");
-        }));
-    }
+        }),
+    ];
     for run in runs {
         // <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> cannot run the module as a program: a filter error.
         assert_eq!(run.code, 83, "{run:?}");
@@ -411,7 +411,7 @@ fn the_wasmtime_fallback_has_hard_limits_and_a_clean_environment() {
         );
     }
     let args = ["-f", "markdown", "-t", "html", "--filter", "component.wasm"];
-    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let path = tool_path::with_tools(&bin, &["env", "cat"]);
     let run = work.run(&args, "hello world\n", |command| {
         command
             .env("PATH", &path)

@@ -34,6 +34,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 self.flags
                     .define(weavon_ast::Text::new(flag), value, level, global);
                 self.bump();
+                self.skip_word_spaces();
                 true
             }
             _ => false,
@@ -91,11 +92,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
     }
 
-    pub(super) fn is_flag_setter(&self, name: &str) -> bool {
-        !self.flags.is_empty()
-            && self
-                .flag_setting(name)
-                .is_some_and(|(flag, _)| self.flags.contains_key(flag))
+    pub(super) fn flag_assignment(&self, name: &str) -> Option<(bool, bool)> {
+        let (flag, value) = self.flag_setting(name)?;
+        Some((*self.flags.get(flag)?, value))
     }
 
     /// Replaces the conditional at the next token with the branch that
@@ -399,9 +398,6 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     /// It updates the profile of the tokens pushed since the last call, so
     /// that repeated conditionals without `\fi` take linear time.
     fn fi_in_pending(&mut self) -> bool {
-        if plain_scans() {
-            return true;
-        }
         let p = &mut *self.0;
         let input = p.input;
         let pool = &p.pool;
@@ -410,6 +406,14 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             Some(word) if word.starts_with("if") => -1,
             _ => 0,
         };
+        if plain_scans() {
+            let below = p.pending.len().saturating_sub(1);
+            let mut count = 0;
+            return p.pending[..below].iter().rev().any(|tok| {
+                count += weight(tok);
+                count > 0
+            });
+        }
         let keep = p.profile_valid.min(p.pending.len());
         p.fi_profile.truncate(keep);
         for index in keep..p.pending.len() {

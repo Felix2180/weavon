@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use weavon_archive::xml::{XmlElement, XmlLimits, XmlNode, XmlOptions};
+use weavon_archive::xml::{XmlBudget, XmlElement, XmlNode, XmlOptions};
 use weavon_ast::callout::CalloutKind;
 use weavon_ast::{Pandoc, Text};
 use weavon_core::{Context, ReaderOptions, Result};
@@ -20,12 +20,12 @@ pub(super) fn parse_storage_xml(
     context: &mut Context,
 ) -> Result<Pandoc> {
     let wrapped = wrap_storage_fragment(xml);
-    let limits = XmlLimits::for_document(context);
+    let budget = XmlBudget::for_document(context);
     let xml_opts = XmlOptions {
         html_entities: true,
         extra_entities: None,
     };
-    let html = match weavon_archive::xml::parse(&wrapped, &limits, xml_opts) {
+    let html = match budget.parse(&wrapped, xml_opts) {
         Ok(doc) => {
             let mut out = String::with_capacity(xml.len());
             render_storage_children(&doc.root.children, 0, &mut out);

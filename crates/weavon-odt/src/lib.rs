@@ -9,13 +9,15 @@ mod reader;
 use std::sync::Arc;
 
 use weavon_ast::Pandoc;
-use weavon_core::{BinaryReader, Context, Reader, ReaderOptions, Result, Sources, TextReader};
+use weavon_core::{
+    BinaryReader, Context, FormatId, Reader, ReaderOptions, Result, Sources, TextReader,
+};
 
 /// Returns the ODT or FODT reader for `"odt"` and `"fodt"`.
 pub fn reader(format: &str) -> Option<Reader> {
-    match format {
-        "odt" => Some(Reader::Binary(Arc::new(OdtReader))),
-        "fodt" => Some(Reader::Text(Arc::new(FodtReader))),
+    match FormatId::from_name(format) {
+        Some(FormatId::Odt) => Some(Reader::Binary(Arc::new(OdtReader))),
+        Some(FormatId::Fodt) => Some(Reader::Text(Arc::new(FodtReader))),
         _ => None,
     }
 }

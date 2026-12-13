@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use weavon::ast::{Block, Inline, Meta, MetaValue, Pandoc};
 use weavon::error::io_error;
-use weavon::{Context, Error, LogMessage, ReaderOptions, Text};
+use weavon::{CompatMode, Context, Error, LogMessage, ReaderOptions, Text};
 
 use super::metadata::{
     Phase, add_citation_metadata, load_translations, metadata_language, read_metadata_file,
@@ -288,13 +288,17 @@ fn the_sandbox_read_skips_a_folder() {
     };
     let mut context = Context::new(Box::new(weavon::NativeHost));
     assert!(read_sandbox_named_files(&settings, &mut context).is_ok());
-    let error = read_syntax_definitions(&settings, &mut context)
-        .unwrap_err()
-        .to_string();
-    assert_eq!(
-        error,
-        format!("{folder}: openBinaryFile: inappropriate type (is a directory)")
+    let message = format!("{folder}: openBinaryFile: inappropriate type (is a directory)");
+    let error = read_syntax_definitions(&settings, &mut context).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("pandoc: {message}\nHasCallStack backtrace:\n"))
     );
+    context.set_compat_mode(CompatMode::Native);
+    let error = read_syntax_definitions(&settings, &mut context).unwrap_err();
+    assert_eq!(error.to_string(), message);
 }
 
 #[test]
@@ -528,12 +532,16 @@ fn syntax_definitions_are_read_one_time() {
         syntax_definitions: VecDeque::from(["bad.xml".to_owned()]),
         ..Settings::default()
     };
+    let message = "Cannot decode byte '\\xff': Data.Text.Internal.Encoding: Invalid UTF-8 stream";
     let error = read_syntax_definitions(&bad, &mut context).unwrap_err();
     assert_eq!(error.exit_code(), 1);
-    assert_eq!(
-        error.to_string(),
-        "Cannot decode byte '\\xff': Data.Text.Internal.Encoding: Invalid UTF-8 stream"
-    );
+    let text = error.to_string();
+    assert!(text.starts_with(&format!("pandoc: {message}\nHasCallStack backtrace:\n")));
+    assert!(text.ends_with(" in text-2.1.3-inplace:Data.Text.Encoding.Error\n\n"));
+    context.set_compat_mode(CompatMode::Native);
+    let error = read_syntax_definitions(&bad, &mut context).unwrap_err();
+    assert_eq!(error.exit_code(), 1);
+    assert_eq!(error.to_string(), message);
 }
 
 #[test]
@@ -737,7 +745,11 @@ fn extract_media_writes_files_rewrites_urls_and_sanitizes_traversal() {
     for (dir, expected_ast, expected_log) in [
         ("out", "out/media/image1.png", "out/media/image1.png"),
         ("./out2", "./out2/media/image1.png", "out2/media/image1.png"),
-        ("out3/", "out3/media/image1.png", "out3/media/image1.png"),
+        (
+            "with-trailing-slash/",
+            "with-trailing-slash/media/image1.png",
+            "with-trailing-slash/media/image1.png",
+        ),
         (".", "./media/image1.png", "media/image1.png"),
     ] {
         let mut ctx = Context::new(Box::new(PureHost::default()));

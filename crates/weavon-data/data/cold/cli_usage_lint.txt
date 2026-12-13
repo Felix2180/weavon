@@ -2,7 +2,9 @@ Usage: weavon lint [INPUT...] [OPTIONS]
 
 Checks documents for heading order, alternative text, link text, duplicate
 identifiers, broken anchors and files, table headers, cross-references and
-YAML front matter. With no input, it reads standard input.
+YAML front matter. With no input, it reads standard input. When
+weavon.yaml lists an input as a chapter, links in it can point to the
+other chapters.
 
 Options:
   -f, --from FORMAT          The input format.
@@ -10,6 +12,10 @@ Options:
                              default is human.
       --disable RULE,...     Skip rules, for example W003,W007.
       --no-check-files       Do not check that linked files exist.
+      --config FILE          Read the chapter list from FILE. The default
+                             is the first weavon.yaml from the folder of
+                             the first input up to the folder with .git.
+      --no-config            Read no weavon.yaml.
       --fail-on LEVEL        error, warning or never. The default is warning.
   -h, --help                 Show this text.
 

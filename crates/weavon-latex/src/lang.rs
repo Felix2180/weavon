@@ -6,7 +6,7 @@
 
 /// Returns the Babel name for a BCP 47 language tag, or `None` when Babel has
 /// no name for the language.
-pub fn babel_name(tag: &str) -> Option<&'static str> {
+pub(crate) fn babel_name(tag: &str) -> Option<&'static str> {
     let mut parts = tag.split('-');
     let language = parts.next()?.to_ascii_lowercase();
     let mut region = String::new();
@@ -144,7 +144,7 @@ fn base_name(language: &str) -> Option<&'static str> {
 /// Reports whether <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> loads this Babel language via `provide=*`
 /// (setting `babeloptions` to `provide=*` when it is the main document
 /// language and omitting it from `babel-otherlangs`).
-pub fn babel_needs_provide(babel_name: &str) -> bool {
+pub(crate) fn babel_needs_provide(babel_name: &str) -> bool {
     matches!(
         babel_name,
         "amharic"

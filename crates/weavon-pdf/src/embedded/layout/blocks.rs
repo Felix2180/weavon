@@ -74,6 +74,18 @@ impl<'d> Layout<'d, '_> {
         Ok(())
     }
 
+    /// The run style of a paragraph, with the colour, the bold and the
+    /// italic of its source.
+    fn para_style(&mut self, size: f64, source: Option<BlockFormat>) -> RunStyle {
+        let mut style = self.style(size);
+        if let Some(format) = source {
+            style.color = format.color.unwrap_or(style.color);
+            style.bold |= format.bold;
+            style.italic |= format.italic;
+        }
+        style
+    }
+
     pub(super) fn block(&mut self, block: &'d Block, x: f64, w: f64, depth: usize) -> Result<()> {
         self.ctx.check_deadline()?;
         if self.is_hidden_block(block) {
@@ -99,10 +111,13 @@ impl<'d> Layout<'d, '_> {
         }
         match block {
             Block::Plain(inlines) | Block::Para(inlines) => {
-                let gap = if matches!(block, Block::Plain(_)) {
-                    size * 0.25
-                } else {
-                    self.para_gap()
+                let source = self.s.source.block(block).copied();
+                let (size, lh, x, w) = source.map_or((size, lh, x, w), |f| f.frame(x, w));
+                self.pending_gap += source.map_or(0.0, |f| f.before);
+                let gap = match source {
+                    Some(format) => format.after,
+                    None if matches!(block, Block::Plain(_)) => size * 0.25,
+                    None => self.para_gap(),
                 };
                 if let Some((attr, alt, target)) = single_image(inlines)
                     && self.figure_image(attr, alt, target, x, w, depth)?
@@ -111,8 +126,9 @@ impl<'d> Layout<'d, '_> {
                     return Ok(());
                 }
                 self.start_page_group(self.s.sheet.para.page.as_ref());
-                let style = self.style(size);
-                let align = self.s.text_align;
+                let style = self.para_style(size, source);
+                let align = source.map_or(self.s.text_align, |f| f.align);
+                self.drawn_para_format = source;
                 let span_dir = if self.effective_dir().is_none()
                     && let [Inline::Span(b)] = inlines.as_slice()
                 {
@@ -128,6 +144,7 @@ impl<'d> Layout<'d, '_> {
                     layout.inlines(inlines, &style, 0, &mut pieces)?;
                     layout.paragraph(&pieces, x, w, size, lh, align, gap)
                 });
+                self.drawn_para_format = None;
                 if span_dir.is_some() {
                     self.dir_stack.pop();
                 }
@@ -219,20 +236,10 @@ impl<'d> Layout<'d, '_> {
                 let h_idx = usize::try_from((*level).clamp(1, 6)).unwrap_or(1) - 1;
                 let page = self.s.sheet.headings[h_idx].page.clone();
                 self.start_page_group(page.as_ref());
-                self.heading(*level, attr, inlines, x, w)?
+                let source = self.s.source.block(block).copied();
+                self.heading(*level, attr, inlines, source, x, w)?
             }
-            Block::HorizontalRule => {
-                self.flush_gap();
-                self.ensure(size)?;
-                self.y -= size * 0.5;
-                let y = self.y;
-                let rx = self.shift_x(x);
-                let ew = self.effective_width(x, w);
-                line_to(self.fg(Mark::Artifact), RULE, 0.6, rx, y, rx + ew);
-                self.y -= size * 0.5;
-                let gap = self.para_gap();
-                self.gap(gap);
-            }
+            Block::HorizontalRule => self.horizontal_rule(x, w, size)?,
             Block::Table(table) => {
                 self.tagged("Table", |layout| layout.table(table, x, w, depth))?
             }
@@ -263,6 +270,20 @@ impl<'d> Layout<'d, '_> {
                 self.div(attr, children, x, w, depth)?
             }
         }
+        Ok(())
+    }
+
+    fn horizontal_rule(&mut self, x: f64, w: f64, size: f64) -> Result<()> {
+        self.flush_gap();
+        self.ensure(size)?;
+        self.y -= size * 0.5;
+        let y = self.y;
+        let rx = self.shift_x(x);
+        let ew = self.effective_width(x, w);
+        line_to(self.fg(Mark::Artifact), RULE, 0.6, rx, y, rx + ew);
+        self.y -= size * 0.5;
+        let gap = self.para_gap();
+        self.gap(gap);
         Ok(())
     }
 
@@ -429,7 +450,7 @@ impl<'d> Layout<'d, '_> {
             index,
             width: natural.0,
             height: natural.1,
-            alt,
+            alt: ImageAlt::Text(alt),
             style: self.ts.intern(&style)?,
             size: style.font_size(),
             align: None,

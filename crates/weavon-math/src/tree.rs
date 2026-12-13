@@ -5,10 +5,11 @@ use weavon_ast::Text;
 pub(crate) use crate::class::Class;
 
 /// A space command: the MathML width and the text of the inline list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Space {
-    pub(crate) width: &'static str,
-    pub(crate) text: &'static str,
+    pub(crate) width: Text,
+    /// `None`: the inline list cannot show the space.
+    pub(crate) text: Option<Text>,
 }
 
 /// An accent command.
@@ -139,4 +140,17 @@ pub(crate) enum Exp {
         rows: Vec<Row>,
         cells_in_mrow: bool,
     },
+}
+
+impl Exp {
+    /// Reports whether the item is an empty symbol in place of a base. An
+    /// empty function name, as `\mathop{}` gives, is a name.
+    pub(crate) fn is_empty_base(&self) -> bool {
+        match self {
+            Exp::Sym(class, text) => {
+                text.is_empty() && !matches!(class, Class::Func | Class::FuncLimits)
+            }
+            _ => false,
+        }
+    }
 }

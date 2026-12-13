@@ -706,7 +706,6 @@ fn citation_item(w: &mut JsonWriter, text: &CitationText<'_>, sources: &HashMap<
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

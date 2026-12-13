@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use weavon_ast::{Block, Inline, Pandoc, Text};
 use weavon_core::{
-    CiteMethod, Context, Diagnostic, Error, Extension, LogMessage, MediaBag, Result,
+    CiteMethod, Context, Diagnostic, Error, Extension, FormatId, LogMessage, MediaBag, Result,
     TemplateWriter, TopLevelDivision, WrapOption, Writer, WriterOptions,
 };
 use weavon_layout::Tape;
@@ -42,9 +42,9 @@ pub use escape::{StringContext, escape_uri, string_to_latex, to_label};
 
 /// Returns the writer for `latex` or `beamer`.
 pub fn writer(format: &str) -> Option<Writer> {
-    match format {
-        "latex" => Some(Writer::Text(Arc::new(TemplateWriter(write_latex)))),
-        "beamer" => Some(Writer::Text(Arc::new(TemplateWriter(write_beamer)))),
+    match FormatId::from_name(format) {
+        Some(FormatId::Latex) => Some(Writer::Text(Arc::new(TemplateWriter(write_latex)))),
+        Some(FormatId::Beamer) => Some(Writer::Text(Arc::new(TemplateWriter(write_beamer)))),
         _ => None,
     }
 }

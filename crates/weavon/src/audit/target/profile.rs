@@ -1,6 +1,7 @@
 //! What each target format can hold, for the loss audit.
 
 use weavon_ast::source::NodeKind;
+use weavon_core::FormatId;
 
 pub(super) fn target_profile(target_spec: &str) -> (String, Profile) {
     let target = base_name(target_spec);
@@ -116,7 +117,7 @@ fn base_name(format: &str) -> String {
         .next()
         .unwrap_or(format)
         .to_ascii_lowercase();
-    if name == "pdf" {
+    if name == FormatId::Pdf {
         "latex".to_owned()
     } else {
         name
@@ -125,35 +126,40 @@ fn base_name(format: &str) -> String {
 
 fn profile(target: &str) -> Profile {
     let only = RawSupport::Only;
-    match target {
-        "json" | "native" => Profile {
+    match FormatId::from_name(target) {
+        Some(FormatId::Json | FormatId::Native) => Profile {
             lossless: true,
             keeps_citations: true,
             ..BASE
         },
-        "markdown" | "markdown_phpextra" | "markdown_mmd" | "djot" => Profile {
-            keeps_citations: target == "markdown",
+        Some(
+            FormatId::Markdown
+            | FormatId::MarkdownPhpextra
+            | FormatId::MarkdownMmd
+            | FormatId::Djot,
+        ) => Profile {
+            keeps_citations: target == FormatId::Markdown,
             ..BASE
         },
-        "commonmark" | "commonmark_x" | "markdown_strict" => Profile {
+        Some(FormatId::Commonmark | FormatId::CommonmarkX | FormatId::MarkdownStrict) => Profile {
             raw: only(HTML_RAW),
-            drops_attributes: target != "commonmark_x",
+            drops_attributes: target != FormatId::CommonmarkX,
             simple_tables: true,
             flattens_figures: true,
-            flattens_definition_lists: target != "commonmark_x",
-            metadata: if target == "commonmark_x" {
+            flattens_definition_lists: target != FormatId::CommonmarkX,
+            metadata: if target == FormatId::CommonmarkX {
                 MetadataSupport::All
             } else {
                 MetadataSupport::None
             },
-            plain_styles: if target == "commonmark_x" {
+            plain_styles: if target == FormatId::CommonmarkX {
                 &[NodeKind::Underline, NodeKind::SmallCaps]
             } else {
                 ALL_STYLES
             },
             ..BASE
         },
-        "gfm" => Profile {
+        Some(FormatId::Gfm) => Profile {
             raw: only(HTML_RAW),
             simple_tables: true,
             flattens_figures: true,
@@ -167,19 +173,36 @@ fn profile(target: &str) -> Profile {
             ],
             ..BASE
         },
-        "html" | "html4" | "html5" | "chunkedhtml" | "revealjs" | "slidy" | "slideous" | "s5"
-        | "dzslides" => Profile {
+        Some(
+            FormatId::Html
+            | FormatId::Html4
+            | FormatId::Html5
+            | FormatId::Chunkedhtml
+            | FormatId::Revealjs
+            | FormatId::Slidy
+            | FormatId::Slideous
+            | FormatId::S5
+            | FormatId::Dzslides,
+        ) => Profile {
             raw: only(HTML_RAW),
             metadata: MetadataSupport::StandardOnly,
             ..BASE
         },
-        "epub" | "epub2" | "epub3" => Profile {
+        Some(FormatId::Epub | FormatId::Epub2 | FormatId::Epub3) => Profile {
             raw: only(HTML_RAW),
             metadata: MetadataSupport::StandardOnly,
             embeds_local_media: true,
             ..BASE
         },
-        "latex" | "beamer" => Profile {
+        _ => other_profile(target),
+    }
+}
+
+/// Returns the profile of a target that is not a JSON, Markdown, HTML or EPUB format.
+fn other_profile(target: &str) -> Profile {
+    let only = RawSupport::Only;
+    match FormatId::from_name(target) {
+        Some(FormatId::Latex | FormatId::Beamer) => Profile {
             raw: only(&["latex", "tex"]),
             keeps_citations: true,
             metadata: MetadataSupport::StandardOnly,
@@ -188,24 +211,24 @@ fn profile(target: &str) -> Profile {
         // The embedded PDF engine typesets the document tree. It reads a
         // part of raw LaTeX and warns about the rest, and it has no
         // citation syntax.
-        "embedded" => Profile {
+        None if target == "embedded" => Profile {
             raw: only(&["latex", "tex"]),
             metadata: MetadataSupport::StandardOnly,
             embeds_local_media: true,
             ..BASE
         },
-        "context" => Profile {
+        Some(FormatId::Context) => Profile {
             raw: only(&["context", "tex"]),
             metadata: MetadataSupport::StandardOnly,
             ..BASE
         },
-        "typst" => Profile {
+        Some(FormatId::Typst) => Profile {
             raw: only(&["typst"]),
             keeps_citations: true,
             metadata: MetadataSupport::StandardOnly,
             ..BASE
         },
-        "docx" => Profile {
+        Some(FormatId::Docx) => Profile {
             raw: only(&["openxml"]),
             drops_attributes: true,
             keeps_custom_style: true,
@@ -214,20 +237,20 @@ fn profile(target: &str) -> Profile {
             embeds_local_media: true,
             ..BASE
         },
-        "pptx" => Profile {
+        Some(FormatId::Pptx) => Profile {
             raw: only(&["openxml"]),
             flattens_definition_lists: true,
             metadata: MetadataSupport::StandardOnly,
             embeds_local_media: true,
             ..BASE
         },
-        "odt" | "opendocument" => Profile {
+        Some(FormatId::Odt | FormatId::Opendocument) => Profile {
             raw: only(&["opendocument"]),
             metadata: MetadataSupport::StandardOnly,
             embeds_local_media: true,
             ..BASE
         },
-        "plain" => Profile {
+        Some(FormatId::Plain) => Profile {
             raw: only(&[]),
             drops_attributes: true,
             simple_tables: true,
@@ -243,7 +266,7 @@ fn profile(target: &str) -> Profile {
             plain_styles: PLAIN_STYLES,
             ..BASE
         },
-        "rst" => Profile {
+        Some(FormatId::Rst) => Profile {
             drops_attributes: true,
             metadata: MetadataSupport::StandardOnly,
             plain_styles: &[
@@ -253,14 +276,14 @@ fn profile(target: &str) -> Profile {
             ],
             ..BASE
         },
-        "org" => Profile {
+        Some(FormatId::Org) => Profile {
             drops_attributes: true,
             keeps_citations: true,
             metadata: MetadataSupport::StandardOnly,
             plain_styles: &[NodeKind::SmallCaps],
             ..BASE
         },
-        "rtf" => Profile {
+        Some(FormatId::Rtf) => Profile {
             raw: only(&["rtf"]),
             drops_attributes: true,
             math_as_text: true,
@@ -269,18 +292,18 @@ fn profile(target: &str) -> Profile {
             embeds_local_media: true,
             ..BASE
         },
-        "man" | "ms" => Profile {
+        Some(FormatId::Man | FormatId::Ms) => Profile {
             raw: only(&["man", "ms", "roff"]),
             drops_attributes: true,
             math_as_text: true,
             flattens_figures: true,
-            drops_images: target == "man",
+            drops_images: target == FormatId::Man,
             metadata: MetadataSupport::StandardOnly,
-            embeds_local_media: target == "man",
+            embeds_local_media: target == FormatId::Man,
             plain_styles: ALL_STYLES,
             ..BASE
         },
-        "jira" => Profile {
+        Some(FormatId::Jira) => Profile {
             raw: only(&["jira"]),
             simple_tables: true,
             flattens_notes: true,
@@ -290,14 +313,19 @@ fn profile(target: &str) -> Profile {
             plain_styles: &[NodeKind::SmallCaps],
             ..BASE
         },
-        "mediawiki" => Profile {
+        Some(FormatId::Mediawiki) => Profile {
             raw: only(&["mediawiki", "html", "html5"]),
             simple_tables: true,
             keeps_table_captions: true,
             metadata: MetadataSupport::None,
             ..BASE
         },
-        "jats" | "jats_archiving" | "jats_publishing" | "jats_articleauthoring" => Profile {
+        Some(
+            FormatId::Jats
+            | FormatId::JatsArchiving
+            | FormatId::JatsPublishing
+            | FormatId::JatsArticleauthoring,
+        ) => Profile {
             raw: only(&["jats"]),
             keeps_citations: true,
             ..BASE
@@ -326,7 +354,7 @@ pub(super) fn keeps_raw(target: &str, raw: RawSupport, format: &str) -> bool {
 /// Applies explicit target format extension toggles (such as
 /// `gfm+definition_lists` or `markdown-definition_lists`) to `profile`.
 fn apply_format_extensions(target_spec: &str, target: &str, profile: &mut Profile) {
-    if target == "plain" {
+    if target == FormatId::Plain {
         return;
     }
     let supported = weavon_core::supported_extensions(target);

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use weavon_ast::{
     Attr, Block, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target,
 };
-use weavon_core::{CiteMethod, Diagnostic, LogMessage, MediaItem, Result, WrapOption};
+use weavon_core::{CiteMethod, Diagnostic, FormatId, LogMessage, MediaItem, Result, WrapOption};
 use weavon_layout::Tape;
 use weavon_vector::SvgLimits;
 
@@ -421,7 +421,9 @@ impl LatexWriter<'_> {
     }
 
     pub(crate) fn is_raw_tex(&self, format: &Format) -> bool {
-        *format == "latex" || *format == "tex" || (self.beamer && *format == "beamer")
+        *format == FormatId::Latex
+            || *format == "tex"
+            || (self.beamer && *format == FormatId::Beamer)
     }
 
     fn write_quoted(&mut self, kind: QuoteType, inlines: &[Inline]) -> Result<()> {

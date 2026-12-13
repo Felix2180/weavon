@@ -37,6 +37,7 @@ mod table;
 
 use std::sync::Arc;
 
+use weavon_core::FormatId;
 use weavon_core::Writer;
 
 /// The HTML version of the output.
@@ -103,11 +104,11 @@ pub fn write_epub_chapter(
 /// Returns the writer for an HTML document or slide deck.
 pub fn writer(format: &str) -> Option<Writer> {
     use slides::SlideFormat;
-    let (version, slides) = match format {
-        "html" | "html5" => (Version::Html5, None),
-        "html4" => (Version::Html4, None),
-        name => {
-            let slides = SlideFormat::from_name(name)?;
+    let (version, slides) = match FormatId::from_name(format) {
+        Some(FormatId::Html | FormatId::Html5) => (Version::Html5, None),
+        Some(FormatId::Html4) => (Version::Html4, None),
+        _ => {
+            let slides = SlideFormat::from_name(format)?;
             (slides.version(), Some(slides))
         }
     };

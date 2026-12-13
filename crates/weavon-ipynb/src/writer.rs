@@ -10,7 +10,7 @@ use weavon_ast::{
     walk::walk_inlines_mut,
 };
 use weavon_core::{
-    Context, Error, Result, WriterOptions,
+    Context, Error, FormatId, Result, WriterOptions,
     shared::{is_haskell_space, stringify_meta},
 };
 
@@ -634,7 +634,7 @@ impl NotebookWriter<'_> {
                 let (format, source) = &**b;
                 charge(&mut self.budget, source.len())?;
                 let mut metadata = Map::new();
-                if format.0 != "ipynb" {
+                if format.0 != FormatId::Ipynb {
                     metadata.push((
                         "raw_mimetype".into(),
                         Json::String(mime_for_format(&format.0).unwrap_or(&format.0).into()),
@@ -869,10 +869,10 @@ fn count(attr: &Attr) -> Option<i64> {
 }
 
 fn mime_for_format(format: &str) -> Option<&'static str> {
-    match format {
-        "html" => Some("text/html"),
-        "markdown" => Some("text/markdown"),
-        "latex" => Some("text/latex"),
+    match FormatId::from_name(format) {
+        Some(FormatId::Html) => Some("text/html"),
+        Some(FormatId::Markdown) => Some("text/markdown"),
+        Some(FormatId::Latex) => Some("text/latex"),
         _ => None,
     }
 }

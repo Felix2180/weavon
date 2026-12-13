@@ -210,30 +210,7 @@ impl<'a> Evaluator<'a, '_> {
                     Value::Number(number.trunc(), "")
                 }
             }
-            "range" => {
-                let (start, end) = match values.as_slice() {
-                    [a, b, ..] => (
-                        a.number().unwrap_or(0.) as i64,
-                        b.number().unwrap_or(0.) as i64,
-                    ),
-                    _ => (0, first.number().unwrap_or(0.) as i64),
-                };
-                let step = named.get("step").and_then(Value::number).unwrap_or(1.) as i64;
-                if step == 0 {
-                    return Err(self.fail(pos, "Range step cannot be zero.").into());
-                }
-                let step_size = usize::try_from(step.unsigned_abs()).unwrap_or(usize::MAX);
-                let count = usize::try_from(start.abs_diff(end))
-                    .unwrap_or(usize::MAX)
-                    .div_ceil(step_size);
-                self.spend(count.saturating_mul(32), pos)?;
-                let numbers: Box<dyn Iterator<Item = i64>> = if step > 0 {
-                    Box::new((start..end).step_by(step_size))
-                } else {
-                    Box::new((end.saturating_add(1)..=start).rev().step_by(step_size))
-                };
-                Value::array(numbers.map(|i| Value::Number(i as f64, "")).collect())
-            }
+            "range" => self.builtin_range(&values, first, &named, pos)?,
             "calc.min" | "calc.max" => {
                 let reduce = if name.ends_with("min") {
                     f64::min
@@ -287,64 +264,9 @@ impl<'a> Evaluator<'a, '_> {
                 .into(),
                 vec!["width".into(), "height".into()],
             ),
-            "h" => {
-                let (n, unit) = match first {
-                    Value::Number(n, unit) => (n, unit),
-                    Value::Builtin(ref word) if word == "auto" => (0., ""),
-                    _ => (0., ""),
-                };
-                let em = match unit {
-                    "em" | "fr" => n,
-                    "pt" => n / 10.,
-                    _ => 0.,
-                };
-                if em == 0. {
-                    Value::None
-                } else {
-                    let text = match em {
-                        n if n < 0.25 => "\u{200a}".to_owned(),
-                        n if n < 0.6 => "\u{2000}".to_owned(),
-                        n if n < 1. => "\u{2000}\u{a0}".to_owned(),
-                        n => {
-                            let count = n as usize;
-                            self.spend(count.saturating_mul(3), pos)?;
-                            weavon_data::concat2("\u{200a}", &"\u{2001}".repeat(count))
-                        }
-                    };
-                    Value::Text(text.into())
-                }
-            }
+            "h" => self.builtin_h(first, pos)?,
             "v" | "hide" | "outline" | "metadata" | "counter" | "state" | "set" => Value::None,
-            "read" => {
-                let path = self.text(&first, pos)?;
-                if path.starts_with(['/', '@']) || path.split('/').any(|part| part == "..") {
-                    return Err(self
-                        .fail(pos, "The Typst read path is outside the permitted scope.")
-                        .into());
-                }
-                let path = self.path.rsplit_once('/').map_or(path.clone(), |(dir, _)| {
-                    weavon_data::concat3(dir, "/", &path)
-                });
-                if self.context.host().is_sandboxed() {
-                    return Err(weavon_core::Error::ResourceNotFound(
-                        weavon_core::shared::text_owned(path),
-                    )
-                    .into());
-                }
-                let limit = usize::try_from(self.context.limits.max_input_size)
-                    .unwrap_or(usize::MAX)
-                    .min(self.budget.expansion);
-                let bytes = self
-                    .context
-                    .read_file_limited(&path, limit)
-                    .map_err(|e| self.fail(pos, &e.to_string()))?;
-                self.spend(bytes.len(), pos)?;
-                Value::Text(
-                    String::from_utf8(bytes)
-                        .map_err(|err| self.fail(pos, &err.to_string()))?
-                        .into(),
-                )
-            }
+            "read" => self.builtin_read(first, pos)?,
             "str.trim" => Value::Text(self.text(&first, pos)?.trim().into()),
             "lorem" => {
                 let n = first.number().unwrap_or(0.).max(0.) as usize;
@@ -380,6 +302,97 @@ impl<'a> Evaluator<'a, '_> {
                     .into());
             }
         })
+    }
+
+    fn builtin_range(
+        &mut self,
+        values: &[Value<'a>],
+        first: Value<'a>,
+        named: &Scope<'a>,
+        pos: usize,
+    ) -> EvalResult<'a, Value<'a>> {
+        let (start, end) = match values {
+            [a, b, ..] => (
+                a.number().unwrap_or(0.) as i64,
+                b.number().unwrap_or(0.) as i64,
+            ),
+            _ => (0, first.number().unwrap_or(0.) as i64),
+        };
+        let step = named.get("step").and_then(Value::number).unwrap_or(1.) as i64;
+        if step == 0 {
+            return Err(self.fail(pos, "Range step cannot be zero.").into());
+        }
+        let step_size = usize::try_from(step.unsigned_abs()).unwrap_or(usize::MAX);
+        let count = usize::try_from(start.abs_diff(end))
+            .unwrap_or(usize::MAX)
+            .div_ceil(step_size);
+        self.spend(count.saturating_mul(32), pos)?;
+        let numbers: Box<dyn Iterator<Item = i64>> = if step > 0 {
+            Box::new((start..end).step_by(step_size))
+        } else {
+            Box::new((end.saturating_add(1)..=start).rev().step_by(step_size))
+        };
+        Ok(Value::array(
+            numbers.map(|i| Value::Number(i as f64, "")).collect(),
+        ))
+    }
+
+    fn builtin_h(&mut self, first: Value<'a>, pos: usize) -> EvalResult<'a, Value<'a>> {
+        let (n, unit) = match first {
+            Value::Number(n, unit) => (n, unit),
+            Value::Builtin(ref word) if word == "auto" => (0., ""),
+            _ => (0., ""),
+        };
+        let em = match unit {
+            "em" | "fr" => n,
+            "pt" => n / 10.,
+            _ => 0.,
+        };
+        Ok(if em == 0. {
+            Value::None
+        } else {
+            let text = match em {
+                n if n < 0.25 => "\u{200a}".to_owned(),
+                n if n < 0.6 => "\u{2000}".to_owned(),
+                n if n < 1. => "\u{2000}\u{a0}".to_owned(),
+                n => {
+                    let count = n as usize;
+                    self.spend(count.saturating_mul(3), pos)?;
+                    weavon_data::concat2("\u{200a}", &"\u{2001}".repeat(count))
+                }
+            };
+            Value::Text(text.into())
+        })
+    }
+
+    fn builtin_read(&mut self, first: Value<'a>, pos: usize) -> EvalResult<'a, Value<'a>> {
+        let path = self.text(&first, pos)?;
+        if path.starts_with(['/', '@']) || path.split('/').any(|part| part == "..") {
+            return Err(self
+                .fail(pos, "The Typst read path is outside the permitted scope.")
+                .into());
+        }
+        let path = self.path.rsplit_once('/').map_or(path.clone(), |(dir, _)| {
+            weavon_data::concat3(dir, "/", &path)
+        });
+        if self.context.host().is_sandboxed() {
+            return Err(
+                weavon_core::Error::ResourceNotFound(weavon_core::shared::text_owned(path)).into(),
+            );
+        }
+        let limit = usize::try_from(self.context.limits.max_input_size)
+            .unwrap_or(usize::MAX)
+            .min(self.budget.expansion);
+        let bytes = self
+            .context
+            .read_file_limited(&path, limit)
+            .map_err(|e| self.fail(pos, &e.to_string()))?;
+        self.spend(bytes.len(), pos)?;
+        Ok(Value::Text(
+            String::from_utf8(bytes)
+                .map_err(|err| self.fail(pos, &err.to_string()))?
+                .into(),
+        ))
     }
 }
 

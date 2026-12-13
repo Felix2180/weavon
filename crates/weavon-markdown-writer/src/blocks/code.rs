@@ -105,7 +105,7 @@ impl W<'_> {
             if attr.id.is_empty() && attr.attributes.is_empty() && attr.classes.len() == 1 {
                 format!(" {}", attr.classes[0])
             } else {
-                format!(" {}", attr_text(&self.prefixed(attr)))
+                format!(" {}", self.attr_text(&self.prefixed(attr)))
             }
         } else {
             // A known language comes after a space. Another class is

@@ -40,7 +40,7 @@ pub(super) use box_rule::{
 };
 pub(super) use color::parse_color;
 use color::{parse_background_color, parse_background_shorthand};
-pub(super) use inline_style::{FontFamily, inline_style, is_generic_family};
+pub(super) use inline_style::{FamilyName, FontFamily, GenericFamily, inline_style};
 use inline_style::{apply_emphasis_shorthand, apply_emphasis_style, line_height, size};
 #[cfg(test)]
 use page_at_rule::parse_an_plus_b;
@@ -187,8 +187,8 @@ pub(super) struct Sheet {
 
 impl Sheet {
     /// The distinct family names that the `font-family` declarations of the
-    /// sheet name, in first-seen order. A CSS generic family and a CSS-wide
-    /// keyword name no installed font file and stay out.
+    /// sheet name, in first-seen order. A generic family or a CSS-wide
+    /// keyword names no installed font file and stays out.
     pub(super) fn font_family_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -241,13 +241,9 @@ fn remember_family(
     names: &mut Vec<String>,
     seen: &mut std::collections::HashSet<String>,
 ) {
-    for name in &family.names {
-        let key = name.trim().to_ascii_lowercase();
-        if key.is_empty() || is_generic_family(name) {
-            continue;
-        }
-        if seen.insert(key) {
-            names.push(name.clone());
+    for name in family.literals() {
+        if seen.insert(name.to_ascii_lowercase()) {
+            names.push(name.to_owned());
         }
     }
 }
@@ -1550,17 +1546,21 @@ mod tests {
     fn collects_the_distinct_font_family_names_of_the_sheet() {
         let sheet = parse_sheet(
             "body { font-family: \"Body Face\", serif } \
-             p { font-family: Para Face } \
-             h1 { font-family: BODY FACE } \
+             p { font-family: Para Face, \"serif\" } \
+             h1 { font-family: BODY FACE, sans-serif, inherit } \
              .note { font-family: Note Face } \
              @page { @top-left { font-family: Head Face } }",
         );
         assert_eq!(
             sheet.font_family_names(),
-            ["Body Face", "Para Face", "Note Face", "Head Face"]
+            ["Body Face", "Para Face", "serif", "Note Face", "Head Face"]
         );
-        assert!(is_generic_family("sans-serif"));
-        assert!(is_generic_family("inherit"));
-        assert!(!is_generic_family("Body Face"));
+        assert_eq!(
+            sheet.body.family.unwrap().names,
+            [
+                FamilyName::Literal("Body Face".into()),
+                FamilyName::Generic(GenericFamily::Serif)
+            ]
+        );
     }
 }

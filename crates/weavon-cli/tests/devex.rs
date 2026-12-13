@@ -190,8 +190,7 @@ fn completions_rejects_a_bad_shell_and_a_missing_shell() {
 #[test]
 fn compat_mode_reads_completions_as_an_input_file() {
     let work = Work::new("compat");
-    #[cfg_attr(not(unix), expect(unused_mut))]
-    let mut runs = vec![
+    let runs = [
         run(
             &work,
             &["--compat=pandoc-3.14", "completions", "bash"],
@@ -200,14 +199,12 @@ fn compat_mode_reads_completions_as_an_input_file() {
         run(&work, &["completions", "bash"], |command| {
             command.env("WEAVON_COMPAT", "pandoc-3.14");
         }),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        runs.push(run(&work, &["completions", "bash"], |command| {
+        #[cfg(unix)]
+        run(&work, &["completions", "bash"], |command| {
+            use std::os::unix::process::CommandExt;
             command.arg0("pandoc");
-        }));
-    }
+        }),
+    ];
     for result in runs {
         assert_eq!(result.code, 1, "{}", result.stderr);
         assert!(result.stdout.is_empty());
@@ -256,7 +253,9 @@ fn doctor_reports_the_pandoc_on_the_path() {
         command.env("PATH", &empty);
     });
     assert!(
-        text.stdout.contains("pandoc on path: not found\n  hint: "),
+        text.stdout.contains(
+            "pandoc on path: not found\n  hint: run weavon setup pandoc to turn drop-in mode on\n"
+        ),
         "{}",
         text.stdout
     );
@@ -282,7 +281,9 @@ fn doctor_reports_the_pandoc_on_the_path() {
         command.env("PATH", &linked);
     });
     assert!(
-        text.stdout.contains("(weavon, drop-in mode is on)"),
+        text.stdout.contains(
+            "(weavon, drop-in mode is on)\n  hint: run weavon setup pandoc --undo to turn drop-in mode off\n"
+        ),
         "{}",
         text.stdout
     );
@@ -299,6 +300,17 @@ fn doctor_reports_the_pandoc_on_the_path() {
         let report = doctor_json(&work, &other);
         assert_eq!(report["pandoc_is_weavon"], false);
         assert_eq!(report["pandoc_on_path"], fake.display().to_string());
+        let text = run(&work, &["doctor"], |command| {
+            command.env("PATH", &other);
+        });
+        assert!(
+            text.stdout.contains(&format!(
+                "{} (another program)\n  hint: run weavon setup pandoc to turn drop-in mode on\n",
+                fake.display()
+            )),
+            "{}",
+            text.stdout
+        );
     }
 }
 
@@ -321,7 +333,7 @@ fn native_help_leads_with_the_quick_start_and_compat_help_is_unchanged() {
         "  weavon notes.md -s -o notes.html",
         "  weavon notes.md -o notes.pdf",
         "  weavon build docs --output-dir site",
-        "  weavon setup --as-pandoc",
+        "  weavon setup pandoc",
         "    init         Write a starter weavon.yaml or project template\n",
         "    setup        Set up drop-in mode (weavon as pandoc) or fonts\n",
         "    completions  Print a shell completion script\n",
@@ -476,21 +488,38 @@ fn init_writes_in_a_new_folder_and_rejects_bad_arguments() {
 }
 
 #[cfg(unix)]
+fn pandoc_output(work: &Work, pandoc: &Path, args: &[&str], path: &Path) -> std::process::Output {
+    Command::new(pandoc)
+        .args(args)
+        .current_dir(&work.0)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", work.path(".home"))
+        .output()
+        .expect("pandoc runs")
+}
+
+#[cfg(unix)]
 #[test]
-fn setup_links_pandoc_and_unlinks_only_its_own_link() {
+fn setup_pandoc_links_and_undo_removes_the_link() {
     let work = Work::new("setup");
     let bin = work.path("bin");
+    let tools = work.path("tools");
     std::fs::create_dir_all(&bin).expect("the folder is made");
+    std::fs::create_dir_all(&tools).expect("the folder is made");
+    std::os::unix::fs::symlink(WEAVON, tools.join("weavon")).expect("the link is made");
     let pandoc = bin.join("pandoc");
+    let path = std::env::join_paths([&bin, &tools]).expect("a PATH");
     let on_path = |command: &mut Command| {
-        command.env("PATH", &bin);
+        command.env("PATH", &path);
     };
 
     let off = run(&work, &["setup"], on_path);
     assert_eq!(off.code, 0, "{}", off.stderr);
     assert!(
-        off.stdout
-            .contains("Drop-in mode is off. No pandoc is on the PATH.\n  Turn it on    weavon setup --as-pandoc\n"),
+        off.stdout.contains(
+            "Drop-in mode is off. No pandoc is on the PATH.\n  Turn it on    weavon setup pandoc\n"
+        ),
         "{}",
         off.stdout
     );
@@ -501,31 +530,52 @@ fn setup_links_pandoc_and_unlinks_only_its_own_link() {
     );
 
     let dir = bin.to_string_lossy().into_owned();
-    let linked = run(&work, &["setup", "--as-pandoc", "--dir", &dir], on_path);
+    let linked = run(&work, &["setup", "pandoc", "--dir", &dir], on_path);
     assert_eq!(linked.code, 0, "{}", linked.stderr);
     assert_eq!(
         linked.stdout,
         format!(
             "Created {}, which runs weavon as pandoc.\n\
              Drop-in mode is on. The command pandoc now runs Weavon in Pandoc {} mode.\n\
-             PDF note: 'pandoc notes.md -o notes.pdf' keeps Pandoc's pdflatex default; run 'weavon notes.md -o notes.pdf' to use the built-in PDF engine with no TeX.\n",
+             PDF note: 'pandoc notes.md -o notes.pdf' keeps Pandoc's pdflatex default; run 'weavon notes.md -o notes.pdf' to use the built-in PDF engine with no TeX.\n\
+             To undo, run 'weavon setup pandoc --undo --dir {dir}'.\n",
             pandoc.display(),
             weavon::PANDOC_VERSION
         )
     );
     assert_eq!(
         std::fs::read_link(&pandoc).expect("pandoc is a link"),
-        Path::new(WEAVON)
+        tools.join("weavon")
     );
-    let version = Command::new(&pandoc)
-        .arg("--version")
-        .output()
-        .expect("the link runs");
+    let version = pandoc_output(&work, &pandoc, &["--version"], &bin);
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
     assert!(
-        String::from_utf8_lossy(&version.stdout).starts_with("pandoc 3.14"),
-        "{version:?}"
+        version.starts_with(&format!("pandoc {}\nWeavon ", weavon::PANDOC_VERSION)),
+        "{version}"
     );
-    let again = run(&work, &["setup", "--as-pandoc", "--dir", &dir], on_path);
+
+    std::fs::write(
+        work.path("notes.md"),
+        "# Title\n\nSome *text*, a [link](https://example.org) and `code`.\n",
+    )
+    .expect("the file is written");
+    let html = ["-f", "markdown", "-t", "html", "notes.md"];
+    let through_link = pandoc_output(&work, &pandoc, &html, &bin);
+    let compat = Command::new(WEAVON)
+        .arg("--compat=pandoc")
+        .args(html)
+        .current_dir(&work.0)
+        .env_clear()
+        .output()
+        .expect("weavon runs");
+    assert!(through_link.status.success() && compat.status.success());
+    assert!(
+        String::from_utf8_lossy(&through_link.stdout).contains("<h1 id=\"title\">Title</h1>"),
+        "{through_link:?}"
+    );
+    assert_eq!(through_link.stdout, compat.stdout);
+
+    let again = run(&work, &["setup", "pandoc", "--dir", &dir], on_path);
     assert_eq!(again.code, 0, "{}", again.stderr);
     assert!(
         again
@@ -536,80 +586,164 @@ fn setup_links_pandoc_and_unlinks_only_its_own_link() {
     let on = run(&work, &["setup"], on_path);
     assert!(
         on.stdout.contains(&format!(
-            "Drop-in mode is on. The pandoc at {} runs weavon.\n  Turn it off   weavon setup --unlink --dir ",
+            "Drop-in mode is on. The pandoc at {} runs weavon.\n  Turn it off   weavon setup pandoc --undo\n",
             pandoc.display()
         )),
         "{}",
         on.stdout
     );
 
-    let removed = run(&work, &["setup", "--unlink", "--dir", &dir], on_path);
+    let removed = run(
+        &work,
+        &["setup", "pandoc", "--undo", "--dir", &dir],
+        on_path,
+    );
     assert_eq!(removed.code, 0, "{}", removed.stderr);
     assert_eq!(
         removed.stdout,
         format!(
-            "Removed {}. Drop-in mode is off in {dir}.\n",
+            "Removed {}. Drop-in mode is off in {dir}.\n\
+             Drop-in mode is off. No pandoc is on the PATH.\n",
             pandoc.display()
         )
     );
     assert!(std::fs::symlink_metadata(&pandoc).is_err());
-    let nothing = run(&work, &["setup", "--unlink", "--dir", &dir], on_path);
+    let nothing = run(&work, &["setup", "pandoc", "--undo"], on_path);
     assert_eq!(nothing.code, 0);
     assert_eq!(
         nothing.stdout,
-        format!("{dir} has no pandoc link. Nothing changed.\n")
+        "Found no pandoc link to weavon. Nothing changed.\n\
+         Drop-in mode is off. No pandoc is on the PATH.\n"
     );
+
+    let old_link = run(&work, &["setup", "--as-pandoc", "--dir", &dir], on_path);
+    assert_eq!(old_link.code, 0, "{}", old_link.stderr);
+    assert!(std::fs::read_link(&pandoc).is_ok());
+    let old_unlink = run(&work, &["setup", "--unlink", "--dir", &dir], on_path);
+    assert_eq!(old_unlink.code, 0, "{}", old_unlink.stderr);
+    assert!(std::fs::symlink_metadata(&pandoc).is_err());
 }
 
 #[cfg(unix)]
 #[test]
-fn setup_never_replaces_another_pandoc_without_force() {
+fn setup_pandoc_saves_another_pandoc_and_undo_restores_its_bytes() {
     use std::os::unix::fs::PermissionsExt;
     let work = Work::new("setup-other");
     let bin = work.path("bin");
     std::fs::create_dir_all(&bin).expect("the folder is made");
+    std::os::unix::fs::symlink(WEAVON, bin.join("weavon")).expect("the link is made");
     let pandoc = bin.join("pandoc");
-    let upstream = "#!/bin/sh\necho pandoc 3.13\n";
+    let saved = bin.join("pandoc.weavon-saved");
+    let upstream = b"#!/bin/sh\necho pandoc 3.14 from the fixture\n";
     std::fs::write(&pandoc, upstream).expect("the file is written");
     std::fs::set_permissions(&pandoc, std::fs::Permissions::from_mode(0o755))
         .expect("the mode is set");
-    let dir = bin.to_string_lossy().into_owned();
     let on_path = |command: &mut Command| {
         command.env("PATH", &bin);
+    };
+    let kept = |what: &str| {
+        assert_eq!(
+            std::fs::read(&pandoc).expect("the file is read"),
+            upstream,
+            "{what}"
+        );
+        let mode = std::fs::metadata(&pandoc)
+            .expect("the file exists")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755, "{what}");
+        assert!(std::fs::symlink_metadata(&saved).is_err(), "{what}");
+        let version = pandoc_output(&work, &pandoc, &["--version"], &bin);
+        assert_eq!(version.stdout, b"pandoc 3.14 from the fixture\n", "{what}");
     };
 
     let status = run(&work, &["setup"], on_path);
     assert!(
         status.stdout.contains(&format!(
-            "Drop-in mode is off. The pandoc at {} is another program.\n",
+            "Drop-in mode is off. The pandoc at {} is another program.\n  Turn it on    weavon setup pandoc\n",
             pandoc.display()
         )),
         "{}",
         status.stdout
     );
 
-    let refused = run(&work, &["setup", "--as-pandoc", "--dir", &dir], on_path);
-    assert_eq!(refused.code, 4);
-    assert!(refused.stdout.is_empty());
+    let linked = run(&work, &["setup", "pandoc"], on_path);
+    assert_eq!(linked.code, 0, "{}", linked.stderr);
+    assert!(
+        linked.stdout.starts_with(&format!(
+            "Saved the old {} as {}.\nCreated {}, which runs weavon as pandoc.\nDrop-in mode is on.",
+            pandoc.display(),
+            saved.display(),
+            pandoc.display()
+        )),
+        "{}",
+        linked.stdout
+    );
+    assert!(
+        linked
+            .stdout
+            .ends_with("To undo, run 'weavon setup pandoc --undo'.\n"),
+        "{}",
+        linked.stdout
+    );
     assert_eq!(
-        refused.stderr,
+        std::fs::read_link(&pandoc).expect("pandoc is a link"),
+        Path::new("weavon")
+    );
+    assert_eq!(std::fs::read(&saved).expect("the file is read"), upstream);
+    let version = pandoc_output(&work, &pandoc, &["--version"], &bin);
+    assert!(
+        String::from_utf8_lossy(&version.stdout).contains("\nWeavon "),
+        "{version:?}"
+    );
+
+    let undone = run(&work, &["setup", "pandoc", "--undo"], on_path);
+    assert_eq!(undone.code, 0, "{}", undone.stderr);
+    assert_eq!(
+        undone.stdout,
         format!(
-            "weavon setup: {} is another program, so weavon setup left it in place.\n\
-             Use --force to replace it, or --dir DIR to make the link in another folder.\n",
+            "Restored {} from {}.\nDrop-in mode is off. The command pandoc now runs {}.\n",
+            pandoc.display(),
+            saved.display(),
             pandoc.display()
         )
     );
-    let kept = run(&work, &["setup", "--unlink", "--dir", &dir], on_path);
-    assert_eq!(kept.code, 4);
+    kept("after setup pandoc --undo");
+    let again = run(&work, &["setup", "pandoc", "--undo"], on_path);
+    assert_eq!(again.code, 0, "{}", again.stderr);
     assert!(
-        kept.stderr.contains("is another program"),
+        again
+            .stdout
+            .starts_with("Found no pandoc link to weavon. Nothing changed.\n"),
         "{}",
-        kept.stderr
+        again.stdout
     );
-    assert_eq!(
-        std::fs::read_to_string(&pandoc).expect("the file is read"),
-        upstream
+    kept("after a second undo");
+
+    let dir = bin.to_string_lossy().into_owned();
+    let old_refused = run(&work, &["setup", "--as-pandoc"], on_path);
+    assert_eq!(old_refused.code, 4);
+    assert!(old_refused.stdout.is_empty());
+    assert!(
+        old_refused.stderr.starts_with(&format!(
+            "weavon setup: {} is another program, so weavon setup left it in place.\n\
+             Run 'weavon setup pandoc --dir {dir}' to move it to pandoc.weavon-saved and make the link.\n",
+            pandoc.display()
+        )),
+        "{}",
+        old_refused.stderr
     );
+    kept("after --as-pandoc without --force");
+    let unlink_refused = run(&work, &["setup", "--unlink"], on_path);
+    assert_eq!(unlink_refused.code, 4);
+    assert!(
+        unlink_refused
+            .stderr
+            .contains("is another program, so weavon setup left it in place."),
+        "{}",
+        unlink_refused.stderr
+    );
+    kept("after --unlink on another program");
 
     let forced = run(
         &work,
@@ -617,18 +751,210 @@ fn setup_never_replaces_another_pandoc_without_force() {
         on_path,
     );
     assert_eq!(forced.code, 0, "{}", forced.stderr);
-    assert_eq!(
-        std::fs::read_link(&pandoc).expect("pandoc is a link"),
-        Path::new(WEAVON)
+    assert_eq!(std::fs::read(&saved).expect("the file is read"), upstream);
+    let unlinked = run(&work, &["setup", "--unlink"], on_path);
+    assert_eq!(unlinked.code, 0, "{}", unlinked.stderr);
+    kept("after the old spellings");
+
+    std::fs::write(&saved, "another saved file").expect("the file is written");
+    let refused = run(&work, &["setup", "pandoc"], on_path);
+    assert_eq!(refused.code, 4);
+    assert!(refused.stdout.is_empty());
+    assert!(
+        refused
+            .stderr
+            .contains("then run 'weavon setup pandoc' again."),
+        "{}",
+        refused.stderr
     );
+    assert_eq!(std::fs::read(&pandoc).expect("the file is read"), upstream);
+    assert_eq!(
+        std::fs::read(&saved).expect("the file is read"),
+        b"another saved file"
+    );
+    std::fs::remove_file(&saved).expect("the file is removed");
 
     let stale = work.path("stale");
     std::fs::create_dir_all(&stale).expect("the folder is made");
     std::os::unix::fs::symlink("/removed/weavon", stale.join("pandoc")).expect("the link is made");
     let stale_dir = stale.to_string_lossy().into_owned();
-    let cleaned = run(&work, &["setup", "--unlink", "--dir", &stale_dir], on_path);
+    let cleaned = run(
+        &work,
+        &["setup", "pandoc", "--undo", "--dir", &stale_dir],
+        on_path,
+    );
     assert_eq!(cleaned.code, 0, "{}", cleaned.stderr);
     assert!(std::fs::symlink_metadata(stale.join("pandoc")).is_err());
+    kept("after an undo in another folder");
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_as_pandoc_keeps_its_old_folder_and_leaves_another_pandoc_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new("setup-old");
+    let first = work.path("first");
+    let tools = work.path("tools");
+    std::fs::create_dir_all(&first).expect("the folder is made");
+    std::fs::create_dir_all(&tools).expect("the folder is made");
+    std::os::unix::fs::symlink(WEAVON, tools.join("weavon")).expect("the link is made");
+    let other = first.join("pandoc");
+    let script = b"#!/bin/sh\necho pandoc 3.13\n";
+    std::fs::write(&other, script).expect("the file is written");
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755))
+        .expect("the mode is set");
+    let path = std::env::join_paths([&first, &tools]).expect("a PATH");
+    let on_path = |command: &mut Command| {
+        command.env("PATH", &path);
+    };
+    let link = tools.join("pandoc");
+    let untouched = |what: &str| {
+        assert_eq!(
+            std::fs::read(&other).expect("the file is read"),
+            script,
+            "{what}"
+        );
+        assert!(
+            std::fs::symlink_metadata(first.join("pandoc.weavon-saved")).is_err(),
+            "{what}"
+        );
+    };
+
+    let linked = run(&work, &["setup", "--as-pandoc"], on_path);
+    assert_eq!(linked.code, 0, "{}", linked.stderr);
+    assert_eq!(
+        std::fs::read_link(&link).expect("pandoc is a link"),
+        Path::new("weavon")
+    );
+    assert!(
+        linked
+            .stdout
+            .contains(&format!("The PATH finds {} first.", other.display())),
+        "{}",
+        linked.stdout
+    );
+    assert!(
+        linked.stdout.ends_with(&format!(
+            "To undo, run 'weavon setup pandoc --undo --dir {}'.\n",
+            tools.display()
+        )),
+        "{}",
+        linked.stdout
+    );
+    untouched("after --as-pandoc");
+
+    let second = run(&work, &["setup", "--as-pandoc"], on_path);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert!(
+        second.stdout.starts_with(&format!(
+            "{} already runs weavon. Nothing changed.\n",
+            link.display()
+        )),
+        "{}",
+        second.stdout
+    );
+
+    let unlinked = run(&work, &["setup", "--unlink"], on_path);
+    assert_eq!(unlinked.code, 0, "{}", unlinked.stderr);
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    let again = run(&work, &["setup", "--unlink"], on_path);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert!(
+        again.stdout.starts_with(&format!(
+            "{} has no pandoc link. Nothing changed.\n",
+            tools.display()
+        )),
+        "{}",
+        again.stdout
+    );
+    untouched("after --unlink");
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_unlink_makes_no_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new("setup-unlink-folder");
+    let tools = work.path("tools");
+    std::fs::create_dir_all(&tools).expect("the folder is made");
+    std::os::unix::fs::symlink(WEAVON, tools.join("weavon")).expect("the link is made");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    };
+    set_mode(0o555);
+    let probe = tools.join(".probe");
+    let writable = std::fs::write(&probe, "").is_ok();
+    let unlinked = run(&work, &["setup", "--unlink"], |command| {
+        command.env("PATH", &tools);
+    });
+    set_mode(0o755);
+    if writable {
+        return;
+    }
+    assert_eq!(unlinked.code, 0, "{}", unlinked.stderr);
+    let user_bin = work.path(".home").join(".local").join("bin");
+    assert!(
+        unlinked.stdout.starts_with(&format!(
+            "{} has no pandoc link. Nothing changed.\n",
+            user_bin.display()
+        )),
+        "{}",
+        unlinked.stdout
+    );
+    assert!(std::fs::symlink_metadata(&user_bin).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_pandoc_trusts_no_relative_path_entry_and_no_copy_of_weavon() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new("setup-untrusted");
+    let untrusted = work.path("untrusted");
+    let copies = work.path("copies");
+    let tools = work.path("tools");
+    let out = work.path("out");
+    for dir in [&untrusted, &copies, &tools, &out] {
+        std::fs::create_dir_all(dir).expect("the folder is made");
+    }
+    for dir in [&untrusted, &copies] {
+        let copy = dir.join("weavon");
+        std::fs::hard_link(WEAVON, &copy)
+            .or_else(|_| std::fs::copy(WEAVON, &copy).map(|_| ()))
+            .expect("the copy is made");
+    }
+    std::os::unix::fs::symlink(WEAVON, tools.join("weavon")).expect("the link is made");
+    let other = untrusted.join("pandoc");
+    let script = b"#!/bin/sh\necho pandoc 3.13\n";
+    std::fs::write(&other, script).expect("the file is written");
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755))
+        .expect("the mode is set");
+
+    let relative_first = format!(".:{}", tools.display());
+    let made = run(&work, &["setup", "pandoc"], |command| {
+        command.current_dir(&untrusted).env("PATH", &relative_first);
+    });
+    assert_eq!(made.code, 0, "{}", made.stderr);
+    assert_eq!(
+        std::fs::read_link(tools.join("pandoc")).expect("pandoc is a link"),
+        Path::new("weavon")
+    );
+    assert_eq!(std::fs::read(&other).expect("the file is read"), script);
+    assert!(std::fs::symlink_metadata(untrusted.join("pandoc.weavon-saved")).is_err());
+
+    let copy_first = std::env::join_paths([&copies, &tools]).expect("a PATH");
+    let out_dir = out.to_string_lossy().into_owned();
+    let linked = run(&work, &["setup", "pandoc", "--dir", &out_dir], |command| {
+        command.env("PATH", &copy_first);
+    });
+    assert_eq!(linked.code, 0, "{}", linked.stderr);
+    let target = std::fs::read_link(out.join("pandoc")).expect("pandoc is a link");
+    assert_eq!(
+        std::fs::canonicalize(&target).expect("the target exists"),
+        std::fs::canonicalize(WEAVON).expect("weavon exists"),
+        "{}",
+        target.display()
+    );
 }
 
 #[test]
@@ -637,15 +963,27 @@ fn setup_rejects_conflicting_options() {
     for (args, message) in [
         (
             &["setup", "--as-pandoc", "--unlink"][..],
-            "weavon setup: use only one of --as-pandoc, --unlink, or --fonts.",
+            "weavon setup: use only one of pandoc, --fonts, --as-pandoc, or --unlink.",
         ),
         (
-            &["setup", "--unlink", "--force"][..],
+            &["setup", "pandoc", "--fonts", "cjk"][..],
+            "weavon setup: use only one of pandoc, --fonts, --as-pandoc, or --unlink.",
+        ),
+        (
+            &["setup", "--undo"][..],
+            "weavon setup: --undo works only with pandoc. Run 'weavon setup pandoc --undo'.",
+        ),
+        (
+            &["setup", "pandoc", "--force"][..],
             "weavon setup: --force works only with --as-pandoc or --fonts.",
         ),
         (
             &["setup", "--dir", "x"][..],
-            "weavon setup: --dir works only with --as-pandoc, --unlink, or --fonts.",
+            "weavon setup: --dir works only with pandoc or --fonts.",
+        ),
+        (
+            &["setup", "pandocs"][..],
+            "weavon setup: unexpected argument 'pandocs'.",
         ),
     ] {
         let result = run(&work, args, |_| {});
@@ -655,7 +993,7 @@ fn setup_rejects_conflicting_options() {
     let help = run(&work, &["setup", "-h"], |_| {});
     assert_eq!(help.code, 0);
     assert!(help.stdout.starts_with(
-        "Usage: weavon setup [--as-pandoc | --unlink | --fonts PACK] [--from DIR] [--dir DIR] [--force]\n"
+        "Usage: weavon setup [pandoc [--undo] | --fonts PACK] [--from DIR] [--dir DIR] [--force]\n"
     ));
 }
 

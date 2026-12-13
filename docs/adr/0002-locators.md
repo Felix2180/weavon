@@ -73,7 +73,7 @@ Today, on `origin/main`, no command prints or reads a locator. `weavon chunk` an
 14. `hNUMBER` matches the number that a heading or a clause shows in the document. It does not match the same text in body text. `NUMBER` has ASCII digits and dots only. Each part between two dots starts at 1 and has no leading zero.
 15. Weavon compares a number part by part, as integers. So `h2.10` matches the clause 2.10 and not the clause 2.1. A dot at the end of the shown number does not count. For example, a heading that shows "4.2." has the locator `h4.2`. A locator that ends with a dot is an error.
 16. A heading that shows no number, or a number with letters (for example "A.1" or "IV"), has no `hNUMBER` locator. Its locator is `bM`, or `pN/bM` on a format with fixed pages.
-17. The section of a heading is the heading and the content under it, up to the next heading of the same level or a higher level. For example, `h4` holds the clauses 4.1 and 4.2, and it stops at heading 5.
+17. The section of a heading is the heading and the content under it, up to the next heading of the same level or a higher level. For example, when the headings 4, 4.1, 4.2 and 5 have the levels 1, 2, 2 and 1, `h4` holds the clauses 4.1 and 4.2, and it stops at heading 5.
 18. When a number matches two or more headings, Weavon refuses the locator. The error message lists the `bM` locator of each candidate, or the `pN/bM` locator on a format with fixed pages. For example, a contract with the clause 1.1 in the body and a clause 1.1 in a schedule gives two candidates.
 
 ### Cell ranges

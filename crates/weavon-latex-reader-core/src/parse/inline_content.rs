@@ -11,6 +11,7 @@ use fast_run::{FastRun, LastInline};
 pub use plain_scan::push_extracting_spaces_from;
 use plain_scan::{coalesce_plain_text, is_plain_other_payload, try_fast_inline_cmd};
 pub use symbols::letter_symbol;
+pub use words::{URL_ESCAPES, unescape};
 
 impl<'a, 'c> Parser<'a, 'c> {
     pub fn inlines(&mut self, until: Until) -> R<Inlines> {
@@ -38,12 +39,34 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn inlines_into_inner(&mut self, out: &mut Inlines, until: Until, trim_leading: bool) -> R<()> {
+        let paragraph = matches!(until, Until::Paragraph);
+        let outer_trials = if paragraph {
+            std::mem::take(&mut self.group_trials)
+        } else {
+            Vec::new()
+        };
         let mut open_quotes: Vec<(QuoteType, Inlines, usize)> = Vec::new();
         let result = self.inlines_into_loop(out, &mut open_quotes, until, trim_leading);
         if !matches!(result, Err(Stop::TooDeep)) {
             self.flush_open_quotes(out, &mut open_quotes);
         }
+        if paragraph {
+            self.end_group_trials();
+            self.group_trials = outer_trials;
+        }
         result
+    }
+
+    /// Pandoc first tries to read a group word as a group up to the end of
+    /// the paragraph. The failed try keeps its messages, so the messages
+    /// after the word come one more time before the messages of the word.
+    pub fn end_group_trials(&mut self) {
+        while let Some(word) = self.group_trials.pop() {
+            let after = self.context.release_messages();
+            for message in after.clone().into_iter().chain(word).chain(after) {
+                self.context.report(message);
+            }
+        }
     }
 
     fn flush_open_quotes(
@@ -136,6 +159,15 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
             }
             match (until, kind) {
+                (Until::Paragraph | Until::Quote(_), Kind::Open | Kind::Close)
+                    if !self.native_features && self.raw_group_word_ahead(kind) =>
+                {
+                    let out = open_quotes
+                        .last_mut()
+                        .map_or(&mut *root_out, |(_, buf, _)| buf);
+                    self.raw_group_word(out)?;
+                    continue;
+                }
                 (
                     Until::Close | Until::Argument | Until::Quote(_) | Until::Bracket,
                     Kind::Close,
@@ -144,7 +176,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 (Until::Bracket, Kind::Other(']')) => break,
                 (Until::Paragraph, Kind::Close) if self.depth == self.top_depth => {
-                    return Err(self.unexpected());
+                    if !self.native_features && !self.peek_raw().is_some_and(Tok::is_group_word) {
+                        return Err(self.unexpected());
+                    }
+                    self.bump();
+                    continue;
                 }
                 (Until::Paragraph, Kind::Close) => break,
                 (Until::Paragraph | Until::Quote(_), Kind::Par) => break,
@@ -153,6 +189,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                         self.flush_open_quotes(root_out, open_quotes);
                     }
                     if let Some(tok) = self.bump() {
+                        if self.native_features {
+                            root_out.push(Inline::SoftBreak);
+                            continue;
+                        }
                         let text = self.tok_text(&tok);
                         if text == "\\par" {
                             self.skip_word_spaces();
@@ -163,6 +203,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                             self.stop_at(line + 2, 1, "unexpected ()")?;
                         }
                     }
+                    continue;
+                }
+                (_, Kind::Open) if self.unclosed_group_word_ahead() => {
+                    self.bump();
                     continue;
                 }
                 (Until::Paragraph | Until::Quote(_), Kind::Open)
@@ -176,6 +220,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         let name = source.strip_prefix('\\').unwrap_or(&source);
                         if matches!(until, Until::Paragraph | Until::Quote(_))
                             && self.starts_block(name)
+                            || self.native_group_ends_at(name, until)
                         {
                             break;
                         }
@@ -291,7 +336,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             if self.word_bytes_cannot_expand(source.as_bytes()) {
                 self.round(rounds)?;
                 let name = source.strip_prefix('\\').unwrap_or(source);
-                if matches!(until, Until::Paragraph | Until::Quote(_)) && self.starts_block(name) {
+                if matches!(until, Until::Paragraph | Until::Quote(_)) && self.starts_block(name)
+                    || self.native_group_ends_at(name, until)
+                {
                     return Ok(LoopStep::Break);
                 }
                 self.inline_word(tok, source, name, out, effective_until)?;
@@ -393,6 +440,135 @@ impl<'a, 'c> Parser<'a, 'c> {
         (self.cold.is_active_definition)(self, name)
     }
 
+    /// True when the next token is a group word that Pandoc reads as a
+    /// command in a paragraph. Each close is such a word. An open is such a
+    /// word when its group does not close, holds a block, or holds a
+    /// declaration such as `\bf`.
+    pub fn raw_group_word_ahead(&self, kind: Kind) -> bool {
+        if !self.peek_raw().is_some_and(Tok::is_group_word) {
+            return false;
+        }
+        if kind == Kind::Close {
+            return true;
+        }
+        if self.group_word_unclosed_in_input() {
+            return self
+                .group_close_in_expansion()
+                .is_none_or(|declaration| declaration);
+        }
+        (self.cold.group_holds_block)(self) || self.group_holds_declaration()
+    }
+
+    /// For a group word ahead that no token of the input closes: `Some`
+    /// when a macro in its paragraph expands to the group word that closes
+    /// it, because Pandoc expands macros while it reads a group. The value
+    /// is true when the group holds a declaration such as `\bf`. The scan
+    /// reads the body of each macro in place of its name, and the arguments
+    /// after it as input.
+    pub fn group_close_in_expansion(&self) -> Option<bool> {
+        if self.macros.is_empty() || !self.extensions.contains(Extension::LatexMacros) {
+            return None;
+        }
+        let budget = EXPANSION_SCANS_PER_TOKEN * self.input_tokens + BASE_EXPANSION_SCANS;
+        let mut bodies: Vec<std::slice::Iter<'_, Tok>> = Vec::new();
+        let mut input = self.scan();
+        let mut nesting = 0usize;
+        let mut declaration = false;
+        loop {
+            let scans = self.expansion_scans.get();
+            if scans >= budget {
+                return None;
+            }
+            self.expansion_scans.set(scans + 1);
+            let tok = match bodies.last_mut() {
+                Some(body) => match body.next() {
+                    Some(tok) => tok,
+                    None => {
+                        bodies.pop();
+                        continue;
+                    }
+                },
+                None => input.next()?,
+            };
+            match self.group_kind(tok) {
+                Kind::Open => nesting += 1,
+                Kind::Close if nesting == 1 => return Some(declaration),
+                Kind::Close => nesting = nesting.saturating_sub(1),
+                Kind::Par => return None,
+                Kind::Word => {
+                    let name = self.tok_word(tok)?;
+                    match self.macros.get(name) {
+                        Some(definition) if !tok.frozen => {
+                            if bodies.len() == MAX_BODY_DEPTH {
+                                return None;
+                            }
+                            bodies.push(definition.body.iter());
+                        }
+                        _ if matches!(name, "begin" | "end")
+                            || self.fast_is_latex_block_only(name) =>
+                        {
+                            return None;
+                        }
+                        _ => declaration |= nesting == 1 && is_declaration(name),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// True when the group that the next token opens holds a declaration
+    /// such as `\bf` outside its inner groups. In Pandoc, the declaration
+    /// reads on past the group word that closes the group.
+    fn group_holds_declaration(&self) -> bool {
+        let mut nesting = 0usize;
+        for tok in self.scan().skip(1) {
+            match self.group_kind(tok) {
+                Kind::Open => nesting += 1,
+                Kind::Close if nesting == 0 => return false,
+                Kind::Close => nesting -= 1,
+                Kind::Word if nesting == 0 && self.tok_word(tok).is_some_and(is_declaration) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The kind of a token when Pandoc matches groups. In compatibility
+    /// mode, a `\bgroup` or an `\egroup` that no expansion marked yet is an
+    /// open or a close.
+    pub fn group_kind(&self, tok: &Tok) -> Kind {
+        match tok.kind() {
+            Kind::Word if !self.native_features => match self.tok_word(tok) {
+                Some("bgroup") => Kind::Open,
+                Some("egroup") => Kind::Close,
+                _ => Kind::Word,
+            },
+            kind => kind,
+        }
+    }
+
+    /// Reads a group word as an unknown command, as Pandoc does when the
+    /// word opens or closes no group of the paragraph.
+    pub fn raw_group_word(&mut self, out: &mut Inlines) -> R<()> {
+        let Some(tok) = self.bump() else {
+            return Ok(());
+        };
+        self.skip_overlay(true);
+        let source = self.tok_text_cow(&tok);
+        if tok.kind() == Kind::Close {
+            return self.unknown_inline(&source, out);
+        }
+        self.context.hold_messages();
+        let result = self.unknown_inline(&source, out);
+        let word = self.context.release_messages();
+        self.group_trials.push(word);
+        self.context.hold_messages();
+        result
+    }
+
     fn starts_block(&self, name: &str) -> bool {
         match name {
             "begin" => self
@@ -415,6 +591,27 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .is_some_and(|tok| tok.kind() == Kind::Open)
     }
 }
+
+/// True for a declaration such as `\bf` that in Pandoc reads the rest of
+/// the paragraph, also a group word that closes its group.
+pub fn is_declaration(name: &str) -> bool {
+    matches!(
+        name,
+        "em" | "it"
+            | "itshape"
+            | "sl"
+            | "slshape"
+            | "bf"
+            | "bfseries"
+            | "scshape"
+            | "tt"
+            | "ttfamily"
+    )
+}
+
+/// The deepest chain of macro bodies that
+/// [`Parser::group_close_in_expansion`] reads.
+const MAX_BODY_DEPTH: usize = 64;
 
 #[derive(Clone, Copy)]
 enum LoopStep {

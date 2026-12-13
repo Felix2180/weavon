@@ -10,7 +10,7 @@ use weavon_yaml::{Kind, Mark, Node, Style, Value, YamlError};
 use crate::settings::VarJson;
 
 /// The accessors that the decoders of the program use.
-pub trait NodeExt {
+pub(crate) trait NodeExt {
     /// The position of the node.
     fn mark(&self) -> Mark;
     /// The source text of a scalar, for a mapping key or a name.
@@ -215,7 +215,7 @@ fn json_value_to_node(value: weavon::ast::json::JsonValue<'_>) -> Node {
 /// Parses a JSON text into a node: keys stay in source order, the first of
 /// two equal keys wins, and number lexemes keep full precision. Syntax errors
 /// use the Aeson text.
-pub fn parse_json(text: &str) -> Result<Node, String> {
+pub(crate) fn parse_json(text: &str) -> Result<Node, String> {
     use weavon::ast::json::{DEFAULT_MAX_DEPTH, parse_value};
     let tape = parse_value(text, DEFAULT_MAX_DEPTH).map_err(|error| error.to_string())?;
     Ok(json_value_to_node(tape.root()))
@@ -225,7 +225,7 @@ pub fn parse_json(text: &str) -> Result<Node, String> {
 /// give, as the YAML specification (section 5.2) detects it: UTF-32 and
 /// UTF-16 in both byte orders, with or without a byte order mark, else UTF-8
 /// (see [`utf8_text`]). An invalid UTF-16 or UTF-32 sequence becomes U+FFFD.
-pub fn decode_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, YamlError> {
+pub(crate) fn decode_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, YamlError> {
     use std::borrow::Cow;
     let units = |data: &[u8], size: usize, big: bool| -> Vec<u32> {
         data.chunks(size)
@@ -271,7 +271,7 @@ pub fn decode_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, YamlError>
 
 /// Returns the text of a YAML file, or the error of Pandoc at the first byte
 /// that is not UTF-8. The error shows the line up to that byte.
-pub fn utf8_text(bytes: &[u8]) -> Result<&str, YamlError> {
+pub(crate) fn utf8_text(bytes: &[u8]) -> Result<&str, YamlError> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     std::str::from_utf8(bytes).map_err(|error| {
         let valid = std::str::from_utf8(bytes.get(..error.valid_up_to()).unwrap_or_default())

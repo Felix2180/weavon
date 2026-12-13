@@ -16,7 +16,9 @@ use weavon_ast::{
     Attr, Block, Citation, CitationMode, Inline, MathType, Meta, MetaValue, Pandoc, QuoteType, Text,
 };
 use weavon_core::shared::{stringify_meta, text_from, text_owned};
-use weavon_core::{Context, Error, Reader, ReaderOptions, Result, Sources, Writer, WriterOptions};
+use weavon_core::{
+    Context, Error, FormatId, Reader, ReaderOptions, Result, Sources, Writer, WriterOptions,
+};
 
 use crate::haskell;
 use crate::json::{self, DecodeError, Json};
@@ -25,12 +27,12 @@ use crate::reference::{self, Date, DateParts, JsonOut, Name, ReadError, Referenc
 
 /// Returns the reader when the format name is `csljson`.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "csljson").then(|| Reader::Text(Arc::new(read)))
+    (format == FormatId::Csljson).then(|| Reader::Text(Arc::new(read)))
 }
 
 /// Returns the writer when the format name is `csljson`.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "csljson").then(|| Writer::Text(Arc::new(write)))
+    (format == FormatId::Csljson).then(|| Writer::Text(Arc::new(write)))
 }
 
 const TOO_DEEP: &str = "the CSL JSON input is nested too deeply";

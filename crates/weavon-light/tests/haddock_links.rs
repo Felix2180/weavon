@@ -20,9 +20,13 @@ fn write(block: Block) -> TestResult<String> {
 }
 
 fn link(label: &str, url: &str) -> Block {
+    link_with(vec![Inline::Str(label.into())], url)
+}
+
+fn link_with(label: Vec<Inline>, url: &str) -> Block {
     Block::Para(vec![Inline::link(
         Attr::default(),
-        vec![Inline::Str(label.into())],
+        label,
         Target::new(url, ""),
     )])
 }
@@ -40,6 +44,37 @@ fn haddock_writer_drops_the_label_only_of_a_uri_like_pandoc() -> TestResult {
         (link("http://a.b", "http://a.b"), "<http://a.b>\n"),
         (link("urn:a", "urn:a"), "<urn:a>\n"),
         (link("a", "http://a.b"), "<http://a.b a>\n"),
+        (
+            link("mailto:a b", "mailto:a b"),
+            "<mailto:a b mailto:a b>\n",
+        ),
+        (link("mailto:a b", "mailto:a%20b"), "<mailto:a%20b>\n"),
+        (link("http://a b", "http://a%20b"), "<http://a%20b>\n"),
+        (
+            link("http://a.b/%zz", "http://a.b/%zz"),
+            "<http://a.b/%zz http:\\/\\/a.b\\/%zz>\n",
+        ),
+        (
+            link("http://a.b/#a#b", "http://a.b/#a#b"),
+            "<http://a.b/#a#b http:\\/\\/a.b\\/#a#b>\n",
+        ),
+        (
+            link_with(
+                vec![Inline::Str("http:".into()), Inline::Str("//a.b".into())],
+                "http://a.b",
+            ),
+            "<http://a.b http:\\/\\/a.b>\n",
+        ),
+        (
+            link_with(
+                vec![Inline::Span(Box::new((
+                    Attr::default(),
+                    vec![Inline::Str("http://a.b".into())],
+                )))],
+                "http://a.b",
+            ),
+            "<http://a.b http:\\/\\/a.b>\n",
+        ),
     ];
     for (block, expected) in cases {
         assert_eq!(write(block)?, expected);

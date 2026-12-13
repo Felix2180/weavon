@@ -91,7 +91,7 @@ fn xlsx_charges_decoded_shared_string_for_each_reference() {
 fn xlsx_on_two_mib_stack() {
     on_small_stack(|| {
         let mut context = Context::pure();
-        context.limits = Limits::restricted();
+        context.set_conversion_limits(ConversionLimits::restricted());
         context.limits.max_nesting_depth = 2100;
         let deep = |depth| {
             format!(

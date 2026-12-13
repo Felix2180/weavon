@@ -25,9 +25,10 @@
 //! assert_eq!(edits, [Edit::Same, Edit::Old, Edit::Same, Edit::New]);
 //! ```
 
-use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 use std::mem::discriminant;
 
 use crate::walk::{Visitor, Walkable};
@@ -225,6 +226,9 @@ pub enum NoteBodies {
 pub struct KeyHasher {
     hasher: DefaultHasher,
     notes: NoteBodies,
+    /// The hashes of the blocks hashed so far, by address, for a
+    /// [`BlockHashes`].
+    memo: Option<HashMap<usize, u64>>,
 }
 
 impl KeyHasher {
@@ -233,7 +237,66 @@ impl KeyHasher {
         Self {
             hasher: DefaultHasher::new(),
             notes,
+            memo: None,
         }
+    }
+
+    /// Adds the hash that `add` gives `block`. With a memo, `add` runs once
+    /// for each block.
+    fn block(&mut self, block: &Block, add: impl FnOnce(&mut Self)) {
+        let Some(mut memo) = self.memo.take() else {
+            add(self);
+            return;
+        };
+        let address = std::ptr::from_ref(block).addr();
+        let hash = if let Some(&hash) = memo.get(&address) {
+            hash
+        } else {
+            let mut inner = KeyHasher {
+                hasher: DefaultHasher::new(),
+                notes: self.notes,
+                memo: Some(memo),
+            };
+            add(&mut inner);
+            let hash = inner.finish();
+            memo = inner.memo.unwrap_or_default();
+            memo.insert(address, hash);
+            hash
+        };
+        self.memo = Some(memo);
+        hash.hash(self);
+    }
+}
+
+/// Structural hashes of values that stay borrowed for `'a`. Each block is
+/// hashed once, so the hashes of all levels of a deep tree cost the size of
+/// the tree. The values differ from [`key`], and equal values still have
+/// equal hashes.
+pub(crate) struct BlockHashes<'a> {
+    notes: NoteBodies,
+    memo: HashMap<usize, u64>,
+    /// The memo finds a block by its address, which the borrow keeps.
+    borrowed: PhantomData<&'a Block>,
+}
+
+impl<'a> BlockHashes<'a> {
+    pub(crate) fn new(notes: NoteBodies) -> Self {
+        Self {
+            notes,
+            memo: HashMap::new(),
+            borrowed: PhantomData,
+        }
+    }
+
+    pub(crate) fn key<T: StructuralHash + ?Sized>(&mut self, value: &'a T) -> u64 {
+        let mut state = KeyHasher {
+            hasher: DefaultHasher::new(),
+            notes: self.notes,
+            memo: Some(std::mem::take(&mut self.memo)),
+        };
+        value.structural_hash(&mut state);
+        self.memo = state.memo.take().unwrap_or_default();
+        state.finish()
     }
 }
 
@@ -441,48 +504,50 @@ impl StructuralHash for Inline {
 
 impl StructuralHash for Block {
     fn structural_hash(&self, state: &mut KeyHasher) {
-        discriminant(self).hash(state);
-        match self {
-            Block::Plain(inlines) | Block::Para(inlines) => inlines.structural_hash(state),
-            Block::LineBlock(lines) => lines.structural_hash(state),
-            Block::CodeBlock(b) => {
-                b.0.hash(state);
-                b.1.hash(state);
-            }
-            Block::RawBlock(b) => {
-                b.0.structural_hash(state);
-                b.1.hash(state);
-            }
-            Block::BlockQuote(blocks) => blocks.structural_hash(state),
-            Block::OrderedList(b) => {
-                b.0.hash(state);
-                b.1.structural_hash(state);
-            }
-            Block::BulletList(items) => items.structural_hash(state),
-            Block::DefinitionList(items) => {
-                items.len().hash(state);
-                for (term, defs) in items {
-                    term.structural_hash(state);
-                    defs.structural_hash(state);
+        state.block(self, |state| {
+            discriminant(self).hash(state);
+            match self {
+                Block::Plain(inlines) | Block::Para(inlines) => inlines.structural_hash(state),
+                Block::LineBlock(lines) => lines.structural_hash(state),
+                Block::CodeBlock(b) => {
+                    b.0.hash(state);
+                    b.1.hash(state);
+                }
+                Block::RawBlock(b) => {
+                    b.0.structural_hash(state);
+                    b.1.hash(state);
+                }
+                Block::BlockQuote(blocks) => blocks.structural_hash(state),
+                Block::OrderedList(b) => {
+                    b.0.hash(state);
+                    b.1.structural_hash(state);
+                }
+                Block::BulletList(items) => items.structural_hash(state),
+                Block::DefinitionList(items) => {
+                    items.len().hash(state);
+                    for (term, defs) in items {
+                        term.structural_hash(state);
+                        defs.structural_hash(state);
+                    }
+                }
+                Block::Header(b) => {
+                    b.0.hash(state);
+                    b.1.hash(state);
+                    b.2.structural_hash(state);
+                }
+                Block::HorizontalRule => {}
+                Block::Table(table) => table.structural_hash(state),
+                Block::Figure(b) => {
+                    b.0.hash(state);
+                    b.1.structural_hash(state);
+                    b.2.structural_hash(state);
+                }
+                Block::Div(b) => {
+                    b.0.hash(state);
+                    b.1.structural_hash(state);
                 }
             }
-            Block::Header(b) => {
-                b.0.hash(state);
-                b.1.hash(state);
-                b.2.structural_hash(state);
-            }
-            Block::HorizontalRule => {}
-            Block::Table(table) => table.structural_hash(state),
-            Block::Figure(b) => {
-                b.0.hash(state);
-                b.1.structural_hash(state);
-                b.2.structural_hash(state);
-            }
-            Block::Div(b) => {
-                b.0.hash(state);
-                b.1.structural_hash(state);
-            }
-        }
+        });
     }
 }
 

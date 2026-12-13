@@ -13,8 +13,8 @@ Give the part of the document that each locator selects, or the error and its re
 | L3 | `report.pdf#page=12`. Which locator does Weavon print for this input? |
 | L4 | `deck.pptx#p3` |
 | L5 | `notes.docx#p2` |
-| L6 | `notes.docx#h1`, in a file whose headings show numbers |
-| L7 | `contract.pdf#h4`, in a contract with the clauses 4.1, 4.2 and 5 |
+| L6 | `notes.docx#h1`, in a file whose headings show 1, 1.1, 1.2 and 2, in that order, with the levels 1, 2, 2 and 1 |
+| L7 | `contract.pdf#h4`, in a contract whose clause headings show 4, 4.1, 4.2 and 5, in that order, with the levels 1, 2, 2 and 1 |
 | L8 | `contract.pdf#h1.1`, in a contract with a clause 1.1 in the body and a clause 1.1 in a schedule |
 | L9 | `minutes.pdf#h2.10`, in a file with the clauses 2.1 and 2.10 |
 | L10 | `notes.docx#h3`, in a file whose headings show no numbers |
@@ -45,9 +45,9 @@ Give the `code`, `loc` and `fix` of each diagnostic, or say which field is absen
 | --- | --- |
 | E1 | `weavon in.md -t htlm`. The nearest output format is `html`. |
 | E2 | `weavon notes.md -o out.html` with no file `notes.md` |
-| E3 | A broken link to `#titel` in block 12 of `notes.md`. The nearest identifier is `title`. |
-| E4 | An unreadable block 3 on page 12 of `report.pdf` |
-| E5 | A conversion to PDF with no `pdflatex` on the `PATH` |
+| E3 | `weavon lint notes.md`. Block 12 of `notes.md` is the paragraph `See [the title](#titel).` The only identifier of the document is `title`, from the heading `# Title`. The diagnostic has a `location` for the text `#titel`. |
+| E4 | `weavon report.pdf -o report.md`. The PDF reader cannot decode a content stream of page 12 of `report.pdf`, so it skips the stream. |
+| E5 | `weavon notes.md -o out.pdf --pdf-engine=pdflatex`, with no program `pdflatex` on the `PATH` |
 
 ## Placement questions
 

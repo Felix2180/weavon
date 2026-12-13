@@ -9,11 +9,11 @@ mod writer;
 
 use std::sync::Arc;
 
-use weavon_core::{Reader, TemplateWriter, Writer};
+use weavon_core::{FormatId, Reader, TemplateWriter, Writer};
 
 /// Returns the text reader for Org.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "org").then(|| {
+    (format == FormatId::Org).then(|| {
         Reader::Text(Arc::new(
             |sources: &weavon_core::Sources,
              options: &weavon_core::ReaderOptions,
@@ -26,7 +26,7 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the text writer for Org.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "org").then(|| {
+    (format == FormatId::Org).then(|| {
         Writer::Text(Arc::new(TemplateWriter::from_fn(
             |doc, options, context| writer::write(doc, options, context).map_err(Into::into),
         )))

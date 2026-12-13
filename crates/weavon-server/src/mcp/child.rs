@@ -79,8 +79,10 @@ impl McpServer {
 }
 
 fn json_text_floor(value: JsonValue<'_>) -> u64 {
+    if let Some(len) = value.str_len() {
+        return len as u64;
+    }
     match value.kind() {
-        JsonKind::String(text) => text.len() as u64,
         JsonKind::Array => value.items().map(json_text_floor).sum(),
         JsonKind::Object => value
             .entries()

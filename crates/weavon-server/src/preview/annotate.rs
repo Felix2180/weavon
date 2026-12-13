@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use weavon::SpanTable;
 use weavon::ast::source::{LineIndex, NodePath, SourceSpan};
 use weavon::ast::{Attr, Block, Caption, Inline, Pandoc, Table};
+use weavon_core::FormatId;
 
 use super::SourceMapEntry;
 
@@ -101,9 +102,9 @@ fn para_renders_html(inlines: &[Inline]) -> bool {
     inlines.iter().any(|inline| match inline {
         Inline::RawInline(b) => {
             let fmt = b.0.as_str();
-            fmt.eq_ignore_ascii_case("html")
-                || fmt.eq_ignore_ascii_case("html5")
-                || fmt.eq_ignore_ascii_case("html4")
+            fmt.eq_ignore_ascii_case(FormatId::Html.as_str())
+                || fmt.eq_ignore_ascii_case(FormatId::Html5.as_str())
+                || fmt.eq_ignore_ascii_case(FormatId::Html4.as_str())
         }
         _ => true,
     })

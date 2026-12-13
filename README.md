@@ -10,7 +10,7 @@
 
 <p align="center">Drop-in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in one <!-- fact:binary_size_mb -->8.98 MB<!-- /fact --> Rust binary, with a built-in PDF engine that needs no TeX.</p>
 
-<p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="Pandoc 3.14 parity 99.96%" src="https://img.shields.io/badge/Pandoc%203.14%20parity-99.96%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
+<p align="center"><a href="https://github.com/weavon/weavon/releases/tag/v0.3.0"><img alt="Release v0.3.0" src="https://img.shields.io/badge/release-v0.3.0-0b0b0b"></a> <a href="https://weavon.org/dashboard.html"><img alt="100.00% of stored Pandoc 3.14 conformance tests pass" src="https://img.shields.io/badge/Pandoc%203.14%20conformance%20tests-100.00%25-0b0b0b"></a> <a href="#license"><img alt="License MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-262626"></a></p>
 
 ```sh
 # Convert Markdown to HTML, Word, and PDF. The PDF needs no TeX installation.
@@ -27,11 +27,8 @@ into each other, and it works as a drop-in replacement for <!-- fact:pandoc_vers
 native mode it reads <!-- fact:native_inputs -->56<!-- /fact --> formats and writes <!-- fact:native_outputs -->83<!-- /fact --> (<!-- fact:compat_inputs -->52<!-- /fact --> and <!-- fact:compat_outputs -->77<!-- /fact --> in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
 compatibility mode).
 
-Version `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` is live today. It matches <!-- fact:conformance_of -->66,997 of 67,022<!-- /fact --> baseline test units
-of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_pct -->99.96%<!-- /fact -->, with <!-- fact:conformance_byte_identical -->66,864<!-- /fact --> byte-identical and <!-- fact:conformance_regressions -->0<!-- /fact --> regressions). **Every
-one of the remaining <!-- fact:conformance_deliberate -->25<!-- /fact --> units (the other <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact -->) is an intentional difference
-where Weavon returns a clean result instead of reproducing an upstream Haskell
-crash or stack trace.** Run the binary
+Version `<!-- fact:weavon_version_v -->v0.3.1<!-- /fact -->` matches <!-- fact:conformance_of -->67,041 of 67,041<!-- /fact --> baseline test units
+of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_pct -->100.00%<!-- /fact -->, with <!-- fact:conformance_byte_identical -->66,908<!-- /fact --> byte-identical and <!-- fact:conformance_regressions -->0<!-- /fact --> regressions). Run the binary
 as `pandoc` (or pass `--compat=pandoc`) to mirror <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->, or run it
 as `weavon` to unlock native features like a built-in PDF engine with no TeX,
 HTML books, RAG chunking, semantic diff and Word redlines, redaction, mail
@@ -41,18 +38,18 @@ under the MIT or Apache 2.0 license, and
 [Differences from Pandoc](#differences-from-pandoc) covers every difference in
 detail.
 
-## What changed in <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> (compared with <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->)
+## What changed in <!-- fact:weavon_version_v -->v0.3.1<!-- /fact --> (compared with <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->)
 
-Version `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` (released <!-- fact:release_date -->2026-12-07<!-- /fact -->) brings <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity, major
+Version `<!-- fact:weavon_version_v -->v0.3.1<!-- /fact -->` (<!-- fact:release_date -->2026-12-12<!-- /fact -->) brings <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parity, major
 upgrades to PDF typesetting and layout-aware PDF reading, new publishing and
 mail-merge workflows, bidirectional `1.22` JSON filters, multilingual, CLI, and
 security fixes, and Rust <!-- fact:msrv -->1.88<!-- /fact --> support, alongside faster conversions and a
-smaller single binary. The [changelog](CHANGELOG.md#030---2026-12-07) lists
+smaller single binary. The [changelog](CHANGELOG.md#031---2026-12-12) lists
 every item.
 
-| Area | <!-- facts:history-start -->Weavon v0.2.0<!-- facts:history-end --> | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> |
+| Area | <!-- facts:history-start -->Weavon v0.2.0<!-- facts:history-end --> | <!-- fact:weavon_release_v -->Weavon v0.3.1<!-- /fact --> |
 | --- | --- | --- |
-| Pandoc target | <!-- facts:history-start -->Pandoc 3.13 (65,891 of 65,937 units, 99.93%)<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_of -->66,997 of 67,022<!-- /fact --> units, <!-- fact:conformance_pct -->99.96%<!-- /fact -->, <!-- fact:conformance_regressions -->0<!-- /fact --> regressions) via `--compat=pandoc` |
+| Pandoc target | <!-- facts:history-start -->Pandoc 3.13 (65,891 of 65,937 units, 99.93%)<!-- facts:history-end --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> (<!-- fact:conformance_of -->67,041 of 67,041<!-- /fact --> units, <!-- fact:conformance_pct -->100.00%<!-- /fact -->, <!-- fact:conformance_regressions -->0<!-- /fact --> regressions) via `--compat=pandoc` |
 | Embedded PDF engine | Croscore fonts, presets, SVG vectors, basic layout | CSS Paged Media, Knuth-Plass line breaking, hyphenation, microtypography, `.ttc` font collections, CID CFF CJK and RTL hardening, PDF merge (`--pdf-prepend`, `--pdf-append`), watermarks, Bates numbers, and built-in PDF/A-2u and PDF/UA-1 checks |
 | PDF reader and redaction | Tagged PDF and basic tables | Layout-aware academic multi-column PDF reader and `weavon redact --verify` |
 | Publishing and workflows | Batch build, watch, diff, chunk, MCP, LSP, HTML books | Persistent `.weavon-cache`, `weavon merge` mail merge, live Word citation fields (`--docx-live-fields`), CriticMarkup round-trips, Notion (`-f notion`), Confluence (`-f confluence`), and Google Docs HTML import, `x_charts`, expanded Mermaid diagrams, `weavon audit` loss reports, and bidirectional preview scroll sync |
@@ -60,7 +57,7 @@ every item.
 | Command line, multilingual, and fixes | Single flat help list, basic script coverage | Grouped `weavon --help` with typo suggestions, `weavon build` `dist/` defaults, proxy and `--from DIR` font setup, CJK, RTL, Thai, Devanagari, and emoji ZWJ hardening, stricter `--sandbox` for Typst and Org includes, LSP, MCP, and RST crash fixes, and macOS APFS `ENOATTR` resilience |
 | Bindings, packages, and Rust version | <!-- facts:history-start -->5 release targets, Rust 1.99<!-- facts:history-end -->, Python ctypes, Node.js WASM | <!-- fact:release_targets -->7<!-- /fact --> release targets with static Linux musl, Rust <!-- fact:msrv -->1.88<!-- /fact --> MSRV, `cargo install weavon-cli` on crates.io, prebuilt C ABI archives with cancel and timeout (`weavon_convert_ex`), Python and Node.js timeouts, and `weavon/ast` |
 
-On <!-- fact:bench_where -->a GitHub Actions macOS ARM64 runner<!-- /fact -->, `<!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->` is <!-- fact:speed_geomean_x -->53x<!-- /fact --> faster than
+On <!-- fact:bench_where -->a GitHub Actions macOS ARM64 runner<!-- /fact -->, `<!-- fact:measured_version_v -->v0.3.0<!-- /fact -->` is <!-- fact:speed_geomean_x -->53x<!-- /fact --> faster than
 <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> as the geometric mean of <!-- fact:wall_count -->11<!-- /fact --> workloads, with a range of
 <!-- fact:speed_range -->27x to 115x<!-- /fact -->. Markdown to HTML takes
 <!-- fact:wall.md-html.weavon_ms -->33.64 ms<!-- /fact -->, and DOCX to JSON takes <!-- fact:wall.docx-json.weavon_ms -->25.36 ms<!-- /fact -->. The shipped macOS ARM64 binary is
@@ -90,7 +87,7 @@ second line in its place to also add a `pandoc` command.
 
 ```powershell
 irm https://weavon.org/install.ps1 | iex
-irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc
+irm https://weavon.org/install.ps1 | iex; weavon setup pandoc
 ```
 
 The installers download the prebuilt program of the latest release from the
@@ -108,6 +105,18 @@ targets.
 
 `install.sh` picks the musl target on musl Linux, or when `ldd` reports a
 glibc older than 2.35. Set `WEAVON_TARGET` to choose a target yourself.
+
+To check an archive that you download yourself, put `SHA256SUMS.txt` from the
+same release in the same folder and run
+`sha256sum --check --ignore-missing SHA256SUMS.txt`, or
+`shasum -a 256 --check --ignore-missing SHA256SUMS.txt` on macOS. The command
+prints `OK` after the archive name. On Windows, run this command in PowerShell
+with the name of your archive in place of `ARCHIVE.zip`. It prints `True` when
+the archive matches its row in `SHA256SUMS.txt`, and `False` when it does not.
+
+```powershell
+$f = 'ARCHIVE.zip'; "$((Get-FileHash $f).Hash)  $f" -in (Get-Content SHA256SUMS.txt)
+```
 
 Homebrew installs from the Weavon tap on macOS and Linux, together with the
 shell completions for bash, zsh and fish.
@@ -164,7 +173,7 @@ runners. With `as-pandoc: true`, your existing Pandoc, Quarto and Make steps
 use Weavon with no other change.
 
 ```yaml
-- uses: weavon/weavon@v0.3.0
+- uses: weavon/weavon@v0.3.1
   with:
     as-pandoc: true
 ```
@@ -184,19 +193,25 @@ After a Homebrew, Scoop or Cargo install, or after you unpack a release
 archive, one command makes a `pandoc` link to Weavon.
 
 ```sh
-weavon setup --as-pandoc
+weavon setup pandoc
 ```
 
 The command makes the link in the folder of the `weavon` program. When that
 folder is not writable, it makes the link in `~/.local/bin` instead (on
-Windows, in the folder that `install.ps1` uses). Use `--dir PATH` to pick
-another folder. An unrelated `pandoc` program stays in place unless you add
-`--force`. `weavon setup --unlink` removes the link, but only when the link
-points to Weavon. Plain `weavon setup` prints the drop-in status and the
-commands for drop-in mode, font packs, and shell completions. Under the name
-`pandoc`, `pandoc notes.md -o notes.pdf` keeps Pandoc's `pdflatex` default and
-requires TeX; run `weavon notes.md -o notes.pdf` to use the built-in PDF engine
-without TeX.
+Windows, in the folder that `install.ps1` uses). When another `pandoc` comes
+first on the `PATH` in a folder that you can write to, the link goes in that
+folder, so the `pandoc` command runs Weavon at once. Use `--dir DIR` to pick
+the folder yourself.
+
+When the folder already has a `pandoc` that is another program, the command
+renames that program to `pandoc.weavon-saved` and keeps its bytes.
+`weavon setup pandoc --undo` removes the link and renames the saved program
+back to `pandoc`. Plain `weavon setup` prints the drop-in status and the
+commands for drop-in mode, font packs, and shell completions.
+
+Under the name `pandoc`, `pandoc notes.md -o notes.pdf` keeps Pandoc's
+`pdflatex` default and requires TeX. Run `weavon notes.md -o notes.pdf` to use
+the built-in PDF engine without TeX.
 
 <details>
 <summary>Build from source and install shell completions</summary>
@@ -275,23 +290,22 @@ Compatibility mode makes no network request that Pandoc does not make.
 If you compare output with Pandoc 3.10 or older, add
 `--math-method=plain` for the older `<span>` math.
 
-We compare Weavon with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. The table gives the <!-- fact:weavon_version_v -->v0.3.0<!-- /fact --> results.
+We compare Weavon with <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->. The table gives the <!-- fact:weavon_version_v -->v0.3.1<!-- /fact --> results.
 
 | Test | Result | Evidence |
 | --- | --- | --- |
-| Conformance harness (Weavon test cases with Pandoc results) | <!-- fact:conformance_of -->66,997 of 67,022<!-- /fact --> units pass (<!-- fact:conformance_pct -->99.96%<!-- /fact -->, <!-- fact:conformance_byte_identical -->66,864<!-- /fact --> byte-identical), with <!-- fact:conformance_regressions -->0<!-- /fact --> regressions. <!-- fact:conformance_deliberate -->25<!-- /fact --> units differ on purpose. | [`spec/baseline.json`](spec/baseline.json) |
-| Input formats | <!-- fact:input_formats_of -->50 of 52<!-- /fact --> pass, <!-- fact:input_formats_partial -->2<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
-| Output formats | <!-- fact:output_formats_of -->75 of 77<!-- /fact --> pass, <!-- fact:output_formats_partial -->1<!-- /fact --> partial, 0 fail (`pdf` has no oracle comparison) | [`spec/capabilities.json`](spec/capabilities.json) |
+| Conformance harness (Weavon test cases with Pandoc results) | <!-- fact:conformance_of -->67,041 of 67,041<!-- /fact --> units pass (<!-- fact:conformance_pct -->100.00%<!-- /fact -->, <!-- fact:conformance_byte_identical -->66,908<!-- /fact --> byte-identical), with <!-- fact:conformance_regressions -->0<!-- /fact --> regressions. <!-- fact:conformance_deliberate -->0<!-- /fact --> units differ on purpose. | [`spec/baseline.json`](spec/baseline.json) |
+| Input formats | <!-- fact:input_formats_of -->52 of 52<!-- /fact --> pass, <!-- fact:input_formats_partial -->0<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
+| Output formats | <!-- fact:output_formats_of -->76 of 77<!-- /fact --> pass, <!-- fact:output_formats_partial -->0<!-- /fact --> partial, 0 fail (`pdf` has no oracle comparison) | [`spec/capabilities.json`](spec/capabilities.json) |
 | Extensions | <!-- fact:extensions_of -->90 of 90<!-- /fact --> pass | [`spec/capabilities.json`](spec/capabilities.json) |
-| Options | <!-- fact:options_of -->102 of 109<!-- /fact --> pass, <!-- fact:options_partial -->6<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
+| Options | <!-- fact:options_of -->108 of 109<!-- /fact --> pass, <!-- fact:options_partial -->0<!-- /fact --> partial, 0 fail | [`spec/capabilities.json`](spec/capabilities.json) |
 | Real documents (<!-- fact:corpus_docs -->230<!-- /fact --> open-license documents, <!-- fact:corpus_formats -->3<!-- /fact --> output formats) | <!-- fact:corpus_of -->690 of 690<!-- /fact --> equal | [`spec/corpus.json`](spec/corpus.json) |
 | <!-- fact:pandoc_testsuite_oracle -->Pandoc 3.14<!-- /fact --> test suite (run outside this repository) | <!-- fact:pandoc_testsuite_of -->2,223 of 2,231<!-- /fact --> pass. [`docs/PANDOC_TESTSUITE.md`](docs/PANDOC_TESTSUITE.md#results) gives the cause of each of the <!-- fact:pandoc_testsuite_failing -->8<!-- /fact --> failures. | [`spec/pandoc-testsuite.json`](spec/pandoc-testsuite.json) |
-| Server mode over HTTP and CGI (recorded for <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->) | <!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> units equal (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->). <!-- fact:server_deliberate -->15<!-- /fact --> units differ on purpose. <!-- fact:server_groups_of -->25 of 25<!-- /fact --> parity groups equal over both transports. | [`tools/server/`](tools/server/) |
+| Server mode over HTTP and CGI (recorded for <!-- facts:history-start -->v0.3.0<!-- facts:history-end -->) | <!-- fact:server_matrix_of -->67,885 of 67,900<!-- /fact --> units equal (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->). <!-- fact:server_deliberate -->15<!-- /fact --> units differ on purpose. <!-- fact:server_groups_of -->93 of 97<!-- /fact --> parity groups pass over both transports, and the other groups differ only by these units. | [`tools/server/`](tools/server/) |
 | Lua 5.4 API names | <!-- fact:lua_of -->468 of 468<!-- /fact --> equal (<!-- fact:lua_pct -->100%<!-- /fact -->) | [`crates/weavon-lua/MODULES.md`](crates/weavon-lua/MODULES.md) |
 
 A unit is equal when its output, its warnings and its exit code are equal to
-those of Pandoc. The <!-- fact:conformance_deliberate -->25<!-- /fact --> conformance units and the
-<!-- fact:server_deliberate -->15<!-- /fact --> server units that do not match are intentional differences,
+those of Pandoc. The <!-- fact:server_deliberate -->15<!-- /fact --> server units that do not match are intentional differences,
 explained in [Differences from Pandoc](#differences-from-pandoc). The test
 suite has open bugs. Of its <!-- fact:pandoc_testsuite_failing -->8<!-- /fact --> failures, <!-- fact:pandoc_testsuite_regressions -->4<!-- /fact --> are regressions
 against `spec/pandoc-testsuite-baseline.json`. The other failures are a
@@ -314,8 +328,13 @@ rendering possible.
 
 - **Fonts.** The engine embeds a subset of each font that a document uses.
   For Chinese, Japanese, Korean, Arabic, or more math glyphs, install a font
-  pack with `weavon setup --fonts cjk`, `arabic`, `math`, or `all`. You can
-  also give your own font file, for example `-V mainfont=/fonts/Inter.ttf`.
+  pack with `weavon setup --fonts cjk`, `arabic`, `math`, or `all`.
+  `weavon setup --fonts office` installs open fonts in place of Calibri,
+  Cambria, Arial, Times New Roman, Courier New, Georgia, and Segoe UI. A Word
+  to PDF conversion then uses the open font of the Word body font. The widths
+  of some pairs differ, and [`tools/fonts/README.md`](tools/fonts/README.md)
+  gives the measurements.
+  You can also give your own font file, for example `-V mainfont=/fonts/Inter.ttf`.
   TrueType, OpenType CFF, CID-keyed CFF and CFF2 variable fonts and font
   collections (`.ttc` and `.otc`) work.
 - **Line breaking and CJK typography.** The engine breaks paragraphs and table
@@ -350,7 +369,7 @@ weavon paper.md -o paper.pdf --pdf-engine=lualatex
 
 ## Performance
 
-<!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> makes the conversion hot paths faster in Markdown, CommonMark,
+<!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> makes the conversion hot paths faster in Markdown, CommonMark,
 HTML, LaTeX, Pandoc JSON, syntax highlighting, and DOCX. The table gives the
 median wall time in milliseconds and the peak resident set size (RSS) in
 mebibytes on <!-- fact:bench_machine -->a GitHub Actions macos15 runner with Apple M1 (Virtual), 3 cores, and Darwin 24.6.0<!-- /fact -->.
@@ -359,7 +378,7 @@ memory that the operating system keeps for the process. Text workloads use
 <!-- fact:wall_input_text -->1 MB<!-- /fact --> inputs, and `docx-json` uses a <!-- fact:wall_input_docx -->106 KB<!-- /fact --> compressed DOCX file. The suffix
 `-nohl` means that syntax highlighting is off.
 
-| Workload | Input | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
+| Workload | Input | <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> | Speedup vs Pandoc |
 | --- | ---: | ---: | ---: | ---: |
 | `cm-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.cm-json.weavon_ms_num -->32.50<!-- /fact --> / <!-- fact:wall.cm-json.weavon_rss_num -->24.8<!-- /fact --> | <!-- fact:wall.cm-json.pandoc_ms_num -->1,537.08<!-- /fact --> / <!-- fact:wall.cm-json.pandoc_rss_num -->235.4<!-- /fact --> | <!-- fact:wall.cm-json.speedup_x -->47.3x<!-- /fact --> |
 | `html-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.html-json.weavon_ms_num -->17.38<!-- /fact --> / <!-- fact:wall.html-json.weavon_rss_num -->18.9<!-- /fact --> | <!-- fact:wall.html-json.pandoc_ms_num -->1,300.73<!-- /fact --> / <!-- fact:wall.html-json.pandoc_rss_num -->353.4<!-- /fact --> | <!-- fact:wall.html-json.speedup_x -->74.8x<!-- /fact --> |
@@ -373,7 +392,7 @@ memory that the operating system keeps for the process. Text workloads use
 | `latex-json` | <!-- fact:wall_input_text -->1 MB<!-- /fact --> | <!-- fact:wall.latex-json.weavon_ms_num -->22.76<!-- /fact --> / <!-- fact:wall.latex-json.weavon_rss_num -->18.2<!-- /fact --> | <!-- fact:wall.latex-json.pandoc_ms_num -->1,021.19<!-- /fact --> / <!-- fact:wall.latex-json.pandoc_rss_num -->152.6<!-- /fact --> | <!-- fact:wall.latex-json.speedup_x -->44.9x<!-- /fact --> |
 | `docx-json` | <!-- fact:wall_input_docx -->106 KB<!-- /fact --> | <!-- fact:wall.docx-json.weavon_ms_num -->25.36<!-- /fact --> / <!-- fact:wall.docx-json.weavon_rss_num -->14.5<!-- /fact --> | <!-- fact:wall.docx-json.pandoc_ms_num -->1,823.84<!-- /fact --> / <!-- fact:wall.docx-json.pandoc_rss_num -->362.0<!-- /fact --> | <!-- fact:wall.docx-json.speedup_x -->71.9x<!-- /fact --> |
 
-<!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> runs <!-- fact:speed_range -->27x to 115x<!-- /fact --> as fast as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on these <!-- fact:wall_count -->11<!-- /fact --> workloads,
+<!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> runs <!-- fact:speed_range -->27x to 115x<!-- /fact --> as fast as <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> on these <!-- fact:wall_count -->11<!-- /fact --> workloads,
 uses <!-- fact:rss_range -->8x to 29x<!-- /fact --> lower peak RSS, and writes byte-identical output in all <!-- fact:wall_count -->11<!-- /fact -->
 cases under `--compat=pandoc`. On cold start (`--version`), Weavon takes
 <!-- fact:cold_start_ms -->8.66 ms<!-- /fact --> and <!-- fact:cold_start_rss_mib -->2.3 MiB<!-- /fact --> RSS against <!-- fact:pandoc_cold_start_ms -->110.65 ms<!-- /fact --> and <!-- fact:pandoc_cold_start_rss_mib -->34.2 MiB<!-- /fact --> for <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
@@ -387,7 +406,7 @@ The embedded PDF engine also starts and finishes faster than the other
 engines that we measured. Each cell gives the median wall time and the median
 peak RSS of one process.
 
-| Workload | <!-- fact:weavon_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Typst | Tectonic | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Typst | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
+| Workload | <!-- fact:measured_release_v -->Weavon v0.3.0<!-- /fact --> (`embedded`) | Typst | Tectonic | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Typst | <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> with Tectonic |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Cold start (`--version`) | <!-- fact:pdf.cold-start.weavon-embedded.ms -->3.75 ms<!-- /fact --> / <!-- fact:pdf.cold-start.weavon-embedded.mib -->2.3 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.typst.ms -->6.00 ms<!-- /fact --> / <!-- fact:pdf.cold-start.typst.mib -->5.3 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.tectonic.ms -->7.38 ms<!-- /fact --> / <!-- fact:pdf.cold-start.tectonic.mib -->6.0 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.pandoc-typst.ms -->55.13 ms<!-- /fact --> / <!-- fact:pdf.cold-start.pandoc-typst.mib -->34.0 MiB<!-- /fact --> | <!-- fact:pdf.cold-start.pandoc-tectonic.ms -->74.13 ms<!-- /fact --> / <!-- fact:pdf.cold-start.pandoc-tectonic.mib -->34.2 MiB<!-- /fact --> |
 | Short note (1 page) | <!-- fact:pdf.short-note.weavon-embedded.ms -->40.46 ms<!-- /fact --> / <!-- fact:pdf.short-note.weavon-embedded.mib -->10.7 MiB<!-- /fact --> | <!-- fact:pdf.short-note.typst.ms -->112.31 ms<!-- /fact --> / <!-- fact:pdf.short-note.typst.mib -->38.5 MiB<!-- /fact --> | <!-- fact:pdf.short-note.tectonic.ms -->341.72 ms<!-- /fact --> / <!-- fact:pdf.short-note.tectonic.mib -->225.0 MiB<!-- /fact --> | <!-- fact:pdf.short-note.pandoc-typst.ms -->222.43 ms<!-- /fact --> / <!-- fact:pdf.short-note.pandoc-typst.mib -->107.9 MiB<!-- /fact --> | <!-- fact:pdf.short-note.pandoc-tectonic.ms -->1,750.65 ms<!-- /fact --> / <!-- fact:pdf.short-note.pandoc-tectonic.mib -->257.7 MiB<!-- /fact --> |
@@ -429,7 +448,7 @@ one.
   `get_pandoc_version`, `get_pandoc_formats`, and `get_pandoc_path`. Its
   `extra_args` accepts `-s` or `--standalone` (for HTML and binary outputs
   such as DOCX), `--toc`, `--mathml`, `--mathjax`, `--katex`, `--math-svg`,
-  and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`,
+  `--reference-doc=FILE` for DOCX, ODT, or PPTX, and `--pdf-engine=embedded`. CLI-only Pandoc flags such as `--citeproc`,
   templates, or custom Lua filters raise `CompatError` and should use the
   `weavon` CLI (or `weavon.parse` and `weavon.render` for Python AST
   filters). `timeout_ms` sets a time limit, and the package raises
@@ -618,11 +637,10 @@ weavon fmt --check docs/*.md
 
 ## Differences from Pandoc
 
-**Weavon does not report 100% in the conformance harness because it refuses
-to reproduce upstream Haskell crashes or stack traces just to match
-byte-for-byte.** Every one of the <!-- fact:conformance_deliberate -->25<!-- /fact --> remaining
-units in the <!-- fact:conformance_total -->67,022<!-- /fact -->-unit <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> conformance baseline (the <!-- fact:conformance_deliberate_pct -->0.04%<!-- /fact --> gap) falls
-into three intentional categories. Pandoc's built-in reference DOCX, ODT,
+**In compat mode, Weavon prints the stop messages and the GHC call stacks
+of Pandoc for the three groups below. Native mode keeps its own errors and
+results.** Each of the <!-- fact:conformance_total -->67,041<!-- /fact --> units of the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> conformance baseline
+passes, these groups included. Pandoc's built-in reference DOCX, ODT,
 and PPTX files and its default EPUB stylesheet are GPL-licensed, so Weavon
 ships its own styles. The harness gives the files of the oracle to Weavon for
 the units that use these defaults, so these units compare the rest of the
@@ -632,18 +650,21 @@ output.
   missing, unreadable, or a directory, both programs print the same error line,
   for example `a.json: createDirectory: already exists (File exists)`, and
   exit with the same code. Pandoc adds the prefix `pandoc: ` to that line and
-  prints a `HasCallStack backtrace:` block after it. Weavon prints neither.
+  prints a `HasCallStack backtrace:` block after it. Compat mode prints the
+  same text. Native mode prints only the error line.
 - **6 units crash Pandoc on extreme JSON numbers.** On three negative-exponent
   JSON number cases (read and end-to-end), <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> aborts inside Haskell's
-  `scientific` library with `magnitude: with negative argument`. Weavon handles
-  the input without crashing.
+  `scientific` library with `magnitude: with negative argument`. Compat mode
+  prints the same text. Native mode rejects the integer with exit code 64.
 - **4 units crash Pandoc's `mdoc` reader.** On four `mdoc` synopsis inputs,
   <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> aborts inside Parsec with `combinator 'many' is applied to a
-  parser that accepts an empty string`. Weavon parses them cleanly.
+  parser that accepts an empty string`. Compat mode prints the same text.
+  Native mode returns the parsed document.
 
-In the server matrix (<!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> passing, <!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), the
-<!-- fact:server_deliberate -->15<!-- /fact --> remaining units differ on purpose for the same reason. Weavon returns
-clean HTTP error responses instead of upstream crash behavior.
+In the server matrix (<!-- fact:server_matrix_of -->67,885 of 67,900<!-- /fact --> passing, <!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), the
+<!-- fact:server_deliberate -->15<!-- /fact --> remaining units differ on purpose. `I-JSON-01` in
+[`docs/ISSUES.md`](docs/ISSUES.md) covers the same JSON number crash of the oracle, `I-SERVER-04` covers
+the nesting limit of the server, and `I-CLI-09` covers the version text.
 
 The table below lists every user-visible difference from Pandoc, and
 [`docs/ISSUES.md`](docs/ISSUES.md) tracks the full engineering log.
@@ -658,7 +679,7 @@ The table below lists every user-visible difference from Pandoc, and
 | `--print-default-data-file` | Templates and some built-in data are available. Pandoc translation files are not. | Get other files from the Pandoc distribution. |
 | Shell completion | Weavon makes its own completion scripts. | None. |
 | Limits | Weavon stops with an error at limits for nesting depth, input size, table size, and archive size. Pandoc can use all memory or run without end on such input. | None for normal documents. |
-| Error messages | Weavon does not print the Haskell call stack lines of Pandoc. Some JSON and YAML error texts differ. | None. |
+| Error messages | Compat mode prints the Haskell call stack lines of Pandoc only for uncaught file errors, the JSON integer stop and the `mdoc` stop. Some JSON and YAML error texts differ. | None. |
 | Native Office round trips | Same-format conversion can preserve unchanged package parts. Edited content can require regeneration. Cross-format conversion can lose Office-specific features. | Check the output after a conversion that changes the document. |
 | Embedded PDF and PDF input | The embedded engine supports a subset of LaTeX. The PDF reader needs an external optical character recognition (OCR) command for scanned pages. | Use `lualatex` for unsupported LaTeX or `weavon extract --ocr CMD` for scans. |
 
@@ -677,7 +698,7 @@ boundary.
 - `weavon-alloc` gives each allocation request of the `weavon` program to
   the system allocator, and counts the live heap for the memory limit.
 
-`--sandbox` restricts file and network access, as in Pandoc. In <!-- fact:weavon_version_v -->v0.3.0<!-- /fact -->, the
+`--sandbox` restricts file and network access, as in Pandoc. In <!-- fact:weavon_version_v -->v0.3.1<!-- /fact -->, the
 sandbox also applies to Typst and Org include directives. The HTML writer is
 not a sanitizer, so raw HTML in the input goes to the output, as in Pandoc.
 [`SECURITY.md`](SECURITY.md) tells you how to report a vulnerability.

@@ -8,11 +8,11 @@ mod writer;
 
 use std::sync::Arc;
 
-use weavon_core::{Reader, TemplateWriter, Writer};
+use weavon_core::{FormatId, Reader, TemplateWriter, Writer};
 
 /// Returns the reader for Typst.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "typst").then(|| {
+    (format == FormatId::Typst).then(|| {
         Reader::Text(Arc::new(
             |sources: &weavon_core::Sources,
              options: &weavon_core::ReaderOptions,
@@ -25,7 +25,7 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the writer for Typst.
 pub fn writer(format: &str) -> Option<Writer> {
-    (format == "typst").then(|| {
+    (format == FormatId::Typst).then(|| {
         Writer::Text(Arc::new(TemplateWriter::from_fn(
             |doc: &weavon_ast::Pandoc,
              options: &weavon_core::WriterOptions,

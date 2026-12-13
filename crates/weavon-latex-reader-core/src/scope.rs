@@ -11,7 +11,7 @@ use weavon_ast::Text;
 /// preserving O(1) lookup for macro-heavy documents.
 const SMALL_LIMIT: usize = 8;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Store<V> {
     Small(Vec<(Text, (V, u32))>),
     Map(HashMap<Text, (V, u32)>),
@@ -110,7 +110,7 @@ impl<V> Store<V> {
 /// A table of definitions with the save stack of TeX. Each value carries
 /// the group level of its definition; level 0 is the document level and
 /// the level of each global definition.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Scoped<V> {
     values: Store<V>,
     saved: Vec<Saved<V>>,
@@ -122,7 +122,7 @@ pub struct Scoped<V> {
 }
 
 /// The value that a local definition replaced.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Saved<V> {
     /// The group level of the local definition.
     level: u32,

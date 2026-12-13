@@ -19,7 +19,9 @@ mod zimwiki;
 
 use std::sync::Arc;
 
-use weavon_core::{Context, Reader, ReaderOptions, Sources, TemplateWriter, Writer, WriterOptions};
+use weavon_core::{
+    Context, FormatId, Reader, ReaderOptions, Sources, TemplateWriter, Writer, WriterOptions,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wiki {
@@ -31,11 +33,11 @@ enum Wiki {
 
 impl Wiki {
     fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "mediawiki" => Some(Self::Media),
-            "dokuwiki" => Some(Self::Doku),
-            "jira" => Some(Self::Jira),
-            "creole" => Some(Self::Creole),
+        match FormatId::from_name(name) {
+            Some(FormatId::Mediawiki) => Some(Self::Media),
+            Some(FormatId::Dokuwiki) => Some(Self::Doku),
+            Some(FormatId::Jira) => Some(Self::Jira),
+            Some(FormatId::Creole) => Some(Self::Creole),
             _ => None,
         }
     }
@@ -52,22 +54,22 @@ impl Wiki {
 
 /// Returns the text reader for the selected wiki format.
 pub fn reader(format: &str) -> Option<Reader> {
-    match format {
-        "tikiwiki" => {
+    match FormatId::from_name(format) {
+        Some(FormatId::Tikiwiki) => {
             return Some(Reader::Text(Arc::new(
                 |s: &Sources, o: &ReaderOptions, c: &mut Context| {
                     tikiwiki::read(s, o, c).map_err(Into::into)
                 },
             )));
         }
-        "twiki" => {
+        Some(FormatId::Twiki) => {
             return Some(Reader::Text(Arc::new(
                 |s: &Sources, o: &ReaderOptions, c: &mut Context| {
                     twiki::read(s, o, c).map_err(Into::into)
                 },
             )));
         }
-        "vimwiki" => {
+        Some(FormatId::Vimwiki) => {
             return Some(Reader::Text(Arc::new(
                 |s: &Sources, o: &ReaderOptions, c: &mut Context| {
                     vimwiki::read(s, o, c).map_err(Into::into)
@@ -86,13 +88,13 @@ pub fn reader(format: &str) -> Option<Reader> {
 
 /// Returns the text writer for the selected wiki format.
 pub fn writer(format: &str) -> Option<Writer> {
-    match format {
-        "xwiki" => {
+    match FormatId::from_name(format) {
+        Some(FormatId::Xwiki) => {
             return Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
                 |doc, options, context| xwiki::write(doc, options, context).map_err(Into::into),
             ))));
         }
-        "zimwiki" => {
+        Some(FormatId::Zimwiki) => {
             return Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
                 |doc, options, context| zimwiki::write(doc, options, context).map_err(Into::into),
             ))));

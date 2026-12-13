@@ -2,7 +2,7 @@
 
 use weavon::audit::{FailOn, LossReport};
 use weavon::{
-    CompatMode, DiagnosticFormat, Error, Result, TrackChanges, Verbosity, WEAVON_VERSION,
+    CompatMode, DiagnosticFormat, Error, FormatId, Result, TrackChanges, Verbosity, WEAVON_VERSION,
 };
 
 use super::args::{Arg, Args};
@@ -84,7 +84,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     settings.output_file = Some("-".to_owned());
     // The report holds the warnings, so the run does not print them.
     settings.verbosity = Verbosity::Error;
-    if to == "pdf" {
+    if to == FormatId::Pdf {
         settings.pdf_engine = Some(weavon_pdf::EMBEDDED_ENGINE.to_owned());
     }
     let input = input.unwrap_or_else(|| "-".to_owned());

@@ -4,17 +4,18 @@ use std::sync::Arc;
 
 use weavon_ast::{Pandoc, Text, json};
 use weavon_core::{
-    Context, Error, Limits, Reader, ReaderOptions, Result, Sources, Writer, WriterOptions,
+    Context, Error, FormatId, Limits, Reader, ReaderOptions, Result, Sources, Uncaught, Writer,
+    WriterOptions,
 };
 
 /// Returns the reader when the format name is `json`.
 pub(crate) fn reader(format: &str) -> Option<Reader> {
-    (format == "json").then(|| Reader::Text(Arc::new(read)))
+    (format == FormatId::Json).then(|| Reader::Text(Arc::new(read)))
 }
 
 /// Returns the writer when the format name is `json`.
 pub(crate) fn writer(format: &str) -> Option<Writer> {
-    (format == "json").then(|| Writer::Text(Arc::new(write)))
+    (format == FormatId::Json).then(|| Writer::Text(Arc::new(write)))
 }
 
 /// The JSON nesting levels that one level of the document tree can use.
@@ -29,8 +30,15 @@ fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) -> Result<P
     for source in &sources.0 {
         // The padding adds only white space after the value, so it changes
         // only the text of an error. The text is copied only for an error.
-        let doc = read_document_unpadded(&source.text, &context.limits)
-            .or_else(|_| read_document_unpadded(&parser_text(&source.text), &context.limits))?;
+        let doc = decode(&source.text, &context.limits)
+            .or_else(|_| decode(&parser_text(&source.text), &context.limits))
+            .map_err(|error| {
+                if error.stops_scientific() && context.compat_mode().is_compat() {
+                    scientific_stop()
+                } else {
+                    parse_error(&error)
+                }
+            })?;
         joined.blocks.extend(doc.blocks);
         joined.meta.0.extend(doc.meta.0);
     }
@@ -40,11 +48,25 @@ fn read(sources: &Sources, _: &ReaderOptions, context: &mut Context) -> Result<P
 /// Reads one JSON document as it is, without the newlines that the reader
 /// adds to each source. The server reads a request text this way.
 pub fn read_document_unpadded(text: &str, limits: &Limits) -> Result<Pandoc> {
+    decode(text, limits).map_err(|error| parse_error(&error))
+}
+
+fn decode(text: &str, limits: &Limits) -> std::result::Result<Pandoc, json::JsonError> {
     let max_depth = limits
         .max_nesting_depth
         .saturating_mul(JSON_LEVELS_PER_NODE);
     json::from_json_with_limit(text, max_depth)
-        .map_err(|error| Error::Parse(format!("JSON parse error: {error}").into()))
+}
+
+/// Returns the error with which Pandoc stops when the Haskell library
+/// `scientific` cannot convert a number of an `Int` field
+/// ([`json::JsonError::stops_scientific`]).
+pub fn scientific_stop() -> Error {
+    Error::uncaught("magnitude: with negative argument", Uncaught::Scientific)
+}
+
+fn parse_error(error: &json::JsonError) -> Error {
+    Error::Parse(format!("JSON parse error: {error}").into())
 }
 
 /// Pandoc gives the JSON parser the source text with a final newline and one
@@ -97,6 +119,34 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "JSON parse error: Unexpected end-of-input, expecting record key literal or }"
+        );
+    }
+
+    #[test]
+    fn an_int_that_stops_scientific_stops_compat_mode_like_pandoc() {
+        let text = r#"{"pandoc-api-version":[1,23,1,2],"meta":{},"blocks":[{"t":"Header","c":[1e-9223372036854775808,["",[],[]],[]]}]}"#;
+        let mut context = Context::pure();
+        let error = read(
+            &Sources::from_text(text),
+            &ReaderOptions::default(),
+            &mut context,
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        assert!(error.to_string().starts_with(
+            "pandoc: magnitude: with negative argument\nCallStack (from HasCallStack):\n"
+        ));
+        context.set_compat_mode(weavon_core::CompatMode::Native);
+        let error = read(
+            &Sources::from_text(text),
+            &ReaderOptions::default(),
+            &mut context,
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code(), 64);
+        assert_eq!(
+            error.to_string(),
+            "JSON parse error: Error in $.blocks[0]: parsing Int failed, value is either floating or will cause over or underflow 1.0e-9223372036854775808"
         );
     }
 

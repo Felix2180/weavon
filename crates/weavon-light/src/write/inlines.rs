@@ -1,10 +1,12 @@
 use crate::CrateResult as Result;
 use std::borrow::Cow;
-use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
+use weavon_ast::{Attr, Block, Format as RawFormat, Inline, MathType, QuoteType, Target};
+use weavon_core::FormatId;
 use weavon_core::WrapOption;
 use weavon_core::shared::stringify;
 use weavon_layout as layout;
 use weavon_layout::{Doc, literal};
+use weavon_markdown_writer::{autolink_label, escape_uri};
 
 use super::vimdoc::{dimension_pixels, vim_help, vim_url};
 use super::{Note, State};
@@ -218,56 +220,13 @@ impl<'a, 'd> State<'a, 'd> {
             }
             Inline::Code(b) => {
                 let (attr, s) = &**b;
-                literal(match f {
-                    Vimdoc if vim_help(s).is_some() => {
-                        weavon_data::concat3("|", vim_help(s).unwrap_or(""), "|")
-                    }
-                    Textile => weavon_data::concat3("@", s, "@"),
-                    Muse => muse_code(s),
-                    T2t => weavon_data::concat3("``", s, "``"),
-                    Haddock if attr.has_class("identifier") => weavon_data::concat3("'", s, "'"),
-                    Haddock if attr.has_class("module") => weavon_data::concat3("\"", s, "\""),
-                    Haddock => weavon_data::concat3("@", &(escape(f, s)), "@"),
-                    Vimdoc => weavon_data::concat3("`", s, "`"),
-                    _ => s.to_string(),
-                })
+                literal(code_markup(f, attr, s))
             }
             Inline::Math(kind, s) if f == Muse => self.math(*kind, s)?,
-            Inline::Math(kind, s) => literal(match f {
-                Textile => weavon_data::concat3(
-                    "<span class=\"math\">",
-                    &(weavon_html::shared::escape_text(s, false).replace('"', "&quot;")),
-                    "</span>",
-                ),
-                Haddock => {
-                    if *kind == MathType::DisplayMath {
-                        weavon_data::concat3("\\[", s, "\\]")
-                    } else {
-                        weavon_data::concat3("\\(", s, "\\)")
-                    }
-                }
-                Vimdoc => weavon_data::concat3("`$", s, "$`"),
-                T2t if *kind == MathType::DisplayMath => weavon_data::concat3("$$", s, "$$"),
-                T2t => weavon_data::concat3("$", s, "$"),
-                _ => s.to_string(),
-            }),
+            Inline::Math(kind, s) => literal(math_markup(f, *kind, s)),
             Inline::RawInline(b) => {
                 let (format, s) = &**b;
-                if f == Muse && format.as_str() != "muse" {
-                    literal(weavon_data::concat5(
-                        "<literal style=\"",
-                        format.as_str(),
-                        "\">",
-                        s,
-                        "</literal>",
-                    ))
-                } else if format.as_str() == "html" && f == Textile
-                    || Format::get(format.as_str()) == Some(f)
-                {
-                    literal(s)
-                } else {
-                    Doc::default()
-                }
+                raw_inline(f, format, s)
             }
             Inline::Link(b) => {
                 let (attr, xs, target) = &**b;
@@ -277,22 +236,7 @@ impl<'a, 'd> State<'a, 'd> {
                 let (attr, xs, target) = &**b;
                 self.image(attr, xs, target)?
             }
-            Inline::Note(blocks) => {
-                if f == T2t {
-                    literal("(") + layout::chomp(self.blocks(blocks)?) + literal(")")
-                } else {
-                    self.notes.push(Note {
-                        blocks,
-                        compact: f == Textile && !self.list.is_empty(),
-                    });
-                    let n = self.notes.len();
-                    literal(match f {
-                        Haddock => weavon_data::wrap_u64("<#notes [", (n) as u64, "]>"),
-                        Vimdoc => weavon_data::wrap_u64(" |footnote", (n) as u64, "|"),
-                        _ => weavon_data::wrap_u64("[", (n) as u64, "]"),
-                    })
-                }
-            }
+            Inline::Note(blocks) => self.note(blocks)?,
             Inline::Span(b) if f == Textile && b.0.has_class("underline") => {
                 let (_, xs) = &**b;
                 self.enclose(xs, ("+", "+"))?
@@ -336,6 +280,25 @@ impl<'a, 'd> State<'a, 'd> {
         Ok(doc)
     }
 
+    fn note(&mut self, blocks: &'d [Block]) -> Result<Doc> {
+        use Format::*;
+        let f = self.format;
+        Ok(if f == T2t {
+            literal("(") + layout::chomp(self.blocks(blocks)?) + literal(")")
+        } else {
+            self.notes.push(Note {
+                blocks,
+                compact: f == Textile && !self.list.is_empty(),
+            });
+            let n = self.notes.len();
+            literal(match f {
+                Haddock => weavon_data::wrap_u64("<#notes [", (n) as u64, "]>"),
+                Vimdoc => weavon_data::wrap_u64(" |footnote", (n) as u64, "|"),
+                _ => weavon_data::wrap_u64("[", (n) as u64, "]"),
+            })
+        })
+    }
+
     fn enclose(&mut self, xs: &'d [Inline], (before, after): (&str, &str)) -> Result<Doc> {
         let prev = std::mem::replace(&mut self.in_inline, true);
         let body = self.inlines(xs);
@@ -359,7 +322,7 @@ impl<'a, 'd> State<'a, 'd> {
         )?;
         let xml = parse_fragment(
             &html,
-            &XmlLimits::from_limits(&self.context.limits),
+            &XmlLimits::from_conversion_limits(&self.context.conversion_limits()),
             XmlOptions {
                 html_entities: true,
                 ..Default::default()
@@ -417,16 +380,7 @@ impl<'a, 'd> State<'a, 'd> {
         let plain = stringify(xs);
         let auto = plain == *url || url.strip_prefix("mailto:") == Some(plain.as_str());
         let label = if self.format == Format::Haddock {
-            let mut label = Doc::default();
-            for x in xs {
-                if let Inline::Image(b) = x {
-                    let (_, alt, _) = &**b;
-                    label += literal(stringify(alt));
-                } else {
-                    label += self.inline(x)?;
-                }
-            }
-            label
+            literal(escape(Format::Haddock, &plain))
         } else if self.format == Format::Muse {
             let mut label = Doc::default();
             for x in xs {
@@ -470,10 +424,8 @@ impl<'a, 'd> State<'a, 'd> {
                 layout::nowrap(literal("[") + label + literal(weavon_data::concat3(" ", url, "]")))
             }
             Format::Haddock
-                if plain == *url
-                    && url
-                        .split_once(':')
-                        .is_some_and(|(scheme, _)| weavon_core::shared::is_uri_scheme(scheme)) =>
+                if matches!(xs, [Inline::Str(text)] if escape_uri(text) == *url)
+                    && autolink_label(url).is_some() =>
             {
                 literal(weavon_data::concat3("<", url, ">"))
             }
@@ -580,6 +532,64 @@ impl<'a, 'd> State<'a, 'd> {
             }
             _ => String::new(),
         }))
+    }
+}
+
+fn code_markup(f: Format, attr: &Attr, s: &str) -> String {
+    use Format::*;
+    match f {
+        Vimdoc if vim_help(s).is_some() => {
+            weavon_data::concat3("|", vim_help(s).unwrap_or(""), "|")
+        }
+        Textile => weavon_data::concat3("@", s, "@"),
+        Muse => muse_code(s),
+        T2t => weavon_data::concat3("``", s, "``"),
+        Haddock if attr.has_class("identifier") => weavon_data::concat3("'", s, "'"),
+        Haddock if attr.has_class("module") => weavon_data::concat3("\"", s, "\""),
+        Haddock => weavon_data::concat3("@", &(escape(f, s)), "@"),
+        Vimdoc => weavon_data::concat3("`", s, "`"),
+        _ => s.to_string(),
+    }
+}
+
+fn math_markup(f: Format, kind: MathType, s: &str) -> String {
+    use Format::*;
+    match f {
+        Textile => weavon_data::concat3(
+            "<span class=\"math\">",
+            &(weavon_html::shared::escape_text(s, false).replace('"', "&quot;")),
+            "</span>",
+        ),
+        Haddock => {
+            if kind == MathType::DisplayMath {
+                weavon_data::concat3("\\[", s, "\\]")
+            } else {
+                weavon_data::concat3("\\(", s, "\\)")
+            }
+        }
+        Vimdoc => weavon_data::concat3("`$", s, "$`"),
+        T2t if kind == MathType::DisplayMath => weavon_data::concat3("$$", s, "$$"),
+        T2t => weavon_data::concat3("$", s, "$"),
+        _ => s.to_string(),
+    }
+}
+
+fn raw_inline(f: Format, format: &RawFormat, s: &str) -> Doc {
+    use Format::*;
+    if f == Muse && format.as_str() != FormatId::Muse {
+        literal(weavon_data::concat5(
+            "<literal style=\"",
+            format.as_str(),
+            "\">",
+            s,
+            "</literal>",
+        ))
+    } else if format.as_str() == FormatId::Html && f == Textile
+        || Format::get(format.as_str()) == Some(f)
+    {
+        literal(s)
+    } else {
+        Doc::default()
     }
 }
 

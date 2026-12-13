@@ -6,12 +6,12 @@ The extension runs the `weavon` program that you already have. It has no npm dep
 
 ## Install
 
-Install the `weavon` program first. The [integrations guide](../../docs/INTEGRATIONS.md) shows each way to get it. Then build the extension package and install it.
+Install the `weavon` program first. The [integrations guide](https://github.com/weavon/weavon/blob/main/docs/INTEGRATIONS.md) shows each way to get it. Then build the extension package and install it.
 
 ```sh
 cd plugins/vscode
 npx @vscode/vsce package
-code --install-extension weavon-0.3.0.vsix
+code --install-extension weavon-0.3.1.vsix
 ```
 
 ## Commands

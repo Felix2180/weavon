@@ -1,7 +1,7 @@
 use crate::CrateResult as Result;
 use weavon_ast::{Block, Inline, ListAttributes, MathType};
 
-use super::{Writer, ensure_newline};
+use super::{Writer, ensure_newline, media_blank_gap};
 use crate::Wiki;
 
 impl Writer<'_> {
@@ -11,31 +11,23 @@ impl Writer<'_> {
         depth: usize,
     ) -> Result<String> {
         self.depth(depth)?;
-        // A definition takes wiki markup in the same shapes as a list item.
-        let html = self.wiki == Wiki::Media
+        if self.wiki == Wiki::Media
             && terms.iter().any(|(_, definitions)| {
                 WikiList {
                     ordered: None,
                     items: definitions,
                 }
                 .needs_html()
-            });
+            })
+        {
+            let mut out = self.html_definitions(terms, depth)?;
+            out.push('\n');
+            return Ok(out);
+        }
         let indent = self.doku_list_indent();
-        let mut out = if html {
-            "<dl>\n".to_owned()
-        } else {
-            String::new()
-        };
+        let mut out = String::new();
         for (term, definitions) in terms {
             let term = self.inlines(term, depth)?;
-            if html {
-                weavon_data::push3(&mut out, "<dt>", &term, "</dt>\n");
-                for body in definitions {
-                    let content = self.html_blocks(body, depth)?;
-                    weavon_data::push3(&mut out, "<dd>", content.trim_end_matches('\n'), "</dd>\n");
-                }
-                continue;
-            }
             let mut rendered = Vec::new();
             if self.wiki == Wiki::Doku && definitions.iter().any(|body| doku_wrap_item(body)) {
                 weavon_data::push_slices(&mut out, &[indent, "* **", &term, "** <WRAP>\n"]);
@@ -87,11 +79,43 @@ impl Writer<'_> {
                 }
             }
         }
-        if html {
-            out.truncate(out.trim_end_matches('\n').len());
-            out.push_str("</dl>\n");
-        }
         out.push('\n');
+        Ok(out)
+    }
+
+    /// Renders a MediaWiki definition list as an HTML `<dl>`.
+    fn html_definitions(
+        &mut self,
+        terms: &[(Vec<Inline>, Vec<Vec<Block>>)],
+        depth: usize,
+    ) -> Result<String> {
+        let mut out = "<dl>\n".to_owned();
+        for (term, definitions) in terms {
+            let term = self.inlines(term, depth)?;
+            weavon_data::push3(&mut out, "<dt>", &term, "</dt>\n");
+            for body in definitions {
+                let content = self.html_blocks(body, depth)?;
+                weavon_data::push3(&mut out, "<dd>", content.trim_end_matches('\n'), "</dd>\n");
+            }
+        }
+        out.truncate(out.trim_end_matches('\n').len());
+        out.push_str("</dl>\n");
+        Ok(out)
+    }
+
+    /// Renders a definition list in a MediaWiki list with `prefix` before
+    /// each line.
+    fn media_nested_definitions(
+        &mut self,
+        terms: &[(Vec<Inline>, Vec<Vec<Block>>)],
+        prefix: &str,
+        depth: usize,
+    ) -> Result<String> {
+        let text = self.definitions(terms, depth + 1)?;
+        let mut out = String::new();
+        for line in text.trim_end_matches('\n').split('\n') {
+            weavon_data::push3(&mut out, prefix, line, "\n");
+        }
         Ok(out)
     }
 
@@ -102,6 +126,8 @@ impl Writer<'_> {
             for (index, block) in blocks.iter().enumerate() {
                 if let Some(list) = WikiList::from_block(block) {
                     text.push_str(&self.list(list, ";", depth + 1)?);
+                } else if let Block::DefinitionList(terms) = block {
+                    text.push_str(&self.media_nested_definitions(terms, ";", depth)?);
                 } else {
                     let prev = self.media_trim_start;
                     if index == 0 {
@@ -214,11 +240,23 @@ impl Writer<'_> {
             // A nested list and a raw code block end the item line themselves.
             let mut item_line_ended = false;
             for child in item {
+                // Pandoc writes a MediaWiki list that starts an item on the
+                // line of the item marker.
+                let line_start = out.ends_with('\n')
+                    || self.wiki == Wiki::Media && out.len() == start + line_prefix.len();
                 if let Some(list) = WikiList::from_block(child) {
-                    if !out.ends_with('\n') {
+                    if !line_start {
                         out.push('\n');
                     }
                     out.push_str(&self.list(list, &nested_prefix, depth + 1)?);
+                    item_line_ended = true;
+                } else if self.wiki == Wiki::Media
+                    && let Block::DefinitionList(terms) = child
+                {
+                    if !line_start {
+                        out.push('\n');
+                    }
+                    out.push_str(&self.media_nested_definitions(terms, &nested_prefix, depth)?);
                     item_line_ended = true;
                 } else {
                     item_line_ended = false;
@@ -298,7 +336,13 @@ impl Writer<'_> {
     fn html_blocks(&mut self, blocks: &[Block], depth: usize) -> Result<String> {
         self.depth(depth)?;
         let mut out = String::new();
+        // Pandoc puts a blank line after a list or a table in HTML when a
+        // block follows.
+        let mut blank_before = false;
         for block in blocks {
+            if std::mem::take(&mut blank_before) {
+                out.push('\n');
+            }
             match block {
                 Block::Para(items) => {
                     weavon_data::push3(
@@ -329,6 +373,10 @@ impl Writer<'_> {
                         "</blockquote>\n",
                     );
                 }
+                Block::HorizontalRule => {
+                    out.extend(std::iter::repeat_n('\n', media_blank_gap(&out, 0)));
+                    out.push_str("-----\n\n");
+                }
                 Block::BulletList(items) => {
                     out.push_str(&self.html_list(
                         WikiList {
@@ -348,35 +396,22 @@ impl Writer<'_> {
                         depth + 1,
                     )?);
                 }
-                Block::HorizontalRule => {
-                    end_with_blank_line(&mut out);
-                    out.push_str(self.block(block, depth)?.trim_matches('\n'));
+                Block::DefinitionList(terms) => {
+                    out.push_str(&self.html_definitions(terms, depth + 1)?);
                 }
                 _ => out.push_str(&ensure_newline(
                     self.block(block, depth)?.trim_end_matches('\n').into(),
                 )),
             }
-            // Pandoc leaves an empty line after a nested list, a table or a
-            // rule inside an HTML list item or definition.
-            if matches!(
+            blank_before = matches!(
                 block,
                 Block::BulletList(_)
                     | Block::OrderedList(_)
+                    | Block::DefinitionList(_)
                     | Block::Table(_)
-                    | Block::HorizontalRule
-            ) {
-                end_with_blank_line(&mut out);
-            }
+            );
         }
         Ok(out)
-    }
-}
-
-/// Ends `out` with an empty line, so an empty `out` gets two line ends.
-fn end_with_blank_line(out: &mut String) {
-    let ends = out.len() - out.trim_end_matches('\n').len();
-    for _ in ends.min(2)..2 {
-        out.push('\n');
     }
 }
 
@@ -415,21 +450,24 @@ impl<'a> WikiList<'a> {
                 attr.start != 1
                     || attr.style != weavon_ast::ListNumberStyle::DefaultStyle
                         && attr.style != weavon_ast::ListNumberStyle::Decimal
-                    || list_has_table_or_code(list.items)
             }) {
                 return true;
             }
             for item in list.items {
-                match item.as_slice() {
-                    [] | [Block::Plain(_) | Block::Para(_)] => {}
-                    [Block::Plain(_) | Block::Para(_), last] | [last] => match last {
-                        Block::DefinitionList(_) => {}
-                        block => match Self::from_block(block) {
-                            Some(nested) => pending.push(nested),
-                            None => return true,
-                        },
-                    },
+                let nested = match item.as_slice() {
+                    [] | [Block::Plain(_) | Block::Para(_)] => continue,
+                    [Block::Plain(_) | Block::Para(_), last] | [last] => last,
                     _ => return true,
+                };
+                if let Block::DefinitionList(terms) = nested {
+                    pending.extend(terms.iter().map(|(_, definitions)| WikiList {
+                        ordered: None,
+                        items: definitions,
+                    }));
+                } else if let Some(list) = Self::from_block(nested) {
+                    pending.push(list);
+                } else {
+                    return true;
                 }
             }
         }
@@ -447,7 +485,9 @@ fn doku_wrap_item(blocks: &[Block]) -> bool {
 }
 
 fn doku_item_block(block: &Block, text: String) -> String {
-    if matches!(
+    if matches!(block, Block::RawBlock(_)) && !text.is_empty() {
+        text
+    } else if matches!(
         block,
         Block::CodeBlock(..) | Block::Table(_) | Block::HorizontalRule
     ) {
@@ -478,11 +518,4 @@ pub(super) fn ends_with_display_math(mut block: &Block) -> bool {
     }
     matches!(block, Block::Plain(items) | Block::Para(items)
         if matches!(items.last(), Some(Inline::Math(MathType::DisplayMath, _))))
-}
-
-fn list_has_table_or_code(items: &[Vec<Block>]) -> bool {
-    items
-        .iter()
-        .flatten()
-        .any(|block| matches!(block, Block::Table(_) | Block::CodeBlock(..)))
 }

@@ -18,8 +18,8 @@ use weavon_ast::walk::{self, VisitorMut, walk_blocks_mut, walk_inlines_mut};
 use weavon_ast::{Block, Format, Inline, ListNumberStyle, Meta, Pandoc};
 use weavon_core::shared::block_kind_name;
 use weavon_core::{
-    Context, Diagnostic, Error, Extension, ReaderOptions, Result, WrapOption, WriterOptions,
-    default_extensions,
+    Context, Diagnostic, Error, Extension, FormatId, ReaderOptions, Result, WrapOption,
+    WriterOptions, default_extensions,
 };
 
 use tables::{
@@ -61,7 +61,7 @@ pub struct FmtResult {
 
 fn child_context(parent: &Context) -> Context {
     let mut ctx = Context::pure();
-    ctx.limits = parent.limits;
+    ctx.set_conversion_limits(parent.conversion_limits());
     ctx.set_deadline(parent.deadline());
     ctx.set_cancel_token(parent.cancel_token().cloned());
     ctx
@@ -532,7 +532,7 @@ fn fence_raw_blocks(
             return;
         };
         let (format, text) = (raw.0.as_str().to_owned(), raw.1.clone());
-        if failure.is_some() || format == "markdown" {
+        if failure.is_some() || format == FormatId::Markdown {
             return;
         }
         let mut trial = child_context(context);

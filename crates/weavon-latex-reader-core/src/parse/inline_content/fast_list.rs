@@ -352,6 +352,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         signature: None,
                         body: std::sync::Arc::from(&self.tokens[body_start..end_idx]),
                         delimiters: None,
+                        from_package: self.package_end.is_some(),
                     },
                     self.group_level,
                     false,
@@ -384,7 +385,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if let Some(&next) = self.tokens.get(scan)
             && next.span.is_source()
             && next.tag() != KindTag::Open
-            && !(next.tag() == KindTag::Other && matches!(next.raw_payload(), 0x2A | 0x5B))
+            && raw_fast::raw_options_end(&self.tokens, scan, &mut 0) == Some(scan)
             && !raw_fast::may_start_raw_dimension(&self.tokens, scan, self.input, &self.pool)
         {
             let suffix_end = if scan == self.position + 1 {
@@ -457,7 +458,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let mut nesting = 1usize;
             while let Some(&tok) = self.tokens.get(at) {
                 at += 1;
-                match tok.tag() {
+                match tok.literal_tag() {
                     KindTag::Open => nesting += 1,
                     KindTag::Close => {
                         nesting -= 1;

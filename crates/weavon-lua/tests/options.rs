@@ -273,17 +273,22 @@ fn svg_math_needs_native_mode_and_no_url() {
     let table = br#"pandoc.WriterOptions{html_math_method = {method = "mathsvg"}}"#;
     let with_url =
         br#"pandoc.WriterOptions{html_math_method = {method = "mathsvg", url = "https://x"}}"#;
-    for source in [&constructor[..], table] {
+    for (source, shown) in [
+        (&constructor[..], r#""mathsvg""#),
+        (table, r#"{"method":"mathsvg"}"#),
+    ] {
         assert_eq!(filter_error(source, CompatMode::Native), None);
         let error = filter_error(source, CompatMode::Pandoc3_14).unwrap();
         assert!(
-            error.contains("failed to decode: Unknown HTML math method mathsvg"),
+            error.contains(&format!(
+                "failed to decode: Unknown HTML math method {shown}"
+            )),
             "{error}"
         );
     }
     let error = filter_error(with_url, CompatMode::Native).unwrap();
     assert!(
-        error.contains("Unknown HTML math method mathsvg"),
+        error.contains(r#"Unknown HTML math method {"method":"mathsvg","url":"https://x"}"#),
         "{error}"
     );
 }
@@ -309,7 +314,7 @@ assert(opts.html_math_method.url == "\239\191\189", tostring(opts.html_math_meth
     let error = filter_error(invalid_method, CompatMode::Pandoc3_14)
         .expect("unknown lossy method must be rejected");
     assert!(
-        error.contains("Unknown HTML math method \u{fffd}"),
+        error.contains("Unknown HTML math method {\"method\":\"\u{fffd}\"}"),
         "unexpected error for invalid UTF-8 method: {error}"
     );
 
@@ -320,6 +325,321 @@ assert(opts.html_math_method.url == "\239\191\189", tostring(opts.html_math_meth
         error.contains("failed to decode"),
         "unexpected error for numeric method: {error}"
     );
+}
+
+#[test]
+fn a_wrong_html_math_method_shows_its_json_form_as_pandoc_does() {
+    let source = br#"
+for _, case in ipairs{
+  {7, '7'}, {2.5, '2.5'}, {true, 'true'}, {'MathJax', '"MathJax"'}, {'a"b', '"a\\"b"'},
+  {{method = 'bogus', url = 'u'}, '{"method":"bogus","url":"u"}'},
+  {{method = 'mathjax', url = 7}, '{"method":"mathjax","url":7}'},
+  {{url = 'u'}, '{"url":"u"}'}, {{1, 2}, '[1,2]'}, {{}, '{}'},
+} do
+  local ok, err = pcall(pandoc.WriterOptions, {html_math_method = case[1]})
+  local expected = 'failed to decode: Unknown HTML math method ' .. case[2]
+  assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
+end
+"#;
+    assert_eq!(filter_error(source, CompatMode::Pandoc3_14), None);
+}
+
+#[test]
+fn the_short_option_names_of_pandoc_give_the_same_values() {
+    let source = br#"
+local W, R = pandoc.WriterOptions, pandoc.ReaderOptions
+local names = {
+  {W, 'wrap_text', {auto = 'wrap-auto', none = 'wrap-none', preserve = 'wrap-preserve'}},
+  {W, 'top_level_division', {part = 'top-level-part', chapter = 'top-level-chapter',
+    section = 'top-level-section', default = 'top-level-default'}},
+  {W, 'reference_location', {block = 'end-of-block', section = 'end-of-section',
+    document = 'end-of-document'}},
+  {R, 'track_changes', {accept = 'accept-changes', reject = 'reject-changes',
+    all = 'all-changes', AcceptChanges = 'accept-changes',
+    RejectChanges = 'reject-changes', AllChanges = 'all-changes'}},
+}
+for _, case in ipairs(names) do
+  local constructor, field = case[1], case[2]
+  for short, long in pairs(case[3]) do
+    assert(constructor{[field] = short}[field] == long, field .. ' ' .. short)
+    assert(constructor{[field] = long}[field] == long, field .. ' ' .. long)
+    local options = constructor{}
+    options[field] = short
+    assert(options[field] == short, field .. ' ' .. short)
+  end
+end
+for _, wrong in ipairs{'WrapNone', 'Auto', 'auto '} do
+  local ok, err = pcall(W, {wrap_text = wrong})
+  local expected = 'failed to decode: Unknown wrap method "' .. wrong .. '"'
+  assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
+end
+local ok, err = pcall(W, {top_level_division = 'TopLevelChapter'})
+assert(not ok and tostring(err):find('Unknown top level division "TopLevelChapter"', 1, true))
+"#;
+    assert_eq!(filter_error(source, CompatMode::Pandoc3_14), None);
+}
+
+#[test]
+fn pandoc_write_takes_each_name_of_a_wrap_method() {
+    let source = br#"
+local doc = pandoc.Pandoc{pandoc.Para('one two three four five six seven')}
+local wrapped = 'one two\nthree four\nfive six\nseven\n'
+local unwrapped = 'one two three four five six seven\n'
+for name, expected in pairs{
+  auto = wrapped, ['wrap-auto'] = wrapped,
+  none = unwrapped, ['wrap-none'] = unwrapped,
+  preserve = unwrapped, ['wrap-preserve'] = unwrapped,
+} do
+  local text = pandoc.write(doc, 'plain', {columns = 10, wrap_text = name})
+  assert(text == expected, name .. ': ' .. text)
+end
+local options = pandoc.WriterOptions{columns = 10}
+options.wrap_text = 'none'
+assert(pandoc.write(doc, 'plain', options) == unwrapped)
+local soft = pandoc.Pandoc{pandoc.Para{pandoc.Str 'one', pandoc.SoftBreak(), pandoc.Str 'two'}}
+assert(pandoc.write(soft, 'markdown', {wrap_text = 'preserve'}) == 'one\ntwo\n')
+assert(pandoc.write(soft, 'markdown', {wrap_text = 'none'}) == 'one two\n')
+"#;
+    let filter = LuaFilter {
+        path: "wrap.lua",
+        source,
+    };
+    let mut environment = FilterEnvironment::new("json");
+    environment.writers = weavon::formats::writer;
+    apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &environment,
+        &mut Context::pure(),
+    )
+    .unwrap();
+}
+
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> parses an assigned option value when a function uses
+/// the options, so a later assignment can correct a wrong value.
+#[test]
+fn an_assigned_option_value_is_parsed_when_a_function_uses_it() {
+    let source = br#"
+local doc = pandoc.Pandoc{pandoc.Para('one two three four five six seven')}
+local wrapped = 'one two\nthree four\nfive six\nseven\n'
+local unwrapped = 'one two three four five six seven\n'
+local W = pandoc.WriterOptions
+local function fails(expected, f, ...)
+  local ok, err = pcall(f, ...)
+  assert(not ok and tostring(err) == expected, tostring(err))
+end
+for _, name in ipairs{'none', 'wrap-none', 'preserve', 'wrap-preserve'} do
+  local options = W{columns = 10}
+  options.wrap_text = name
+  assert(options.wrap_text == name, name)
+  assert(pandoc.write(doc, 'plain', options) == unwrapped, name)
+end
+local options = W{columns = 10}
+options.wrap_text = 'Bogus'
+assert(options.wrap_text == 'Bogus')
+options.wrap_text = 'none'
+assert(pandoc.write(doc, 'plain', options) == unwrapped)
+options = W{}
+options.columns = 'ten'
+options.columns = 10
+assert(pandoc.write(doc, 'plain', options) == wrapped)
+options = W{columns = 10}
+options.columns = 'ten'
+options.columns = nil
+assert(options.columns == 10)
+assert(pandoc.write(doc, 'plain', options) == wrapped)
+options = W{split_level = 3}
+options.epub_chapter_level = 5
+options.epub_chapter_level = nil
+assert(options.split_level == 3 and options.epub_chapter_level == 3)
+local unknown = 'failed to decode: Unknown wrap method "Bogus"'
+options = W{}
+options.wrap_text = 'Bogus'
+fails(unknown, pandoc.write, doc, 'plain', options)
+fails(unknown, tostring, options)
+fails(unknown, W, options)
+fails(unknown, function() return options.columns end)
+options.wrap_text = 42
+fails('failed to decode: Unknown wrap method 42', pandoc.write, doc, 'plain', options)
+for field, case in pairs{
+  columns = {'ten', 'Integral expected, got string'},
+  number_offset = {'x', 'table expected, got string\n\twhile retrieving list'},
+  variables = {7, 'table expected, got number\n\twhile retrieving Map'},
+  identifier_prefix = {{}, 'string expected, got table'},
+  highlight_method = {'x', 'failed to decode: Unknown highlighting method x'},
+} do
+  options = W{}
+  options[field] = case[1]
+  assert(options[field] == case[1], field)
+  fails(case[2], pandoc.write, doc, 'plain', options)
+  fails(case[2], pandoc.write, doc, 'plain', {[field] = case[1]})
+end
+assert(pandoc.write(doc, 'plain', {template = 7}) == unwrapped)
+local offset = {2}
+options = W{number_sections = true}
+options.number_offset = offset
+offset[1] = 6
+local html = pandoc.write(pandoc.Pandoc{pandoc.Header(1, 'H')}, 'html', options)
+assert(html:find('data-number="7"', 1, true), html)
+local reader = pandoc.ReaderOptions{}
+reader.track_changes = 'Bogus'
+assert(reader.track_changes == 'Bogus')
+fails('all choices failed', pandoc.read, 'x', 'markdown', reader)
+reader.track_changes = 'accept'
+assert(pandoc.read('x', 'markdown', reader).blocks[1].tag == 'Para')
+"#;
+    let filter = LuaFilter {
+        path: "assigned.lua",
+        source,
+    };
+    let mut environment = FilterEnvironment::new("json");
+    environment.readers = weavon::formats::reader;
+    environment.writers = weavon::formats::writer;
+    apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &environment,
+        &mut Context::pure(),
+    )
+    .unwrap();
+}
+
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> uses a table that a filter read from the options
+/// and then changed.
+#[test]
+fn a_changed_table_of_the_options_applies_at_the_next_use() {
+    let source = br#"
+local doc = pandoc.Pandoc{pandoc.Header(1, 'H'), pandoc.Para('one two')}
+local options = pandoc.WriterOptions{template = pandoc.template.compile('[$foo$]$body$')}
+options.variables.foo = 'bar'
+assert(pandoc.write(doc, 'plain', options) == '[bar]H\n\none two\n')
+assert(tostring(pandoc.WriterOptions(options).variables.foo) == 'bar')
+options = pandoc.WriterOptions{number_sections = true}
+options.number_offset[1] = 4
+assert(pandoc.write(doc, 'html', options):find('data-number="5"', 1, true))
+options.number_offset[1] = 'x'
+local ok, err = pcall(pandoc.write, doc, 'html', options)
+assert(not ok and tostring(err) ==
+  'Integral expected, got string\n\twhile retrieving index 1\n\twhile retrieving list', tostring(err))
+local reader = pandoc.ReaderOptions{}
+table.insert(reader.indented_code_classes, 'lua')
+assert(pandoc.read('    x = 1\n', 'markdown', reader).blocks[1].classes[1] == 'lua')
+PANDOC_WRITER_OPTIONS.variables.foo = 'global'
+assert(tostring(pandoc.WriterOptions(PANDOC_WRITER_OPTIONS).variables.foo) == 'global')
+"#;
+    let filter = LuaFilter {
+        path: "changed-table.lua",
+        source,
+    };
+    let mut environment = FilterEnvironment::new("json");
+    environment.readers = weavon::formats::reader;
+    environment.writers = weavon::formats::writer;
+    apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &environment,
+        &mut Context::pure(),
+    )
+    .unwrap();
+}
+
+/// After a filter reads `variables`, <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> reads an empty
+/// list of the context back as an empty map, which a template counts as a
+/// value.
+#[test]
+fn an_empty_list_variable_reads_back_as_an_empty_map() {
+    let source = br#"
+local doc = pandoc.Pandoc{pandoc.Para('a')}
+local function show()
+  local options = pandoc.WriterOptions(PANDOC_WRITER_OPTIONS)
+  options.template = pandoc.template.compile(
+    '$if(x)$x-yes$else$x-no$endif$ $if(y)$y-yes$else$y-no$endif$ [$for(x)$i$endfor$]\n')
+  return pandoc.write(doc, 'plain', options)
+end
+assert(show() == 'x-no y-yes []\n', show())
+assert(#PANDOC_WRITER_OPTIONS.variables.x == 0)
+assert(show() == 'x-yes y-yes [i]\n', show())
+"#;
+    let filter = LuaFilter {
+        path: "empty-list.lua",
+        source,
+    };
+    let mut environment = FilterEnvironment::new("plain");
+    environment.writers = weavon::formats::writer;
+    let variables = &mut environment.writer_options.variables;
+    variables.insert("x", Val::List(Vec::new()));
+    variables.insert("y", Val::Map(weavon_templates::Context::new()));
+    apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &environment,
+        &mut Context::pure(),
+    )
+    .unwrap();
+}
+
+/// A style table that a filter read keeps its style until the filter
+/// changes it, as in <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->.
+#[test]
+fn a_changed_style_table_applies_and_an_unchanged_one_keeps_its_style() {
+    let source = br#"
+local doc = pandoc.Pandoc{pandoc.CodeBlock('x = 1', {class = 'lua'})}
+local function out()
+  return pandoc.write(doc, 'docx', pandoc.WriterOptions(PANDOC_WRITER_OPTIONS))
+end
+local before = out()
+local style = PANDOC_WRITER_OPTIONS.highlight_method
+assert(out() == before, 'reading the style changed the output')
+style['background-color'] = '#000000'
+assert(out() ~= before, 'the changed style was not used')
+assert(pandoc.WriterOptions(PANDOC_WRITER_OPTIONS).highlight_method['background-color']
+  == '#000000')
+"#;
+    let filter = LuaFilter {
+        path: "style-table.lua",
+        source,
+    };
+    let mut environment = FilterEnvironment::new("html");
+    environment.writers = weavon::formats::writer;
+    environment.writer_options.highlight_method =
+        weavon_core::HighlightMethod::Style("kate".into());
+    environment.writer_options.highlight_style = Some("kate".into());
+    apply_filter(
+        &mut Pandoc::default(),
+        &filter,
+        &environment,
+        &mut Context::pure(),
+    )
+    .unwrap();
+}
+
+/// A reused Lua state gives each document new options objects, so a table
+/// that one document changed does not reach the next document.
+#[test]
+fn a_changed_table_of_the_options_stays_in_its_document_when_the_state_is_reused() {
+    let source = br#"
+local variables = PANDOC_WRITER_OPTIONS.variables
+assert(variables.leak == nil, 'the variable of the document before is still there')
+variables.leak = 'yes'
+assert(tostring(pandoc.WriterOptions(PANDOC_WRITER_OPTIONS).variables.leak) == 'yes')
+"#;
+    let filter = LuaFilter {
+        path: "pooled-table.lua",
+        source,
+    };
+    let environment = FilterEnvironment::new("html");
+    let _pool = weavon_lua::enable_thread_pool();
+    weavon_lua::reset_pool_stats();
+    for _ in 0..2 {
+        apply_filter(
+            &mut Pandoc::default(),
+            &filter,
+            &environment,
+            &mut Context::pure(),
+        )
+        .unwrap();
+    }
+    assert_eq!(weavon_lua::pool_stats().hits, 1);
 }
 
 #[test]

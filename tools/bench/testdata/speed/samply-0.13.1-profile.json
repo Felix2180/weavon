@@ -1,0 +1,67 @@
+{
+  "meta": {
+    "interval": 0.25,
+    "product": "weavon",
+    "preprocessedProfileVersion": 49,
+    "version": 24,
+    "symbolicated": false
+  },
+  "libs": [
+    {
+      "name": "weavon",
+      "path": "/opt/weavon/bin/weavon",
+      "debugName": "weavon",
+      "debugPath": "/opt/weavon/bin/weavon",
+      "breakpadId": "0123456789ABCDEF0123456789ABCDEF0",
+      "codeId": "0123456789abcdef0123456789abcdef01234567",
+      "arch": "x86_64"
+    },
+    {
+      "name": "libc.so.6",
+      "path": "/usr/lib/libc.so.6",
+      "debugName": "libc.so.6",
+      "debugPath": "/usr/lib/libc.so.6",
+      "breakpadId": "FEDCBA9876543210FEDCBA98765432100",
+      "codeId": "fedcba9876543210fedcba9876543210fedcba98",
+      "arch": "x86_64"
+    }
+  ],
+  "threads": [
+    {
+      "name": "weavon",
+      "processType": "default",
+      "pid": "4242",
+      "tid": 4242,
+      "frameTable": {
+        "length": 5,
+        "address": [6720, 6780, 8720, 2496, 12288],
+        "inlineDepth": [0, 0, 0, 0, 0],
+        "func": [0, 1, 2, 3, 4]
+      },
+      "funcTable": {
+        "length": 5,
+        "name": [0, 1, 2, 3, 6],
+        "resource": [0, 0, 0, 1, 0]
+      },
+      "resourceTable": {
+        "length": 2,
+        "lib": [0, 1],
+        "name": [4, 5]
+      },
+      "stackTable": {
+        "length": 5,
+        "prefix": [null, 0, 1, 0, null],
+        "frame": [0, 1, 2, 3, 4]
+      },
+      "samples": {
+        "length": 8,
+        "weightType": "samples",
+        "stack": [2, 2, 1, 3, null, 2, 0, 4],
+        "time": [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75],
+        "weight": [1, 1, 1, 1, 1, 2, 1, 1],
+        "threadCPUDelta": [null, 250, 250, 250, 0, 500, 250, 250]
+      },
+      "stringArray": ["0x1a40", "0x1a7c", "0x2210", "0x9c0", "weavon", "libc.so.6", "0x3000"]
+    }
+  ]
+}

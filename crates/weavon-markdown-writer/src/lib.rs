@@ -28,13 +28,15 @@ mod uri;
 pub use llm::{llm_markdown_extensions, write_llm_markdown};
 pub use ssg::{SsgDialect, write_ssg_markdown};
 pub use tables::render_grid_table;
+#[doc(hidden)]
+pub use uri::{autolink_label, escape_uri};
 
 use std::sync::Arc;
 
 use weavon_ast::{Attr, Block, Inline, Pandoc, Target, Text};
 use weavon_core::{
-    Context, Error, Extension, Extensions, LogMessage, ReferenceLocation, Result, WrapOption,
-    Writer, WriterOptions,
+    Context, Error, Extension, Extensions, FormatId, LogMessage, ReferenceLocation, Result,
+    WrapOption, Writer, WriterOptions,
 };
 use weavon_layout::{Doc, Parts, Stream, blankline, cr, empty, hang, literal, nest, space};
 
@@ -65,12 +67,17 @@ pub(crate) enum Dialect {
 
 /// Returns the writer for a format name of this crate.
 pub fn writer(format: &str) -> Option<Writer> {
-    let variant = match format {
-        "markdown" | "markdown_strict" | "markdown_phpextra" | "markdown_mmd"
-        | "markdown_github" => Variant::Markdown,
-        "gfm" | "commonmark" | "commonmark_x" => Variant::Commonmark,
-        "plain" => Variant::Plain,
-        "markua" => Variant::Markua,
+    let variant = match FormatId::from_name(format) {
+        Some(
+            FormatId::Markdown
+            | FormatId::MarkdownStrict
+            | FormatId::MarkdownPhpextra
+            | FormatId::MarkdownMmd
+            | FormatId::MarkdownGithub,
+        ) => Variant::Markdown,
+        Some(FormatId::Gfm | FormatId::Commonmark | FormatId::CommonmarkX) => Variant::Commonmark,
+        Some(FormatId::Plain) => Variant::Plain,
+        Some(FormatId::Markua) => Variant::Markua,
         _ => return None,
     };
     Some(Writer::Text(Arc::new(weavon_core::TemplateWriter(
@@ -83,8 +90,9 @@ pub fn writer(format: &str) -> Option<Writer> {
 /// Renders a document as a Pandoc Markdown fragment in the forms that the
 /// Markdown reader reads back to the same document tree (for `weavon fmt`).
 ///
-/// The output differs from the `markdown` writer of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in three
-/// places. Curly quotes in text stay curly, so that they do not become
+/// The output differs from the `markdown` writer of <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> in four
+/// places. An identifier that cannot follow `#` uses the quoted `id` form.
+/// Curly quotes in text stay curly, so that they do not become
 /// quoted text. Two ordered lists with different number styles have no
 /// separator comment. Two `Plain` blocks in a list item have a blank line
 /// between them.
@@ -825,7 +833,7 @@ impl<'a> W<'a> {
             literal(label) + literal(" ") + nest(2, body)
         };
         if !reference.attr.is_empty() {
-            line += space() + crate::inlines::attr_doc(&reference.attr);
+            line += space() + self.attr_doc(&reference.attr);
         }
         line
     }

@@ -2,7 +2,7 @@ use super::*;
 
 /// Vertical alignment of a run (`w:vertAlign`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VertAlign {
+pub(crate) enum VertAlign {
     /// Normal baseline.
     Baseline,
     /// Superscript.
@@ -13,7 +13,7 @@ pub enum VertAlign {
 
 /// Run-level formatting properties (`w:rPr`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RunProps {
+pub(crate) struct RunProps {
     pub(super) flags: u32,
     pub(super) style: Option<Arc<RunStyle>>,
 }
@@ -122,7 +122,7 @@ impl RunProps {
     }
 
     /// Parses a `w:rPr` element.
-    pub fn parse(el: ElemRef<'_>, ns: &DocxNs) -> Self {
+    pub(crate) fn parse(el: ElemRef<'_>, ns: &DocxNs) -> Self {
         let mut p = Self::default();
         let mut style_id_str: Option<&str> = None;
         Self::parse_into(el, ns, &mut p, &mut style_id_str);
@@ -214,13 +214,13 @@ impl RunProps {
 
     /// Returns `true` if either `strike` or `dstrike` is active.
     #[inline(always)]
-    pub fn is_strikeout(&self) -> bool {
+    pub(crate) fn is_strikeout(&self) -> bool {
         self.is_on(RunFlag::Strike) || self.is_on(RunFlag::DoubleStrike)
     }
 
     /// Overlays `other` (more specific) onto `self` (base).
     #[inline]
-    pub fn overlay(&mut self, other: &RunProps) {
+    pub(crate) fn overlay(&mut self, other: &RunProps) {
         let present = other.flags & (0xff << Self::PRESENT_SHIFT);
         let mut mask = present | (present >> Self::PRESENT_SHIFT);
         if other.flags & Self::ALIGN_MASK != 0 {
@@ -260,7 +260,7 @@ fn first_fonts<'a>(el: ElemRef<'a>, ns: &DocxNs) -> Option<ElemRef<'a>> {
 
 /// Numbering reference (`w:numPr`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NumPr {
+pub(crate) struct NumPr {
     /// `w:numId/@w:val`.
     pub num_id: Text,
     /// `w:ilvl/@w:val` (defaults to `0`).
@@ -269,7 +269,7 @@ pub struct NumPr {
 
 /// Paragraph-level properties (`w:pPr`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ParaProps {
+pub(crate) struct ParaProps {
     /// Paragraph style ID (`w:pStyle/@w:val`).
     pub style_id: Option<Arc<str>>,
     /// Numbering properties (`w:numPr`).
@@ -303,7 +303,7 @@ fn parse_jc_alignment(jc: &str) -> Alignment {
 
 /// Extra metadata collected in the same single pass over `<w:pPr>`.
 #[derive(Clone, Copy, Default)]
-pub struct ParaPrExtras<'a> {
+pub(crate) struct ParaPrExtras<'a> {
     /// Direct `<w:pStyle w:val="..."/>` style ID (borrowed, zero `Arc` clone).
     pub style_id: Option<&'a str>,
     /// Direct `<w:rPr>` child of `<w:pPr>` (for tracked paragraph mark changes).
@@ -314,7 +314,7 @@ pub struct ParaPrExtras<'a> {
 
 impl ParaProps {
     /// Parses a `w:pPr` element.
-    pub fn parse(el: ElemRef<'_>, ns: &DocxNs) -> Self {
+    pub(crate) fn parse(el: ElemRef<'_>, ns: &DocxNs) -> Self {
         let mut p = Self::default();
         let mut style_id_str: Option<&str> = None;
         let mut extras = ParaPrExtras::default();
@@ -411,7 +411,7 @@ impl ParaProps {
     }
 
     /// Overlays `other` (more specific) onto `self` (base).
-    pub fn overlay(&mut self, other: &ParaProps) {
+    pub(crate) fn overlay(&mut self, other: &ParaProps) {
         if other.style_id.is_some() {
             self.style_id = other.style_id.clone();
         }

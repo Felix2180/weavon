@@ -36,6 +36,19 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
 
     fn global_prefix(&mut self, origin: Origin) -> R<()> {
         // Pandoc accepts only a `\def` or a `\let` form after `\global`.
+        // Native mode also reads the other prefixes of TeX, and ignores
+        // `\global` before a command that it does not change.
+        if self.native_features {
+            while self.peek_raw().is_some_and(|tok| {
+                matches!(
+                    self.tok_word(tok),
+                    Some("global" | "long" | "outer" | "protected")
+                )
+            }) {
+                self.bump();
+                self.skip_word_spaces();
+            }
+        }
         let next_word = self
             .peek_raw()
             .and_then(|tok| self.tok_word(tok))
@@ -44,40 +57,42 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             Some(word) if is_def_word(&word) || word == "let" => {
                 let tok = self.bump();
                 let origin = tok.map_or(origin, |tok| self.tok_origin(&tok));
+                self.as_ref().check_argument_slow(&word, 0)?;
                 self.global = true;
                 self.definition(&word, origin)
             }
-            Some(word) if self.is_flag_setter(&word) => {
+            Some(word) if self.flag_assignment(&word).is_some() => {
                 self.global = true;
                 Ok(())
             }
+            _ if self.native_features => Ok(()),
             _ => match self.peek_raw() {
-                Some(tok) if tok.depth > 0 => {
-                    let (line, column) = self.resolve_origin(origin);
-                    Err(self.error_at_position(
-                        line,
-                        column,
-                        &format!(
-                            "unexpected {}",
-                            self.diagnostic_spelling(tok, self.scan().nth(1))
-                        ),
-                    ))
-                }
-                _ => Err(self.unexpected_word()),
+                Some(tok) if tok.depth > 0 => Err(self.error_at_origin(
+                    origin,
+                    &format!(
+                        "unexpected {}",
+                        self.diagnostic_spelling(tok, self.scan().nth(1))
+                    ),
+                )),
+                Some(_) => Err(self.unexpected_word()),
+                None => self.ends_inside("unexpected end of input"),
             },
         }
     }
 
     fn let_definition(&mut self, level: u32, global: bool) -> R<()> {
-        let name = self.defined_name();
-        self.skip_spaces();
+        let name = self.defined_name()?;
+        self.skip_blank();
         if matches!(self.peek_raw().map(|t| t.kind()), Some(Kind::Other('='))) {
             self.bump();
-            self.skip_spaces();
+            self.skip_blank();
         }
         let Some(mut target) = self.bump() else {
-            return Ok(());
+            return self.ends_inside("unexpected end of input");
         };
+        if target.kind() == Kind::Word {
+            self.skip_word_spaces();
+        }
         if self.field.is_some() {
             return Ok(());
         }
@@ -100,6 +115,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 signature: None,
                 body: vec![target].into(),
                 delimiters: None,
+                from_package: self.package_end.is_some(),
             }
         });
         if !is_ignored_macro_def(&name) {
@@ -109,15 +125,20 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 
     fn def_definition(&mut self, command: &str, level: u32, global: bool) -> R<()> {
-        let name = self.defined_name();
-        self.skip_spaces();
+        let name = self.defined_name()?;
+        while self.peek_raw().is_some_and(|tok| tok.kind() == Kind::Space) {
+            self.bump();
+        }
         let mut parameters = 0;
         let mut delimiters: Option<Vec<Vec<Tok>>> = None;
         let mut unbraced_body = None;
         while let Some(&tok) = self.peek_raw() {
             match tok.kind() {
                 Kind::Open => break,
-                Kind::Newline | Kind::Par => return Err(self.unexpected_word()),
+                // TeX reads on, so native mode does too.
+                Kind::Space | Kind::Newline | Kind::Par | Kind::Comment if self.native_features => {
+                }
+                Kind::Newline | Kind::Par | Kind::Comment => return Err(self.unexpected_word()),
                 Kind::Space => {
                     if self.field.is_none() {
                         return Err(self.error_at(&tok, "unexpected  "));
@@ -151,7 +172,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         }
         let mut body = match unbraced_body {
             Some(body) => body,
-            None => self.argument_tokens().unwrap_or_default(),
+            None => self.definition_argument()?,
         };
         if self.field.is_some() {
             return Ok(());
@@ -159,23 +180,28 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         if matches!(command, "edef" | "xdef") {
             body = self.expand_tokens(body)?;
         }
-        // Delimiters of other characters only; others keep the
+        // Delimiters of characters and words only; others keep the
         // rule of undelimited parameters.
         let delimiters = delimiters.and_then(|delimiters| {
             let delimited = delimiters.iter().flatten().next().is_some()
                 && delimiters
                     .iter()
                     .flatten()
-                    .all(|tok| matches!(tok.kind(), Kind::Other(_)));
+                    .all(|tok| matches!(tok.kind(), Kind::Other(_) | Kind::Letters));
             delimited.then(|| {
                 self.next_delimiter_id += 1;
+                let chunks = delimiters
+                    .into_iter()
+                    .map(|tokens| Delimiter::new(tokens, |tok| self.tok_text(tok).into()))
+                    .collect();
                 Arc::new(Delimiters {
                     id: self.next_delimiter_id,
-                    chunks: delimiters.into_iter().map(Delimiter::new).collect(),
+                    chunks,
                 })
             })
         });
-        if !is_ignored_macro_def(&name) {
+        if !name.is_empty() && !is_ignored_macro_def(&name) {
+            let from_package = self.package_end.is_some();
             self.macros.define(
                 name,
                 Macro {
@@ -184,6 +210,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     signature: None,
                     body: body.into(),
                     delimiters,
+                    from_package,
                 },
                 level,
                 global,
@@ -193,12 +220,10 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 
     fn environment_definition(&mut self, command: &str, level: u32, global: bool) -> R<()> {
-        let name = self.argument_source_text();
+        let name = self.defined_environment_name()?;
         let (parameters, default) = self.parameter_specification();
-        self.require_text_argument()?;
-        let begin = self.argument_tokens().unwrap_or_default();
-        self.require_text_argument()?;
-        let end = self.argument_tokens().unwrap_or_default();
+        let begin = self.definition_argument()?;
+        let end = self.definition_argument()?;
         if self.field.is_some() {
             return Ok(());
         }
@@ -227,9 +252,9 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
         level: u32,
         global: bool,
     ) -> R<()> {
-        let name = self.defined_name();
+        let name = self.defined_name()?;
         let (parameters, default) = self.parameter_specification();
-        let mut body = self.argument_tokens().unwrap_or_default();
+        let mut body = self.definition_argument()?;
         if self.field.is_some() {
             return Ok(());
         }
@@ -246,8 +271,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             let mut msg = Text::with_capacity(1 + name.len());
             msg.push('\\');
             msg.push_str(&name);
-            let (line, column) = self.resolve_origin(origin);
-            let pos = SourcePos::new(self.source_name.as_str(), line, column);
+            let pos = self.origin_pos(origin);
             self.context
                 .report(LogMessage::MacroAlreadyDefined(msg, pos));
             return Ok(());
@@ -256,6 +280,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
             return Ok(());
         }
         if !is_ignored_macro_def(&name) {
+            let from_package = self.package_end.is_some();
             self.macros.define(
                 name,
                 Macro {
@@ -264,6 +289,7 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                     signature: None,
                     body: body.into(),
                     delimiters: None,
+                    from_package,
                 },
                 level,
                 global,
@@ -286,25 +312,27 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
     }
 
     /// The name of the macro in `\newcommand{\name}` or `\def\name`.
-    pub(super) fn defined_name(&mut self) -> Text {
+    pub(super) fn defined_name(&mut self) -> R<Text> {
         self.skip_spaces();
         if let Some(&tok) = self.peek_raw() {
             match tok.kind() {
                 Kind::Word => {
                     self.bump();
-                    return weavon_ast::Text::new(self.tok_word(&tok).unwrap_or_default());
+                    return Ok(weavon_ast::Text::new(
+                        self.tok_word(&tok).unwrap_or_default(),
+                    ));
                 }
                 Kind::Symbol(c) => {
                     self.bump();
                     let mut text = Text::default();
                     text.push(c);
-                    return text;
+                    return Ok(text);
                 }
                 _ => {}
             }
         }
-        let tokens = self.argument_tokens().unwrap_or_default();
-        tokens
+        let tokens = self.closed_argument()?;
+        Ok(tokens
             .iter()
             .find_map(|tok| match tok.kind() {
                 Kind::Word => self.tok_word(tok).map(Text::new),
@@ -315,19 +343,33 @@ impl<'a, 'c> Cold<'_, 'a, 'c> {
                 }
                 _ => None,
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
+    }
+
+    /// The name of the environment in `\newenvironment{name}`.
+    pub(super) fn defined_environment_name(&mut self) -> R<Text> {
+        let tokens = self.closed_argument()?;
+        Ok(Text::new(self.tokens_text(&tokens).trim()))
     }
 
     /// `[n][default]` of a definition.
     fn parameter_specification(&mut self) -> (usize, Option<Vec<Tok>>) {
         self.skip_spaces();
         let count = self
-            .bracket_tokens()
+            .closed_bracket_tokens()
             .and_then(|tokens| parameter_count(self.tokens_text(&tokens).trim()))
             .unwrap_or(0);
         self.skip_spaces();
-        let default = self.bracket_tokens();
+        let default = self.closed_bracket_tokens();
         (count, default)
+    }
+
+    /// The tokens of a `[...]` option. Pandoc reads a `[` that no `]` ends
+    /// as one token, not as an option.
+    fn closed_bracket_tokens(&mut self) -> Option<Vec<Tok>> {
+        let (gap, _) = self.bracket_gap()?;
+        self.option_end_ahead(gap)?;
+        self.bracket_tokens()
     }
 
     pub(super) fn store_file_contents(&mut self) {

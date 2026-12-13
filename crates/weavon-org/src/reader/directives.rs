@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::CrateResult as Result;
 use weavon_ast::{Attr, Block, Format, Inline, MetaValue, Text};
@@ -194,7 +194,7 @@ pub(super) struct Affiliated<'a> {
 }
 
 impl<'a> Affiliated<'a> {
-    pub fn read(&mut self, line: &'a str) -> bool {
+    pub(super) fn read(&mut self, line: &'a str) -> bool {
         let Some((key, value)) = directive(line) else {
             return false;
         };
@@ -213,7 +213,7 @@ impl<'a> Affiliated<'a> {
         true
     }
 
-    pub fn attr(&self) -> Attr {
+    pub(super) fn attr(&self) -> Attr {
         Attr::new(self.id, vec![], self.html.clone())
     }
 }
@@ -570,47 +570,10 @@ impl Parser<'_> {
         if self.includes_exhausted {
             return Ok(Vec::new());
         }
-        let literal = |body: String| match kind {
-            "src" if !lang.is_empty() => {
-                vec![Block::code_block(
-                    Attr::new("", vec![weavon_core::shared::text_from(lang)], vec![]),
-                    weavon_core::shared::text_owned(body),
-                )]
-            }
-            "src" | "example" => vec![Block::code_block(
-                Attr::default(),
-                weavon_core::shared::text_owned(body),
-            )],
-            "export" => vec![Block::raw_block(
-                Format::new(lang),
-                weavon_core::shared::text_owned(body),
-            )],
-            _ => Vec::new(),
-        };
-        let resource = Path::new(file);
-        let mut paths = Vec::new();
-        if !self.context.host().is_sandboxed() {
-            if !resource.is_absolute() {
-                if let Some(parent) = Path::new(&self.source)
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                {
-                    paths.push(parent.join(resource));
-                }
-                paths.extend(
-                    self.context
-                        .state
-                        .resource_path
-                        .iter()
-                        .map(|path| Path::new(path).join(resource)),
-                );
-            }
-            paths.push(resource.to_owned());
-        }
         let limit = usize::try_from(self.remaining()).unwrap_or(usize::MAX);
         let mut visited = HashSet::new();
         let current = normalized(Path::new(&self.source));
-        for path in paths {
+        for path in self.include_paths(Path::new(file)) {
             let path = path
                 .components()
                 .filter(|part| *part != Component::CurDir)
@@ -663,24 +626,11 @@ impl Parser<'_> {
             let Ok(source) = std::str::from_utf8(&bytes) else {
                 break;
             };
-            let mut slice = source;
-            if let Some((start, end)) = field("lines").and_then(|value| value.split_once('-')) {
-                let start = start.parse::<usize>().unwrap_or(1).saturating_sub(1);
-                let end = weavon_data::parse_usize(end).map(|line| line.saturating_sub(1));
-                let mut offsets =
-                    std::iter::once(0).chain(slice.match_indices('\n').map(|(pos, _)| pos + 1));
-                let start_pos = offsets.nth(start).unwrap_or(slice.len());
-                let end_pos = end.map_or(slice.len(), |end| {
-                    if end <= start {
-                        start_pos
-                    } else {
-                        offsets.nth(end - start - 1).unwrap_or(slice.len())
-                    }
-                });
-                slice = slice.get(start_pos..end_pos).unwrap_or_default();
-            }
+            let slice = field("lines")
+                .and_then(|value| value.split_once('-'))
+                .map_or(source, |(start, end)| select_lines(source, start, end));
             if matches!(kind, "src" | "example" | "export") {
-                return Ok(literal(slice.to_owned()));
+                return Ok(literal(kind, lang, slice.to_owned()));
             }
             let lines = slice.lines().collect::<Vec<_>>();
             if !slice.ends_with('\n')
@@ -730,8 +680,66 @@ impl Parser<'_> {
                 1,
             ),
         ));
-        Ok(literal(String::new()))
+        Ok(literal(kind, lang, String::new()))
     }
+
+    fn include_paths(&mut self, resource: &Path) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if !self.context.host().is_sandboxed() {
+            if !resource.is_absolute() {
+                if let Some(parent) = Path::new(&self.source)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                {
+                    paths.push(parent.join(resource));
+                }
+                paths.extend(
+                    self.context
+                        .state
+                        .resource_path
+                        .iter()
+                        .map(|path| Path::new(path).join(resource)),
+                );
+            }
+            paths.push(resource.to_owned());
+        }
+        paths
+    }
+}
+
+fn literal(kind: &str, lang: &str, body: String) -> Vec<Block> {
+    match kind {
+        "src" if !lang.is_empty() => {
+            vec![Block::code_block(
+                Attr::new("", vec![weavon_core::shared::text_from(lang)], vec![]),
+                weavon_core::shared::text_owned(body),
+            )]
+        }
+        "src" | "example" => vec![Block::code_block(
+            Attr::default(),
+            weavon_core::shared::text_owned(body),
+        )],
+        "export" => vec![Block::raw_block(
+            Format::new(lang),
+            weavon_core::shared::text_owned(body),
+        )],
+        _ => Vec::new(),
+    }
+}
+
+fn select_lines<'a>(slice: &'a str, start: &str, end: &str) -> &'a str {
+    let start = start.parse::<usize>().unwrap_or(1).saturating_sub(1);
+    let end = weavon_data::parse_usize(end).map(|line| line.saturating_sub(1));
+    let mut offsets = std::iter::once(0).chain(slice.match_indices('\n').map(|(pos, _)| pos + 1));
+    let start_pos = offsets.nth(start).unwrap_or(slice.len());
+    let end_pos = end.map_or(slice.len(), |end| {
+        if end <= start {
+            start_pos
+        } else {
+            offsets.nth(end - start - 1).unwrap_or(slice.len())
+        }
+    });
+    slice.get(start_pos..end_pos).unwrap_or_default()
 }
 
 impl Parser<'_> {

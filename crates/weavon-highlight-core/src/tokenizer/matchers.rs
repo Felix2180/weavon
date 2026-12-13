@@ -239,7 +239,6 @@ impl<'s, 'l> Tokenizer<'s, 'l> {
                 // search ends below it.
                 if set.0 != result.0.clone().into_option() && set.1 < budget {
                     *diffs += 1;
-                    eprintln!("engines differ: {} on {rest:?}", re.source);
                 }
             }
             result

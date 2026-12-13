@@ -73,6 +73,9 @@ jobs:
   # `check` passes on the same commit, so a superseded pull request run is
   # cancelled before it takes a macOS runner. Each commit of main still gets a
   # macOS result, because each push to main has its own concurrency group.
+  # When no hosted runner takes a job, ci-retry.yml re-runs it. A pull request
+  # that changes only docs/, site/ or changelog.d/ runs no Rust check here
+  # (docs_only_pull_request in scripts/gate.py).
   platform:
     needs: [check]
     strategy:
@@ -128,6 +131,10 @@ jobs:
         run: python -B scripts/gate.py --profile musl --keep-going
 
   dist-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, next]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -141,12 +148,15 @@ jobs:
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          key: ${{ matrix.features }}
       - name: Run the unified dist gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile dist --keep-going
-      - name: Build and inspect the Debian and RPM packages
-        if: ${{ !cancelled() }}
+          FEATURES: ${{ matrix.features }}
+        run: python3 -B scripts/gate.py --profile dist --keep-going --features "$FEATURES"
+      - name: Build the Debian and RPM packages
+        if: ${{ !cancelled() && matrix.features == 'default' }}
         shell: bash
         run: |
           cargo install cargo-deb --version 3.8.0 --locked
@@ -160,18 +170,41 @@ jobs:
           cp THIRD_PARTY_NOTICES.md "$dist/THIRD_PARTY_LICENSES.html"
           cargo deb -p weavon-cli --profile dist --no-build --no-strip --output "$out/weavon.deb"
           cargo generate-rpm -p crates/weavon-cli --profile dist --output "$out/weavon.rpm"
-          dpkg-deb --info "$out/weavon.deb"
-          dpkg-deb --contents "$out/weavon.deb" > "$out/deb-contents.txt"
-          cat "$out/deb-contents.txt"
-          grep -q ' \./usr/bin/weavon$' "$out/deb-contents.txt"
-          test "$(head -c 4 "$out/weavon.rpm" | od -An -tx1 | tr -d ' \n')" = edabeedb
-          if command -v rpm > /dev/null; then
-            rpm -qpl "$out/weavon.rpm" > "$out/rpm-contents.txt"
-            cat "$out/rpm-contents.txt"
-            grep -qx /usr/bin/weavon "$out/rpm-contents.txt"
-          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && matrix.features == 'default' }}
+        with:
+          name: linux-packages
+          path: target/linux-packages/weavon.*
+          if-no-files-found: error
+
+  # The packages of dist-check, installed with apt and dnf in clean containers
+  # on the runner. The release proof on clean VMs uses the same script
+  # (packaging/linux/install-check.sh).
+  linux-packages:
+    needs: dist-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-packages
+          path: target/linux-packages
+      - name: Run the unified Linux package gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B scripts/gate.py --profile linux-packages --keep-going --assets target/linux-packages
 
   msrv:
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, next]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -183,11 +216,35 @@ jobs:
         with:
           python-version: "3.12"
       - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          key: ${{ matrix.features }}
       # The gate installs the declared MSRV toolchain itself.
       - name: Run the unified MSRV gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/gate.py --profile msrv --keep-going
+          FEATURES: ${{ matrix.features }}
+        run: python3 -B scripts/gate.py --profile msrv --keep-going --features "$FEATURES"
+
+  semver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup show
+      - uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+      - name: Run the unified semver gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/gate.py --profile semver
 
   bindings:
     runs-on: ubuntu-latest

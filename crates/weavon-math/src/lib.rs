@@ -42,6 +42,8 @@ pub mod layout {
 
 use weavon_ast::{Inline, MathType, Text};
 
+use parse::Target;
+
 #[inline(never)]
 pub(crate) fn text_new(s: &str) -> Text {
     Text::new(s)
@@ -79,7 +81,7 @@ impl MathError {
         match self {
             MathError::Unsupported => String::new(),
             MathError::Parse { column, message } => {
-                let (line, place) = parsec_place(tex, *column);
+                let (line, place) = parsec_place(&macros::expand(tex), *column);
                 // The oracle shows 40 characters of the line, with at most
                 // 19 columns before the place of the problem.
                 let start = place.saturating_sub(19);
@@ -95,16 +97,26 @@ impl MathError {
 }
 
 /// The line (from 0) and the column (from 0) that the oracle reports for the
-/// character offset `offset` of `tex`. The oracle parses the formula with no
-/// white space at its start, and a tab moves the column to the next multiple
-/// of 8. It shows the line of the original formula.
-fn parsec_place(tex: &str, offset: usize) -> (usize, usize) {
-    let lead = tex
-        .chars()
-        .take_while(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
-        .count();
+/// character offset `offset` of `text`, the formula after macro expansion.
+/// The oracle parses the formula with no white space and no comments at its
+/// start, and a tab moves the column to the next multiple of 8. It shows the
+/// line with this number of the original formula.
+fn parsec_place(text: &[char], offset: usize) -> (usize, usize) {
+    let mut lead = 0;
+    while let Some(&c) = text.get(lead) {
+        match c {
+            ' ' | '\t' | '\n' | '\r' => lead += 1,
+            '%' => {
+                while text.get(lead).is_some_and(|c| *c != '\n') {
+                    lead += 1;
+                }
+                lead += 1;
+            }
+            _ => break,
+        }
+    }
     let (mut line, mut place) = (0, 0);
-    for c in tex.chars().skip(lead).take(offset.saturating_sub(lead)) {
+    for &c in text.iter().skip(lead).take(offset.saturating_sub(lead)) {
         match c {
             '\n' => (line, place) = (line + 1, 0),
             '\t' => place += 8 - place % 8,
@@ -114,8 +126,8 @@ fn parsec_place(tex: &str, offset: usize) -> (usize, usize) {
     (line, place)
 }
 
-fn parse(tex: &str, max_depth: usize) -> Result<Vec<tree::Exp>, MathError> {
-    parse::parse(tex, max_depth).map_err(|f| {
+fn parse(tex: &str, max_depth: usize, target: Target) -> Result<Vec<tree::Exp>, MathError> {
+    parse::parse(tex, max_depth, target).map_err(|f| {
         let (column, message) = f.into_parts();
         MathError::Parse { column, message }
     })
@@ -292,7 +304,7 @@ const SVG_DEPTH_LIMIT: usize = 256;
 /// Parses `tex` within the smaller of `max_depth` and
 /// [`WRITER_DEPTH_LIMIT`]. A deeper formula gives the depth error.
 fn parse_within(tex: &str, max_depth: usize) -> Result<Vec<tree::Exp>, MathError> {
-    parse(tex, max_depth.min(WRITER_DEPTH_LIMIT))
+    parse(tex, max_depth.min(WRITER_DEPTH_LIMIT), Target::Writers)
 }
 
 /// Parses `tex` within the writer limit and renders the tree.
@@ -361,7 +373,7 @@ pub fn to_starmath(kind: MathType, tex: &str, max_depth: usize) -> Result<String
 /// ```
 pub fn to_svg(kind: MathType, tex: &str, max_depth: usize) -> Result<String, MathError> {
     let limit = max_depth.min(SVG_DEPTH_LIMIT);
-    let items = parse(tex, limit)?;
+    let items = parse(tex, limit, Target::Layout)?;
     // A tree that the parser accepts is never deeper than its limit, so the
     // layout limit only guards the stack.
     svg::render(&items, kind == MathType::DisplayMath, tex, limit)
@@ -392,7 +404,7 @@ pub fn layout_tex(
     metrics: &dyn MathMetrics,
 ) -> Result<DisplayList, MathError> {
     let limit = max_depth.min(SVG_DEPTH_LIMIT);
-    let items = parse(tex, limit)?;
+    let items = parse(tex, limit, Target::Layout)?;
     svg::layout_items(&items, display, limit, metrics)
         .map_err(|render::Unsupported| MathError::Unsupported)
 }
@@ -425,8 +437,8 @@ mod tests {
             assert_eq!(symbols::symbol(name), Some((class, mathml)));
             assert_eq!(symbols::symbol(&format!("{name}\0")), None);
         }
-        assert_eq!(value, 0xa341_5250_9309_f688);
-        assert_eq!(symbols::symbols().count(), 595);
+        assert_eq!(value, 0xce2b_77f7_a655_ff16);
+        assert_eq!(symbols::symbols().count(), 596);
         assert_eq!(symbols::symbol(""), None);
     }
 

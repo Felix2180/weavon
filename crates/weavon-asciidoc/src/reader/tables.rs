@@ -44,111 +44,20 @@ impl State<'_> {
         self.depth(depth)?;
         let cap = self.context.limits.max_table_cells;
         let mut generated = cap;
-        let mut columns = Vec::new();
-        if let Some(specs) = attributes.attr.get("cols") {
-            for spec in specs.split(',') {
-                let (repeat, spec) = match spec.split_once('*') {
-                    Some((count, spec)) => (number(count)?, spec),
-                    None => (1, spec),
-                };
-                charge_cells(&mut generated, repeat - 1)?;
-                for _ in 0..repeat {
-                    columns.push(Column {
-                        align: alignment(spec),
-                        weight: spec
-                            .trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.')
-                            .parse::<f64>()
-                            .ok(),
-                        style: column_style(spec),
-                    });
-                }
-            }
-        }
-        let separator = fence.as_bytes().first().copied().unwrap_or(0) as char;
-        let format = attributes.attr.get("format").unwrap_or(match separator {
-            ',' => "csv",
-            ':' => "dsv",
-            _ => "psv",
-        });
+        let mut columns = column_specs(attributes, &mut generated)?;
         let body = lines.join("\n");
-        let mut entries = Vec::new();
-        let mut first_columns = 0_usize;
-        let mut inferred_extra = 0_usize;
-        if matches!(format, "csv" | "dsv") {
-            let separator = attributes
-                .attr
-                .get("separator")
-                .and_then(|value| value.chars().next())
-                .unwrap_or(if format == "csv" { ',' } else { ':' });
-            for (index, line) in lines
-                .iter()
-                .filter(|line| !line.trim().is_empty())
-                .enumerate()
-            {
-                let mut quoted = false;
-                for value in line.split(|ch| {
-                    if format == "csv" && ch == '"' {
-                        quoted = !quoted;
-                    }
-                    ch == separator && !quoted
-                }) {
-                    if index == 0 {
-                        first_columns += 1;
-                    }
-                    entries.push(Entry {
-                        spec: "",
-                        value: attrs::unquote(value.trim()),
-                        row: 1,
-                        col: 1,
-                        copies: 1,
-                    });
-                }
-            }
-        } else {
-            let mut previous: Option<(usize, &str)> = None;
-            let mut first_line = None;
-            let mut line = 0;
-            let mut token = 0;
-            let mut escaped = false;
-            for (index, ch) in body.char_indices() {
-                if ch == separator && !escaped {
-                    let candidate = body.get(token..index).unwrap_or_default();
-                    let spec = if valid_spec(candidate) { candidate } else { "" };
-                    let start = index - spec.len();
-                    if let Some((start_value, previous_spec)) = previous {
-                        entries.push(entry(
-                            previous_spec,
-                            body.get(start_value..start).unwrap_or_default(),
-                            cap,
-                        )?);
-                    }
-                    previous = Some((index + ch.len_utf8(), spec));
-                    if columns.is_empty() && *first_line.get_or_insert(line) == line {
-                        let cell = entry(spec, "", cap)?;
-                        let slots = cell.col.saturating_mul(cell.copies);
-                        first_columns = first_columns.saturating_add(slots);
-                        inferred_extra = inferred_extra.saturating_add(slots - 1);
-                        if inferred_extra > generated {
-                            return Err(crate::BoxError::from(limit("table cells")));
-                        }
-                    }
-                    token = index + ch.len_utf8();
-                } else if ch.is_ascii_whitespace() {
-                    token = index + ch.len_utf8();
-                    if ch == '\n' {
-                        line += 1;
-                    }
-                }
-                escaped = ch == '\\' && !escaped;
-            }
-            if let Some((start, spec)) = previous {
-                entries.push(entry(spec, body.get(start..).unwrap_or_default(), cap)?);
-            }
-        }
+        let (entries, first_columns) = cell_entries(
+            lines,
+            &body,
+            fence,
+            attributes,
+            columns.is_empty(),
+            cap,
+            generated,
+        )?;
         if columns.is_empty() {
             columns.resize_with(first_columns, Column::default);
         }
-        let width = columns.len();
         let weights = columns.iter().any(|column| column.weight.is_some());
         let sum: f64 = columns
             .iter()
@@ -165,6 +74,19 @@ impl State<'_> {
                 },
             })
             .collect();
+        let rows = self.place_cells(entries, &columns, &mut generated, path, depth)?;
+        self.assemble_table(lines, attributes, specs, rows, depth)
+    }
+
+    fn place_cells(
+        &mut self,
+        entries: Vec<Entry<'_>>,
+        columns: &[Column],
+        generated: &mut usize,
+        path: &Path,
+        depth: usize,
+    ) -> Result<Vec<Row>> {
+        let width = columns.len();
         let loose = entries
             .iter()
             .any(|entry| entry.value.trim().contains("\n\n"));
@@ -176,7 +98,7 @@ impl State<'_> {
             while col == width || occupied[col] > rows.len() {
                 if col == width {
                     if row.cells.is_empty() {
-                        charge_cells(&mut generated, width)?;
+                        charge_cells(generated, width)?;
                     }
                     rows.push(std::mem::take(&mut row));
                     col = 0;
@@ -185,7 +107,7 @@ impl State<'_> {
                 }
             }
 
-            charge_cells(&mut generated, item.row.saturating_mul(item.col) - 1)?;
+            charge_cells(generated, item.row.saturating_mul(item.col) - 1)?;
             let count = item.copies.min(width - col);
             let mut parsed: Vec<ParsedCell> = Vec::new();
             let mut styles = Vec::new();
@@ -211,7 +133,7 @@ impl State<'_> {
                 // Each parsing mode reads the input once. Inline styles apply after parsing.
                 let mode = style.filter(|style| matches!(style, 'a' | 'l'));
                 if copy != 0 {
-                    charge_cells(&mut generated, 1)?;
+                    charge_cells(generated, 1)?;
                 }
                 let mut content =
                     if let Some(parsed) = parsed.iter_mut().find(|parsed| parsed.mode == mode) {
@@ -262,6 +184,17 @@ impl State<'_> {
         if !row.cells.is_empty() {
             rows.push(row);
         }
+        Ok(rows)
+    }
+
+    fn assemble_table(
+        &mut self,
+        lines: &[&str],
+        attributes: &attrs::Attributes<'_>,
+        specs: Vec<ColSpec>,
+        mut rows: Vec<Row>,
+        depth: usize,
+    ) -> Result<Block> {
         let implicit = lines.first().is_some_and(|first| !first.trim().is_empty())
             && lines.get(1).is_some_and(|second| second.trim().is_empty());
         let header = !attributes.option("noheader")
@@ -359,6 +292,122 @@ impl State<'_> {
         };
         Ok(content)
     }
+}
+
+fn column_specs(attributes: &attrs::Attributes<'_>, generated: &mut usize) -> Result<Vec<Column>> {
+    let mut columns = Vec::new();
+    if let Some(specs) = attributes.attr.get("cols") {
+        for spec in specs.split(',') {
+            let (repeat, spec) = match spec.split_once('*') {
+                Some((count, spec)) => (number(count)?, spec),
+                None => (1, spec),
+            };
+            charge_cells(generated, repeat - 1)?;
+            for _ in 0..repeat {
+                columns.push(Column {
+                    align: alignment(spec),
+                    weight: spec
+                        .trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.')
+                        .parse::<f64>()
+                        .ok(),
+                    style: column_style(spec),
+                });
+            }
+        }
+    }
+    Ok(columns)
+}
+
+fn cell_entries<'a>(
+    lines: &[&'a str],
+    body: &'a str,
+    fence: &str,
+    attributes: &attrs::Attributes<'_>,
+    infer: bool,
+    cap: usize,
+    generated: usize,
+) -> Result<(Vec<Entry<'a>>, usize)> {
+    let separator = fence.as_bytes().first().copied().unwrap_or(0) as char;
+    let format = attributes.attr.get("format").unwrap_or(match separator {
+        ',' => "csv",
+        ':' => "dsv",
+        _ => "psv",
+    });
+    let mut entries = Vec::new();
+    let mut first_columns = 0_usize;
+    let mut inferred_extra = 0_usize;
+    if matches!(format, "csv" | "dsv") {
+        let separator = attributes
+            .attr
+            .get("separator")
+            .and_then(|value| value.chars().next())
+            .unwrap_or(if format == "csv" { ',' } else { ':' });
+        for (index, line) in lines
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .enumerate()
+        {
+            let mut quoted = false;
+            for value in line.split(|ch| {
+                if format == "csv" && ch == '"' {
+                    quoted = !quoted;
+                }
+                ch == separator && !quoted
+            }) {
+                if index == 0 {
+                    first_columns += 1;
+                }
+                entries.push(Entry {
+                    spec: "",
+                    value: attrs::unquote(value.trim()),
+                    row: 1,
+                    col: 1,
+                    copies: 1,
+                });
+            }
+        }
+    } else {
+        let mut previous: Option<(usize, &str)> = None;
+        let mut first_line = None;
+        let mut line = 0;
+        let mut token = 0;
+        let mut escaped = false;
+        for (index, ch) in body.char_indices() {
+            if ch == separator && !escaped {
+                let candidate = body.get(token..index).unwrap_or_default();
+                let spec = if valid_spec(candidate) { candidate } else { "" };
+                let start = index - spec.len();
+                if let Some((start_value, previous_spec)) = previous {
+                    entries.push(entry(
+                        previous_spec,
+                        body.get(start_value..start).unwrap_or_default(),
+                        cap,
+                    )?);
+                }
+                previous = Some((index + ch.len_utf8(), spec));
+                if infer && *first_line.get_or_insert(line) == line {
+                    let cell = entry(spec, "", cap)?;
+                    let slots = cell.col.saturating_mul(cell.copies);
+                    first_columns = first_columns.saturating_add(slots);
+                    inferred_extra = inferred_extra.saturating_add(slots - 1);
+                    if inferred_extra > generated {
+                        return Err(crate::BoxError::from(limit("table cells")));
+                    }
+                }
+                token = index + ch.len_utf8();
+            } else if ch.is_ascii_whitespace() {
+                token = index + ch.len_utf8();
+                if ch == '\n' {
+                    line += 1;
+                }
+            }
+            escaped = ch == '\\' && !escaped;
+        }
+        if let Some((start, spec)) = previous {
+            entries.push(entry(spec, body.get(start..).unwrap_or_default(), cap)?);
+        }
+    }
+    Ok((entries, first_columns))
 }
 
 fn charge_cells(remaining: &mut usize, count: usize) -> Result<()> {

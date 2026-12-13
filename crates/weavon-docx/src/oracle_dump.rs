@@ -7,8 +7,6 @@
 //! and an `env` file. A case that uses a Weavon-only extension gets a `skip`
 //! file with the reason.
 
-#![allow(clippy::unwrap_used)]
-
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 

@@ -107,7 +107,7 @@ pub(crate) struct ZipBudget {
 
 impl ZipBudget {
     /// Builds a budget from [`weavon_core::Limits`].
-    pub fn from_limits(limits: &weavon_core::Limits) -> Self {
+    pub(crate) fn from_limits(limits: &weavon_core::Limits) -> Self {
         Self {
             remaining_bytes: limits.max_archive_size,
             remaining_entries: limits.max_archive_entries,

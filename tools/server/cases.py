@@ -172,8 +172,6 @@ def conformance_requests(root):
 def fixed_requests():
     batch = [{"text": f"## Berth {number}\n\nCheck the **line**.\n", "to": "html"}
              for number in range(1, 11)]
-    slow = {"text": "```python\n" + "tray = [red, blue, green]  # count each tray\n" * 25000
-                    + "```\n", "from": "markdown", "to": "html"}
     return [
         Request("batch", "/batch", encode(batch)),
         Request("version", "/version", method="GET"),
@@ -182,5 +180,7 @@ def fixed_requests():
         Request("error/unknown-format", "/", encode({"text": "Reef", "to": "reef-report"})),
         Request("error/unknown-field", "/", encode({"text": "Reef", "reef-report": True})),
         Request("error/wrong-type", "/", encode({"text": 19})),
-        Request("option/timeout", "/", encode(slow), timeout=1),
+        # A zero time limit stops each request on any machine. A slow
+        # input with a longer limit depends on the speed of each program.
+        Request("option/timeout", "/", encode({"text": "Reef", "to": "html"}), timeout=0),
     ]

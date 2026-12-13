@@ -209,15 +209,18 @@ impl<'d> Layout<'d, '_> {
     }
 
     /// Draws image `index` in the rectangle `[x1, y1, x2, y2]` as a
-    /// `/Figure` element with alt text, as a child of `parent`. An image
-    /// without alt text is decoration, so it is artifact content. Inside
-    /// artifact content, such as a repeated table header, the image makes
-    /// no element.
-    pub(super) fn draw_image(&mut self, index: usize, rect: [f64; 4], alt: &str, parent: usize) {
+    /// `/Figure` element with alt text, as a child of `parent`. A
+    /// decorative image, or an image inside artifact content such as a
+    /// repeated table header, is artifact content and makes no element.
+    pub(super) fn draw_image(
+        &mut self,
+        index: usize,
+        rect: [f64; 4],
+        alt: &ImageAlt,
+        parent: usize,
+    ) {
         let [x1, y1, x2, y2] = rect;
-        let mark = if self.tags.is_artifact() {
-            Mark::Artifact
-        } else {
+        let mark = if let (false, ImageAlt::Text(alt)) = (self.tags.is_artifact(), alt) {
             let figure = self.tags.create("Figure", parent);
             if !alt.trim().is_empty() {
                 self.tags.set_alt(figure, alt);
@@ -229,6 +232,8 @@ impl<'d> Layout<'d, '_> {
                 s
             });
             Mark::Elem(figure)
+        } else {
+            Mark::Artifact
         };
         let fg = self.fg(mark);
         {

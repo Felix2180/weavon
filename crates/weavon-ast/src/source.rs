@@ -42,7 +42,11 @@
 //! `(kind, span)` records in parse order. [`SpanRecorder::finish`] nests the
 //! records by span containment and matches them to the finished tree by node
 //! kind, so a reader only says "I made a node of this kind from this text".
+//!
+//! A step that changes the finished tree, for example a filter, calls
+//! [`SourceMap::follow`] to move the entries to the changed tree.
 
+mod follow;
 mod recorder;
 
 use std::collections::BTreeMap;
@@ -568,7 +572,7 @@ impl NodeKind {
 
 /// A reference to a node of a document, with the parts of blocks that are
 /// not blocks themselves.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NodeRef<'a> {
     /// A block.
     Block(&'a Block),
@@ -816,8 +820,9 @@ impl SourceMap {
     }
 
     /// Removes the entries whose path has no node in `blocks`, or a node of
-    /// another kind. Call it after a step that changes the tree, for example
-    /// a filter or a transclusion. Returns the number of removed entries.
+    /// another kind. Returns the number of removed entries. The function
+    /// keeps an entry when a node of the same kind moved to its path. After a
+    /// step that changes the tree, call [`SourceMap::follow`].
     pub fn retain_valid(&mut self, blocks: &[Block]) -> usize {
         let before = self.entries.len();
         self.entries.retain(|path, entry| {

@@ -6,8 +6,8 @@ use weavon_archive::media::base64_encode;
 use weavon_ast::json::{JsonKind, JsonValue, JsonWriter};
 use weavon_ast::{Inline, MetaValue, Pandoc};
 use weavon_core::{
-    CancelToken, Context, Error, Extension, FormatSpec, Limits, LoadedFile, LogMessage, Output,
-    PureHost, Reader, Result, Sources,
+    CancelToken, Context, ConversionLimits, Error, Extension, FormatId, FormatSpec, Limits,
+    LoadedFile, LogMessage, Output, PureHost, Reader, Result, Sources,
 };
 
 use crate::http::Deadline;
@@ -36,7 +36,7 @@ pub(crate) struct Conversion {
 }
 
 impl Conversion {
-    pub fn encoded(self) -> (String, bool, Vec<Message>) {
+    pub(crate) fn encoded(self) -> (String, bool, Vec<Message>) {
         let (text, binary) = match self.output {
             Output::Text(text) => (text.into_string(), false),
             Output::Binary(bytes) => (base64_encode(&bytes), true),
@@ -58,7 +58,7 @@ pub(crate) fn prepare() -> Result<()> {
             let writer =
                 formats::writer("docx").ok_or_else(|| Error::UnknownWriter("docx".into()))?;
             let mut context = Context::pure();
-            context.limits = Limits::restricted();
+            context.set_conversion_limits(ConversionLimits::restricted());
             writer.write(&Pandoc::default(), &Default::default(), &mut context)?;
             Ok(())
         })
@@ -78,7 +78,7 @@ pub(crate) fn convert(
     let reader =
         formats::reader(&from.name).ok_or_else(|| Error::UnknownReader(from.name.clone()))?;
     let writer = formats::writer(&to.name).ok_or_else(|| {
-        if to.name == "pdf" {
+        if to.name == FormatId::Pdf {
             crate::app_err_fmt(format_args!("Unknown output format 'pdf'{PDF_HINT}"))
         } else {
             Error::UnknownWriter(to.name.clone())
@@ -101,7 +101,7 @@ pub(crate) fn convert(
         crate::citations::seed(&mut host);
     }
     let mut context = Context::new(Box::new(host));
-    context.limits = conversion_limits(max_body, max_output);
+    context.set_conversion_limits(conversion_limits(max_body, max_output));
     context.set_deadline(deadline.instant());
     context.set_cancel_token(cancel.cloned());
     context.check_deadline()?;
@@ -120,7 +120,7 @@ pub(crate) fn convert(
         params.writer.template =
             compile_template(params.template, &to.name, file_budget, &mut context)?;
     }
-    if params.reader.standalone && to.name == "native" && params.writer.template.is_none() {
+    if params.reader.standalone && to.name == FormatId::Native && params.writer.template.is_none() {
         params.writer.template = Some(Template::default());
     }
     if let Some(variables) = params.variables {
@@ -136,13 +136,13 @@ pub(crate) fn convert(
         return Err(crate::app_err("The input exceeds the conversion limit."));
     }
     let mut doc = match reader {
-        Reader::Text(_) if from.name == "csljson" => {
+        Reader::Text(_) if from.name == FormatId::Csljson => {
             weavon::citeproc::csljson::read_document_unpadded(
                 params.text,
                 context.limits.max_nesting_depth,
             )?
         }
-        Reader::Text(_) if from.name == "json" => {
+        Reader::Text(_) if from.name == FormatId::Json => {
             weavon::json_format::read_document_unpadded(params.text, &context.limits)?
         }
         Reader::Text(reader) => {
@@ -177,8 +177,17 @@ pub(crate) fn convert(
     let mut output = writer.write(&doc, &params.writer, &mut context)?;
     if params.embed_resources
         && matches!(
-            to.name.as_str(),
-            "html" | "html4" | "html5" | "revealjs" | "s5" | "slidy" | "slideous" | "dzslides"
+            FormatId::from_name(to.name.as_str()),
+            Some(
+                FormatId::Html
+                    | FormatId::Html4
+                    | FormatId::Html5
+                    | FormatId::Revealjs
+                    | FormatId::S5
+                    | FormatId::Slidy
+                    | FormatId::Slideous
+                    | FormatId::Dzslides
+            )
         )
         && let Output::Text(text) = output
     {
@@ -197,27 +206,29 @@ pub(crate) fn convert(
     Ok(Conversion { output, messages })
 }
 
-pub(crate) fn conversion_limits(max_body: usize, max_output: usize) -> Limits {
-    let restricted = Limits::restricted();
-    Limits {
+pub(crate) fn conversion_limits(max_body: usize, max_output: usize) -> ConversionLimits {
+    let restricted = ConversionLimits::restricted();
+    ConversionLimits::new(Limits {
         max_input_size: max_body as u64,
         max_output_size: max_output as u64,
         max_archive_size: (max_body as u64).saturating_mul(4).min(64 << 20),
-        max_embedded_size: restricted.max_embedded_size.min(max_output as u64),
-        ..restricted
-    }
+        max_embedded_size: restricted.limits.max_embedded_size.min(max_output as u64),
+        ..restricted.limits
+    })
+    .with_max_xml_memory(restricted.max_xml_memory)
 }
 
 #[cfg(test)]
 #[test]
 fn conversion_limits_follow_server_byte_limits() {
     let small = conversion_limits(1024, 2048);
-    assert_eq!(small.max_input_size, 1024);
-    assert_eq!(small.max_archive_size, 4096);
-    assert_eq!(small.max_output_size, 2048);
-    assert_eq!(small.max_embedded_size, 2048);
+    assert_eq!(small.limits.max_input_size, 1024);
+    assert_eq!(small.limits.max_archive_size, 4096);
+    assert_eq!(small.limits.max_output_size, 2048);
+    assert_eq!(small.limits.max_embedded_size, 2048);
+    assert_eq!(small.max_xml_memory, 16 << 20);
     assert_eq!(
-        conversion_limits(128 << 20, 2048).max_archive_size,
+        conversion_limits(128 << 20, 2048).limits.max_archive_size,
         64 << 20
     );
 }
@@ -283,20 +294,24 @@ fn compile_template_with_mode(
         return Ok(None);
     };
     let rewritten;
-    let source =
-        if custom.is_none() && native_generator && matches!(format, "html" | "html5" | "html4") {
-            rewritten = raw.replacen(
-                "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
-                &format!(
-                    "<meta name=\"generator\" content=\"weavon {}\" />",
-                    weavon::WEAVON_VERSION
-                ),
-                1,
-            );
-            rewritten.as_str()
-        } else {
-            raw
-        };
+    let source = if custom.is_none()
+        && native_generator
+        && matches!(
+            FormatId::from_name(format),
+            Some(FormatId::Html | FormatId::Html5 | FormatId::Html4)
+        ) {
+        rewritten = raw.replacen(
+            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+            &format!(
+                "<meta name=\"generator\" content=\"weavon {}\" />",
+                weavon::WEAVON_VERSION
+            ),
+            1,
+        );
+        rewritten.as_str()
+    } else {
+        raw
+    };
     let name = if custom.is_some() {
         format!("custom.{format}")
     } else {
@@ -474,24 +489,32 @@ fn configure_highlighting(
 
 fn markdown_reader(format: &str) -> bool {
     matches!(
-        format,
-        "markdown" | "markdown_strict" | "markdown_mmd" | "markdown_phpextra" | "markdown_github"
+        FormatId::from_name(format),
+        Some(
+            FormatId::Markdown
+                | FormatId::MarkdownStrict
+                | FormatId::MarkdownMmd
+                | FormatId::MarkdownPhpextra
+                | FormatId::MarkdownGithub
+        )
     )
 }
 
 fn fragment_has_final_line(format: &str) -> bool {
     matches!(
-        format,
-        "org"
-            | "asciidoc"
-            | "asciidoctor"
-            | "asciidoc_legacy"
-            | "textile"
-            | "context"
-            | "muse"
-            | "t2t"
-            | "vimdoc"
-            | "haddock"
+        FormatId::from_name(format),
+        Some(
+            FormatId::Org
+                | FormatId::Asciidoc
+                | FormatId::Asciidoctor
+                | FormatId::AsciidocLegacy
+                | FormatId::Textile
+                | FormatId::Context
+                | FormatId::Muse
+                | FormatId::T2t
+                | FormatId::Vimdoc
+                | FormatId::Haddock
+        )
     )
 }
 
@@ -532,7 +555,10 @@ fn prepare_text(
         .replace('\r', "\n");
     if preserve_tabs
         || markdown_reader(from)
-        || matches!(from, "t2t" | "man" | "tsv" | "mdoc" | "native")
+        || matches!(
+            FormatId::from_name(from),
+            Some(FormatId::T2t | FormatId::Man | FormatId::Tsv | FormatId::Mdoc | FormatId::Native)
+        )
         || !text.contains('\t')
     {
         return Ok(text);

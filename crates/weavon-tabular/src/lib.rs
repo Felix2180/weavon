@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use weavon_ast::{Block, Cell, ColSpec, Inline, Pandoc, Row, Table, TableBody, TableHead};
 use weavon_core::shared::show_char as quoted_character;
-use weavon_core::{Context, Error, Limits, Reader, ReaderOptions, Result, Sources, Writer};
+use weavon_core::{
+    Context, Error, FormatId, Limits, Reader, ReaderOptions, Result, Sources, Writer,
+};
 
 /// The syntax of delimited text.
 #[derive(Clone, Copy, Debug)]
@@ -24,9 +26,9 @@ pub struct CsvOptions {
 
 /// Returns the reader for a supported format.
 pub fn reader(format: &str) -> Option<Reader> {
-    let (delimiter, quote) = match format {
-        "csv" => (b',', Some(b'"')),
-        "tsv" => (b'\t', None),
+    let (delimiter, quote) = match FormatId::from_name(format) {
+        Some(FormatId::Csv) => (b',', Some(b'"')),
+        Some(FormatId::Tsv) => (b'\t', None),
         _ => return None,
     };
     let options = CsvOptions {
@@ -51,10 +53,12 @@ pub fn reader(format: &str) -> Option<Reader> {
                     input.push('\n');
                 }
             }
-            let blocks = read_table(&input, options, &context.limits)?
-                .map(|table| Block::Table(Box::new(table)))
-                .into_iter()
-                .collect();
+            let blocks = read_table_with_control(&input, options, &context.limits, || {
+                context.check_deadline()
+            })?
+            .map(|table| Block::Table(Box::new(table)))
+            .into_iter()
+            .collect();
             Ok(Pandoc {
                 blocks,
                 ..Pandoc::default()
@@ -73,6 +77,15 @@ pub fn writer(_format: &str) -> Option<Writer> {
 /// The input uses line feeds as record endings and has no byte order mark.
 /// The cell limit applies to the empty cells generated to pad short records.
 pub fn read_table(input: &str, options: CsvOptions, limits: &Limits) -> Result<Option<Table>> {
+    read_table_with_control(input, options, limits, || Ok(()))
+}
+
+fn read_table_with_control(
+    input: &str,
+    options: CsvOptions,
+    limits: &Limits,
+    check: impl Fn() -> Result<()>,
+) -> Result<Option<Table>> {
     if input.len() as u64 > limits.max_input_size {
         return Err(input_limit());
     }
@@ -98,6 +111,9 @@ pub fn read_table(input: &str, options: CsvOptions, limits: &Limits) -> Result<O
     let mut padding = limits.max_table_cells;
     let mut body = TableBody::default();
     while let Some(mut row) = scanner.record(width)? {
+        if body.body.len().is_multiple_of(128) {
+            check()?;
+        }
         padding = padding
             .checked_sub(width - row.cells.len())
             .ok_or_else(|| {
@@ -566,6 +582,24 @@ mod tests {
             &ReaderOptions::default(),
             &mut context,
         )
+    }
+
+    #[test]
+    fn a_cancelled_csv_read_stops_before_a_malformed_last_row() {
+        let mut context = Context::pure();
+        let token = weavon_core::CancelToken::new();
+        context.set_cancel_token(Some(token.clone()));
+        let Reader::Text(reader) = reader("csv").unwrap() else {
+            unreachable!();
+        };
+        let input = "a,b\n".repeat(1024) + "\"unclosed";
+        token.cancel();
+        let result = reader.read(
+            &Sources::from_text(&input),
+            &ReaderOptions::default(),
+            &mut context,
+        );
+        assert!(matches!(result, Err(Error::Cancelled)));
     }
 
     #[test]

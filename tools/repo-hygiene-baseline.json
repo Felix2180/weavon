@@ -2,14 +2,6 @@
   "description": "Exact-count ratchet baseline for repository hygiene findings. Counts may only go down; lower the matching entry (or remove it when it reaches 0) in the same commit that removes hits.",
   "checks": {
     "pandoc-version": {
-      "conformance/cases/html-reader/roundtrip.toml": {
-        "count": 1,
-        "reason": "test input: an HTML document whose generator meta tag names pandoc 3.13"
-      },
-      "conformance/expected/html-reader/roundtrip.json": {
-        "count": 1,
-        "reason": "Pandoc 3.14 record of that HTML input; the text is part of the input"
-      },
       "crates/weavon-data/NOTICE.md": {
         "count": 2,
         "reason": "licence quotation: COPYRIGHT of Pandoc 3.13, the release that the data was copied from"
@@ -30,18 +22,6 @@
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
       },
-      "site/data/facts.json": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
-      },
-      "site/data/latest.json": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
-      },
-      "site/data/proof.json": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
-      },
       "site/faster-pandoc.html": {
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
@@ -50,29 +30,9 @@
         "count": 1,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
       },
-      "site/llms-full.txt": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
-      },
-      "site/llms.txt": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
-      },
       "site/pandoc-lua-filters-rust.html": {
         "count": 3,
         "reason": "stored result of an old release, labelled with that release (0.1.0, 0.2.0 or 0.3.0)"
-      },
-      "site/pandoc-server-rust.html": {
-        "count": 2,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
-      },
-      "site/proof.html": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json (issue #151)"
-      },
-      "spec/server-summary.json": {
-        "count": 1,
-        "reason": "server matrix of v0.2.0, recorded against Pandoc 3.13; open until a Pandoc 3.14 server matrix run renews spec/server-summary.json"
       },
       "third_party/licences/dzslides.txt": {
         "count": 1,
@@ -119,88 +79,20 @@
   },
   "counts": {
     "file-lines": {
-      "weavon": 0,
-      "weavon-asciidoc": 2,
-      "weavon-cli": 10,
-      "weavon-light": 1,
-      "weavon-lua": 2,
-      "weavon-office": 3,
-      "weavon-org": 2,
-      "weavon-rtf": 2,
-      "weavon-tail-writers": 2,
-      "weavon-typst": 2,
-      "weavon-wiki": 5
+      "weavon": 0
     },
-    "test-file-lines": {
-      "weavon-org": 1
-    },
+    "test-file-lines": {},
     "fn-lines": {
-      "weavon": 0,
-      "weavon-asciidoc": 3,
-      "weavon-cli": 11,
-      "weavon-epub": 1,
-      "weavon-light": 4,
-      "weavon-lua": 6,
-      "weavon-office": 4,
-      "weavon-org": 4,
-      "weavon-roff": 2,
-      "weavon-tail-writers": 2,
-      "weavon-typst": 3,
-      "weavon-wiki": 4,
-      "weavon-xmlformats": 1
+      "weavon": 0
     },
     "flat-match": {},
     "allow-reason": {},
     "ignore-reason": {},
     "helper-copy": {},
     "test-assert": {},
-    "format-string": {
-      "weavon": 88,
-      "weavon-archive": 1,
-      "weavon-asciidoc": 6,
-      "weavon-bibtex": 6,
-      "weavon-c": 12,
-      "weavon-citeproc": 7,
-      "weavon-cli": 187,
-      "weavon-commonmark": 1,
-      "weavon-core": 7,
-      "weavon-djot": 3,
-      "weavon-docx": 2,
-      "weavon-epub": 4,
-      "weavon-harness": 1,
-      "weavon-highlight": 1,
-      "weavon-html": 17,
-      "weavon-html-reader": 3,
-      "weavon-ipynb": 7,
-      "weavon-latex": 5,
-      "weavon-latex-reader": 2,
-      "weavon-light": 13,
-      "weavon-lua": 27,
-      "weavon-markdown": 4,
-      "weavon-markdown-core": 2,
-      "weavon-markdown-writer": 24,
-      "weavon-math": 2,
-      "weavon-native": 2,
-      "weavon-odt": 7,
-      "weavon-office": 4,
-      "weavon-org": 11,
-      "weavon-pdf": 10,
-      "weavon-pod": 2,
-      "weavon-roff": 4,
-      "weavon-rst": 5,
-      "weavon-rtf": 4,
-      "weavon-server": 54,
-      "weavon-tabular": 2,
-      "weavon-tail-writers": 27,
-      "weavon-typst": 8,
-      "weavon-wasm": 11,
-      "weavon-wiki": 17,
-      "weavon-xmlformats": 21
-    },
+    "format-string": {},
     "tool-reader": {},
-    "unused-dep": {
-      "weavon-lua": 1
-    },
+    "unused-dep": {},
     "host-call": {},
     "process-start": {},
     "stderr-write": {},
@@ -242,6 +134,878 @@
         "path": "crates/weavon-math/src/svg/boxes.rs",
         "name": "escape",
         "reason": "Other output: a control character gives U+FFFD, and in an attribute a tab gives `&#9;`."
+      }
+    ],
+    "format-string": [
+      {
+        "path": "crates/weavon-archive/src/mathml.rs",
+        "fn": "parse_node",
+        "name": "ms",
+        "reason": "the MathML element ms, not a format name"
+      },
+      {
+        "path": "crates/weavon-archive/src/xml.rs",
+        "fn": "check_xmlns_binding",
+        "name": "xml",
+        "reason": "the reserved XML namespace prefix xml, not a format name"
+      },
+      {
+        "path": "crates/weavon-archive/src/xml/parser.rs",
+        "fn": "new",
+        "name": "xml",
+        "reason": "the reserved XML namespace prefix xml, not a format name"
+      },
+      {
+        "path": "crates/weavon-asciidoc/src/reader/tables.rs",
+        "fn": "cell_entries",
+        "name": "csv",
+        "reason": "the data format attribute of an AsciiDoc table, not a format name"
+      },
+      {
+        "path": "crates/weavon-c/src/operations.rs",
+        "fn": "parse_math_method",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-citeproc/src/loader.rs",
+        "fn": "format_of",
+        "name": "biblatex",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-citeproc/src/loader.rs",
+        "fn": "format_of",
+        "name": "bibtex",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-citeproc/src/loader.rs",
+        "fn": "format_of",
+        "name": "json",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-citeproc/src/loader.rs",
+        "fn": "format_of",
+        "name": "ris",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-citeproc/src/xml.rs",
+        "fn": "resolve",
+        "name": "xml",
+        "reason": "the reserved XML namespace prefix xml, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/cli.rs",
+        "fn": "eol",
+        "name": "native",
+        "reason": "the line ending native of --eol, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/cli.rs",
+        "fn": "math_method_with_mode",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/defaults/keys.rs",
+        "fn": "cite_method",
+        "name": "biblatex",
+        "reason": "the cite method biblatex, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/defaults/keys.rs",
+        "fn": "filter",
+        "name": "json",
+        "reason": "the filter type json of a defaults file, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/defaults/value_type.rs",
+        "fn": "accepts",
+        "name": "biblatex",
+        "reason": "the cite method biblatex, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/defaults/value_type.rs",
+        "fn": "accepts",
+        "name": "native",
+        "reason": "the line ending native of --eol, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "emit_book_target",
+        "name": "beamer",
+        "reason": "the PDF preset name beamer, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "asciidoc",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "docx",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "dokuwiki",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "epub",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "fb2",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "html",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "ipynb",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "latex",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "markdown",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "muse",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "odt",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "opml",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "org",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "rst",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "rtf",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "t2t",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_document_extension",
+        "name": "textile",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_rendered_output_extension",
+        "name": "docx",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_rendered_output_extension",
+        "name": "epub",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_rendered_output_extension",
+        "name": "html",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_rendered_output_extension",
+        "name": "odt",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch.rs",
+        "fn": "is_rendered_output_extension",
+        "name": "rtf",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/batch/book_args.rs",
+        "fn": "scan_long_option",
+        "name": "json",
+        "reason": "the --diagnostics value json, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/check.rs",
+        "fn": "run",
+        "name": "pdf",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/diff.rs",
+        "fn": "for_output",
+        "name": "docx",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/diff.rs",
+        "fn": "for_output",
+        "name": "html",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/diff.rs",
+        "fn": "for_output",
+        "name": "json",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/diff.rs",
+        "fn": "for_output",
+        "name": "markdown",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/diff.rs",
+        "fn": "for_output",
+        "name": "pdf",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "detect",
+        "name": "csv",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "detect",
+        "name": "json",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "detect",
+        "name": "tsv",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "detect",
+        "name": "xlsx",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "parse",
+        "name": "csv",
+        "reason": "a --data-format value of weavon merge, which selects a data parser and not a reader"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "parse",
+        "name": "json",
+        "reason": "a --data-format value of weavon merge, which selects a data parser and not a reader"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "parse",
+        "name": "tsv",
+        "reason": "a --data-format value of weavon merge, which selects a data parser and not a reader"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/merge/data.rs",
+        "fn": "parse",
+        "name": "xlsx",
+        "reason": "a --data-format value of weavon merge, which selects a data parser and not a reader"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/preview.rs",
+        "fn": "asset_mime",
+        "name": "pdf",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-cli/src/subcommands/redact.rs",
+        "fn": "run",
+        "name": "json",
+        "reason": "the --report value json, not a format name"
+      },
+      {
+        "path": "crates/weavon-core/src/compat.rs",
+        "fn": "parse",
+        "name": "native",
+        "reason": "the compat mode native, not a format name"
+      },
+      {
+        "path": "crates/weavon-core/src/diagnostics.rs",
+        "fn": "parse",
+        "name": "json",
+        "reason": "the diagnostics format json, not a format name"
+      },
+      {
+        "path": "crates/weavon-core/src/sniff.rs",
+        "fn": "is_html_element",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-core/src/sniff.rs",
+        "fn": "sniff_markup",
+        "name": "html",
+        "reason": "the name of the root element of an XML document, not a format name"
+      },
+      {
+        "path": "crates/weavon-core/src/sniff.rs",
+        "fn": "sniff_markup",
+        "name": "opml",
+        "reason": "the name of the root element of an XML document, not a format name"
+      },
+      {
+        "path": "crates/weavon-harness/src/compare.rs",
+        "fn": "unit_sets_native_eol",
+        "name": "native",
+        "reason": "the line ending native of --eol, not a format name"
+      },
+      {
+        "path": "crates/weavon-highlight/src/registry.rs",
+        "fn": "definition_files",
+        "name": "xml",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-highlight/src/xml.rs",
+        "fn": "namespace",
+        "name": "xml",
+        "reason": "the reserved XML namespace prefix xml, not a format name"
+      },
+      {
+        "path": "crates/weavon-html-reader-cold/src/readability.rs",
+        "fn": "bonus",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-html-reader-cold/src/readability.rs",
+        "fn": "is_boilerplate",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-html-reader/src/parse.rs",
+        "fn": "closes",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-html-reader/src/parse.rs",
+        "fn": "is_html_block_tag",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-html-reader/src/parse/blocks.rs",
+        "fn": "block_element",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-html-reader/src/parse/blocks.rs",
+        "fn": "block_untracked",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-html/examples/runner.rs",
+        "fn": "options",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-ipynb/src/reader.rs",
+        "fn": "cell",
+        "name": "markdown",
+        "reason": "the notebook cell type markdown, not a format name"
+      },
+      {
+        "path": "crates/weavon-ipynb/src/writer.rs",
+        "fn": "cell",
+        "name": "markdown",
+        "reason": "the notebook cell type markdown, not a format name"
+      },
+      {
+        "path": "crates/weavon-latex-reader/src/parse/quantities.rs",
+        "fn": "unit_symbol",
+        "name": "ms",
+        "reason": "the unit symbol ms, not a format name"
+      },
+      {
+        "path": "crates/weavon-light/src/opml.rs",
+        "fn": "label_nodes",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-light/src/opml.rs",
+        "fn": "read_label",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-light/src/opml.rs",
+        "fn": "recover_label",
+        "name": "html",
+        "reason": "the HTML element html, not a format name"
+      },
+      {
+        "path": "crates/weavon-lua/src/layout.rs",
+        "fn": "render",
+        "name": "ansi",
+        "reason": "a style of pandoc.layout.render, not a format name"
+      },
+      {
+        "path": "crates/weavon-lua/src/layout.rs",
+        "fn": "render",
+        "name": "plain",
+        "reason": "a style of pandoc.layout.render, not a format name"
+      },
+      {
+        "path": "crates/weavon-lua/src/module.rs",
+        "fn": "dispatch",
+        "name": "json",
+        "reason": "a field name of a Lua module, not a format name"
+      },
+      {
+        "path": "crates/weavon-lua/src/options/access.rs",
+        "fn": "known_math_method",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-markdown-writer/src/html.rs",
+        "fn": "mark_last_open_tag",
+        "name": "markdown",
+        "reason": "the HTML attribute markdown, not a format name"
+      },
+      {
+        "path": "crates/weavon-markdown/src/block/html.rs",
+        "fn": "markdown_attribute",
+        "name": "markdown",
+        "reason": "the HTML attribute markdown, not a format name"
+      },
+      {
+        "path": "crates/weavon-markdown/src/block/html.rs",
+        "fn": "render_start_tag",
+        "name": "markdown",
+        "reason": "the HTML attribute markdown, not a format name"
+      },
+      {
+        "path": "crates/weavon-markdown/src/raw_tex.rs",
+        "fn": "valid_overlay",
+        "name": "beamer",
+        "reason": "a Beamer mode in an overlay specification, not a format name"
+      },
+      {
+        "path": "crates/weavon-math/src/parse/commands.rs",
+        "fn": "known_command",
+        "name": "pod",
+        "reason": "the LaTeX command pod, not a format name"
+      },
+      {
+        "path": "crates/weavon-math/src/parse/commands.rs",
+        "fn": "modulo",
+        "name": "pod",
+        "reason": "the LaTeX command pod, not a format name"
+      },
+      {
+        "path": "crates/weavon-office/src/pptx/writer/package.rs",
+        "fn": "content_types_xml",
+        "name": "xml",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/blocks/greater.rs",
+        "fn": "greater",
+        "name": "html",
+        "reason": "an Org block type such as BEGIN_HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/blocks/greater.rs",
+        "fn": "greater",
+        "name": "latex",
+        "reason": "an Org block type such as BEGIN_HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/directives.rs",
+        "fn": "collect",
+        "name": "html",
+        "reason": "an Org block type such as BEGIN_HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/directives.rs",
+        "fn": "collect",
+        "name": "latex",
+        "reason": "an Org block type such as BEGIN_HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/directives.rs",
+        "fn": "keyword",
+        "name": "beamer",
+        "reason": "an Org export keyword such as #+HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/directives.rs",
+        "fn": "keyword",
+        "name": "html",
+        "reason": "an Org export keyword such as #+HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/directives.rs",
+        "fn": "keyword",
+        "name": "latex",
+        "reason": "an Org export keyword such as #+HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-org/src/reader/directives.rs",
+        "fn": "keyword",
+        "name": "texinfo",
+        "reason": "an Org export keyword such as #+HTML, not a format name"
+      },
+      {
+        "path": "crates/weavon-pdf/src/embedded/presets.rs",
+        "fn": "parse",
+        "name": "beamer",
+        "reason": "the PDF preset name beamer, not a format name"
+      },
+      {
+        "path": "crates/weavon-pod/src/lib.rs",
+        "fn": "command",
+        "name": "pod",
+        "reason": "the POD command =pod, not a format name"
+      },
+      {
+        "path": "crates/weavon-rtf/src/reader.rs",
+        "fn": "control",
+        "name": "ansi",
+        "reason": "an RTF control word, not a format name"
+      },
+      {
+        "path": "crates/weavon-rtf/src/reader.rs",
+        "fn": "control",
+        "name": "plain",
+        "reason": "an RTF control word, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/convert.rs",
+        "fn": "configure_highlighting",
+        "name": "haddock",
+        "reason": "the highlight style haddock, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/lsp.rs",
+        "fn": "notify",
+        "name": "markdown",
+        "reason": "an LSP language identifier, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/mcp.rs",
+        "fn": "math_method",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/params.rs",
+        "fn": "math_method",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/params.rs",
+        "fn": "validate_ignored",
+        "name": "json",
+        "reason": "the filter type json, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/params.rs",
+        "fn": "validate_ignored",
+        "name": "native",
+        "reason": "the line ending native of --eol, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/preview.rs",
+        "fn": "infer_from_extension",
+        "name": "asciidoc",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/preview.rs",
+        "fn": "infer_from_extension",
+        "name": "html",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/preview.rs",
+        "fn": "infer_from_extension",
+        "name": "latex",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/preview.rs",
+        "fn": "infer_from_extension",
+        "name": "markdown",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/preview.rs",
+        "fn": "infer_from_extension",
+        "name": "org",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/preview.rs",
+        "fn": "infer_from_extension",
+        "name": "rst",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/v1.rs",
+        "fn": "lint",
+        "name": "json",
+        "reason": "a report format of lint, not a format name"
+      },
+      {
+        "path": "crates/weavon-server/src/v1.rs",
+        "fn": "math_method",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-typst/src/reader/eval/builtins.rs",
+        "fn": "call_builtin",
+        "name": "csv",
+        "reason": "a Typst function name, not a format name"
+      },
+      {
+        "path": "crates/weavon-typst/src/reader/eval/builtins.rs",
+        "fn": "call_builtin",
+        "name": "json",
+        "reason": "a Typst function name, not a format name"
+      },
+      {
+        "path": "crates/weavon-typst/src/reader/eval/builtins.rs",
+        "fn": "call_builtin",
+        "name": "xml",
+        "reason": "a Typst function name, not a format name"
+      },
+      {
+        "path": "crates/weavon-typst/src/reader/parser/keywords.rs",
+        "fn": "keyword_expr",
+        "name": "context",
+        "reason": "the Typst keyword context, not a format name"
+      },
+      {
+        "path": "crates/weavon-wasm/src/api/options.rs",
+        "fn": "cite_method_option",
+        "name": "biblatex",
+        "reason": "the cite method biblatex, not a format name"
+      },
+      {
+        "path": "crates/weavon-wasm/src/api/options.rs",
+        "fn": "math_method",
+        "name": "plain",
+        "reason": "the HTML math method plain, not a format name"
+      },
+      {
+        "path": "crates/weavon-wasm/src/api/pipeline.rs",
+        "fn": "media_type",
+        "name": "pdf",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon-wiki/src/inline.rs",
+        "fn": "tag_inline",
+        "name": "html",
+        "reason": "a DokuWiki tag name, not a format name"
+      },
+      {
+        "path": "crates/weavon-wiki/src/inline.rs",
+        "fn": "tag_inline",
+        "name": "latex",
+        "reason": "a DokuWiki tag name, not a format name"
+      },
+      {
+        "path": "crates/weavon-wiki/src/reader.rs",
+        "fn": "tag_block",
+        "name": "html",
+        "reason": "a wiki tag name, not a format name"
+      },
+      {
+        "path": "crates/weavon-wiki/src/scan.rs",
+        "fn": "is_literal_tag",
+        "name": "html",
+        "reason": "a wiki tag name, not a format name"
+      },
+      {
+        "path": "crates/weavon-wiki/src/scan.rs",
+        "fn": "is_literal_tag",
+        "name": "latex",
+        "reason": "a wiki tag name, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/cache.rs",
+        "fn": "get_or_parse_bibliography",
+        "name": "bibtex",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/cache.rs",
+        "fn": "get_or_parse_bibliography",
+        "name": "ris",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/charts/data.rs",
+        "fn": "detect_format",
+        "name": "csv",
+        "reason": "a chart data file kind, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/charts/data.rs",
+        "fn": "detect_format",
+        "name": "json",
+        "reason": "a chart data file kind, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/charts/data.rs",
+        "fn": "detect_format",
+        "name": "tsv",
+        "reason": "a chart data file kind, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/charts/data.rs",
+        "fn": "detect_format",
+        "name": "xlsx",
+        "reason": "a chart data file kind, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/diagrams/dot.rs",
+        "fn": "shape",
+        "name": "plain",
+        "reason": "the Graphviz node shape plain, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/importers/confluence/storage.rs",
+        "fn": "normalize_code_lang",
+        "name": "plain",
+        "reason": "a code language name, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "asciidoc",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "djot",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "html",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "json",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "latex",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "org",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include.rs",
+        "fn": "format_for_path",
+        "name": "rst",
+        "reason": "a file name extension, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include/data.rs",
+        "fn": "detect",
+        "name": "csv",
+        "reason": "a data file kind of an include, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include/data.rs",
+        "fn": "detect",
+        "name": "json",
+        "reason": "a data file kind of an include, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include/data.rs",
+        "fn": "detect",
+        "name": "tsv",
+        "reason": "a data file kind of an include, not a format name"
+      },
+      {
+        "path": "crates/weavon/src/include/data.rs",
+        "fn": "detect",
+        "name": "xlsx",
+        "reason": "a data file kind of an include, not a format name"
       }
     ]
   }

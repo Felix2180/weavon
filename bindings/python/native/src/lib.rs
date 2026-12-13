@@ -864,6 +864,7 @@ fn convert(
                 clean,
                 base_url,
                 enable_include,
+                reference_doc: None,
             };
             let res = convert_direct(&input, &opts, &mut ctx);
             check_progress_error(prog_err)?;
@@ -893,6 +894,7 @@ fn convert(
     progress = None,
     read_file = None,
     fetch = None,
+    reference_doc = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn convert_bytes<'py>(
@@ -912,9 +914,13 @@ fn convert_bytes<'py>(
     progress: Option<&Bound<'_, PyAny>>,
     read_file: Option<&Bound<'_, PyAny>>,
     fetch: Option<&Bound<'_, PyAny>>,
+    reference_doc: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     catch_py_panic(py, || {
         let input = extract_source_bytes(py, source, "source")?;
+        let reference_doc = reference_doc
+            .map(|value| extract_source_bytes(py, value, "reference_doc"))
+            .transpose()?;
         let to = extract_req_string(py, to_format, "to_format")?;
         let from = extract_opt_string(py, from_format, "from_format")?;
         let mode = extract_compat_arg(py, compat)?;
@@ -948,6 +954,7 @@ fn convert_bytes<'py>(
                 clean,
                 base_url,
                 enable_include,
+                reference_doc,
             };
             let res = convert_direct(&input, &opts, &mut ctx);
             check_progress_error(prog_err)?;

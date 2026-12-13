@@ -312,7 +312,7 @@ pub fn read_regular_nofollow_file(path: &Path, max_bytes: Option<usize>) -> io::
 /// Opens with `O_NONBLOCK` on Unix and verifies `file.metadata()?.is_file()` on
 /// the opened handle BEFORE reading (never clearing `O_NONBLOCK` on a
 /// non-regular file).
-pub fn read_real_regular_file(path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+pub(super) fn read_real_regular_file(path: &str, max_bytes: Option<usize>) -> io::Result<Vec<u8>> {
     use std::io::Read;
     #[cfg(unix)]
     let file = open_nonblock_unix(Path::new(path), false)?;

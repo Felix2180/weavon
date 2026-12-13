@@ -22,6 +22,7 @@ import re
 import struct
 import sys
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zlib
 from datetime import date, datetime
@@ -32,6 +33,7 @@ from urllib.parse import urljoin, urlparse
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/site"))
 import check_dashboard  # noqa: E402
+import published_release  # noqa: E402
 
 SITE = ROOT / "site"
 ORIGIN = "https://weavon.org/"
@@ -434,6 +436,12 @@ def load(relative: str) -> dict:
 
 def load_repo(relative: str) -> dict:
     return json.loads((ROOT / relative).read_text(encoding="utf-8"))
+
+
+def measured_version() -> str:
+    """The Weavon version that the benchmark result files measured, read from their `weavon.version` banner."""
+    (banner,) = {load_repo(rel)["weavon"]["version"] for rel in published_release.load_records(ROOT)}
+    return re.match(r"weavon (\d+\.\d+\.\d+)\b", banner)[1]
 
 
 def luminance(color: str) -> float:
@@ -1012,7 +1020,8 @@ class SiteSeoTests(unittest.TestCase):
             self.assertIn(heading, full)
         units = load_repo("spec/capabilities.json")["summary"]["units"]
         deliberate = f"{units['total'] - units['passing']} units differ on purpose"
-        for caveat in ("weavon setup --fonts", deliberate, "15 other units are deliberate",
+        server = f"{load_repo('spec/server-summary.json')['deliberate']} other units are deliberate"
+        for caveat in ("weavon setup --fonts", deliberate, server,
                        "install.sh | sh", "brew install weavon/tap/weavon", "weavon mcp", "weavon lsp"):
             self.assertIn(caveat, full)
         self.assertIn("weavon setup --fonts", short)
@@ -1058,8 +1067,8 @@ class SiteSeoTests(unittest.TestCase):
         for fact in facts["facts"]:
             self.assertTrue((ROOT / fact["source"]).is_file(), fact["source"])
 
-        bench = load(f"data/benchmarks-{latest['weavonVersion']}.json")
-        self.assertEqual(bench["weavonVersion"], latest["weavonVersion"])
+        bench = load(f"data/benchmarks-{measured_version()}.json")
+        self.assertEqual(bench["weavonVersion"], measured_version())
         self.assertEqual(bench["siteCommit"], latest["siteCommit"])
         raw = load_repo("benchmarks/results/0.1.0-macos-arm64.json")
         results = raw["results"]
@@ -1071,7 +1080,7 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(len(bench["release"]["conversions"]), len(results["program"]))
 
     def test_benchmark_tables_match_data(self) -> None:
-        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
+        bench = load(f"data/benchmarks-{measured_version()}.json")
         _, page = parse("benchmarks.html")
 
         def ms(value: float) -> str:
@@ -1213,7 +1222,7 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertIn('href="./physics.js"', raw)
                 self.assertIn('src="./app.js"', raw)
                 self.assertIn('class="float-dock', raw)
-        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
+        bench = load(f"data/benchmarks-{measured_version()}.json")
         _, bpage = parse("benchmarks.html")
         self.assertEqual(len(bpage.tables["bench-platform-speed"]), len(bench["platforms"]))
         self.assertGreaterEqual(len(bpage.tables["bench-v02-v03-changes"]), 7)
@@ -1287,7 +1296,7 @@ class SiteSeoTests(unittest.TestCase):
             self.assertTrue(root.get("viewBox"))
         pvw = (SITE / "pandoc-vs-weavon.html").read_text(encoding="utf-8")
         latest = json.loads((SITE / "data/latest.json").read_text(encoding="utf-8"))
-        bench = json.loads((SITE / f"data/benchmarks-{latest['weavonVersion']}.json").read_text(encoding="utf-8"))
+        bench = json.loads((SITE / f"data/benchmarks-{measured_version()}.json").read_text(encoding="utf-8"))
         max_x = max(row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"])
         self.assertEqual(pvw.count('class="bench-svg"'), 1, "speedup SVG chart on pandoc-vs-weavon.html")
         self.assertIn(f"{max_x:.1f}x", pvw)
@@ -1300,10 +1309,10 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(re.findall(r'<a href="#([a-z0-9]+)" data-sec=', raw), ["hero", "v03", "bench", "try", "spec", "install"])
         self.assertIn("Pandoc 3.14", raw)
         units = load_repo("spec/capabilities.json")["summary"]["units"]
-        self.assertIn(f"Pandoc 3.14 parity, {units['regressions']} regressions", raw)
+        self.assertIn(f"Stored Pandoc 3.14 conformance tests passed, {units['regressions']} regressions", raw)
         self.assertNotIn("100% drop-in", raw.lower())
         race = json.loads(html.unescape(re.search(r'data-bench="([^"]*)"', raw).group(1)))
-        bench = load(f"data/benchmarks-{load('data/latest.json')['weavonVersion']}.json")
+        bench = load(f"data/benchmarks-{measured_version()}.json")
         wall = bench["wallTime"]["rows"]
         self.assertEqual(len(race["cases"]), len(wall))
         self.assertEqual([tool["n"] for tool in race["tools"]], ["weavon", "pandoc"])
@@ -1335,6 +1344,7 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_install_paths(self) -> None:
         raw = (SITE / "install.html").read_text(encoding="utf-8")
+        version = load("data/latest.json")["weavonVersion"]
         commands = (
             "curl -fsSL https://weavon.org/install.sh | sh",
             "install.sh | sh -s -- --as-pandoc",
@@ -1342,12 +1352,12 @@ class SiteSeoTests(unittest.TestCase):
             "brew install weavon/tap/weavon",
             "scoop install weavon/weavon",
             "cargo binstall weavon-cli",
-            "- uses: weavon/weavon@v0.3.0",
+            f"- uses: weavon/weavon@v{version}",
             "ghcr.io/weavon/weavon",
             "id: weavon-lint",
             "pip install weavon",
             "npm install weavon",
-            "code --install-extension weavon-0.3.0.vsix",
+            f"code --install-extension weavon-{version}.vsix",
             "/plugins/weavon.nvim",
         )
         for command in commands:
@@ -1407,25 +1417,46 @@ class SiteSeoTests(unittest.TestCase):
     def test_primary_widgets_and_release_data_match_current_version(self) -> None:
         latest = load("data/latest.json")
         version = latest["weavonVersion"]
+        measured = measured_version()
         pandoc = latest["pandocVersion"]
-        bench = load(f"data/benchmarks-{version}.json")
+        bench = load(f"data/benchmarks-{measured}.json")
         self.assertEqual(len(bench["releaseBinaries"]), 7)
-        for row in bench["releaseBinaries"]:
-            self.assertEqual(row["version"], version)
+        release, _ = published_release.load_release(published_release.load_records(ROOT))
+        self.assertEqual({row["version"] for row in bench["releaseBinaries"]}, {release.version})
         index_raw = (SITE / "index.html").read_text(encoding="utf-8")
         bench_raw = (SITE / "benchmarks.html").read_text(encoding="utf-8")
-        self.assertIn(f"Weavon {version} · Pandoc {pandoc}", index_raw)
-        self.assertIn(f"Weavon {version} · Pandoc {pandoc}", bench_raw)
+        self.assertIn(f"Weavon {measured} · Pandoc {pandoc}", index_raw)
+        self.assertIn(f"Weavon {measured} · Pandoc {pandoc}", bench_raw)
         index_bench = json.loads(html.unescape(re.search(r'data-bench="([^"]+)"', index_raw).group(1)))
         race_bench = json.loads(html.unescape(re.search(r'data-race="([^"]+)"', bench_raw).group(1)))
         for payload in (index_bench, race_bench):
-            self.assertEqual(payload["tools"][0]["v"], version)
+            self.assertEqual(payload["tools"][0]["v"], measured)
             self.assertEqual(payload["tools"][-1]["v"], pandoc)
         og_svg = (SITE / "assets/og-card.svg").read_text(encoding="utf-8")
         self.assertIn(f"Weavon {version}", og_svg)
         self.assertIn(f'{bench["releaseBinaries"][0]["binaryBytes"] / 1e6:.2f} MB', og_svg)
         max_x = max(row["pandocMs"] / row["weavonMs"] for row in bench["wallTime"]["rows"])
         self.assertIn(f"{max_x:.0f}x faster", og_svg)
+
+    def test_benchmark_labels_keep_the_measured_version(self) -> None:
+        build_site = importlib.import_module("build_site")
+        source, measured, published = "8.2.0", "8.1.0", "8.0.0"
+        site_data = build_site.D
+        with mock.patch.multiple(site_data, WEAVON_VERSION=source, MEASURED_VERSION=measured,
+                                 RELEASE_BINARY_VERSION=published):
+            bench = build_site.benchmarks_json()
+            race = build_site.site_home.bench_data(bench)
+            page = build_site.benchmarks_body(bench)
+            facts = build_site.facts_json(build_site.D._REPO)
+        self.assertEqual(bench["weavonVersion"], measured)
+        self.assertEqual({row["version"] for row in bench["releaseBinaries"]}, {published})
+        self.assertEqual(race["tools"][0]["v"], measured)
+        self.assertTrue(facts["data"]["benchmarks"].endswith(f"/benchmarks-{measured}.json"))
+        self.assertIn(f"Weavon {measured}", page)
+        self.assertIn(f"v{published} release binary", page)
+        changes = re.search(r'<section id="v02-vs-v03".*?</section>', page, re.S)[0]
+        self.assertIn(f"Weavon {source}", changes)
+        self.assertNotIn(source, page.replace(changes, ""))
 
     def test_generator_output_is_in_sync(self) -> None:
         spec = importlib.util.spec_from_file_location("build_site", ROOT / "tools/site/build_site.py")

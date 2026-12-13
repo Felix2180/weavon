@@ -1,7 +1,12 @@
 //! Resolve the font and the size that a reader shows for each paragraph and
 //! table style, by the style hierarchy of ECMA-376 Part 1 section 17.7.2.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed step stops the test with a panic"
+)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;

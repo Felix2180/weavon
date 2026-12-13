@@ -1,7 +1,7 @@
 # Installs the weavon program from a GitHub Release of Weavon on Windows.
 #
 #   irm https://weavon.org/install.ps1 | iex
-#   irm https://weavon.org/install.ps1 | iex; weavon setup --as-pandoc
+#   irm https://weavon.org/install.ps1 | iex; weavon setup pandoc
 #
 # The script works in Windows PowerShell 5.1 and in PowerShell 7. It uses
 # `return` and `throw`, never `exit`, so `iex` does not close your shell.
@@ -36,6 +36,7 @@ function Install-Weavon {
     if ($env:WEAVON_AS_PANDOC -in @('1', 'true', 'yes')) { $AsPandoc = $true }
     $Exe = Join-Path $InstallDir 'weavon.exe'
     $PandocExe = Join-Path $InstallDir 'pandoc.exe'
+    $SavedPandoc = Join-Path $InstallDir 'pandoc.exe.weavon-saved'
     $PathMarker = Join-Path $InstallDir '.weavon-path-owned'
 
     function Say([string] $Text) { Write-Host 'weavon: ' -ForegroundColor Green -NoNewline; Write-Host $Text }
@@ -68,22 +69,43 @@ function Install-Weavon {
         $A.Trim().TrimEnd('\') -ieq $B.Trim().TrimEnd('\')
     }
 
+    # Windows cannot remove a running program or a hard link to one, but it
+    # can rename it. The next run of the installer removes the renamed file.
+    function Remove-Program([string] $Path) {
+        try {
+            Remove-Item -LiteralPath $Path -Force
+        } catch {
+            Move-Item -LiteralPath $Path -Destination "$Exe.old-$([Guid]::NewGuid().ToString('N'))" -Force
+        }
+    }
+
     if ($Uninstall) {
         $removed = $false
         if (Test-WeavonPandoc) {
-            Remove-Item -LiteralPath $PandocExe -Force
+            Remove-Program $PandocExe
             Say "removed $PandocExe"
             $removed = $true
         } elseif (Test-Path -LiteralPath $PandocExe) {
             Note "kept $PandocExe, because it is not a copy of weavon.exe"
         }
+        if (Test-Path -LiteralPath $SavedPandoc) {
+            if (Test-Path -LiteralPath $PandocExe) {
+                Note "kept $SavedPandoc, because $PandocExe exists"
+            } else {
+                Move-Item -LiteralPath $SavedPandoc -Destination $PandocExe
+                Say "restored $PandocExe from $SavedPandoc"
+                $removed = $true
+            }
+        }
         if (Test-Path -LiteralPath $Exe) {
-            Remove-Item -LiteralPath $Exe -Force
+            Remove-Program $Exe
             Say "removed $Exe"
             $removed = $true
         }
-        Get-ChildItem -LiteralPath $InstallDir -Filter 'weavon.exe.old*' -ErrorAction SilentlyContinue |
-            Remove-Item -Force -ErrorAction SilentlyContinue
+        foreach ($old in @('weavon.exe.old*', 'pandoc.exe.weavon-old-*')) {
+            Get-ChildItem -LiteralPath $InstallDir -Filter $old -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
         if (Test-Path -LiteralPath $PathMarker) {
             $currentParts = @((Get-UserPath) -split ';' | Where-Object { $_ })
             $parts = @($currentParts | Where-Object { -not (Test-SameFolder $_ $InstallDir) })
@@ -109,8 +131,16 @@ function Install-Weavon {
         throw "weavon: no release build for the processor '$arch'. Run 'cargo install weavon-cli' instead."
     }
 
-    if ($AsPandoc -and (Test-Path -LiteralPath $PandocExe) -and -not (Test-WeavonPandoc) -and -not $Force) {
-        throw "weavon: $PandocExe exists and is not a copy of weavon.exe. Weavon changed nothing. Run the installer again with -Force to replace it, or use -InstallDir DIR."
+    if ($AsPandoc -and (Test-Path -LiteralPath $PandocExe) -and -not (Test-WeavonPandoc)) {
+        if (Test-Path -LiteralPath $PandocExe -PathType Container) {
+            throw "weavon: $PandocExe is a folder. Remove it, or install without -AsPandoc."
+        }
+        if (-not $Force) {
+            throw "weavon: $PandocExe exists and is not a copy of weavon.exe. Weavon changed nothing. Run the installer again with -Force to rename it to $SavedPandoc, or use -InstallDir DIR."
+        }
+        if (Test-Path -LiteralPath $SavedPandoc) {
+            throw "weavon: $PandocExe is not a copy of weavon.exe, and $SavedPandoc already exists. Weavon changed nothing. Move $SavedPandoc to a different folder, then run the installer again."
+        }
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -119,11 +149,11 @@ function Install-Weavon {
         try {
             $Version = (Invoke-RestMethod -UseBasicParsing -Uri $ApiUrl).tag_name
         } catch {
-            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.3.0."
+            throw "weavon: could not find the latest release. Use -Version TAG, for example -Version v0.3.1."
         }
     }
     if (($Version -match "[\r\n]") -or ($Version -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')) {
-        throw "weavon: invalid version '$Version'. Use a release tag such as v0.3.0."
+        throw "weavon: invalid version '$Version'. Use a release tag such as v0.3.1."
     }
     $Tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
 
@@ -175,14 +205,28 @@ function Install-Weavon {
         Say "installed $installed to $Exe"
 
         if ($AsPandoc -or $ownedPandoc) {
-            if ((Test-Path -LiteralPath $PandocExe) -and -not $ownedPandoc) { Note "replacing $PandocExe (-Force)" }
-            if (Test-Path -LiteralPath $PandocExe) {
+            $savedOld = $false
+            if ($ownedPandoc) {
                 Move-Item -LiteralPath $PandocExe -Destination "$Exe.old-pandoc-$PID" -Force
+            } elseif (Test-Path -LiteralPath $PandocExe) {
+                Move-Item -LiteralPath $PandocExe -Destination $SavedPandoc
+                $savedOld = $true
+                Say "saved the old $PandocExe as $SavedPandoc (-Force)"
             }
             try {
-                New-Item -ItemType HardLink -Path $PandocExe -Target $Exe | Out-Null
+                try {
+                    New-Item -ItemType HardLink -Path $PandocExe -Target $Exe | Out-Null
+                } catch {
+                    Copy-Item -LiteralPath $Exe -Destination $PandocExe -Force
+                }
             } catch {
-                Copy-Item -LiteralPath $Exe -Destination $PandocExe -Force
+                $failure = $_.Exception.Message
+                Remove-Item -LiteralPath $PandocExe -Force -ErrorAction SilentlyContinue
+                if ($savedOld) {
+                    Move-Item -LiteralPath $SavedPandoc -Destination $PandocExe
+                    Note "put the old $PandocExe back"
+                }
+                throw "weavon: could not make $PandocExe. $failure"
             }
             Say "made $PandocExe (drop-in mode)"
         }

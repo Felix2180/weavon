@@ -1,7 +1,7 @@
 //! Inline elements.
 
 use weavon_ast::{Attr, Citation, CitationMode, Format, Inline, MathType, QuoteType, Target, Text};
-use weavon_core::{Extension, LogMessage, Result, WrapOption};
+use weavon_core::{Extension, FormatId, LogMessage, Result, WrapOption};
 use weavon_layout::{Doc, blankline, cr, empty, literal, space};
 
 use crate::escape::is_interrupting_marker;
@@ -81,39 +81,56 @@ fn continues_reference(rest: &[Inline]) -> bool {
     }
 }
 
-/// Returns the parts of the brace form of attributes: `#id`, `.class`, `key="value"`.
-fn attr_parts(attr: &Attr) -> Vec<String> {
-    let mut parts = Vec::new();
-    if !attr.id.is_empty() {
-        parts.push(format!("#{}", attr.id));
-    }
-    for class in attr.classes.iter().filter(|class| !class.is_empty()) {
-        parts.push(format!(".{class}"));
-    }
-    for (key, value) in &attr.attributes {
-        parts.push(format!(
-            "{key}=\"{}\"",
-            value.replace('\\', "\\\\").replace('"', "\\\"")
-        ));
-    }
-    parts
+fn short_id_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.') || !b.is_ascii()
 }
 
-/// Returns the attributes in the brace form `{#id .class key="value"}`.
-pub(crate) fn attr_text(attr: &Attr) -> Text {
-    format!("{{{}}}", attr_parts(attr).join(" ")).into()
-}
-
-/// The brace form of attributes, with a line break permitted between parts.
-pub(crate) fn attr_doc(attr: &Attr) -> Doc {
-    let mut out = literal("{");
-    for (index, part) in attr_parts(attr).into_iter().enumerate() {
-        if index > 0 {
-            out += space();
+impl W<'_> {
+    fn attr_parts(&self, attr: &Attr) -> Vec<String> {
+        let mut parts = Vec::new();
+        if !attr.id.is_empty() {
+            let id = &attr.id;
+            if (self.round_trip || self.opts.native_features) && !id.bytes().all(short_id_byte) {
+                let value = id
+                    .replace('&', "&amp;")
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "&#10;")
+                    .replace('\r', "&#13;")
+                    .replace('\t', "&#9;");
+                parts.push(format!("id=\"{value}\""));
+            } else {
+                parts.push(format!("#{id}"));
+            }
         }
-        out += literal(part);
+        for class in attr.classes.iter().filter(|class| !class.is_empty()) {
+            parts.push(format!(".{class}"));
+        }
+        for (key, value) in &attr.attributes {
+            parts.push(format!(
+                "{key}=\"{}\"",
+                value.replace('\\', "\\\\").replace('"', "\\\"")
+            ));
+        }
+        parts
     }
-    out + literal("}")
+
+    /// Returns the attributes in the brace form `{#id .class key="value"}`.
+    pub(crate) fn attr_text(&self, attr: &Attr) -> Text {
+        format!("{{{}}}", self.attr_parts(attr).join(" ")).into()
+    }
+
+    /// The brace form of attributes, with a line break permitted between parts.
+    pub(crate) fn attr_doc(&self, attr: &Attr) -> Doc {
+        let mut out = literal("{");
+        for (index, part) in self.attr_parts(attr).into_iter().enumerate() {
+            if index > 0 {
+                out += space();
+            }
+            out += literal(part);
+        }
+        out + literal("}")
+    }
 }
 
 /// Returns the length of the longest run of `c` in `text`.
@@ -526,7 +543,7 @@ impl W<'_> {
         if !attr.is_empty()
             && (self.has(Extension::InlineCodeAttributes) || self.has(Extension::Attributes))
         {
-            return out + attr_doc(&self.prefixed(attr));
+            return out + self.attr_doc(&self.prefixed(attr));
         }
         out
     }
@@ -600,12 +617,20 @@ impl W<'_> {
     }
 
     pub(crate) fn raw_inline(&self, format: &str, text: &str) -> Option<Doc> {
-        if self.plain() && format == "plain" {
+        if self.plain() && format == FormatId::Plain {
             return Some(literal(text));
         }
         let own = match self.variant {
             Variant::Commonmark => {
-                matches!(format, "markdown" | "commonmark" | "gfm" | "commonmark_x")
+                matches!(
+                    FormatId::from_name(format),
+                    Some(
+                        FormatId::Markdown
+                            | FormatId::Commonmark
+                            | FormatId::Gfm
+                            | FormatId::CommonmarkX
+                    )
+                )
             }
             Variant::Markdown => format.starts_with("markdown"),
             _ => false,
@@ -617,8 +642,11 @@ impl W<'_> {
             let ticks = "`".repeat(longest_run(text, '`') + 1);
             return Some(literal(format!("{ticks}{text}{ticks}{{={format}}}")));
         }
-        let html = matches!(format, "html" | "html4" | "html5");
-        let tex = matches!(format, "latex" | "tex");
+        let html = matches!(
+            FormatId::from_name(format),
+            Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
+        );
+        let tex = format == FormatId::Latex || format == "tex";
         if html && self.has(Extension::RawHtml) && self.has(Extension::XMdxSafe) {
             return Some(literal(crate::mdx::sanitize_html(text)));
         }
@@ -784,7 +812,11 @@ impl W<'_> {
             return before + self.wrap_markua_span(attr, inner);
         }
         if self.has(Extension::BracketedSpans) {
-            return before + literal("[") + inner + literal("]") + attr_doc(&self.prefixed(attr));
+            return before
+                + literal("[")
+                + inner
+                + literal("]")
+                + self.attr_doc(&self.prefixed(attr));
         }
         if self.has(Extension::NativeSpans) || self.has(Extension::RawHtml) {
             return before + self.html_span_open(attr) + inner + literal("</span>");

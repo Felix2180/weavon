@@ -887,3 +887,45 @@ fn an_svg_with_a_baseline_keeps_its_line_at_any_height() {
     let [_, height, _, _] = first_image_rect(&pdf);
     assert!((height - 20.0).abs() < 0.01, "{height}");
 }
+
+/// The missing glyph warnings of a line with an image that has the alt
+/// text `⇌ ⁶`, and the text of the PDF.
+fn alt_glyph_warnings(files: &[(&str, &[u8])]) -> (Vec<String>, String) {
+    let line = vec![
+        Inline::Str("x".into()),
+        Inline::Space,
+        image("formula.svg", "⇌ ⁶", &[]),
+        Inline::Space,
+        Inline::Str("y".into()),
+    ];
+    let mut context = media_context(files);
+    let pdf = render_with(&doc(&[], vec![Block::Para(line)]), &mut context);
+    let warnings = context
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "W_PDF_GLYPH_MISSING")
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect();
+    (warnings, text(&pdf))
+}
+
+#[test]
+fn the_alt_text_of_a_shown_image_needs_no_glyphs() {
+    let svg = formula_svg(0);
+    let (warnings, body) = alt_glyph_warnings(&[("formula.svg", svg.as_bytes())]);
+    assert!(body.contains(" Do Q"), "the image shows");
+    assert_eq!(warnings, Vec::<String>::new());
+}
+
+#[test]
+fn the_alt_text_of_a_missing_image_reports_its_missing_glyphs() {
+    let (warnings, body) = alt_glyph_warnings(&[]);
+    assert!(!body.contains(" Do Q"), "no image shows");
+    assert!(body.contains("(["), "the alt text shows");
+    for code in ["U+21CC", "U+2076"] {
+        assert!(
+            warnings.iter().any(|warning| warning.contains(code)),
+            "{code} in {warnings:?}"
+        );
+    }
+}

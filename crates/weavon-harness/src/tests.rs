@@ -151,9 +151,13 @@ struct Fixture {
     root: PathBuf,
 }
 
-// Most tests that use a program body are Unix tests, so some helpers have no
-// caller on Windows.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "most tests that use a program body run only on Unix"
+    )
+)]
 impl Fixture {
     fn new(name: &str) -> Fixture {
         let root =

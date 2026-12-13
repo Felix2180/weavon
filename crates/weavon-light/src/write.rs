@@ -1,5 +1,6 @@
 mod blocks;
 mod inlines;
+mod lists;
 mod tables;
 mod vimdoc;
 
@@ -59,7 +60,8 @@ pub(crate) fn write(
         state.vim_prefix = weavon_data::concat2(&prefix, "-");
     }
     state.top_level = true;
-    let chomped = !matches!(format, Format::Textile | Format::T2t);
+    // Pandoc keeps the empty `>` lines that end a Haddock code block.
+    let chomped = !matches!(format, Format::Textile | Format::T2t | Format::Haddock);
     let mut stream = state.body_stream();
     if chomped {
         stream = stream.chomped();
@@ -69,9 +71,10 @@ pub(crate) fn write(
     let mut body = stream.finish_limited().ok_or_else(output_limit)?;
     let textile_code_end = format == Format::Textile
         && matches!(doc.blocks.last(), Some(Block::CodeBlock(b)) if textile_native_code(&b.1));
-    if !chomped
-        && state.notes.is_empty()
-        && (textile_code_end || matches!(doc.blocks.last(), Some(Block::Plain(_))))
+    if format == Format::Haddock
+        || !chomped
+            && state.notes.is_empty()
+            && (textile_code_end || matches!(doc.blocks.last(), Some(Block::Plain(_))))
     {
         body.truncate(body.trim_end_matches('\n').len());
     }

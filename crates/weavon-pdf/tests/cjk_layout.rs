@@ -1224,3 +1224,5 @@ fn sha256_hex(data: &[u8]) -> String {
 mod gaps_and_faults;
 #[path = "cjk_layout/items.rs"]
 mod items;
+#[path = "cjk_layout/system_page.rs"]
+mod system_page;

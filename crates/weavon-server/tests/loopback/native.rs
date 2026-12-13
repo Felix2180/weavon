@@ -481,22 +481,128 @@ fn v1_chunk_stops_at_the_output_limit_with_a_large_title() {
 }
 
 #[test]
-fn v1_responses_expose_the_weavon_headers_to_browsers() {
-    let server = native_server();
+fn v1_responses_expose_the_weavon_headers_to_allowed_browsers() {
+    let default_server = native_server();
+    let send = |server: &ServerHandle, origin: &str| {
+        let body = b"*hi*";
+        let mut bytes = format!(
+            "POST /v1/convert?from=markdown&to=html HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nContent-Length: {}\r\n\r\n",
+            body.len(),
+        )
+        .into_bytes();
+        bytes.extend_from_slice(body);
+        request(server, bytes)
+    };
+    let blocked = send(&default_server, "https://app.test");
+    assert_eq!(blocked.status, 403);
+    assert_eq!(blocked.header("Access-Control-Allow-Origin"), None);
+    assert_eq!(blocked.header("Access-Control-Expose-Headers"), None);
+
+    let mut allowed_config = config(10).with_compat(CompatMode::Native);
+    allowed_config.cors_allow_origins = vec!["https://app.test".into()];
+    let allowed_server = bind_server(&allowed_config).unwrap();
+
+    let allowed = send(&allowed_server, "https://app.test");
+    assert_eq!(allowed.status, 200);
+    assert_eq!(
+        allowed.header("Access-Control-Allow-Origin"),
+        Some("https://app.test")
+    );
+    assert_eq!(allowed.header("Vary"), Some("Origin"));
+    assert_eq!(
+        allowed.header("Access-Control-Expose-Headers"),
+        Some("X-Weavon-Detected-Format, X-Weavon-Duration-Ms")
+    );
+
+    let other = send(&allowed_server, "https://other.test");
+    assert_eq!(other.status, 403);
+    assert_eq!(other.header("Access-Control-Allow-Origin"), None);
+    assert_eq!(other.header("Access-Control-Expose-Headers"), None);
+}
+
+/// Sends `*hi*` to `/v1/convert` with the `Host` header `host` and the
+/// `Origin` header `origin`.
+fn convert_from(server: &ServerHandle, host: &str, origin: Option<&str>) -> Reply {
     let body = b"*hi*";
+    let origin = origin.map_or(String::new(), |origin| format!("Origin: {origin}\r\n"));
     let mut bytes = format!(
-        "POST /v1/convert?from=markdown&to=html HTTP/1.1\r\nHost: localhost\r\nOrigin: https://app.test\r\nContent-Length: {}\r\n\r\n",
+        "POST /v1/convert?from=markdown&to=html HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Length: {}\r\n\r\n",
         body.len(),
     )
     .into_bytes();
     bytes.extend_from_slice(body);
-    let reply = request(&server, bytes);
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("Access-Control-Allow-Origin"), Some("*"));
-    assert_eq!(
-        reply.header("Access-Control-Expose-Headers"),
-        Some("X-Weavon-Detected-Format, X-Weavon-Duration-Ms")
+    request(server, bytes)
+}
+
+/// Returns the number of finished conversions that `/metrics` reports.
+fn conversions(server: &ServerHandle) -> u64 {
+    let reply = request(server, "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    reply
+        .body()
+        .lines()
+        .find_map(|line| line.strip_prefix("weavon_conversions_total "))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_loopback_native_server_refuses_a_host_that_is_not_loopback() {
+    let server = native_server();
+    let port = server.local_addr().port();
+    let rebound = convert_from(&server, &format!("rebind.example:{port}"), None);
+    assert_eq!(rebound.status, 403, "{}", rebound.body());
+    assert_eq!(conversions(&server), 0);
+    for host in [
+        "localhost".to_owned(),
+        format!("127.0.0.1:{port}"),
+        format!("[::1]:{port}"),
+    ] {
+        assert_eq!(convert_from(&server, &host, None).status, 200, "{host}");
+    }
+
+    let mut open = config(10).with_compat(CompatMode::Native);
+    open.cors_allow_origins = vec!["*".into()];
+    let open = bind_server(&open).unwrap();
+    assert_eq!(convert_from(&open, "rebind.example", None).status, 200);
+}
+
+#[test]
+fn a_native_server_refuses_a_disallowed_origin_before_the_conversion() {
+    let mut config = config(10).with_compat(CompatMode::Native);
+    config.cors_allow_origins = vec!["https://app.test".into()];
+    let server = bind_server(&config).unwrap();
+    let refused = convert_from(&server, "localhost", Some("https://other.test"));
+    assert_eq!(refused.status, 403, "{}", refused.body());
+    assert_eq!(refused.header("Access-Control-Allow-Origin"), None);
+    assert_eq!(conversions(&server), 0);
+
+    let allowed = convert_from(&server, "localhost", Some("https://app.test"));
+    assert_eq!(allowed.status, 200, "{}", allowed.body());
+    assert_eq!(conversions(&server), 1);
+}
+
+#[test]
+fn an_exact_allowlist_varies_each_native_response_by_origin() {
+    let mut config = config(10).with_compat(CompatMode::Native);
+    config.cors_allow_origins = vec!["https://app.test".into()];
+    let server = bind_server(&config).unwrap();
+    let without = convert_from(&server, "localhost", None);
+    assert_eq!(without.status, 200);
+    assert_eq!(without.header("Vary"), Some("Origin"));
+    let refused = convert_from(&server, "localhost", Some("https://other.test"));
+    assert_eq!(refused.header("Vary"), Some("Origin"));
+    let preflight = request(
+        &server,
+        "OPTIONS /v1/convert HTTP/1.1\r\nHost: localhost\r\nOrigin: https://other.test\r\nAccess-Control-Request-Method: POST\r\n\r\n",
     );
+    assert_eq!(preflight.status, 403);
+    assert_eq!(preflight.header("Vary"), Some("Origin"));
+
+    let mut open = config.clone();
+    open.cors_allow_origins = vec!["*".into()];
+    let open = bind_server(&open).unwrap();
+    assert_eq!(convert_from(&open, "localhost", None).header("Vary"), None);
 }
 
 #[test]

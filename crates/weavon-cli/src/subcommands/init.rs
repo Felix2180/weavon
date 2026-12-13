@@ -386,7 +386,7 @@ fn write_file_checked(path: &Path, contents: &[u8], force: bool) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn parse_starter(profile: Option<&str>) -> weavon::config::ResolvedConfig {
+    fn parse_starter(profile: Option<&str>) -> weavon::config::ExtendedConfig {
         let file = weavon::config::ProjectFile {
             path: FILE_NAME.to_owned(),
             bytes: starter().as_bytes().to_vec(),
@@ -398,11 +398,9 @@ mod tests {
     #[test]
     fn the_starter_parses_and_has_the_three_profiles() {
         let config = parse_starter(Some("llm"));
+        let config = config.base;
         assert_eq!(config.available_profiles, ["llm", "pdf", "web"]);
-        assert_eq!(
-            config.to,
-            Some(weavon::config::FormatValue::parse("llm-markdown"))
-        );
+        assert_eq!(config.to.as_deref(), Some("llm-markdown"));
         assert_eq!(config.standalone, Some(false));
         assert!(
             config.unknown_key_warnings.is_empty(),
@@ -414,14 +412,20 @@ mod tests {
     #[test]
     fn the_starter_pdf_profile_selects_the_embedded_engine_without_trust() {
         let config = parse_starter(Some("pdf"));
-        assert_eq!(config.pdf_engine, Some(weavon::config::PdfEngine::Embedded));
+        assert_eq!(
+            config.base.pdf_engine.as_deref(),
+            Some(weavon::config::EMBEDDED_PDF_ENGINE)
+        );
     }
 
     #[test]
     fn the_starter_sets_the_language_and_each_profile_is_data_only() {
         for profile in [None, Some("web"), Some("pdf"), Some("llm")] {
             let config = parse_starter(profile);
-            assert_eq!(config.metadata.get("lang").map(String::as_str), Some("en"));
+            assert_eq!(
+                config.base.metadata.get("lang").map(String::as_str),
+                Some("en")
+            );
             assert!(config.split().1.skipped_keys().is_empty(), "{profile:?}");
         }
     }

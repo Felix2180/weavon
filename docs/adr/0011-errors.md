@@ -26,12 +26,12 @@ Today, on `origin/main`, these commands write diagnostics as JSON.
 | `help` | string or `null` | An explanation of a possible fix |
 | `suggestion` | string or `null` | The replacement text, for example the nearest known name |
 
-The codes have three forms today. A lint rule has a kebab-case code, for example `broken-anchor`. An error of a run has the prefix `E_`, for example `E_IO` and `E_UNKNOWN_WRITER`. A message of a reader or a writer has the prefix `E_`, `W_` or `I_`, for example `W_DUPLICATE_LINK_REFERENCE`.
+The codes have three forms today. A lint rule has the letter `W` and three digits, for example `W005` for a `#fragment` link with no matching target. An error of a run has the prefix `E_`, for example `E_IO` and `E_UNKNOWN_WRITER`. A message of a reader or a writer has the prefix `E_`, `W_` or `I_`, for example `W_DUPLICATE_LINK_REFERENCE`.
 
 These keys leave three gaps.
 
 - `location` has lines and columns. A PDF page, a slide and a spreadsheet cell have no line, so a diagnostic about them has no place.
-- `suggestion` has no target. A program cannot tell if the text replaces a range of the input or an argument of the command. For example, `broken-anchor` suggests `#title` for a range of the input, and `E_UNKNOWN_WRITER` suggests `html` for the argument `-t htlm`.
+- `suggestion` has no target. A program cannot tell if the text replaces a range of the input or an argument of the command. For example, `W005` suggests `#title` for a range of the input, and `E_UNKNOWN_WRITER` suggests `html` for the argument `-t htlm`.
 - The error of an MCP tool is text, so a client cannot read its code.
 
 Each rule below is the target.
@@ -65,7 +65,7 @@ Each rule below is the target.
 ### Code
 
 5. A program decides what to do from `code`, not from `message`. A code keeps its meaning. A code keeps its text in each minor version. A new code can come in a minor version, by rule 5 of [0003](0003-stability.md).
-6. Each code of today keeps its text. A new code uses the form of its group. For example, a new lint rule gets a kebab-case code, and a new error of a run gets the prefix `E_`.
+6. Each code of today keeps its text. A new code uses the form of its group. For example, a new lint rule gets the letter `W` and three digits, and a new error of a run gets the prefix `E_`.
 
 ### Loc
 
@@ -86,8 +86,10 @@ Each rule below is the target.
    | `from` | With `"argument"` | string | One whole argument of the command line, as the user typed it |
    | `to` | With `"argument"` | string | The argument that replaces `from` |
 
-10. Weavon writes `fix` only when the change removes the problem in the next run. A fix with no `kind` is for a person, for example "Use `--pdf-engine=embedded` to make the PDF with the built-in engine."
-11. Weavon writes `"edit"` only when the diagnostic has a `location`. Weavon writes `"argument"` only when exactly one argument of the command line is equal to `from`. For example, `weavon in.md -t htlm` gives this diagnostic.
+10. Weavon writes `fix` only when the change removes the problem in the next run. When Weavon knows no such change, the diagnostic has no `fix`. For example, `E_IO` for a missing input file has no `fix`, because Weavon cannot know the correct path. The PDF reader writes `W_PDF_STREAM_SKIPPED` when it skips a content stream of a page because the stream does not decode. This warning also has no `fix`.
+
+    A fix with no `kind` is for a person. For example, when Weavon cannot find the program that `--pdf-engine` names, the diagnostic has the code `E_PDF_PROGRAM_NOT_FOUND`. It has no `loc`, because the problem is not in the input. Its `fix` has only `text`, "Use `--pdf-engine=embedded` to make the PDF with the built-in engine, which needs no TeX."
+11. Weavon writes `"edit"` only when the diagnostic has a `location`. For example, `W005` for the link `[the title](#titel)`, in a document whose only identifier is `title`, has a `location` for the text `#titel` and the suggestion `#title`. Its `fix` has the `kind` `"edit"` and the `replace` text `#title`. Weavon writes `"argument"` only when exactly one argument of the command line is equal to `from`. For example, `weavon in.md -t htlm` gives this diagnostic.
 
     ```json
     {

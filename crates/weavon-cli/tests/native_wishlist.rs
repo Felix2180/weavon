@@ -98,21 +98,17 @@ const PANDOC_UNKNOWN_CLEAN: &str =
 fn compat_runs(work: &Work, args: &[&str], stdin: &str) -> Vec<Run> {
     let mut flagged = vec!["--compat=pandoc-3.14"];
     flagged.extend_from_slice(args);
-    #[cfg_attr(not(unix), expect(unused_mut))]
-    let mut runs = vec![
+    vec![
         work.run(&flagged, stdin),
         work.run_with(args, stdin, |command| {
             command.env("WEAVON_COMPAT", "pandoc-3.14");
         }),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        runs.push(work.run_with(args, stdin, |command| {
+        #[cfg(unix)]
+        work.run_with(args, stdin, |command| {
+            use std::os::unix::process::CommandExt;
             command.arg0("pandoc");
-        }));
-    }
-    runs
+        }),
+    ]
 }
 
 /// Checks the start and the end of a PDF 1.7 file.
@@ -277,5 +273,7 @@ mod modes_and_subcommands;
 mod pdf;
 #[path = "native_wishlist/project_files.rs"]
 mod project_files;
+#[path = "native_wishlist/roundtrip.rs"]
+mod roundtrip;
 #[path = "native_wishlist/watch.rs"]
 mod watch;

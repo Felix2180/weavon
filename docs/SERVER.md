@@ -19,19 +19,20 @@ pandoc-server.cgi
 
 You can also pass `--compat=pandoc` to `weavon server` to disable the native routes while keeping the `weavon` binary name.
 
-Native mode listens on `127.0.0.1`, so only the local computer can connect. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> behaviour and listens on all network interfaces (`0.0.0.0`).
+Native mode listens on `127.0.0.1`, so only the local computer can connect. Native mode omits `Access-Control-Allow-Origin` by default. It refuses a request from a browser origin that is not allowed with HTTP 403, before it reads the request body. This includes a cross-origin `OPTIONS` preflight request. Without `--cors-allow-origin=*`, native mode on a loopback address also refuses a request whose `Host` header is not `localhost` or a loopback IP address with HTTP 403. This check stops a DNS rebinding page, which sends requests to the local server under its own host name. Pass `--cors-allow-origin=ORIGIN` to allow specific browser origins, or `--cors-allow-origin=*` for wildcard access. Compat mode keeps the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> behaviour, listens on all network interfaces (`0.0.0.0`), and sends `Access-Control-Allow-Origin: *` when a request includes `Origin`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-p NUMBER`, `--port=NUMBER` | `3030` | TCP port. Passing `0` picks an ephemeral port. |
 | `-t NUMBER`, `--timeout=NUMBER` | `2` | Per-request conversion deadline in seconds. |
 | `--host=ADDR`, `--bind=ADDR` | `127.0.0.1` | Native mode only. Local address to listen on. Use `--host 0.0.0.0` in a container or to accept connections from the network. |
+| `--cors-allow-origin=ORIGIN` | off | Native mode only. Allow cross-origin browser requests from `ORIGIN` (`http://` or `https://` origin, repeatable or comma-separated, or `*`). Matching origins receive `Access-Control-Allow-Origin`. With an exact origin in the list, each response has `Vary: Origin`. |
 | `-h`, `--help` | | Print usage text and exit. |
 | `-v`, `--version` | | Print version text and exit. |
 
 ## Endpoints
 
-Compat mode serves the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> HTTP and CGI interface. In the full server matrix recorded for <!-- facts:history-start -->v0.2.0<!-- facts:history-end -->, <!-- fact:server_matrix_of -->67,813 of 67,828<!-- /fact --> units match <!-- facts:history-start -->Pandoc 3.13<!-- facts:history-end --> (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), and the other <!-- fact:server_deliberate -->15<!-- /fact --> units are deliberate differences documented in [ISSUES.md](ISSUES.md) (`I-JSON-01`, `I-SERVER-04`, and `I-CLI-09`), with <!-- fact:server_groups_of -->25 of 25<!-- /fact --> parity groups equal over both HTTP and CGI and <!-- fact:server_contracts_of -->120 of 120<!-- /fact --> contract cases passing.
+Compat mode serves the <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> HTTP and CGI interface. In the full server matrix recorded for <!-- facts:history-start -->v0.3.0<!-- facts:history-end -->, <!-- fact:server_matrix_of -->67,885 of 67,900<!-- /fact --> units match <!-- facts:history-start -->Pandoc 3.14<!-- facts:history-end --> (<!-- fact:server_matrix_pct -->99.98%<!-- /fact -->), and the other <!-- fact:server_deliberate -->15<!-- /fact --> units are deliberate differences documented in [ISSUES.md](ISSUES.md) (`I-JSON-01`, `I-SERVER-04`, and `I-CLI-09`). <!-- fact:server_groups_of -->93 of 97<!-- /fact --> parity groups pass over both HTTP and CGI, and <!-- fact:server_contracts_of -->17 of 18<!-- /fact --> contract cases pass. Each unit of the other groups and contract cases that differs is one of these deliberate differences. The run gives each request a time limit of <!-- fact:server_timeout -->30<!-- /fact --> seconds, except the requests that test the time limit. <!-- fact:server_not_comparable -->6<!-- /fact --> units are not comparable, because the oracle stopped or gave two different answers.
 
 | Route | Mode | Behaviour |
 | --- | --- | --- |

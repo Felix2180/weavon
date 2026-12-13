@@ -105,7 +105,7 @@ impl State {
                     }
                 },
                 Err(err) => {
-                    let status = err.status().unwrap_or(400);
+                    let status = err.status(true).unwrap_or(400);
                     let err_json = json_error("invalid request body");
                     sse::write_response(&mut out, status, &[json_ct, nosniff], err_json.as_bytes())
                 }
@@ -121,7 +121,7 @@ impl State {
                     }
                 },
                 Err(err) => {
-                    let status = err.status().unwrap_or(400);
+                    let status = err.status(true).unwrap_or(400);
                     let err_json = json_error("invalid request body");
                     sse::write_response(&mut out, status, &[json_ct, nosniff], err_json.as_bytes())
                 }

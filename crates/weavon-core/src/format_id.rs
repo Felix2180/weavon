@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use weavon_ast::Format;
+
 macro_rules! format_ids {
     ($($variant:ident => $name:literal,)*) => {
         /// The name of one input format or output format of the `weavon` command line.
@@ -25,15 +27,13 @@ macro_rules! format_ids {
                     $(FormatId::$variant => $name,)*
                 }
             }
-        }
 
-        impl FromStr for FormatId {
-            type Err = ParseFormatIdError;
-
-            fn from_str(name: &str) -> Result<Self, Self::Err> {
+            /// Returns the variant with the name `name`, or `None` when no
+            /// format has this name. The case of each letter must match.
+            pub fn from_name(name: &str) -> Option<Self> {
                 match name {
-                    $($name => Ok(FormatId::$variant),)*
-                    _ => Err(ParseFormatIdError { name: name.into() }),
+                    $($name => Some(FormatId::$variant),)*
+                    _ => None,
                 }
             }
         }
@@ -141,6 +141,49 @@ format_ids! {
     Zimwiki => "zimwiki",
 }
 
+impl FromStr for FormatId {
+    type Err = ParseFormatIdError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::from_name(name).ok_or_else(|| ParseFormatIdError { name: name.into() })
+    }
+}
+
+macro_rules! eq_text {
+    ($($text:ty),*) => {$(
+        eq_text!(@one $text);
+        eq_text!(@one &$text);
+    )*};
+    (@one $text:ty) => {
+        impl PartialEq<$text> for FormatId {
+            fn eq(&self, text: &$text) -> bool {
+                self.as_str() == AsRef::<str>::as_ref(text)
+            }
+        }
+
+        impl PartialEq<FormatId> for $text {
+            fn eq(&self, id: &FormatId) -> bool {
+                AsRef::<str>::as_ref(self) == id.as_str()
+            }
+        }
+    };
+}
+
+eq_text!(str, String, weavon_ast::Text);
+
+/// As in `Format == str`, the case of a letter does not matter.
+impl PartialEq<FormatId> for Format {
+    fn eq(&self, id: &FormatId) -> bool {
+        self == id.as_str()
+    }
+}
+
+impl PartialEq<FormatId> for &Format {
+    fn eq(&self, id: &FormatId) -> bool {
+        *self == id.as_str()
+    }
+}
+
 impl fmt::Display for FormatId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -167,3 +210,56 @@ impl fmt::Display for ParseFormatIdError {
 }
 
 impl std::error::Error for ParseFormatIdError {}
+
+#[cfg(test)]
+mod tests {
+    use weavon_ast::Format;
+
+    use super::FormatId;
+
+    #[test]
+    fn each_name_finds_and_parses_to_its_variant_and_equals_it_as_text() {
+        for &id in FormatId::ALL {
+            let name = id.as_str();
+            let owned = String::from(name);
+            let text = weavon_ast::Text::from(name);
+            let (owned_ref, text_ref) = (&owned, &text);
+            assert_eq!(FormatId::from_name(name), Some(id));
+            assert_eq!(name.parse::<FormatId>().ok(), Some(id));
+            assert!(name == id && id == name, "{name}");
+            assert!(*name == id && id == *name, "{name}");
+            assert!(owned == id && id == owned, "{name}");
+            assert!(owned_ref == id && id == owned_ref, "{name}");
+            assert!(text == id && id == text, "{name}");
+            assert!(text_ref == id && id == text_ref, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_raw_format_equals_its_variant_in_any_letter_case() {
+        for name in ["html", "HTML", "Html"] {
+            let format = Format::new(name);
+            let format_ref = &format;
+            assert!(
+                format == FormatId::Html && format_ref == FormatId::Html,
+                "{name}"
+            );
+            assert!(format != FormatId::Html5, "{name}");
+        }
+    }
+
+    #[test]
+    fn other_text_finds_and_parses_to_no_variant_and_equals_no_variant() {
+        for text in ["", "HTML", "Markdown", "md", " html", "html ", "html5x"] {
+            assert_eq!(FormatId::from_name(text), None, "{text:?}");
+            assert!(text.parse::<FormatId>().is_err(), "{text:?}");
+            let owned = weavon_ast::Text::from(text);
+            assert!(
+                FormatId::ALL
+                    .iter()
+                    .all(|&id| text != id && id != text && owned != id && id != owned),
+                "{text:?}"
+            );
+        }
+    }
+}

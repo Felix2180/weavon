@@ -234,6 +234,8 @@ impl Session {
             binary,
             timeout: self.config.timeout,
             ghcrts: Some(exec::ORACLE_GHCRTS),
+            #[cfg(unix)]
+            launcher: exec::Launcher::from_env()?,
         })
     }
 
@@ -252,10 +254,14 @@ impl Session {
                 binary.display()
             )
         })?;
+        #[cfg(windows)]
+        let binary = exec::named_pandoc(&binary, &self.scratch.join("bin"))?;
         Ok(Program {
             binary,
             timeout: self.config.timeout,
             ghcrts: None,
+            #[cfg(unix)]
+            launcher: exec::Launcher::from_env()?,
         })
     }
 

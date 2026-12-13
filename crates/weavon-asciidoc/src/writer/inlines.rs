@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use weavon_ast::ucd::{GeneralCategory, general_category_15_1};
 use weavon_ast::{Attr, Block, Inline, MathType, QuoteType, Target};
+use weavon_core::FormatId;
 use weavon_core::WrapOption;
 use weavon_layout::{
     Doc, Trailing, chomp, chomp_trailing, cr, empty, hcat, literal, space, strip_prefix,
@@ -228,7 +229,7 @@ impl Renderer<'_> {
                     "\n++++",
                 ))
             }
-            Inline::RawInline(b) if b.0.0.eq_ignore_ascii_case("asciidoc") => {
+            Inline::RawInline(b) if b.0.0.eq_ignore_ascii_case(FormatId::Asciidoc.as_str()) => {
                 let (_, value) = &**b;
                 literal(value)
             }

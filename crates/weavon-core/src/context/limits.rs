@@ -39,10 +39,6 @@ pub struct Limits {
     /// custom reader or custom writer can run. The Lua runtime limits also
     /// apply. [`usize::MAX`] adds no limit.
     pub max_filter_steps: usize,
-    /// The largest memory, in bytes, of the XML trees that the readers make
-    /// for one document, summed over all of its parts. A reader charges each
-    /// element, attribute and text node at its size in memory.
-    pub max_xml_memory: u64,
 }
 
 impl Default for Limits {
@@ -58,12 +54,11 @@ impl Default for Limits {
             max_output_size: 4 << 30,
             max_macro_expansions: 1_000_000,
             max_filter_steps: usize::MAX,
-            max_xml_memory: 1 << 30,
         }
     }
 }
 
-/// The default `max_input` of `weavon mcp`, which [`Limits::local_server`] takes.
+/// The default `max_input` of `weavon mcp`, which [`ConversionLimits::local_server`] takes.
 pub const LOCAL_SERVER_INPUT: u64 = 64 << 20;
 
 impl Limits {
@@ -82,6 +77,91 @@ impl Limits {
             // compat mode does not change. A caller can set a lower budget.
             max_macro_expansions: 1_000_000,
             max_filter_steps: 500_000_000,
+        }
+    }
+
+    fn within(&self, other: &Limits) -> bool {
+        let Limits {
+            max_nesting_depth,
+            max_archive_size,
+            max_archive_entries,
+            max_resource_size,
+            max_embedded_size,
+            max_table_cells,
+            max_input_size,
+            max_output_size,
+            max_macro_expansions,
+            max_filter_steps,
+        } = *self;
+        max_nesting_depth <= other.max_nesting_depth
+            && max_archive_size <= other.max_archive_size
+            && max_archive_entries <= other.max_archive_entries
+            && max_resource_size <= other.max_resource_size
+            && max_embedded_size <= other.max_embedded_size
+            && max_table_cells <= other.max_table_cells
+            && max_input_size <= other.max_input_size
+            && max_output_size <= other.max_output_size
+            && max_macro_expansions <= other.max_macro_expansions
+            && max_filter_steps <= other.max_filter_steps
+    }
+}
+
+/// The [`Limits`] of a conversion and the XML memory limit of its readers.
+/// A [`Context`](crate::Context) keeps both, and
+/// [`Context::set_conversion_limits`](crate::Context::set_conversion_limits)
+/// sets both.
+///
+/// A context that gets only [`Limits`], for example
+/// `context.limits = Limits::restricted()`, has the XML memory limit of
+/// [`ConversionLimits::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ConversionLimits {
+    /// The limits of [`Context::limits`](crate::Context::limits).
+    pub limits: Limits,
+    /// The largest memory, in bytes, of the XML trees that the readers make
+    /// for one document, summed over all of its parts. A reader charges each
+    /// element, attribute and text node at its size in memory.
+    pub max_xml_memory: u64,
+}
+
+impl Default for ConversionLimits {
+    fn default() -> Self {
+        ConversionLimits {
+            limits: Limits::default(),
+            max_xml_memory: 1 << 30,
+        }
+    }
+}
+
+impl ConversionLimits {
+    /// Returns `limits` with an XML memory limit that follows them. It is
+    /// the limit of [`ConversionLimits::restricted`] when no limit of
+    /// `limits` is above the same limit of [`Limits::restricted`], and the
+    /// default otherwise.
+    pub fn new(limits: Limits) -> Self {
+        let preset = if limits.within(&Limits::restricted()) {
+            ConversionLimits::restricted()
+        } else {
+            ConversionLimits::default()
+        };
+        ConversionLimits { limits, ..preset }
+    }
+
+    /// Returns the same limits with the XML memory limit `max_xml_memory`.
+    #[must_use]
+    pub fn with_max_xml_memory(self, max_xml_memory: u64) -> Self {
+        ConversionLimits {
+            max_xml_memory,
+            ..self
+        }
+    }
+
+    /// Returns [`Limits::restricted`] and the XML memory limit of a server
+    /// that converts input from the network.
+    pub fn restricted() -> Self {
+        ConversionLimits {
+            limits: Limits::restricted(),
             max_xml_memory: 16 << 20,
         }
     }
@@ -93,23 +173,24 @@ impl Limits {
     /// limits are 2 times `max_input`, and the archive and XML memory limits
     /// are 4 times `max_input`. All other limits come from [`Limits::restricted`].
     pub fn local_server(max_input: u64) -> Self {
-        let restricted = Limits::restricted();
         let max_output = max_input.saturating_mul(2);
-        Limits {
-            max_input_size: max_input,
-            max_output_size: max_output,
-            max_archive_size: max_input.saturating_mul(4),
+        ConversionLimits {
+            limits: Limits {
+                max_input_size: max_input,
+                max_output_size: max_output,
+                max_archive_size: max_input.saturating_mul(4),
+                max_resource_size: max_input,
+                max_embedded_size: max_output,
+                ..Limits::restricted()
+            },
             max_xml_memory: max_input.saturating_mul(4),
-            max_resource_size: max_input,
-            max_embedded_size: max_output,
-            ..restricted
         }
     }
 }
 
 /// The bytes of XML trees that the readers of one conversion made. All
 /// clones share one count, so that each part of a document uses the same
-/// [`Limits::max_xml_memory`].
+/// [`ConversionLimits::max_xml_memory`].
 #[derive(Debug, Clone, Default)]
 pub struct XmlMemory(Arc<AtomicU64>);
 

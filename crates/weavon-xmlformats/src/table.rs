@@ -188,74 +188,84 @@ pub(crate) fn read<'a>(
         .enumerate()
         .filter_map(|(i, el)| Some((el.attr_local("colname")?, i)))
         .collect();
-    let find_col = |name: &str| names.iter().rfind(|&&(k, _)| k == name).map(|&(_, i)| i);
-    let mut convert = |rows: &[&'a XmlElement]| -> Result<Vec<Row>> {
-        let mut occupied = vec![0usize; cols];
-        let mut result = Vec::new();
-        for (r, row) in rows.iter().enumerate() {
-            let mut out = Row::default();
-            let mut col = 0;
-            for cell in cells(row) {
-                while col < cols && occupied[col] > r {
-                    col += 1;
-                }
-                if col >= cols {
-                    break;
-                }
-                let (mut rowspan, mut colspan) = (1usize, 1usize);
-                if docbook && cal {
-                    rowspan = attr(cell, "morerows")
-                        .parse::<usize>()
-                        .unwrap_or_default()
-                        .saturating_add(1);
-                    if let (Some(start), Some(end)) = (
-                        find_col(attr(cell, "namest")),
-                        find_col(attr(cell, "nameend")),
-                    ) {
-                        colspan = end.saturating_sub(start).saturating_add(1);
-                    }
-                } else if !docbook && !cal {
-                    rowspan = attr(cell, "rowspan").parse().unwrap_or(1).max(1);
-                    colspan = attr(cell, "colspan").parse().unwrap_or(1).max(1);
-                }
-                rowspan = rowspan.min(rows.len() - r);
-                colspan = colspan.min(cols - col);
-                let free = occupied
-                    .get(col..col + colspan)
-                    .unwrap_or_default()
-                    .iter()
-                    .take_while(|end| **end <= r)
-                    .count();
-                colspan = colspan.min(free);
-                occupied
-                    .get_mut(col..col + colspan)
-                    .unwrap_or_default()
-                    .fill(r + rowspan);
-                col += colspan;
-                out.cells.push(Cell {
-                    attr: id(cell),
-                    align: alignment(attr(cell, "align")),
-                    row_span: rowspan as i64,
-                    col_span: colspan as i64,
-                    content: state.cell_blocks(cell, level, depth)?,
-                });
-            }
-            out.cells.extend(
-                (col..cols)
-                    .filter(|i| occupied[*i] <= r)
-                    .map(|_| Cell::default()),
-            );
-            result.push(out);
-        }
-        Ok(result)
-    };
-    table.head.rows = convert(&head)?;
+    table.head.rows = convert_rows(state, &head, cols, cal, &names, level, depth)?;
     for body in bodies {
         table.bodies.push(TableBody {
-            body: convert(&body)?,
+            body: convert_rows(state, &body, cols, cal, &names, level, depth)?,
             ..TableBody::default()
         });
     }
-    table.foot.rows = convert(&foot)?;
+    table.foot.rows = convert_rows(state, &foot, cols, cal, &names, level, depth)?;
     Ok(Block::Table(Box::new(table)))
+}
+
+fn convert_rows<'a>(
+    state: &mut Read<'a, '_>,
+    rows: &[&'a XmlElement],
+    cols: usize,
+    cal: bool,
+    names: &[(&str, usize)],
+    level: i64,
+    depth: usize,
+) -> Result<Vec<Row>> {
+    let docbook = state.dialect.docbook();
+    let find_col = |name: &str| names.iter().rfind(|&&(k, _)| k == name).map(|&(_, i)| i);
+    let mut occupied = vec![0usize; cols];
+    let mut result = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        let mut out = Row::default();
+        let mut col = 0;
+        for cell in cells(row) {
+            while col < cols && occupied[col] > r {
+                col += 1;
+            }
+            if col >= cols {
+                break;
+            }
+            let (mut rowspan, mut colspan) = (1usize, 1usize);
+            if docbook && cal {
+                rowspan = attr(cell, "morerows")
+                    .parse::<usize>()
+                    .unwrap_or_default()
+                    .saturating_add(1);
+                if let (Some(start), Some(end)) = (
+                    find_col(attr(cell, "namest")),
+                    find_col(attr(cell, "nameend")),
+                ) {
+                    colspan = end.saturating_sub(start).saturating_add(1);
+                }
+            } else if !docbook && !cal {
+                rowspan = attr(cell, "rowspan").parse().unwrap_or(1).max(1);
+                colspan = attr(cell, "colspan").parse().unwrap_or(1).max(1);
+            }
+            rowspan = rowspan.min(rows.len() - r);
+            colspan = colspan.min(cols - col);
+            let free = occupied
+                .get(col..col + colspan)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|end| **end <= r)
+                .count();
+            colspan = colspan.min(free);
+            occupied
+                .get_mut(col..col + colspan)
+                .unwrap_or_default()
+                .fill(r + rowspan);
+            col += colspan;
+            out.cells.push(Cell {
+                attr: id(cell),
+                align: alignment(attr(cell, "align")),
+                row_span: rowspan as i64,
+                col_span: colspan as i64,
+                content: state.cell_blocks(cell, level, depth)?,
+            });
+        }
+        out.cells.extend(
+            (col..cols)
+                .filter(|i| occupied[*i] <= r)
+                .map(|_| Cell::default()),
+        );
+        result.push(out);
+    }
+    Ok(result)
 }

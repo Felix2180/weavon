@@ -1,10 +1,11 @@
 use super::*;
+use weavon_core::FormatId;
 use weavon_core::options::Abbreviations;
 
 /// Lookup table of ASCII bytes that end a plain `str_run`.
 /// Non-ASCII bytes (`>= 0x80`) are always `false`, so scanning raw bytes never
 /// stops inside a multi-byte UTF-8 sequence.
-pub const SPECIAL_BYTE: [bool; 256] = {
+pub(super) const SPECIAL_BYTE: [bool; 256] = {
     let mut table = [false; 256];
     let special = b" \t\n\\*_`[]!^~<$&@\"'-.=:";
     let mut i = 0;
@@ -567,6 +568,13 @@ pub fn unescape_cow(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Removes the backslash before each escaped ASCII punctuation character.
+#[cfg_attr(
+    not(any(test, feature = "test-hooks")),
+    expect(
+        unreachable_pub,
+        reason = "only the `test-hooks` feature re-exports this function"
+    )
+)]
 pub fn unescape(s: &str) -> Text {
     if !s.contains('\\') {
         return Text::new(s);
@@ -603,7 +611,7 @@ pub fn normalize(xs: Vec<Inline>) -> Vec<Inline> {
 
 /// Merges adjacent `Str` inlines and runs of white space, as `normalize`
 /// does, without trimming the ends. The merge works in place.
-pub fn join_white_space(mut xs: Vec<Inline>) -> Vec<Inline> {
+pub(super) fn join_white_space(mut xs: Vec<Inline>) -> Vec<Inline> {
     join_in_place(&mut xs);
     // The document keeps the list, so it gives back the capacity that the
     // parse and the merge left empty. A shrink in place of a small list can
@@ -640,7 +648,7 @@ pub(crate) fn inline_merge_kind(item: &Inline) -> u8 {
 /// Merges adjacent `Str` inlines, runs of white space, and adjacent matching
 /// formatting wrappers (`Emph`, `Strong`, `Underline`, `Strikeout`,
 /// `Superscript`, `Subscript`) in place.
-pub fn join_in_place(xs: &mut Vec<Inline>) {
+pub(super) fn join_in_place(xs: &mut Vec<Inline>) {
     // Fast scan: if no empty `Str`, no adjacent `Str`s, no adjacent
     // whitespace items, and no adjacent matching formatting wrappers exist,
     // nothing needs merging.
@@ -708,7 +716,7 @@ pub fn is_one_comment(text: &str) -> bool {
 
 /// Tells whether a block is a raw HTML element that is one comment.
 pub fn is_comment_block(block: &Block) -> bool {
-    matches!(block, Block::RawBlock(b) if b.0.as_str() == "html" && is_one_comment(&b.1))
+    matches!(block, Block::RawBlock(b) if b.0.as_str() == FormatId::Html && is_one_comment(&b.1))
 }
 
 /// Removes each raw HTML element that is one comment from `xs` and from the
@@ -716,7 +724,7 @@ pub fn is_comment_block(block: &Block) -> bool {
 /// comment joins: a line break takes a soft break and a space, and a soft
 /// break takes a space (oracle: `a <!-- c --> b`, `baz<!-- bim -->boop`).
 /// The blocks of a note are stripped when the note is read.
-pub fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
+pub(super) fn drain_merged(xs: &mut Vec<Inline>, mark: usize) -> Vec<Inline> {
     if xs.len() == mark + 1
         && let Some(item) = xs.pop()
     {

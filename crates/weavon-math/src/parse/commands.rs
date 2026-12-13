@@ -1,15 +1,22 @@
 use weavon_ast::Text;
 
-use super::failure::{Expect, Parsed};
+use super::arguments::{Gap, SYMBOL_TOKENS};
+use super::failure::{Before, Expect, Follow, Parsed, Slot};
 use super::groups::paired_bars;
 use super::text::padded_text;
 use super::text_commands::text_command;
-use super::{LIMIT_FUNCS, Parser, Stop, char_class, char_text, classed, flatten, primes, single};
+use super::{
+    LIMIT_FUNCS, Parser, Stop, Target, char_class, char_text, classed, compound_operator, flatten,
+    is_tex_space, primes, quoted, single,
+};
 use crate::symbols::negation;
 use crate::tree::{Aligns, Alphabet, Class, Exp, Mark, Space, Wrap};
 
 const fn space(width: &'static str, text: &'static str) -> Space {
-    Space { width, text }
+    Space {
+        width: Text::const_new(width),
+        text: Some(Text::const_new(text)),
+    }
 }
 
 pub(super) const THIN: Space = space("0.167em", "\u{2006}");
@@ -18,6 +25,13 @@ pub(super) const THICK: Space = space("0.278em", "\u{2005}");
 pub(super) const NEGATIVE: Space = space("-0.167em", "\u{200a}");
 /// The space that the oracle puts next to text with a space at its edge.
 pub(super) const TEXT_EDGE: Space = space("0.333em", "");
+
+/// The slash of `\not` over a group. The inline list cannot show it.
+const SLASH: Mark = Mark {
+    mathml: "\u{338}",
+    inline: None,
+    under: false,
+};
 
 fn lookup_space(name: &str) -> Option<Space> {
     Some(match name {
@@ -230,13 +244,7 @@ impl Parser {
             ')' | ']' => Exp::Sym(Class::Close, char_text(c)),
             '.' | '/' | '!' | '?' | '@' => Exp::Sym(Class::Ord, char_text(c)),
             '`' => Exp::Text(None, Text::const_new("\u{2018}")),
-            c if !c.is_ascii() => match char_class(c) {
-                Some(class) => Exp::Sym(class, char_text(c)),
-                None => {
-                    self.pos -= 1;
-                    return self.fail(format!("the character '{c}' has no conversion"));
-                }
-            },
+            c if !c.is_ascii() => Exp::Sym(char_class(c), char_text(c)),
             c if c.is_ascii_alphabetic() => Exp::Sym(Class::Ident, char_text(c)),
             _ => {
                 self.pos -= 1;
@@ -285,6 +293,10 @@ impl Parser {
                 "color" => Parser::color_command,
                 "boxed" | "cancel" | "bcancel" | "xcancel" | "phantom" => Parser::enclose_command,
                 "stackrel" | "overset" | "underset" => Parser::stack_command,
+                "underbar" => Parser::underbar_command,
+                "hspace" => Parser::hspace_command,
+                "hyperref" => Parser::hyperref_command,
+                "num" => Parser::num_command,
                 "xrightarrow" | "xleftarrow" => Parser::arrow_command,
                 "substack" => Parser::substack_command,
                 "bmod" | "mod" | "pmod" | "pod" => Parser::modulo_command,
@@ -318,7 +330,7 @@ impl Parser {
 
     fn sized_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
         match self.size(name) {
-            Some(percent) => self.sized(percent),
+            Some(percent) => Ok(Some(self.sized(name, percent)?)),
             None => Ok(None),
         }
     }
@@ -332,15 +344,25 @@ impl Parser {
         }))
     }
 
-    fn ensuremath_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
-        self.skip_space();
-        if self.peek() != Some('{') {
-            return self.fail(
-                r#"unexpected control sequence \ensuremath
-  expecting "%", "\\label", "\\tag", "\\nonumber", whitespace, "\\allowbreak" or "{""#,
-            );
-        }
+    fn ensuremath_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        self.brace_after(name)?;
         Ok(Some(self.expression()?))
+    }
+
+    /// Skips to the brace after the command `name`, and fails when no brace
+    /// comes.
+    fn brace_after(&mut self, name: &str) -> Parsed<()> {
+        self.skip_space()?;
+        if self.peek() == Some('{') {
+            return Ok(());
+        }
+        self.fail_expect(
+            &format!("unexpected control sequence \\{name}"),
+            Expect::Follow {
+                letter: false,
+                next: Follow::Brace,
+            },
+        )
     }
 
     fn fraction_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
@@ -360,20 +382,22 @@ impl Parser {
         Ok(Some(self.genfrac()?))
     }
 
+    /// `\sqrt` and `\surd`. Only `\sqrt` stands alone as a symbol.
     fn root_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
-        if name == "surd" {
-            return Ok(Some(Exp::Sqrt(Box::new(self.argument()?))));
+        let sqrt = name == "sqrt";
+        if !sqrt {
+            self.first_argument(Slot::OptionOrMath)?;
         }
-        self.skip_space();
+        self.skip_space()?;
         Ok(Some(if self.peek() == Some('[') {
             self.pos += 1;
             let index = self.list(Stop::Bracket)?;
             let body = self.argument()?;
             Exp::Root(Box::new(body), Box::new(single(index)))
-        } else if self.peek().is_none() {
+        } else if matches!(self.peek(), None | Some('}')) {
             sym(Class::Op, "\u{221a}")
         } else {
-            Exp::Sqrt(Box::new(self.argument_with(true)?))
+            Exp::Sqrt(Box::new(self.argument_with(sqrt)?))
         }))
     }
 
@@ -389,44 +413,36 @@ impl Parser {
             "text" | "mbox" | "textrm" => None,
             _ => lookup_text_style(name),
         };
-        Ok(Some(self.text_command(style)?))
+        Ok(Some(self.text_command(name, style)?))
     }
 
     fn operatorname_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
-        let limits = self.peek() == Some('*');
-        if limits {
+        let star = self.peek() == Some('*');
+        if star {
             self.pos += 1;
         }
-        let class = if limits {
-            Class::FuncLimits
-        } else {
-            Class::Func
-        };
-        Ok(Some(self.operator(class, true)?))
+        Ok(Some(self.operator_name(star)?))
     }
 
     fn mathop_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
         let (start, depth) = (self.pos, self.depth);
         let arg = self.argument_with(true);
-        let end = self.pos;
         if let Some(exp) = arg.as_ref().ok().and_then(|arg| classed(Class::Op, arg)) {
             return Ok(Some(exp));
         }
+        let end = self.pos;
         (self.pos, self.depth) = (start, depth);
-        match self.operator(Class::Func, false) {
-            Ok(exp) => Ok(Some(exp)),
-            Err(failure) => match arg {
-                // `\mathop` takes any math list. An enclosed base such as
-                // `\boxed{x}` still becomes an operator atom and keeps its
-                // scripts. A nested `$` stays an error, as the oracle
-                // reports it.
-                Ok(arg @ Exp::Enclose(..)) if !self.chars[start..end].contains(&'$') => {
-                    (self.pos, self.depth) = (end, depth);
-                    Ok(Some(Exp::Limits(Box::new(arg))))
-                }
-                Ok(_) => Err(failure),
-                Err(arg_failure) => Err(arg_failure),
-            },
+        match (self.operator(Class::Func), arg) {
+            (Ok(exp), _) => Ok(Some(exp)),
+            (Err(_), Ok(arg)) => {
+                (self.pos, self.depth) = (end, depth);
+                Ok(Some(match self.target {
+                    Target::Writers => compound_operator(&arg),
+                    Target::Layout => Exp::Limits(Box::new(arg)),
+                }))
+            }
+            // The oracle reports the parse error of the argument, not the missing conversion.
+            (Err(_), Err(failure)) => Err(failure),
         }
     }
 
@@ -448,11 +464,14 @@ impl Parser {
         }))
     }
 
-    fn end_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
-        if self.peek() == Some('{') {
-            return self.fail_expect("unexpected \"{\"", Expect::Space);
-        }
-        self.symbol_command(name)
+    /// An `\end` outside an environment.
+    fn end_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        self.skip_space()?;
+        let found = match self.peek() {
+            Some(c) => format!("unexpected {}", quoted(c)),
+            None => "unexpected eof".to_string(),
+        };
+        self.fail_expect(&found, Expect::Space)
     }
 
     fn class_name_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
@@ -463,13 +482,10 @@ impl Parser {
         Ok(Some(self.expression()?))
     }
 
-    fn color_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
-        self.skip_plain_space();
-        if self.peek() != Some('{') {
-            return Ok(None);
-        }
+    fn color_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        self.brace_after(name)?;
         self.argument()?;
-        Ok(Some(self.argument()?))
+        Ok(Some(self.next_argument()?))
     }
 
     fn enclose_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
@@ -485,7 +501,7 @@ impl Parser {
 
     fn stack_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
         let script = Some(Box::new(self.argument()?));
-        let base = Box::new(self.argument()?);
+        let base = Box::new(self.next_argument()?);
         let (under, over) = if name == "underset" {
             (script, None)
         } else {
@@ -494,13 +510,42 @@ impl Parser {
         Ok(Some(Exp::Stack { base, under, over }))
     }
 
+    /// `\underbar`: a line below the argument that is not an accent.
+    fn underbar_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        let base = Box::new(self.argument()?);
+        Ok(Some(Exp::Stack {
+            base,
+            under: Some(Box::new(sym(Class::Op, "\u{331}"))),
+            over: None,
+        }))
+    }
+
+    /// `\hyperref[LABEL]{BODY}`: the oracle reads the label as math, drops
+    /// it and keeps the body.
+    fn hyperref_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
+        let after_name = self.pos;
+        self.skip_space()?;
+        let mut next = Follow::OptionOrBrace;
+        if self.peek() == Some('[') {
+            self.pos += 1;
+            self.list(Stop::Bracket)?;
+            self.skip_space()?;
+            next = Follow::Brace;
+        }
+        if self.peek() != Some('{') {
+            let letter = self.pos == after_name;
+            return self.fail_at_cursor(Expect::Follow { letter, next });
+        }
+        Ok(Some(self.expression()?))
+    }
+
     fn arrow_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
         let arrow = if name == "xrightarrow" {
             "\u{2192}"
         } else {
             "\u{2190}"
         };
-        self.skip_space();
+        self.first_argument(Slot::OptionOrMath)?;
         let mut under = None;
         if self.peek() == Some('[') {
             self.pos += 1;
@@ -514,11 +559,8 @@ impl Parser {
         }))
     }
 
-    fn substack_command(&mut self, _name: &str) -> Parsed<Option<Exp>> {
-        self.skip_space();
-        if self.peek() != Some('{') {
-            return self.unexpected();
-        }
+    fn substack_command(&mut self, name: &str) -> Parsed<Option<Exp>> {
+        self.brace_after(name)?;
         self.pos += 1;
         let rows = self.rows(Stop::Brace, true)?;
         Ok(Some(Exp::Table {
@@ -557,34 +599,103 @@ impl Parser {
 
     fn fraction(&mut self, line: bool) -> Parsed<Exp> {
         let num = Box::new(self.argument()?);
-        let den = Box::new(self.argument()?);
+        let den = Box::new(self.next_argument()?);
         Ok(Exp::Frac { num, den, line })
     }
 
-    /// `\genfrac{open}{close}{thickness}{style}{num}{den}`.
+    /// `\genfrac{open}{close}{thickness}{style}{num}{den}`. A thickness of
+    /// `0pt` removes the line, and a style of `0` gives display style to a
+    /// fraction with a line. The oracle ignores other values.
     fn genfrac(&mut self) -> Parsed<Exp> {
-        let open = self.raw_group()?;
-        let close = self.raw_group()?;
-        let thickness = self.raw_group()?;
-        let style = self.raw_group()?;
-        let known = [&open, &close]
-            .iter()
-            .all(|d| matches!(d.as_str(), "" | "(" | ")" | "[" | "]" | "|" | "."));
-        if !known
-            || !matches!(thickness.as_str(), "" | "0pt" | "1pt" | "2pt")
-            || !matches!(style.as_str(), "" | "0" | "1" | "2" | "3")
-        {
-            return self.fail("this form of \\genfrac has no conversion");
-        }
-        let mut frac = self.fraction(thickness != "0pt")?;
-        if style == "0" {
+        self.first_argument(Slot::Delimiter)?;
+        let (open, gap) = self.genfrac_delimiter(Gap::Skip)?;
+        let (close, gap) = self.genfrac_delimiter(gap)?;
+        let thickness = self.genfrac_option(gap)?;
+        let gap = self.gap();
+        let style = self.genfrac_option(gap)?;
+        let num = Box::new(self.next_argument()?);
+        let den = Box::new(self.next_argument()?);
+        let line = thickness.as_deref() != Some("0pt");
+        let mut frac = Exp::Frac { num, den, line };
+        if line && style.as_deref() == Some("0") {
             frac = Exp::Display(true, Box::new(frac));
         }
         Ok(Exp::Fenced {
-            open: Some(open).filter(|d| !d.is_empty()),
+            open,
             body: vec![frac],
-            close: Some(close).filter(|d| !d.is_empty()),
+            close,
         })
+    }
+
+    /// A delimiter of `\genfrac`, with the gap after it. A delimiter is one
+    /// character, after a backslash or not. In braces it can have white
+    /// space around it, or be absent.
+    fn genfrac_delimiter(&mut self, gap: Gap) -> Parsed<(Option<Text>, Gap)> {
+        let before = self.skip_gap(gap)?;
+        match self.peek() {
+            None | Some('}') => self.fail_at_cursor(Expect::Argument {
+                before,
+                slot: Slot::Delimiter,
+            }),
+            Some('{') => {
+                self.pos += 1;
+                let spaced = self.skip_gap(Gap::WhiteSpace)? == Before::Space;
+                let delimiter = match self.peek() {
+                    Some('}') => None,
+                    None => {
+                        let expect = Expect::BracedDelimiter {
+                            read: false,
+                            spaced,
+                        };
+                        return self.fail_expect("unexpected eof", expect);
+                    }
+                    Some(_) => Some(self.delimiter_character()?),
+                };
+                let spaced = self.skip_gap(Gap::WhiteSpace)? == Before::Space;
+                if self.peek() != Some('}') {
+                    return self.fail_at_cursor(Expect::BracedDelimiter { read: true, spaced });
+                }
+                self.pos += 1;
+                Ok((delimiter, Gap::Skip))
+            }
+            Some(_) => Ok((Some(self.delimiter_character()?), Gap::Nothing)),
+        }
+    }
+
+    /// One character, after a backslash or not.
+    fn delimiter_character(&mut self) -> Parsed<Text> {
+        if self.peek() == Some('\\') {
+            self.pos += 1;
+        }
+        let Some(c) = self.peek() else {
+            return self.fail("unexpected eof");
+        };
+        self.pos += 1;
+        Ok(char_text(c))
+    }
+
+    /// The thickness or the style of `\genfrac`. The oracle reads it as an
+    /// argument and uses only the text in braces, without white space around
+    /// it.
+    fn genfrac_option(&mut self, gap: Gap) -> Parsed<Option<String>> {
+        let before = self.skip_gap(gap)?;
+        let start = self.pos;
+        match self.peek() {
+            // After a delimiter without braces, white space is not an
+            // argument.
+            Some(c) if c != '}' && !is_tex_space(c) => {
+                self.argument()?;
+                Ok((c == '{').then(|| {
+                    let inner = self.chars.get(start + 1..self.pos - 1).unwrap_or_default();
+                    let text: String = inner.iter().collect();
+                    text.trim_matches(is_tex_space).to_string()
+                }))
+            }
+            _ => self.fail_at_cursor(Expect::Argument {
+                before,
+                slot: Slot::Option,
+            }),
+        }
     }
 
     /// `\mathbin` and the other commands that set the class of their
@@ -598,20 +709,15 @@ impl Parser {
             "mathclose" => Class::Close,
             _ => Class::Ord,
         };
+        self.first_argument(Slot::Class)?;
         let arg = self.argument()?;
-        if let Some(exp) = classed(class, &arg) {
-            return Ok(exp);
-        }
-        match arg {
-            Exp::Num(_) | Exp::Sym(..) | Exp::Group(_) | Exp::Styled(..) => Ok(arg),
-            _ => self.fail("this argument of a class command has no conversion"),
-        }
+        Ok(classed(class, &arg).unwrap_or(arg))
     }
 
     /// `\bmod`, `\mod`, `\pmod` and `\pod` with their argument.
     fn modulo(&mut self, name: &str) -> Parsed<Exp> {
-        self.skip_space();
-        if self.peek().is_none() {
+        self.skip_space()?;
+        if matches!(self.peek(), None | Some('}')) {
             return self.fail_expect(
                 &format!("unexpected control sequence \\{name}"),
                 Expect::Modulo,
@@ -641,28 +747,38 @@ impl Parser {
             text.push('\u{338}');
             text
         }
-        self.skip_space();
+        self.first_argument(Slot::Math)?;
         let start = self.pos;
-        let exp = match self.argument() {
-            Ok(Exp::Sym(Class::Rel, text)) if self.chars.get(start) != Some(&'{') => {
+        let first = self.peek();
+        let arg = self.argument();
+        let exp = match (first, arg) {
+            (Some('{'), arg) => Exp::Accent {
+                body: Box::new(arg?),
+                mark: SLASH,
+            },
+            (_, Ok(Exp::Sym(Class::Rel, text))) => {
                 let negated =
                     negation(text.as_str()).map_or_else(|| append_slash(text), crate::text_new);
                 Exp::Sym(Class::Rel, negated)
             }
-            Ok(Exp::Sym(Class::Ident, text)) if self.chars.get(start) != Some(&'{') => {
-                Exp::Sym(Class::Ident, append_slash(text))
-            }
+            (_, Ok(Exp::Sym(Class::Ident, text))) => Exp::Sym(Class::Ident, append_slash(text)),
             // An upright Greek letter is negated as a command, not as a
             // character.
-            Ok(Exp::Sym(Class::IdentUpright, text)) if self.chars.get(start) == Some(&'\\') => {
+            (Some('\\'), Ok(Exp::Sym(Class::IdentUpright, text))) => {
                 Exp::Sym(Class::Ident, append_slash(text))
             }
-            Ok(Exp::Num(text)) if self.chars.get(start) != Some(&'{') => {
-                Exp::Num(append_slash(text))
+            (_, Ok(Exp::Num(text))) => Exp::Num(append_slash(text)),
+            (Some(c), Ok(Exp::Sym(..))) if c != '\\' && !SYMBOL_TOKENS.contains(c) => {
+                Exp::Sym(Class::Ident, append_slash(char_text(c)))
             }
+            // The oracle reads one token after `\not` and fails after it.
             _ => {
-                self.pos = start;
-                return self.fail("this use of \\not has no conversion");
+                self.pos = start + 1;
+                if first == Some('\\') {
+                    self.control_name()?;
+                }
+                self.skip_space()?;
+                return self.fail_at_cursor(Expect::Space);
             }
         };
         Ok(Some(exp))

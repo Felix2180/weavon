@@ -49,62 +49,8 @@ void luaE_checkcstack (lua_State *L) {
 }
 "#;
 
-/// The vendored files in `lua-5.4.8/` and `lpeg-1.1.0/` stay byte-identical to
-/// upstream so `sources.rs` SHA-256 verification remains intact.
-pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
-    let poll_h = concat!(
-        "#ifndef WEAVON_POLL_H\n",
-        "#define WEAVON_POLL_H\n",
-        "#include \"lua.h\"\n",
-        "#include <stddef.h>\n",
-        "extern void weavon_poll_interrupt(lua_State *L);\n",
-        "extern void weavon_charge_work(lua_State *L, unsigned int steps);\n",
-        "extern int weavon_is_stopped(lua_State *L);\n",
-        "extern int weavon_called_by_gc(lua_State *L);\n",
-        "extern void weavon_taint(lua_State *L);\n",
-        "extern void weavon_track_file(lua_State *L);\n",
-        "extern void weavon_throw_stopped(lua_State *L);\n",
-        "extern size_t weavon_stack_left(const void *at);\n",
-        "extern int weavon_cstack_short(void);\n",
-        "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
-        "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
-        "extern void weavon_lpeg_caplist_free(lua_State *L, int caplist_idx);\n",
-        "#if defined(_MSC_VER)\n",
-        "#define WEAVON_TLS __declspec(thread)\n",
-        "#elif defined(__GNUC__) || defined(__clang__)\n",
-        "#define WEAVON_TLS __thread\n",
-        "#else\n",
-        "#define WEAVON_TLS _Thread_local\n",
-        "#endif\n",
-        "extern WEAVON_TLS unsigned int weavon_poll_counter;\n",
-        "extern WEAVON_TLS unsigned long long weavon_work_debt;\n",
-        "extern unsigned long long weavon_take_debt(lua_State *L);\n",
-        "#define WEAVON_DEBT_STEP 1024u\n",
-        "#define WEAVON_POLL_STEPS 1024u\n",
-        "#define WEAVON_POLL_MASK (WEAVON_POLL_STEPS - 1u)\n",
-        "#define WEAVON_BYTE_STEP_SHIFT 6\n",
-        "#define WEAVON_ORDER_STEP_SHIFT 5\n",
-        "#define WEAVON_VALUE_STEP_SHIFT 2\n",
-        "#define WEAVON_SPACE_STEP_SHIFT 3\n",
-        "#define WEAVON_POLL(L) \\\n",
-        "  do { \\\n",
-        "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
-        "      weavon_poll_interrupt((L)); \\\n",
-        "    } \\\n",
-        "  } while (0)\n",
-        "#define WEAVON_POLL_LIGHT(L) \\\n",
-        "  do { \\\n",
-        "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
-        "      weavon_charge_work((L), 16u); \\\n",
-        "    } \\\n",
-        "  } while (0)\n",
-        "#endif\n",
-    );
-    std::fs::write(out.join("weavon_poll.h"), poll_h)?;
-
-    instrument(
-        lua_dir,
-        out,
+const INSTRUMENTED_FILES: &[(&str, &[(&str, &str)])] = &[
+    (
         "lstrlib.c",
         &[
             (
@@ -240,11 +186,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "  initheader(L, &h);\n  while (*fmt != '\\0') {\n    WEAVON_POLL(L);\n    int size, ntoalign;\n    KOption opt = getdetails(&h, pos, &fmt, &size, &ntoalign);\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "ltablib.c",
         &[
             (
@@ -296,11 +239,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "  for (; i < e; i++) {  /* push arg[i..e - 1] (to avoid overflows) */\n    WEAVON_POLL(L);\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "lutf8lib.c",
         &[
             (
@@ -344,11 +284,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "    while (iscontp(s + n)) { WEAVON_POLL(L); n++; }  /* go to next character */\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "ldebug.c",
         &[
             (
@@ -364,11 +301,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "  pc++;  /* reference is always next instruction */\n  ci->u.l.savedpc = pc;  /* save 'pc' */\n  if (l_unlikely(weavon_any_due()))\n    weavon_pay_debt(L, ci);\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "lfunc.c",
         &[
             (
@@ -380,11 +314,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "    if (!weavon_is_stopped(L)) {\n      prepcallclosemth(L, tbc, status, yy);  /* close variable */\n      level = restorestack(L, levelrel);\n    }\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "lgc.c",
         &[
             (
@@ -396,11 +327,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "  if (tofinalize(o) ||                 /* obj. is already marked... */\n      weavon_refuses_finalizer(L, o, mt) ||\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "lbaselib.c",
         &[
             (
@@ -444,11 +372,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "  else {  /* error (message is on top of the stack) */\n    if (weavon_is_stopped(L))\n      return lua_error(L);\n    luaL_pushfail(L);\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "lcorolib.c",
         &[
             (
@@ -468,11 +393,8 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "      else {\n        if (weavon_is_stopped(L)) {\n          weavon_throw_stopped(L);\n        }\n        lua_pushboolean(L, 0);\n        lua_xmove(co, L, 1);  /* move error message */\n",
             ),
         ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
+    ),
+    (
         "ldo.c",
         &[
             (
@@ -500,7 +422,175 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
                 "      weavon_owe(L, cast_sizet(narg1) >> WEAVON_VALUE_STEP_SHIFT);\n      for (i = 0; i < narg1; i++)  /* move down function and arguments */\n",
             ),
         ],
-    )?;
+    ),
+    (
+        "liolib.c",
+        &[(
+            "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  return p;\n",
+            "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  weavon_track_file(L);\n  return p;\n",
+        )],
+    ),
+    (
+        "loslib.c",
+        &[
+            (
+                "#include \"lualib.h\"\n",
+                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
+                "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
+            ),
+            (
+                "    while (s < se) {\n",
+                "    while (s < se) {\n      WEAVON_POLL(L);\n",
+            ),
+        ],
+    ),
+    (
+        "lstate.c",
+        &[
+            (
+                "#include \"ltm.h\"\n",
+                "#include \"ltm.h\"\n#include \"weavon_poll.h\"\n",
+            ),
+            (
+                "void luaE_checkcstack (lua_State *L) {\n  if (getCcalls(L) == LUAI_MAXCCALLS)\n    luaG_runerror(L, \"C stack overflow\");\n  else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11))\n    luaD_errerr(L);  /* error while handling stack error */\n}\n",
+                WEAVON_CSTACK_C,
+            ),
+            (
+                "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS))\n    luaE_checkcstack(L);\n",
+                "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short()))\n    luaE_checkcstack(L);\n",
+            ),
+            (
+                "static void close_state (lua_State *L) {\n  global_State *g = G(L);\n",
+                "static void close_state (lua_State *L) {\n  global_State *g = G(L);\n  weavon_forget_debt(g);\n",
+            ),
+        ],
+    ),
+    (
+        "lstring.c",
+        &[
+            (
+                "  return (a == b) ||  /* same instance or... */\n    ((len == b->u.lnglen) &&  /* equal length and ... */\n     (memcmp(getlngstr(a), getlngstr(b), len) == 0));  /* equal contents */\n",
+                "  if (a == b)\n    return 1;\n  if (len != b->u.lnglen)\n    return 0;\n  weavon_add_debt(len >> WEAVON_BYTE_STEP_SHIFT);\n  return (memcmp(getlngstr(a), getlngstr(b), len) == 0);  /* equal contents */\n",
+            ),
+            (
+                "    size_t len = ts->u.lnglen;\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
+                "    size_t len = ts->u.lnglen;\n    weavon_add_debt(len);\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
+            ),
+            (
+                "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n",
+                "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n  weavon_owe(L, l >> WEAVON_BYTE_STEP_SHIFT);\n",
+            ),
+        ],
+    ),
+    (
+        "lvm.c",
+        &[
+            (
+                "  size_t rl2 = tsslen(ts2);\n",
+                "  size_t rl2 = tsslen(ts2);\n  weavon_add_debt(((rl1 < rl2) ? rl1 : rl2) >> WEAVON_ORDER_STEP_SHIFT);\n",
+            ),
+            (
+                "        last += n;\n",
+                "        weavon_owe(L, cast_sizet(n) >> WEAVON_VALUE_STEP_SHIFT);\n        last += n;\n",
+            ),
+        ],
+    ),
+    (
+        "lobject.c",
+        &[(
+            "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n",
+            "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n  weavon_add_debt(strlen(s));\n",
+        )],
+    ),
+    (
+        "ltm.c",
+        &[(
+            "  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
+            "  weavon_owe(L, cast_sizet(wanted) >> WEAVON_VALUE_STEP_SHIFT);\n  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
+        )],
+    ),
+    (
+        "lapi.c",
+        &[(
+            "  from->top.p -= n;\n  for (i = 0; i < n; i++) {\n",
+            "  from->top.p -= n;\n  weavon_owe(to, cast_sizet(n) >> WEAVON_VALUE_STEP_SHIFT);\n  for (i = 0; i < n; i++) {\n",
+        )],
+    ),
+    (
+        "lzio.c",
+        &[(
+            "  if (buff == NULL || size == 0)\n    return EOZ;\n",
+            "  if (buff == NULL || size == 0)\n    return EOZ;\n  weavon_owe(L, size);\n",
+        )],
+    ),
+    (
+        "llex.c",
+        &[(
+            "void luaX_next (LexState *ls) {\n  ls->lastline = ls->linenumber;\n",
+            "void luaX_next (LexState *ls) {\n  weavon_owe(ls->L, WEAVON_TOKEN_STEPS);\n  if (l_unlikely(weavon_work_debt >= WEAVON_DEBT_STEP))\n    weavon_charge_work(ls->L, 0);\n  ls->lastline = ls->linenumber;\n",
+        )],
+    ),
+];
+
+/// The vendored files in `lua-5.4.8/` and `lpeg-1.1.0/` stay byte-identical to
+/// upstream so `sources.rs` SHA-256 verification remains intact.
+pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
+    let poll_h = concat!(
+        "#ifndef WEAVON_POLL_H\n",
+        "#define WEAVON_POLL_H\n",
+        "#include \"lua.h\"\n",
+        "#include <stddef.h>\n",
+        "extern void weavon_poll_interrupt(lua_State *L);\n",
+        "extern void weavon_charge_work(lua_State *L, unsigned int steps);\n",
+        "extern int weavon_is_stopped(lua_State *L);\n",
+        "extern int weavon_called_by_gc(lua_State *L);\n",
+        "extern void weavon_taint(lua_State *L);\n",
+        "extern void weavon_track_file(lua_State *L);\n",
+        "extern void weavon_throw_stopped(lua_State *L);\n",
+        "extern size_t weavon_stack_left(const void *at);\n",
+        "extern int weavon_cstack_short(void);\n",
+        "extern void *weavon_lpeg_growcap(lua_State *L, void *capture, size_t old_copy_bytes, size_t new_bytes, int caplist_idx);\n",
+        "extern void *weavon_lpeg_caplist(lua_State *L, int caplist_idx);\n",
+        "extern void weavon_lpeg_caplist_free(lua_State *L, int caplist_idx);\n",
+        "#if defined(_MSC_VER)\n",
+        "#define WEAVON_TLS __declspec(thread)\n",
+        "#elif defined(__GNUC__) || defined(__clang__)\n",
+        "#define WEAVON_TLS __thread\n",
+        "#else\n",
+        "#define WEAVON_TLS _Thread_local\n",
+        "#endif\n",
+        "extern WEAVON_TLS unsigned int weavon_poll_counter;\n",
+        "extern WEAVON_TLS unsigned long long weavon_work_debt;\n",
+        "extern unsigned long long weavon_take_debt(lua_State *L);\n",
+        "#define WEAVON_DEBT_STEP 1024u\n",
+        "#define WEAVON_POLL_STEPS 1024u\n",
+        "#define WEAVON_POLL_MASK (WEAVON_POLL_STEPS - 1u)\n",
+        "#define WEAVON_BYTE_STEP_SHIFT 6\n",
+        "#define WEAVON_ORDER_STEP_SHIFT 5\n",
+        "#define WEAVON_VALUE_STEP_SHIFT 2\n",
+        "#define WEAVON_SPACE_STEP_SHIFT 3\n",
+        "#define WEAVON_POLL(L) \\\n",
+        "  do { \\\n",
+        "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
+        "      weavon_poll_interrupt((L)); \\\n",
+        "    } \\\n",
+        "  } while (0)\n",
+        "#define WEAVON_POLL_LIGHT(L) \\\n",
+        "  do { \\\n",
+        "    if (((++weavon_poll_counter) & WEAVON_POLL_MASK) == 0u) { \\\n",
+        "      weavon_charge_work((L), 16u); \\\n",
+        "    } \\\n",
+        "  } while (0)\n",
+        "#endif\n",
+    );
+    std::fs::write(out.join("weavon_poll.h"), poll_h)?;
+
+    for (name, patches) in INSTRUMENTED_FILES {
+        instrument(lua_dir, out, name, patches)?;
+    }
 
     let guards = read_utf8_lf(Path::new("src/debug_guard.c"))?;
     let table = format!("{guards}\n\nstatic const luaL_Reg dblib[] = {{\n");
@@ -534,145 +624,6 @@ pub(super) fn generate(lua_dir: &Path, out: &Path) -> std::io::Result<()> {
         .map(|(needle, replacement)| (needle.as_str(), replacement.as_str()))
         .collect();
     instrument(lua_dir, out, "ldblib.c", &patches)?;
-
-    instrument(
-        lua_dir,
-        out,
-        "liolib.c",
-        &[(
-            "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  return p;\n",
-            "  luaL_setmetatable(L, LUA_FILEHANDLE);\n  weavon_track_file(L);\n  return p;\n",
-        )],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "loslib.c",
-        &[
-            (
-                "#include \"lualib.h\"\n",
-                "#include \"lualib.h\"\n#include \"weavon_poll.h\"\n",
-            ),
-            (
-                "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n",
-                "  int op = luaL_checkoption(L, 2, \"all\", catnames);\n  if (l != NULL)\n    weavon_taint(L);\n",
-            ),
-            (
-                "    while (s < se) {\n",
-                "    while (s < se) {\n      WEAVON_POLL(L);\n",
-            ),
-        ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "lstate.c",
-        &[
-            (
-                "#include \"ltm.h\"\n",
-                "#include \"ltm.h\"\n#include \"weavon_poll.h\"\n",
-            ),
-            (
-                "void luaE_checkcstack (lua_State *L) {\n  if (getCcalls(L) == LUAI_MAXCCALLS)\n    luaG_runerror(L, \"C stack overflow\");\n  else if (getCcalls(L) >= (LUAI_MAXCCALLS / 10 * 11))\n    luaD_errerr(L);  /* error while handling stack error */\n}\n",
-                WEAVON_CSTACK_C,
-            ),
-            (
-                "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS))\n    luaE_checkcstack(L);\n",
-                "  L->nCcalls++;\n  if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS || weavon_cstack_short()))\n    luaE_checkcstack(L);\n",
-            ),
-            (
-                "static void close_state (lua_State *L) {\n  global_State *g = G(L);\n",
-                "static void close_state (lua_State *L) {\n  global_State *g = G(L);\n  weavon_forget_debt(g);\n",
-            ),
-        ],
-    )?;
-    instrument(
-        lua_dir,
-        out,
-        "lstring.c",
-        &[
-            (
-                "  return (a == b) ||  /* same instance or... */\n    ((len == b->u.lnglen) &&  /* equal length and ... */\n     (memcmp(getlngstr(a), getlngstr(b), len) == 0));  /* equal contents */\n",
-                "  if (a == b)\n    return 1;\n  if (len != b->u.lnglen)\n    return 0;\n  weavon_add_debt(len >> WEAVON_BYTE_STEP_SHIFT);\n  return (memcmp(getlngstr(a), getlngstr(b), len) == 0);  /* equal contents */\n",
-            ),
-            (
-                "    size_t len = ts->u.lnglen;\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
-                "    size_t len = ts->u.lnglen;\n    weavon_add_debt(len);\n    ts->hash = luaS_hash(getlngstr(ts), len, ts->hash);\n",
-            ),
-            (
-                "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n",
-                "  TString *ts = createstrobj(L, l, LUA_VLNGSTR, G(L)->seed);\n  weavon_owe(L, l >> WEAVON_BYTE_STEP_SHIFT);\n",
-            ),
-        ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "lvm.c",
-        &[
-            (
-                "  size_t rl2 = tsslen(ts2);\n",
-                "  size_t rl2 = tsslen(ts2);\n  weavon_add_debt(((rl1 < rl2) ? rl1 : rl2) >> WEAVON_ORDER_STEP_SHIFT);\n",
-            ),
-            (
-                "        last += n;\n",
-                "        weavon_owe(L, cast_sizet(n) >> WEAVON_VALUE_STEP_SHIFT);\n        last += n;\n",
-            ),
-        ],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "lobject.c",
-        &[(
-            "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n",
-            "size_t luaO_str2num (const char *s, TValue *o) {\n  lua_Integer i; lua_Number n;\n  const char *e;\n  weavon_add_debt(strlen(s));\n",
-        )],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "ltm.c",
-        &[(
-            "  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
-            "  weavon_owe(L, cast_sizet(wanted) >> WEAVON_VALUE_STEP_SHIFT);\n  for (i = 0; i < wanted && i < nextra; i++)\n    setobjs2s(L, where + i, ci->func.p - nextra + i);\n",
-        )],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "lapi.c",
-        &[(
-            "  from->top.p -= n;\n  for (i = 0; i < n; i++) {\n",
-            "  from->top.p -= n;\n  weavon_owe(to, cast_sizet(n) >> WEAVON_VALUE_STEP_SHIFT);\n  for (i = 0; i < n; i++) {\n",
-        )],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "lzio.c",
-        &[(
-            "  if (buff == NULL || size == 0)\n    return EOZ;\n",
-            "  if (buff == NULL || size == 0)\n    return EOZ;\n  weavon_owe(L, size);\n",
-        )],
-    )?;
-
-    instrument(
-        lua_dir,
-        out,
-        "llex.c",
-        &[(
-            "void luaX_next (LexState *ls) {\n  ls->lastline = ls->linenumber;\n",
-            "void luaX_next (LexState *ls) {\n  weavon_owe(ls->L, WEAVON_TOKEN_STEPS);\n  if (l_unlikely(weavon_work_debt >= WEAVON_DEBT_STEP))\n    weavon_charge_work(ls->L, 0);\n  ls->lastline = ls->linenumber;\n",
-        )],
-    )?;
 
     for file in ["weavon_debt.c", "weavon_finalizer.c"] {
         std::fs::write(out.join(file), read_utf8_lf(&Path::new("src").join(file))?)?;

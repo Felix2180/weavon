@@ -3,11 +3,11 @@ use std::path::Path;
 
 use crate::CrateResult as Result;
 use weavon_archive::media::{decode_percent_bytes, is_safe_media_path, mime_from_extension};
-use weavon_archive::xml::{self, XmlDoc, XmlLimits, XmlOptions};
+use weavon_archive::xml::{XmlBudget, XmlDoc, XmlLimits, XmlOptions};
 use weavon_archive::zip::{Archive, ArchiveError, ArchiveLimits, ArchiveWriter};
 use weavon_ast::{Pandoc, SortCold as _};
 use weavon_core::shared::archive_timestamp;
-use weavon_core::{Context, Error, WriterOptions};
+use weavon_core::{CompatMode, Context, Error, WriterOptions};
 
 use super::document_parts::{XML, document_language, flat_document, meta_xml, styles_xml};
 use super::resources::valid_uri_component;
@@ -184,17 +184,23 @@ pub(super) fn zip_error(error: ArchiveError) -> Error {
 }
 
 pub(super) fn parse_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
-    parse_xml_with(value, name, &XmlLimits::from_limits(&context.limits))
+    parse_xml_with(
+        value,
+        name,
+        &XmlBudget::new(XmlLimits::from_conversion_limits(
+            &context.conversion_limits(),
+        )),
+    )
 }
 
 /// Parses an XML part of the reference document. It uses the XML memory of
 /// the conversion, and native mode refuses an external entity.
 pub(super) fn parse_reference_xml(value: &str, name: &str, context: &Context) -> Result<XmlDoc> {
-    parse_xml_with(value, name, &XmlLimits::for_document(context))
+    parse_xml_with(value, name, &XmlBudget::for_document(context))
 }
 
-fn parse_xml_with(value: &str, name: &str, limits: &XmlLimits) -> Result<XmlDoc> {
-    (xml::parse(value, limits, XmlOptions::default()).map_err(|error| {
+fn parse_xml_with(value: &str, name: &str, budget: &XmlBudget) -> Result<XmlDoc> {
+    (budget.parse(value, XmlOptions::default()).map_err(|error| {
         error
             .native_refusal("ODT reference")
             .unwrap_or_else(|| Error::Xml {
@@ -231,7 +237,7 @@ fn reference(
         let mut limits = ArchiveLimits::from_limits(&context.limits);
         limits.max_input = context.limits.max_resource_size;
         let mode = context.compat_mode();
-        let mut archive = Archive::open(&input, limits)
+        let mut archive = Archive::open_in_mode(&input, limits, CompatMode::Native)
             .map_err(|error| error.reference_doc_error("ODT", &path, mode))?;
         let styles = archive.read("styles.xml").map_err(zip_error)?;
         resources.text_width = styles

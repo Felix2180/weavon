@@ -5,8 +5,8 @@ use weavon_yaml::{Kind, Node, Value};
 
 use crate::{BoxError, WeavonResult as Result};
 
-use super::trust::{FormatValue, PdfEngine, PdfFallback};
-use super::{ConfigOrigin, KNOWN_KEYS, ResolvedConfig, TargetConfig};
+use super::trust::PdfFallback;
+use super::{ConfigOrigin, ExtendedConfig, KNOWN_KEYS, ResolvedConfig, TargetConfig};
 
 #[cold]
 #[inline(never)]
@@ -268,6 +268,24 @@ fn parse_target_body(
 /// Applies one key. A key that this type does not hold, for example a
 /// Pandoc defaults key such as `toc`, has no effect here.
 pub(super) fn apply(
+    config: &mut ExtendedConfig,
+    key: &str,
+    node: &Node,
+    origin: &ConfigOrigin,
+    path: &str,
+) -> Result<()> {
+    match key {
+        "pdf-preset" => config.pdf_preset = Some(text(path, key, node)?),
+        "pdf-standard" => config.pdf_standard = Some(texts(path, key, node)?.join(",")),
+        "pdf-fallback" => config.pdf_fallback = Some(pdf_fallback(path, key, node)?),
+        "docx-live-fields" => config.docx_live_fields = Some(flag(path, key, node)?),
+        _ => return apply_base(&mut config.base, key, node, origin, path),
+    }
+    config.base.origins.insert(key.to_owned(), origin.clone());
+    Ok(())
+}
+
+fn apply_base(
     config: &mut ResolvedConfig,
     key: &str,
     node: &Node,
@@ -276,11 +294,11 @@ pub(super) fn apply(
 ) -> Result<()> {
     let name = match key {
         "from" | "reader" => {
-            config.from = Some(FormatValue::parse(&text(path, key, node)?));
+            config.from = Some(text(path, key, node)?);
             "from"
         }
         "to" | "writer" => {
-            config.to = Some(FormatValue::parse(&text(path, key, node)?));
+            config.to = Some(text(path, key, node)?);
             "to"
         }
         "standalone" => {
@@ -328,23 +346,7 @@ pub(super) fn apply(
             key
         }
         "pdf-engine" => {
-            config.pdf_engine = Some(PdfEngine::parse(&text(path, key, node)?));
-            key
-        }
-        "pdf-preset" => {
-            config.pdf_preset = Some(text(path, key, node)?);
-            key
-        }
-        "pdf-standard" => {
-            config.pdf_standard = Some(texts(path, key, node)?.join(","));
-            key
-        }
-        "pdf-fallback" => {
-            config.pdf_fallback = Some(pdf_fallback(path, key, node)?);
-            key
-        }
-        "docx-live-fields" => {
-            config.docx_live_fields = Some(flag(path, key, node)?);
+            config.pdf_engine = Some(text(path, key, node)?);
             key
         }
         "include-in-header" => {

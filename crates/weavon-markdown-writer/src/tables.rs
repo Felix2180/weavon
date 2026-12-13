@@ -626,7 +626,7 @@ impl W<'_> {
         }
         let mut caption = lines.doc;
         if !table.attr.is_empty() {
-            caption = caption.spaced(crate::inlines::attr_doc(&self.prefixed(&table.attr)));
+            caption = caption.spaced(self.attr_doc(&self.prefixed(&table.attr)));
         }
         Ok(if self.has(Extension::TableCaptions) {
             blankline() + literal(": ") + caption + blankline()

@@ -9,9 +9,9 @@ use weavon::ast::{Block, Inline, Pandoc, Row, Text, walk};
 use weavon::rag::{ChunkOptions, chunk_document, chunks_to_jsonl, clean_ast_for_llm};
 use weavon::shared::{stringify, stringify_blocks};
 use weavon::{
-    CompatMode, ConfiguredNativeHost, Context, Error, FetchRequest, FetchResponse, Host,
-    NativeHost, NetworkPolicy, PdfPageFallback, PdfPageInfo, ProcessRequest, ReaderOptions, Result,
-    WriterOptions, formats, read_pdf_with_fallback,
+    CompatMode, ConfiguredNativeHost, Context, Error, FetchRequest, FetchResponse, FormatId,
+    GuardedNativeHost, Host, NativeHost, NetworkPolicy, PdfPageFallback, PdfPageInfo,
+    ProcessRequest, ReaderOptions, Result, WriterOptions, formats, read_pdf_with_fallback,
 };
 
 use crate::convert::clipper::{ClippedPage, clip_html_article, fetch_page};
@@ -56,9 +56,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         }
     }
     if !matches!(
-        format.as_str(),
-        "markdown" | "llm-markdown" | "json" | "chunks"
-    ) {
+        FormatId::from_name(format.as_str()),
+        Some(FormatId::Markdown | FormatId::LlmMarkdown | FormatId::Json)
+    ) && format.as_str() != "chunks"
+    {
         return Err(crate::opt_err(
             "Use markdown, llm-markdown, json or chunks with --format.",
         ));
@@ -69,18 +70,12 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         .filter(|_| timeout != 0)
         .ok_or_else(|| crate::opt_err("Specify a positive timeout in seconds."))?;
     let host: Box<dyn Host> = if is_http_url(&input) {
-        if !allow_network
-            || crate::native::offline_env_enabled(
-                std::env::var(crate::native::OFFLINE_VARIABLE)
-                    .ok()
-                    .as_deref(),
-            )
-        {
+        if !allow_network || crate::native::offline_from_env() {
             return Err(crate::opt_err(
                 "Use --allow-network and disable offline mode for URL input.",
             ));
         }
-        Box::new(RemoteHost(deadline))
+        Box::new(RemoteHost::new(deadline, &input))
     } else {
         Box::new(ConfiguredNativeHost::new(NetworkPolicy::Disabled))
     };
@@ -89,17 +84,19 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     context.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
     context.set_deadline(Some(deadline));
     let (doc, source_format) = read_document(&input, &mut load, ocr, deadline, &mut context)?;
-    let result = match format.as_str() {
-        "chunks" => chunks_to_jsonl(&chunk_document(&doc, &chunks, &mut context)?),
-        "json" => {
+    let result = match (FormatId::from_name(format.as_str()), format.as_str()) {
+        (_, "chunks") => chunks_to_jsonl(&chunk_document(&doc, &chunks, &mut context)?),
+        (Some(FormatId::Json), _) => {
             let markdown = markdown(&doc, "markdown", load.clean, &mut context)?;
             extraction_json(&doc, &source_format, &markdown, &context)
         }
-        "llm-markdown" => markdown(&doc, "llm-markdown", load.clean, &mut context)?,
+        (Some(FormatId::LlmMarkdown), _) => {
+            markdown(&doc, "llm-markdown", load.clean, &mut context)?
+        }
         _ => markdown(&doc, "markdown", load.clean, &mut context)?,
     };
     context.check_deadline()?;
-    if format != "json" {
+    if format != FormatId::Json {
         note_diagnostics(&context);
     }
     write_output(output.as_deref(), result.as_bytes())?;
@@ -123,7 +120,7 @@ fn read_document(
             load.from.as_deref().unwrap_or_default(),
             CompatMode::Native,
         );
-        if page.is_html && spec.name == "html" && load.main_content {
+        if page.is_html && spec.name == FormatId::Html && load.main_content {
             let mut options = ReaderOptions::default();
             options.native_features = true;
             options.extensions = spec.extensions_with_mode(CompatMode::Native)?;
@@ -161,7 +158,7 @@ fn read_document(
             None => formats::native_input_format(&name, &bytes)?,
         };
         let spec = formats::format_spec_with_mode(format, CompatMode::Native);
-        if spec.name != "pdf" {
+        if spec.name != FormatId::Pdf {
             return Err(crate::opt_err("Use --ocr with PDF input."));
         }
         let mut options = ReaderOptions::default();
@@ -182,7 +179,19 @@ fn read_document(
     Ok((loaded.doc, loaded.format))
 }
 
-struct RemoteHost(Instant);
+struct RemoteHost {
+    deadline: Instant,
+    host: GuardedNativeHost,
+}
+
+impl RemoteHost {
+    fn new(deadline: Instant, input: &str) -> Self {
+        RemoteHost {
+            deadline,
+            host: GuardedNativeHost::for_mode(CompatMode::Native, false, &[input.to_owned()]),
+        }
+    }
+}
 
 impl Host for RemoteHost {
     fn supports_single_hop_fetch(&self) -> bool {
@@ -190,12 +199,23 @@ impl Host for RemoteHost {
     }
 
     fn fetch(&mut self, request: &FetchRequest<'_>) -> Result<FetchResponse> {
-        Context::check_deadline_at(Some(self.0))?;
-        let left = self.0.saturating_duration_since(Instant::now());
-        ConfiguredNativeHost::new(NetworkPolicy::Enabled).fetch(&FetchRequest {
-            timeout: Some(request.timeout.map_or(left, |limit| limit.min(left))),
-            ..*request
-        })
+        self.fetch_with_idle(request, Some(FetchRequest::DEFAULT_IDLE_TIMEOUT))
+    }
+
+    fn fetch_with_idle(
+        &mut self,
+        request: &FetchRequest<'_>,
+        idle_timeout: Option<std::time::Duration>,
+    ) -> Result<FetchResponse> {
+        Context::check_deadline_at(Some(self.deadline))?;
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        self.host.fetch_with_idle(
+            &FetchRequest {
+                timeout: Some(request.timeout.map_or(left, |limit| limit.min(left))),
+                ..*request
+            },
+            idle_timeout,
+        )
     }
 }
 
@@ -466,6 +486,22 @@ fn rows_dyn(w: &mut JsonWriter, rows: &mut dyn Iterator<Item = &Row>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_extract_refuses_private_and_metadata_addresses() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut host = RemoteHost::new(deadline, "https://example.org/page");
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:9/",
+        ] {
+            let error = host.fetch(&FetchRequest::new(url, &[])).unwrap_err();
+            assert!(
+                error.to_string().contains("not a public address"),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn llm_markdown_writer_produces_clean_markdown() {

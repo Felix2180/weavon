@@ -51,8 +51,19 @@ impl<'d> Layout<'d, '_> {
         g.height - g.top
     }
 
+    /// Returns the lowest position of the body: the bottom margin and the
+    /// note area of the page. A note keeps the bottom margin.
     pub(super) fn bottom(&self) -> f64 {
-        self.page_geom(self.page).bottom
+        let margin = self.page_geom(self.page).bottom;
+        if self.foot.in_note() {
+            margin
+        } else {
+            margin + self.foot.reserved(self.page)
+        }
+    }
+
+    fn bottom_of(&self, page: usize) -> f64 {
+        self.page_geom(page).bottom + self.foot.reserved(page)
     }
 
     pub(super) fn content_box(&self) -> (f64, f64) {
@@ -174,6 +185,7 @@ impl<'d> Layout<'d, '_> {
 
     pub(super) fn switch_pos(&mut self, pos: FlowPos) {
         let old = self.page;
+        self.leave_position(old);
         if let Some(p) = self.pages.get_mut(old) {
             self.tags.set_offset(&mut p.fg, pos.col_dx);
         }
@@ -258,6 +270,9 @@ impl<'d> Layout<'d, '_> {
     }
 
     pub(super) fn new_page(&mut self) -> Result<()> {
+        if self.foot.in_note() {
+            return Ok(());
+        }
         self.ctx.check_deadline()?;
         if self.columns_on && self.col + 1 < self.s.columns {
             return self.next_column();
@@ -267,7 +282,21 @@ impl<'d> Layout<'d, '_> {
 
     /// Advances directly to column 0 of the next physical page, finishing all
     /// columns on the current page (used by CSS `break-before: page|left|right`).
+    /// A page that continuing notes fill is passed.
     pub(super) fn new_physical_page(&mut self) -> Result<()> {
+        if self.foot.in_note() {
+            return Ok(());
+        }
+        loop {
+            let fresh = self.advance_page()?;
+            if !self.drain_notes(fresh)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Opens the next physical page and returns `true` when the page is new.
+    fn advance_page(&mut self) -> Result<bool> {
         self.ctx.check_deadline()?;
         let next = self.page + 1;
         if next >= self.pages.len() && self.pages.len() >= self.s.max_pages {
@@ -281,11 +310,13 @@ impl<'d> Layout<'d, '_> {
         }
         self.draw_outgoing_frames();
         let old = self.page;
+        self.leave_position(old);
         let (old_box_x, old_box_w) = self.content_box();
         if let Some(p) = self.pages.get_mut(old) {
             self.tags.set_offset(&mut p.fg, 0.0);
         }
-        if next >= self.pages.len() {
+        let fresh = next >= self.pages.len();
+        if fresh {
             self.pages.push(PageBuf::default());
         }
         self.switch_page(next);
@@ -297,7 +328,7 @@ impl<'d> Layout<'d, '_> {
         self.col_top = self.y;
         self.y -= self.outer_frame_pad.min(self.max_frame_pad());
         self.reopen_frames(old_box_x, old_box_w, new_box_x, new_box_w);
-        Ok(())
+        Ok(fresh)
     }
 
     /// Moves the flow to the top of the next column of the page. The new
@@ -306,6 +337,7 @@ impl<'d> Layout<'d, '_> {
     pub(super) fn next_column(&mut self) -> Result<()> {
         self.draw_outgoing_frames();
         let index = self.page_index();
+        self.leave_position(index);
         self.col += 1;
         let (box_x, w) = self.content_box();
         self.col_dx = self.col as f64 * (w + self.current_column_gap());
@@ -474,7 +506,7 @@ impl<'d> Layout<'d, '_> {
         let saved_dx = self.col_dx;
         let (start_box_x, start_box_w) = self.content_box_for(start_pos.page);
         let start_left = self.page_geom(start_pos.page).left;
-        let start_bottom = self.page_geom(start_pos.page).bottom;
+        let start_bottom = self.bottom_of(start_pos.page);
         self.switch_page(start_pos.page);
         self.col_dx = start_pos.col_dx;
         for (&frame, &prefix_pad) in outer_frames.iter().zip(&prefix_pads) {
@@ -519,7 +551,8 @@ impl<'d> Layout<'d, '_> {
                             shifted.w = shifted.w.min((box_right - shifted.x).max(1.0)).max(1.0);
                         }
                     }
-                    self.draw_frame(shifted, slot_top - prefix_pad, g.bottom + prefix_pad);
+                    let bottom = self.bottom_of(p);
+                    self.draw_frame(shifted, slot_top - prefix_pad, bottom + prefix_pad);
                 }
             }
         }

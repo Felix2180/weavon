@@ -12,13 +12,13 @@ use weavon_ast::callout::{CALLOUT_CLASS, Callout};
 use weavon_ast::{
     Attr, Block, Caption, Inline, ListAttributes, ListNumberDelim, ListNumberStyle, Text,
 };
-use weavon_core::{Extension, LogMessage, Result};
+use weavon_core::{Extension, FormatId, LogMessage, Result};
 use weavon_layout::{
     Doc, Parts, blankline, blanklines, chomp, cr, empty, hang, literal, nest, nowrap, prefixed,
     space, vcat,
 };
 
-use crate::inlines::{alt_inlines, attr_text, is_haskell_space, longest_run};
+use crate::inlines::{alt_inlines, is_haskell_space, longest_run};
 use crate::{Variant, W};
 use weavon_core::shared::stringify;
 
@@ -368,8 +368,11 @@ impl W<'_> {
     /// when the format drops the block.
     fn raw_body(&self, format: &str, text: &str) -> Option<RawBody> {
         let sanitized;
-        let text = if self.has(Extension::XMdxSafe) && matches!(format, "html" | "html4" | "html5")
-        {
+        let text = if self.has(Extension::XMdxSafe)
+            && matches!(
+                FormatId::from_name(format),
+                Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
+            ) {
             sanitized = crate::mdx::sanitize_html(text);
             sanitized.as_str()
         } else {
@@ -377,7 +380,10 @@ impl W<'_> {
         };
         let marked;
         let text = if self.has(Extension::MarkdownAttribute)
-            && matches!(format, "html" | "html4" | "html5")
+            && matches!(
+                FormatId::from_name(format),
+                Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
+            )
             && let Some(changed) = crate::html::mark_last_open_tag(text)
         {
             marked = changed;
@@ -385,16 +391,22 @@ impl W<'_> {
         } else {
             text
         };
-        if self.plain() && format == "plain" {
+        if self.plain() && format == FormatId::Plain {
             return Some(RawBody::Verbatim(prefixed("", literal(text))));
         }
         let own = !self.plain()
-            && (self.variant != Variant::Markua && format == "markdown"
+            && (self.variant != Variant::Markua && format == FormatId::Markdown
                 || self.variant == Variant::Markdown && format.starts_with("markdown")
                 || self.variant == Variant::Commonmark
-                    && matches!(format, "commonmark" | "gfm" | "commonmark_x"));
-        let html = matches!(format, "html" | "html4" | "html5");
-        let tex = matches!(format, "latex" | "tex");
+                    && matches!(
+                        FormatId::from_name(format),
+                        Some(FormatId::Commonmark | FormatId::Gfm | FormatId::CommonmarkX)
+                    ));
+        let html = matches!(
+            FormatId::from_name(format),
+            Some(FormatId::Html | FormatId::Html4 | FormatId::Html5)
+        );
+        let tex = format == FormatId::Latex || format == "tex";
         if self.variant == Variant::Commonmark {
             if html && self.dialect != crate::Dialect::Llm {
                 let text = mark_blank_lines(text);
@@ -490,7 +502,7 @@ impl W<'_> {
         let suffix = if self.has(Extension::MmdHeaderIdentifiers) && !shown.is_empty() {
             format!(" [{}]", attr.id)
         } else if attr_ext && !shown.is_empty() {
-            format!(" {}", attr_text(&shown))
+            format!(" {}", self.attr_text(&shown))
         } else {
             String::new()
         };
@@ -561,7 +573,7 @@ impl W<'_> {
         {
             attr.classes[0].clone()
         } else {
-            attr_text(&self.prefixed(attr))
+            self.attr_text(&self.prefixed(attr))
         };
         let open = if info.is_empty() {
             literal(fence.clone())

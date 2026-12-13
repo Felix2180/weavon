@@ -65,66 +65,6 @@ impl Fonts {
         extent
     }
 
-    /// Resolves a CSS `font-family` list to the first face of the first
-    /// name that matches a face after the core faces, or to `None` when no
-    /// name matches.
-    pub(in super::super) fn resolve_family(&self, names: &[String]) -> Option<usize> {
-        names.iter().find_map(|name| {
-            let key = normalize_font_key(name);
-            self.families
-                .iter()
-                .find(|(known, _)| *known == key)
-                .and_then(|(_, indexes)| indexes.first().copied())
-        })
-    }
-
-    /// Returns the face `index` when it is a face after the core faces.
-    pub(in super::super) fn family_face(&self, index: usize) -> Option<&Face> {
-        self.faces.get(index).filter(|_| index >= CORE_FACE_COUNT)
-    }
-
-    /// Returns the width of a text at size 1 in the face `index`, or the
-    /// width in `font` when the index is not a face after the core faces.
-    pub(in super::super) fn measure_face(
-        &mut self,
-        text: &str,
-        index: Option<usize>,
-        font: Font,
-    ) -> f64 {
-        match index.and_then(|index| self.family_face(index).map(|_| index)) {
-            Some(index) => self.measure_with_face(text, index),
-            None => self.measure(text, font),
-        }
-    }
-
-    /// [`Self::measure_face`] with the CJK-first stack for shared
-    /// punctuation. A `font-family` face has no CJK-first stack, so it
-    /// measures like [`Self::measure_face`].
-    pub(in super::super) fn measure_face_prefer_cjk(
-        &mut self,
-        text: &str,
-        index: Option<usize>,
-        font: Font,
-    ) -> f64 {
-        match index.and_then(|index| self.family_face(index).map(|_| index)) {
-            Some(index) => self.measure_with_face(text, index),
-            None => self.measure_prefer_cjk(text, font),
-        }
-    }
-
-    /// Returns the width of a text at size 1 in the face `index`, from the
-    /// same glyph placement as the drawing, so the width and the glyphs
-    /// agree.
-    pub(super) fn measure_with_face(&self, text: &str, index: usize) -> f64 {
-        let Some(face) = self.family_face(index) else {
-            return 0.0;
-        };
-        let mut stack = FontStack::new();
-        stack.push(Arc::clone(&face.data));
-        let (placed, _, _) = self.place_in(normalize_nfc(text), &stack, &[index], Direction::Ltr);
-        placed.iter().map(|glyph| glyph.advance + glyph.kern).sum()
-    }
-
     /// Returns the width of a text at size 1 shaped in the given direction.
     /// The call records no glyph use.
     pub(in super::super) fn measure_with_dir(&self, text: &str, font: Font, dir: Direction) -> f64 {
@@ -140,19 +80,19 @@ impl Fonts {
         {
             return adv;
         }
-        let slot = usize::from(font.cjk) * 8 + font.index();
-        if let Some(&width) = self.widths.get(slot).and_then(|cache| cache.get(text)) {
+        if let Some(&width) = self.widths.get(&font).and_then(|cache| cache.get(text)) {
             return width;
         }
         let width = self.extent(text, font).width;
-        if self.widths.len() <= slot {
-            self.widths.resize_with(slot + 1, HashMap::new);
+        if self.cached_widths >= MAX_CACHED_WIDTHS {
+            self.widths.clear();
+            self.cached_widths = 0;
         }
-        let cache = &mut self.widths[slot];
-        if cache.len() >= MAX_CACHED_WIDTHS {
-            cache.clear();
-        }
-        cache.insert(text.into(), width);
+        self.widths
+            .entry(font)
+            .or_default()
+            .insert(text.into(), width);
+        self.cached_widths += 1;
         width
     }
 
@@ -173,24 +113,7 @@ impl Fonts {
         dir: Direction,
         prefer_cjk: bool,
     ) -> Vec<GlyphRun> {
-        self.runs_in(text, font, dir, prefer_cjk, None)
-    }
-
-    /// [`Self::runs_with_cjk_pref`] with the face `family` when it is set,
-    /// which shapes the text with that face alone.
-    pub(super) fn runs_in(
-        &mut self,
-        text: &str,
-        font: Font,
-        dir: Direction,
-        prefer_cjk: bool,
-        family: Option<usize>,
-    ) -> Vec<GlyphRun> {
-        let chain = family.and_then(|index| self.family_chain(index));
-        let (placed, missing, norm) = match &chain {
-            Some((stack, order)) => self.place_in(normalize_nfc(text), stack, order, dir),
-            None => self.place_with_cjk_pref(text, font, dir, prefer_cjk),
-        };
+        let (placed, missing, norm) = self.place_with_cjk_pref(text, font, dir, prefer_cjk);
         for c in missing {
             if !c.is_control()
                 && !is_format(c)
@@ -294,32 +217,7 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
     ) {
-        self.show_inner(
-            out, text, None, font, size, color, at, dir, stretch, false, None,
-        );
-    }
-
-    /// Writes a text object like [`Fonts::show`] with the face `family` when
-    /// it is set, which shapes the text with that face alone.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one text object needs each value"
-    )]
-    pub(in super::super) fn show_in_family(
-        &mut self,
-        out: &mut String,
-        text: &str,
-        font: Font,
-        size: f64,
-        color: Rgb,
-        at: (f64, f64),
-        dir: Direction,
-        stretch: f64,
-        family: Option<usize>,
-    ) {
-        self.show_inner(
-            out, text, None, font, size, color, at, dir, stretch, false, family,
-        );
+        self.show_inner(out, text, None, font, size, color, at, dir, stretch, false);
     }
 
     /// Writes a text object like [`Fonts::show`], resolving shared CJK marks
@@ -339,9 +237,7 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
     ) {
-        self.show_inner(
-            out, text, None, font, size, color, at, dir, stretch, true, None,
-        );
+        self.show_inner(out, text, None, font, size, color, at, dir, stretch, true);
     }
 
     /// Writes a text object that renders `text` visually while wrapping each
@@ -375,7 +271,6 @@ impl Fonts {
             dir,
             stretch,
             false,
-            None,
         );
     }
 
@@ -395,9 +290,8 @@ impl Fonts {
         dir: Direction,
         stretch: f64,
         prefer_cjk: bool,
-        family: Option<usize>,
     ) {
-        let runs = self.runs_in(text, font, dir, prefer_cjk, family);
+        let runs = self.runs_with_cjk_pref(text, font, dir, prefer_cjk);
         if runs.is_empty() {
             return;
         }

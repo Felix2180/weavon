@@ -27,7 +27,7 @@ pub(super) struct Index {
 }
 
 impl Index {
-    pub fn new(text: &str, following: Option<char>) -> Self {
+    pub(super) fn new(text: &str, following: Option<char>) -> Self {
         let mut result = Self {
             markup: Vec::new(),
             quotes: Vec::new(),
@@ -173,7 +173,7 @@ impl Index {
         result
     }
 
-    pub fn find(&self, start: usize, pattern: &str) -> Option<usize> {
+    pub(super) fn find(&self, start: usize, pattern: &str) -> Option<usize> {
         let id = PATTERNS.iter().position(|p| *p == pattern)?;
         let positions = &self.matches[id];
         let mut cursor = self.offsets[id].get();
@@ -184,7 +184,7 @@ impl Index {
         positions.get(cursor.checked_sub(1)?).copied()
     }
 
-    pub fn link<'a>(
+    pub(super) fn link<'a>(
         &self,
         text: &'a str,
         start: usize,
@@ -219,7 +219,7 @@ impl Index {
         })
     }
 
-    pub fn next_match(&self, start: usize, pattern: &str) -> Option<usize> {
+    pub(super) fn next_match(&self, start: usize, pattern: &str) -> Option<usize> {
         let id = PATTERNS.iter().position(|p| *p == pattern)?;
         let positions = &self.matches[id];
         let offset = positions.partition_point(|&pos| pos >= start);
@@ -228,7 +228,7 @@ impl Index {
 
     /// Returns the end of the run of letters, digits, `-` and `_` at `start`.
     /// A start inside the last run gives the same end without a new scan.
-    pub fn word_end(&self, text: &str, start: usize) -> usize {
+    pub(super) fn word_end(&self, text: &str, start: usize) -> usize {
         let (first, end) = self.word.get();
         if first <= start && start <= end && end > first {
             return end;
@@ -242,7 +242,7 @@ impl Index {
     }
 
     /// Returns the end of the first `\\end{NAME}` after `pos`.
-    pub fn environment_end(&self, name: &str, pos: usize) -> Option<usize> {
+    pub(super) fn environment_end(&self, name: &str, pos: usize) -> Option<usize> {
         let ends = self
             .environment_ends
             .iter()
@@ -253,33 +253,38 @@ impl Index {
         ends.get(count.checked_sub(1)?).copied()
     }
 
-    pub fn citation(&self, pos: usize) -> Option<usize> {
+    pub(super) fn citation(&self, pos: usize) -> Option<usize> {
         lookup_pos(&self.citations, pos)
     }
 
-    pub fn code_end(&self, char: char, pos: usize, can_open: bool) -> Option<usize> {
+    pub(super) fn code_end(&self, char: char, pos: usize, can_open: bool) -> Option<usize> {
         (matches!(char, '=' | '~') && can_open)
             .then(|| self.markup(pos))
             .flatten()
     }
 
-    pub fn markup(&self, pos: usize) -> Option<usize> {
+    pub(super) fn markup(&self, pos: usize) -> Option<usize> {
         lookup_pos(&self.markup, pos)
     }
 
-    pub fn group(&self, pos: usize) -> Option<usize> {
+    pub(super) fn group(&self, pos: usize) -> Option<usize> {
         lookup_pos(&self.groups, pos)
     }
 
-    pub fn macro_end(&self, pos: usize) -> Option<usize> {
+    pub(super) fn macro_end(&self, pos: usize) -> Option<usize> {
         lookup_pos(&self.macros, pos)
     }
 
-    pub fn quote(&self, pos: usize) -> Option<usize> {
+    pub(super) fn quote(&self, pos: usize) -> Option<usize> {
         lookup_pos(&self.quotes, pos)
     }
 
-    pub fn script<'a>(&self, text: &'a str, pos: usize, setting: &str) -> Option<(usize, &'a str)> {
+    pub(super) fn script<'a>(
+        &self,
+        text: &'a str,
+        pos: usize,
+        setting: &str,
+    ) -> Option<(usize, &'a str)> {
         if setting == "nil" {
             return None;
         }
@@ -314,7 +319,7 @@ impl Index {
         })
     }
 
-    pub fn math<'a>(&self, text: &'a str, pos: usize) -> Option<(usize, &'a str, MathType)> {
+    pub(super) fn math<'a>(&self, text: &'a str, pos: usize) -> Option<(usize, &'a str, MathType)> {
         let tail = text.get(pos..)?;
         if tail.starts_with("$$") {
             let end = self.find(pos + 2, "$$")?;

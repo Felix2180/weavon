@@ -7,6 +7,9 @@
 #![forbid(unsafe_code)]
 
 mod data;
+mod paths;
+mod render;
+mod rows;
 mod template;
 
 use std::collections::HashMap;
@@ -23,9 +26,9 @@ use weavon::crossref::{CrossrefOptions, chapters_from_meta, resolve_crossrefs};
 use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::include::{IncludeOptions, expand_includes};
 use weavon::{
-    CompatMode, ConfiguredNativeHost, Context, Error, Extension, FormatSpec, NetworkPolicy,
-    PureHost, Reader, ReaderOptions, Result, Source, SourceMap, Sources, WriterOptions,
-    default_extensions, formats,
+    CompatMode, ConfiguredNativeHost, Context, Error, Extension, FormatId, FormatSpec,
+    GuardedNativeHost, NetworkPolicy, PureHost, Reader, ReaderOptions, Result, Source, SourceMap,
+    Sources, WriterOptions, default_extensions, formats,
 };
 use weavon_templates::Val;
 
@@ -34,12 +37,17 @@ use super::batch::{output_extension, resolve_real_path, write_bytes_atomic};
 use super::document::{note, write_output};
 use crate::convert::{decode, format_from_extension, native_format_spec};
 use data::{DataLoadOptions, MAX_DATA_FILE_BYTES, MergeRow, MergeValue, load_dataset};
+use paths::{
+    MAX_FILENAME_BYTES, approved_output_root, check_path_conflicts, commit_path_reservation,
+    is_protected_input, join_display_path, protected_inputs, validate_relative_filename,
+    verify_output_confinement,
+};
+use render::{RenderShared, compile_layout_template, render_rows};
+use rows::{dry_run_results, emit_summary, plan_rows};
 use template::{CompiledTemplate, Escape, MAX_RENDERED_BYTES, RowContext};
 
 /// Default maximum number of worker threads when `--jobs` is omitted.
 const MAX_DEFAULT_JOBS: usize = 8;
-/// Maximum byte length of a rendered `--filename` relative path.
-const MAX_FILENAME_BYTES: usize = 4_096;
 
 const OPTIONS: &str = "data data-format sheet range output-dir filename from to pdf-engine pdf-preset pdf-standard template css standalone strict jobs keep-going dry-run sandbox json";
 
@@ -68,63 +76,6 @@ struct MergeCli {
     sandbox: bool,
     json: bool,
 }
-
-/// Pre-validated execution plan for one dataset row.
-struct RowPlan {
-    index: usize,
-    relative: String,
-    display_path: String,
-    output_path: PathBuf,
-    target_format: String,
-    stem: String,
-}
-
-/// Planned row outcome before parallel rendering (`Failed` is only emitted
-/// under `--keep-going` so valid rows still render).
-enum PlannedRow {
-    Ready(RowPlan),
-    Failed {
-        index: usize,
-        relative: String,
-        display_path: String,
-        format: String,
-        error: String,
-    },
-}
-
-/// Outcome of rendering one dataset row.
-#[derive(Debug)]
-struct RowResult {
-    index: usize,
-    display_path: String,
-    relative: String,
-    format: String,
-    bytes: usize,
-    error: Option<String>,
-}
-
-/// Shared immutable inputs passed to worker threads.
-struct RenderShared<'a> {
-    template_name: &'a str,
-    compiled_doc: &'a CompiledTemplate,
-    defaults: Option<&'a MergeRow>,
-    approved_output_root: &'a Path,
-    from: Option<&'a str>,
-    pdf_engine: &'a str,
-    pdf_preset: Option<&'a str>,
-    pdf_standard: Option<&'a str>,
-    custom_layout_template: Option<&'a weavon_templates::Template>,
-    css: &'a [String],
-    standalone: bool,
-    strict: bool,
-    sandbox: bool,
-    offline: bool,
-    cache: &'a Arc<BatchCache>,
-}
-
-/// Sensitive metadata/variable keys that are never auto-populated from untrusted
-/// dataset rows when `--sandbox` is active.
-const SANDBOX_BLOCKED_ROW_KEYS: &str = "bibliography cjkmainfont csl css header-includes include-after-body include-before-body include-in-header mainfont monofont pdf-css pdf-max-pages reference-doc sansfont";
 
 #[inline(never)]
 pub(super) fn run(arguments: &[String]) -> Result<i32> {
@@ -170,20 +121,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         )));
     }
     let template_source = decode(template_path, &template_bytes, &mut load_ctx)?;
-    // `{{field}}` escapes the data for the format of the template, as the
-    // reader of each row finds it. Validate explicit `--from` eagerly so
-    // `--dry-run` also catches unknown readers and invalid extensions.
-    let template_format = match cli.from.as_deref() {
-        Some(spec) => {
-            let parsed = parse_format_spec(spec)?;
-            if formats::reader_with_mode(&parsed.name, CompatMode::Native).is_none() {
-                return Err(crate::unknown_reader_err(&parsed.name));
-            }
-            parsed.extensions_with_mode(CompatMode::Native)?;
-            parsed.name.to_string()
-        }
-        None => formats::native_input_format(template_path, template_source.as_bytes())?.to_owned(),
-    };
+    let template_format = template_format(&cli, template_path, &template_source)?;
     let compiled_doc = CompiledTemplate::compile(&template_source, template_path)?
         .with_escape(Escape::for_format(&template_format));
 
@@ -197,72 +135,10 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     let rows = &dataset.rows;
     let defaults = dataset.defaults.as_ref();
 
-    // Validate output directory path before any directory creation or file write.
-    let out_path_raw = Path::new(output_dir);
-    if let Ok(meta) = std::fs::metadata(out_path_raw)
-        && !meta.is_dir()
-    {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: --output-dir '{output_dir}' exists and is not a directory."
-        )));
-    }
-    let approved_output_root = resolve_real_path(out_path_raw)
-        .map_err(|err| weavon::error::io_error(output_dir, "canonicalize", &err))?;
-
-    let mut protected_inputs = Vec::new();
-    let input_sources = [template_path, data_path]
-        .into_iter()
-        .chain(cli.layout_template.as_deref())
-        .chain(cli.css.iter().map(String::as_str));
-    for src in input_sources {
-        if src != "-"
-            && !src.starts_with("http://")
-            && !src.starts_with("https://")
-            && let Ok(real) = resolve_real_path(Path::new(src))
-            && !protected_inputs.contains(&real)
-        {
-            protected_inputs.push(real);
-        }
-    }
-
-    // Validate explicit `--to` format and extensions early.
-    let explicit_to = match cli.to.as_deref() {
-        Some(raw) => {
-            let spec = parse_format_spec(raw)?;
-            validate_target_format(&spec.name, pdf_engine, cli.sandbox)?;
-            if spec.name != "pdf" {
-                spec.extensions_with_mode(CompatMode::Native)?;
-            }
-            Some(raw.to_owned())
-        }
-        None => None,
-    };
-
-    // Determine and compile the filename pattern.
-    let filename_pattern = match cli.filename.as_deref() {
-        Some(pattern) => {
-            if pattern.trim().is_empty() {
-                return Err(crate::opt_err(
-                    "weavon merge: --filename pattern must not be empty.",
-                ));
-            }
-            pattern.to_owned()
-        }
-        None => {
-            let ext = match explicit_to.as_deref() {
-                Some(raw) => {
-                    let spec = parse_format_spec(raw)?;
-                    if spec.name == "pdf" {
-                        "pdf".to_owned()
-                    } else {
-                        output_extension(&spec.name).to_owned()
-                    }
-                }
-                None => "html".to_owned(),
-            };
-            format!("row-{{{{@index}}}}.{ext}")
-        }
-    };
+    let approved_output_root = approved_output_root(output_dir)?;
+    let protected_inputs = protected_inputs(&cli, template_path, data_path);
+    let explicit_to = explicit_target(&cli, pdf_engine)?;
+    let filename_pattern = filename_pattern(&cli, explicit_to.as_deref())?;
     let compiled_filename = CompiledTemplate::compile(&filename_pattern, "--filename")?;
 
     // Plan and strictly validate EVERY output path BEFORE writing anything.
@@ -283,62 +159,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
     // In dry-run mode, also verify template rendering for every row without
     // creating any directories or writing any files.
     if cli.dry_run {
-        let mut dry_results = Vec::with_capacity(planned_rows.len());
-        for planned in &planned_rows {
-            match planned {
-                PlannedRow::Failed {
-                    index,
-                    relative,
-                    display_path,
-                    format,
-                    error,
-                } => {
-                    dry_results.push(RowResult {
-                        index: *index,
-                        display_path: display_path.clone(),
-                        relative: relative.clone(),
-                        format: format.clone(),
-                        bytes: 0,
-                        error: Some(error.clone()),
-                    });
-                }
-                PlannedRow::Ready(plan) => {
-                    let row = &rows[plan.index];
-                    let render_res = compiled_doc.render_tracking(
-                        RowContext {
-                            row,
-                            defaults,
-                            index: plan.index,
-                            total: rows.len(),
-                        },
-                        MAX_RENDERED_BYTES,
-                    );
-                    let checked = render_res.and_then(|(rendered, missing)| {
-                        handle_missing_placeholders(plan.index, &missing, cli.strict)?;
-                        Ok(rendered)
-                    });
-                    match checked {
-                        Ok(rendered) => dry_results.push(RowResult {
-                            index: plan.index,
-                            display_path: plan.display_path.clone(),
-                            relative: plan.relative.clone(),
-                            format: plan.target_format.clone(),
-                            bytes: rendered.len(),
-                            error: None,
-                        }),
-                        Err(err) if cli.keep_going => dry_results.push(RowResult {
-                            index: plan.index,
-                            display_path: plan.display_path.clone(),
-                            relative: plan.relative.clone(),
-                            format: plan.target_format.clone(),
-                            bytes: 0,
-                            error: Some(err.to_string()),
-                        }),
-                        Err(err) => return Err(err),
-                    }
-                }
-            }
-        }
+        let dry_results = dry_run_results(&planned_rows, rows, defaults, &compiled_doc, &cli)?;
         return emit_summary(
             &dry_results,
             planned_rows.len(),
@@ -349,41 +170,11 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         );
     }
 
-    // Pre-compile optional custom layout template once for all workers.
-    let custom_layout_template = match cli.layout_template.as_deref() {
-        Some(path) => {
-            let bytes = read_local_file(
-                path,
-                usize::try_from(load_ctx.limits.max_input_size).unwrap_or(usize::MAX),
-                &mut load_ctx,
-            )?;
-            crate::convert::check_utf8(path, &bytes)?;
-            let text = String::from_utf8_lossy(&crate::convert::clean_template(bytes)).into_owned();
-            let mut no_partials = |partial: &str| -> Result<String> {
-                let data_key = format!(
-                    "templates/{}",
-                    partial.rsplit('/').next().unwrap_or(partial)
-                );
-                weavon_data::data_file(&data_key)
-                    .map(|b| String::from_utf8_lossy(b).into_owned())
-                    .ok_or_else(|| crate::data_file_err(&data_key))
-            };
-            let compiled = weavon_templates::Template::compile(
-                path,
-                &text,
-                crate::CLI_MAX_NESTING_DEPTH,
-                &mut no_partials,
-            )
-            .map_err(|err| match err {
-                weavon_templates::CompileError::Partial(inner) => inner,
-                other => {
-                    crate::parse_err_fmt(format_args!("weavon merge: template '{path}': {other}"))
-                }
-            })?;
-            Some(compiled)
-        }
-        None => None,
-    };
+    let custom_layout_template = cli
+        .layout_template
+        .as_deref()
+        .map(|path| compile_layout_template(path, &mut load_ctx))
+        .transpose()?;
 
     std::fs::create_dir_all(&approved_output_root).map_err(|err| {
         weavon::error::io_error(
@@ -393,11 +184,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         )
     })?;
 
-    let offline = crate::native::offline_env_enabled(
-        std::env::var(crate::native::OFFLINE_VARIABLE)
-            .ok()
-            .as_deref(),
-    );
+    let offline = crate::native::offline_from_env();
     let cache = BatchCache::new();
     let shared = RenderShared {
         template_name: template_path,
@@ -417,113 +204,7 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         cache: &cache,
     };
 
-    let worker_count = cli
-        .jobs
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map_or(1, std::num::NonZeroUsize::get)
-                .min(MAX_DEFAULT_JOBS)
-        })
-        .clamp(1, planned_rows.len().max(1));
-
-    let next_index = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
-    let slots: Vec<Mutex<Option<RowResult>>> =
-        planned_rows.iter().map(|_| Mutex::new(None)).collect();
-
-    let run_worker = || {
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let idx = next_index.fetch_add(1, Ordering::Relaxed);
-            let Some(planned) = planned_rows.get(idx) else {
-                return;
-            };
-            let row_result = match planned {
-                PlannedRow::Failed {
-                    index,
-                    relative,
-                    display_path,
-                    format,
-                    error,
-                } => RowResult {
-                    index: *index,
-                    display_path: display_path.clone(),
-                    relative: relative.clone(),
-                    format: format.clone(),
-                    bytes: 0,
-                    error: Some(error.clone()),
-                },
-                PlannedRow::Ready(plan) => {
-                    let Some(row) = rows.get(plan.index) else {
-                        return;
-                    };
-                    let outcome = render_and_write_row(plan, row, rows.len(), &shared);
-                    match outcome {
-                        Ok(written_bytes) => RowResult {
-                            index: plan.index,
-                            display_path: plan.display_path.clone(),
-                            relative: plan.relative.clone(),
-                            format: plan.target_format.clone(),
-                            bytes: written_bytes,
-                            error: None,
-                        },
-                        Err(err) => {
-                            if !cli.keep_going {
-                                stop.store(true, Ordering::Relaxed);
-                            }
-                            RowResult {
-                                index: plan.index,
-                                display_path: plan.display_path.clone(),
-                                relative: plan.relative.clone(),
-                                format: plan.target_format.clone(),
-                                bytes: 0,
-                                error: Some(err.to_string()),
-                            }
-                        }
-                    }
-                }
-            };
-            if let Ok(mut guard) = slots[idx].lock() {
-                *guard = Some(row_result);
-            }
-        }
-    };
-
-    let mut worker_panicked = false;
-    if worker_count == 1 {
-        run_worker();
-    } else {
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(worker_count);
-            for _ in 0..worker_count {
-                if let Ok(handle) = std::thread::Builder::new()
-                    .stack_size(crate::CONVERSION_STACK_BYTES)
-                    .spawn_scoped(scope, run_worker)
-                {
-                    handles.push(handle);
-                }
-            }
-            if handles.is_empty() {
-                run_worker();
-            } else {
-                for handle in handles {
-                    if handle.join().is_err() {
-                        worker_panicked = true;
-                    }
-                }
-            }
-        });
-    }
-
-    let results = collect_worker_results(
-        &planned_rows,
-        slots,
-        stop.load(Ordering::Relaxed),
-        worker_panicked,
-    );
-
+    let results = render_rows(&planned_rows, rows, &shared, cli.jobs, cli.keep_going);
     emit_summary(
         &results,
         planned_rows.len(),
@@ -532,6 +213,67 @@ pub(super) fn run(arguments: &[String]) -> Result<i32> {
         cli.json,
         started,
     )
+}
+
+/// `{{field}}` escapes the data for the format of the template, as the
+/// reader of each row finds it. An explicit `--from` is checked first, so
+/// `--dry-run` also finds an unknown reader or an invalid extension.
+fn template_format(cli: &MergeCli, template_path: &str, template_source: &str) -> Result<String> {
+    Ok(match cli.from.as_deref() {
+        Some(spec) => {
+            let parsed = parse_format_spec(spec)?;
+            if formats::reader_with_mode(&parsed.name, CompatMode::Native).is_none() {
+                return Err(crate::unknown_reader_err(&parsed.name));
+            }
+            parsed.extensions_with_mode(CompatMode::Native)?;
+            parsed.name.to_string()
+        }
+        None => formats::native_input_format(template_path, template_source.as_bytes())?.to_owned(),
+    })
+}
+
+/// The `--to` format, checked with its extensions before any row is planned.
+fn explicit_target(cli: &MergeCli, pdf_engine: &str) -> Result<Option<String>> {
+    Ok(match cli.to.as_deref() {
+        Some(raw) => {
+            let spec = parse_format_spec(raw)?;
+            validate_target_format(&spec.name, pdf_engine, cli.sandbox)?;
+            if spec.name != FormatId::Pdf {
+                spec.extensions_with_mode(CompatMode::Native)?;
+            }
+            Some(raw.to_owned())
+        }
+        None => None,
+    })
+}
+
+/// The `--filename` pattern, or `row-{{@index}}` with the extension of the
+/// output format.
+fn filename_pattern(cli: &MergeCli, explicit_to: Option<&str>) -> Result<String> {
+    Ok(match cli.filename.as_deref() {
+        Some(pattern) => {
+            if pattern.trim().is_empty() {
+                return Err(crate::opt_err(
+                    "weavon merge: --filename pattern must not be empty.",
+                ));
+            }
+            pattern.to_owned()
+        }
+        None => {
+            let ext = match explicit_to {
+                Some(raw) => {
+                    let spec = parse_format_spec(raw)?;
+                    if spec.name == FormatId::Pdf {
+                        "pdf".to_owned()
+                    } else {
+                        output_extension(&spec.name).to_owned()
+                    }
+                }
+                None => "html".to_owned(),
+            };
+            format!("row-{{{{@index}}}}.{ext}")
+        }
+    })
 }
 
 fn parse_args(arguments: &[String]) -> Result<MergeCli> {
@@ -641,7 +383,7 @@ fn parse_format_spec(spec: &str) -> Result<FormatSpec> {
 }
 
 fn validate_target_format(format_name: &str, pdf_engine: &str, sandbox: bool) -> Result<()> {
-    if format_name == "pdf" {
+    if format_name == FormatId::Pdf {
         if pdf_engine == weavon_pdf::EMBEDDED_ENGINE {
             return Ok(());
         }
@@ -659,877 +401,53 @@ fn validate_target_format(format_name: &str, pdf_engine: &str, sandbox: bool) ->
     Ok(())
 }
 
-fn is_protected_input(path: &Path, protected_inputs: &[PathBuf]) -> bool {
-    if protected_inputs.iter().any(|p| p == path) {
-        return true;
-    }
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let folded = path.to_string_lossy().to_lowercase();
-        if protected_inputs
-            .iter()
-            .any(|input| input.to_string_lossy().to_lowercase() == folded)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Checks for exact or case-folded file-vs-directory prefix conflicts (such as
-/// `a` and `a/b`) and updates `seen_files` and `seen_dirs`.
-fn check_path_conflicts(
-    key: &str,
-    rel_display: &str,
-    index: usize,
-    seen_files: &HashMap<String, usize>,
-    seen_dirs: &HashMap<String, usize>,
-    case_insensitive: bool,
-) -> Result<()> {
-    let suffix = if case_insensitive {
-        " on case-insensitive filesystem"
-    } else {
-        ""
-    };
-    if let Some(&prev_idx) = seen_files.get(key) {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: colliding output filename '{rel_display}' for rows {} and {}{suffix}; include a unique field or {{{{@index}}}} in --filename.",
-            prev_idx + 1,
-            index + 1
-        )));
-    }
-    if let Some(&prev_idx) = seen_dirs.get(key) {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: output filename '{rel_display}' for row {} conflicts with directory prefix of row {}{suffix}.",
-            index + 1,
-            prev_idx + 1
-        )));
-    }
-    for (slash_pos, _) in key.match_indices('/') {
-        let dir_prefix = &key[..slash_pos];
-        if let Some(&prev_idx) = seen_files.get(dir_prefix) {
-            return Err(crate::opt_err_fmt(format_args!(
-                "weavon merge: output filename '{rel_display}' for row {} conflicts with file path '{dir_prefix}' of row {}{suffix}.",
-                index + 1,
-                prev_idx + 1
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn commit_path_reservation(
-    key: &str,
-    index: usize,
-    seen_files: &mut HashMap<String, usize>,
-    seen_dirs: &mut HashMap<String, usize>,
-) {
-    for (slash_pos, _) in key.match_indices('/') {
-        let dir_prefix = &key[..slash_pos];
-        seen_dirs.entry(dir_prefix.to_owned()).or_insert(index);
-    }
-    seen_files.insert(key.to_owned(), index);
-}
-
-fn handle_missing_placeholders(row_index: usize, missing: &[String], strict: bool) -> Result<()> {
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let joined = missing.join(", ");
-    if strict {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: undefined placeholder(s): {joined}.",
-            row_index + 1
-        )));
-    }
-    note(&format!(
-        "[WARNING] weavon merge: row {}: undefined placeholder(s): {joined}",
-        row_index + 1
-    ));
-    Ok(())
-}
-
 fn format_family(name: &str) -> &str {
-    match name {
-        "html" | "html4" | "html5" | "chunkedhtml" | "revealjs" | "s5" | "slidy" | "slideous"
-        | "dzslides" => "html",
-        "markdown" | "markdown_strict" | "markdown_phpextra" | "markdown_github"
-        | "markdown_mmd" | "gfm" | "commonmark" | "commonmark_x" | "llm-markdown" | "mkdocs-md"
-        | "hugo-md" | "starlight-md" | "myst-md" | "markua" => "markdown",
-        "epub" | "epub2" | "epub3" => "epub",
-        "latex" | "beamer" => "latex",
-        "asciidoc" | "asciidoctor" | "asciidoc_legacy" => "asciidoc",
-        "docbook" | "docbook4" | "docbook5" => "docbook",
-        "jats" | "jats_archiving" | "jats_articleauthoring" | "jats_publishing" => "jats",
-        other => other,
+    match FormatId::from_name(name) {
+        Some(
+            FormatId::Html
+            | FormatId::Html4
+            | FormatId::Html5
+            | FormatId::Chunkedhtml
+            | FormatId::Revealjs
+            | FormatId::S5
+            | FormatId::Slidy
+            | FormatId::Slideous
+            | FormatId::Dzslides,
+        ) => "html",
+        Some(
+            FormatId::Markdown
+            | FormatId::MarkdownStrict
+            | FormatId::MarkdownPhpextra
+            | FormatId::MarkdownGithub
+            | FormatId::MarkdownMmd
+            | FormatId::Gfm
+            | FormatId::Commonmark
+            | FormatId::CommonmarkX
+            | FormatId::LlmMarkdown
+            | FormatId::MkdocsMd
+            | FormatId::HugoMd
+            | FormatId::StarlightMd
+            | FormatId::MystMd
+            | FormatId::Markua,
+        ) => "markdown",
+        Some(FormatId::Epub | FormatId::Epub2 | FormatId::Epub3) => "epub",
+        Some(FormatId::Latex | FormatId::Beamer) => "latex",
+        Some(FormatId::Asciidoc | FormatId::Asciidoctor | FormatId::AsciidocLegacy) => "asciidoc",
+        Some(FormatId::Docbook | FormatId::Docbook4 | FormatId::Docbook5) => "docbook",
+        Some(
+            FormatId::Jats
+            | FormatId::JatsArchiving
+            | FormatId::JatsArticleauthoring
+            | FormatId::JatsPublishing,
+        ) => "jats",
+        _ => name,
     }
-}
-
-/// Renders and validates all output paths, preventing path traversal, symlink
-/// escapes, input overwrites, file-vs-directory conflicts, and filename
-/// collisions across rows.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "row planning validates rows, defaults, filename template, root paths, protected inputs, and target options"
-)]
-fn plan_rows(
-    rows: &[MergeRow],
-    defaults: Option<&MergeRow>,
-    compiled_filename: &CompiledTemplate,
-    output_dir_display: &str,
-    approved_output_root: &Path,
-    protected_inputs: &[PathBuf],
-    explicit_to: Option<&str>,
-    pdf_engine: &str,
-    sandbox: bool,
-    strict: bool,
-    keep_going: bool,
-) -> Result<Vec<PlannedRow>> {
-    let mut plans = Vec::with_capacity(rows.len());
-    let mut seen_real: HashMap<String, usize> = HashMap::with_capacity(rows.len());
-    let mut seen_files: HashMap<String, usize> = HashMap::with_capacity(rows.len());
-    let mut seen_dirs: HashMap<String, usize> = HashMap::new();
-    let mut seen_ci_files: HashMap<String, usize> = HashMap::with_capacity(rows.len());
-    let mut seen_ci_dirs: HashMap<String, usize> = HashMap::new();
-    let mut warned_ext_conflict = false;
-
-    for (index, row) in rows.iter().enumerate() {
-        let planned = (|| -> Result<RowPlan> {
-            let (raw_rel, missing) = compiled_filename.render_tracking(
-                RowContext {
-                    row,
-                    defaults,
-                    index,
-                    total: rows.len(),
-                },
-                MAX_FILENAME_BYTES,
-            )?;
-            handle_missing_placeholders(index, &missing, strict)?;
-            let rel = validate_relative_filename(&raw_rel, index)?;
-            let real = verify_output_confinement(approved_output_root, &rel, index)?;
-
-            if is_protected_input(&real, protected_inputs) {
-                return Err(crate::opt_err_fmt(format_args!(
-                    "weavon merge: row {}: rendered filename '{rel}' would overwrite an input file.",
-                    index + 1
-                )));
-            }
-            let real_key = real.to_string_lossy().into_owned();
-            if let Some(&prev_idx) = seen_real.get(&real_key) {
-                return Err(crate::opt_err_fmt(format_args!(
-                    "weavon merge: duplicate output filename '{rel}' for rows {} and {}; include a unique field or {{{{@index}}}} in --filename.",
-                    prev_idx + 1,
-                    index + 1
-                )));
-            }
-            check_path_conflicts(&rel, &rel, index, &seen_files, &seen_dirs, false)?;
-
-            #[cfg(any(target_os = "macos", windows))]
-            let folded = {
-                let folded = rel.to_lowercase();
-                check_path_conflicts(&folded, &rel, index, &seen_ci_files, &seen_ci_dirs, true)?;
-                folded
-            };
-            #[cfg(not(any(target_os = "macos", windows)))]
-            let _ = (&mut seen_ci_files, &mut seen_ci_dirs);
-
-            let target_format = match explicit_to {
-                Some(fmt) => fmt.to_owned(),
-                None => format_from_extension(&rel).unwrap_or("html").to_owned(),
-            };
-            let target_spec = parse_format_spec(&target_format)?;
-            validate_target_format(&target_spec.name, pdf_engine, sandbox)?;
-
-            // All path, collision, and target validations succeeded: commit reservations.
-            commit_path_reservation(&rel, index, &mut seen_files, &mut seen_dirs);
-            #[cfg(any(target_os = "macos", windows))]
-            commit_path_reservation(&folded, index, &mut seen_ci_files, &mut seen_ci_dirs);
-            seen_real.insert(real_key, index);
-
-            if let Some(fmt) = explicit_to
-                && !warned_ext_conflict
-                && let Some(ext_fmt) = format_from_extension(&rel)
-                && format_family(ext_fmt) != format_family(&target_spec.name)
-            {
-                warned_ext_conflict = true;
-                note(&format!(
-                    "[WARNING] weavon merge: --to {fmt} conflicts with filename extension of '{rel}' (expected '{ext_fmt}')."
-                ));
-            }
-
-            let display_path = join_display_path(output_dir_display, &rel);
-            let stem = Path::new(&rel)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("document")
-                .to_owned();
-
-            Ok(RowPlan {
-                index,
-                relative: rel,
-                display_path,
-                output_path: real,
-                target_format,
-                stem,
-            })
-        })();
-
-        match planned {
-            Ok(plan) => plans.push(PlannedRow::Ready(plan)),
-            Err(err) if keep_going => plans.push(PlannedRow::Failed {
-                index,
-                relative: format!("row-{}", index + 1),
-                display_path: join_display_path(output_dir_display, &format!("row-{}", index + 1)),
-                format: explicit_to.unwrap_or("unknown").to_owned(),
-                error: err.to_string(),
-            }),
-            Err(err) => return Err(err),
-        }
-    }
-
-    Ok(plans)
-}
-
-/// Strictly validates a rendered relative filename to prevent path traversal,
-/// absolute paths, drive prefixes, backslashes, NUL bytes, and control chars.
-pub(super) fn validate_relative_filename(raw: &str, row_index: usize) -> Result<String> {
-    if raw.is_empty() || raw.trim().is_empty() {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: rendered --filename is empty.",
-            row_index + 1
-        )));
-    }
-    if raw.bytes().any(|b| b == 0) || raw.chars().any(char::is_control) {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: rendered filename contains NUL or control characters.",
-            row_index + 1
-        )));
-    }
-    if raw.starts_with('/') || raw.starts_with('\\') || raw.contains('\\') {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: rendered filename '{raw}' must be a relative path inside --output-dir without leading '/' or '\\'.",
-            row_index + 1
-        )));
-    }
-
-    let mut segments = Vec::new();
-    let split_segments: Vec<&str> = raw.split('/').collect();
-    let last_idx = split_segments.len().saturating_sub(1);
-    for (seg_idx, segment) in split_segments.into_iter().enumerate() {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(crate::opt_err_fmt(format_args!(
-                "weavon merge: row {}: rendered filename '{raw}' contains disallowed path segment '{segment}'.",
-                row_index + 1
-            )));
-        }
-        if seg_idx == 0 && segment.contains(':') {
-            return Err(crate::opt_err_fmt(format_args!(
-                "weavon merge: row {}: rendered filename '{raw}' contains a drive or colon prefix.",
-                row_index + 1
-            )));
-        }
-        if seg_idx == last_idx
-            && (segment.starts_with('.')
-                || segment.trim().starts_with('.')
-                || segment.ends_with('.'))
-        {
-            return Err(crate::opt_err_fmt(format_args!(
-                "weavon merge: row {}: rendered filename '{raw}' has an empty stem or hidden dotfile name.",
-                row_index + 1
-            )));
-        }
-        segments.push(segment);
-    }
-
-    let normalized = segments.join("/");
-    let path = Path::new(&normalized);
-    if path.is_absolute()
-        || !path
-            .components()
-            .all(|comp| matches!(comp, Component::Normal(_)))
-    {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: rendered filename '{raw}' escapes --output-dir.",
-            row_index + 1
-        )));
-    }
-    Ok(normalized)
-}
-
-/// Checks every path component under `root` for symlinks or directory conflicts.
-fn reject_symlink_escape(root: &Path, relative: &str, row_index: usize) -> Result<()> {
-    let mut cursor = root.to_path_buf();
-    let parts: Vec<&str> = relative.split('/').collect();
-    for (idx, part) in parts.iter().enumerate() {
-        cursor.push(part);
-        let is_last = idx + 1 == parts.len();
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(crate::opt_err_fmt(format_args!(
-                        "weavon merge: row {}: output path '{relative}' traverses or targets symbolic link '{}'.",
-                        row_index + 1,
-                        cursor.display()
-                    )));
-                }
-                if is_last && meta.is_dir() {
-                    return Err(crate::opt_err_fmt(format_args!(
-                        "weavon merge: row {}: output path '{relative}' targets an existing directory.",
-                        row_index + 1
-                    )));
-                }
-                if !is_last && !meta.is_dir() {
-                    return Err(crate::opt_err_fmt(format_args!(
-                        "weavon merge: row {}: output path '{relative}' has non-directory ancestor '{}'.",
-                        row_index + 1,
-                        cursor.display()
-                    )));
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
-            Err(_) => break,
-        }
-    }
-    Ok(())
-}
-
-/// Verifies that `relative` under `approved_output_root` contains no symlinks
-/// or file/directory conflicts and that both the target path and its parent
-/// directory stay strictly confined inside `approved_output_root`.
-fn verify_output_confinement(
-    approved_output_root: &Path,
-    relative: &str,
-    row_index: usize,
-) -> Result<PathBuf> {
-    reject_symlink_escape(approved_output_root, relative, row_index)?;
-    let candidate = approved_output_root.join(relative);
-    let real = resolve_real_path(&candidate)
-        .map_err(|err| weavon::error::io_error(relative, "canonicalize", &err))?;
-    if !real.starts_with(approved_output_root)
-        || real == approved_output_root
-        || real
-            .parent()
-            .is_none_or(|parent| !parent.starts_with(approved_output_root))
-    {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: rendered filename '{relative}' escapes output directory '{}'.",
-            row_index + 1,
-            approved_output_root.display()
-        )));
-    }
-    Ok(real)
-}
-
-fn join_display_path(dir: &str, rel: &str) -> String {
-    let trimmed = dir.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() || trimmed == "." {
-        rel.to_owned()
-    } else {
-        weavon_data::concat3(trimmed, "/", rel)
-    }
-}
-
-fn render_and_write_row(
-    plan: &RowPlan,
-    row: &MergeRow,
-    total: usize,
-    shared: &RenderShared<'_>,
-) -> Result<usize> {
-    let (rendered_source, missing) = shared.compiled_doc.render_tracking(
-        RowContext {
-            row,
-            defaults: shared.defaults,
-            index: plan.index,
-            total,
-        },
-        MAX_RENDERED_BYTES,
-    )?;
-    handle_missing_placeholders(plan.index, &missing, shared.strict)?;
-
-    let mut ctx = make_worker_context(shared.sandbox, shared.offline, shared.cache);
-
-    // Determine and run input reader.
-    let from_raw = match shared.from {
-        Some(spec) => spec.to_owned(),
-        None => formats::native_input_format(shared.template_name, rendered_source.as_bytes())?
-            .to_owned(),
-    };
-    let from_spec = parse_format_spec(&from_raw)?;
-    let reader_extensions = from_spec.extensions_with_mode(CompatMode::Native)?;
-    let reader = formats::reader_with_mode(&from_spec.name, CompatMode::Native)
-        .ok_or_else(|| crate::unknown_reader_err(&from_spec.name))?;
-    let mut reader_options = ReaderOptions::default();
-    reader_options.extensions = reader_extensions;
-    reader_options.native_features = true;
-    if shared.sandbox {
-        reader_options.extensions.disable(Extension::XInclude);
-    }
-
-    let mut doc = match reader {
-        Reader::Text(text_reader) => {
-            let sources = Sources(vec![Source {
-                name: shared.template_name.into(),
-                text: rendered_source.as_str().into(),
-            }]);
-            *ctx.source_map_mut() = SourceMap::from_sources(&sources);
-            text_reader.read(&sources, &reader_options, &mut ctx)?
-        }
-        Reader::Binary(bin_reader) => {
-            bin_reader.read(rendered_source.as_bytes(), &reader_options, &mut ctx)?
-        }
-    };
-
-    if !shared.sandbox && reader_options.extensions.contains(Extension::XInclude) {
-        let include = IncludeOptions {
-            source_file: (shared.template_name != "-").then(|| shared.template_name.to_owned()),
-            reader_options: reader_options.clone(),
-            ..IncludeOptions::default()
-        };
-        expand_includes(&mut doc, &include, &mut ctx)?;
-    }
-    if reader_options.extensions.contains(Extension::XCrossref) {
-        let crossref = CrossrefOptions {
-            chapters: chapters_from_meta(&doc.meta),
-            ..CrossrefOptions::default()
-        };
-        resolve_crossrefs(&mut doc, &crossref, &mut ctx)?;
-    }
-
-    let target_spec = parse_format_spec(&plan.target_format)?;
-    if let Some(diag_out) = DiagramOutput::for_writer(&target_spec.name) {
-        let diag_opts = DiagramOptions {
-            output: diag_out,
-            ..DiagramOptions::default()
-        };
-        expand_diagrams(&mut doc, &diag_opts, &mut ctx)?;
-    }
-
-    // Expose top-level row scalar fields (plus shared wrapper defaults) as
-    // document metadata and template variables without clobbering explicit
-    // document front matter.
-    let mut row_vars = weavon_templates::Context::new();
-    apply_row_metadata_and_variables(
-        &mut doc,
-        &mut row_vars,
-        row,
-        shared.defaults,
-        shared.sandbox,
-    );
-
-    let bytes = write_target_document(&doc, &target_spec, &plan.stem, row_vars, shared, &mut ctx)?;
-
-    // Defense-in-depth: re-verify parent directory and target confinement right
-    // before creating missing subdirectories and writing atomically.
-    let target_path =
-        verify_output_confinement(shared.approved_output_root, &plan.relative, plan.index)?;
-    if let Some(parent) = target_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            weavon::error::io_error(&parent.to_string_lossy(), "createDirectory", &err)
-        })?;
-    }
-    let target_path =
-        verify_output_confinement(shared.approved_output_root, &plan.relative, plan.index)?;
-    if target_path != plan.output_path {
-        return Err(crate::opt_err_fmt(format_args!(
-            "weavon merge: row {}: output path '{}' changed during execution.",
-            plan.index + 1,
-            plan.relative
-        )));
-    }
-    write_bytes_atomic(&target_path, &bytes)?;
-    Ok(bytes.len())
-}
-
-fn make_worker_context(sandbox: bool, offline: bool, cache: &Arc<BatchCache>) -> Context {
-    let mut ctx = if sandbox {
-        Context::new(Box::new(PureHost::sandboxed()))
-    } else {
-        let network = NetworkPolicy::for_mode(CompatMode::Native, offline);
-        let host = CachedHost::new(ConfiguredNativeHost::new(network), Arc::clone(cache));
-        Context::new(Box::new(host))
-    };
-    ctx.set_compat_mode(CompatMode::Native);
-    ctx.limits.max_nesting_depth = crate::CLI_MAX_NESTING_DEPTH;
-    ctx
-}
-
-fn apply_field_metadata_and_variable(
-    doc: &mut Pandoc,
-    variables: &mut weavon_templates::Context,
-    key: &str,
-    value: &MergeValue,
-    sandbox: bool,
-) {
-    if key.is_empty() {
-        return;
-    }
-    if sandbox
-        && SANDBOX_BLOCKED_ROW_KEYS
-            .split_ascii_whitespace()
-            .any(|blocked| key.eq_ignore_ascii_case(blocked))
-    {
-        return;
-    }
-    // Keep explicit YAML front-matter metadata intact if the rendered
-    // document already defined this key.
-    if doc.meta.get(key).is_some() {
-        return;
-    }
-    match value {
-        MergeValue::Bool(b) => {
-            doc.meta.insert(key, MetaValue::MetaBool(*b));
-            variables.insert(key, Val::Bool(*b));
-        }
-        MergeValue::String(s) | MergeValue::Number(s) if !s.is_empty() => {
-            doc.meta
-                .insert(key, MetaValue::MetaString(s.as_str().into()));
-            variables.insert(key, Val::text(s.as_str()));
-        }
-        _ => {}
-    }
-}
-
-fn apply_row_metadata_and_variables(
-    doc: &mut Pandoc,
-    variables: &mut weavon_templates::Context,
-    row: &MergeRow,
-    defaults: Option<&MergeRow>,
-    sandbox: bool,
-) {
-    for (key, value) in row {
-        apply_field_metadata_and_variable(doc, variables, key, value, sandbox);
-    }
-    if let Some(defs) = defaults {
-        for (key, value) in defs {
-            if !row.contains_key(key) {
-                apply_field_metadata_and_variable(doc, variables, key, value, sandbox);
-            }
-        }
-    }
-}
-
-fn write_target_document(
-    doc: &Pandoc,
-    target_spec: &FormatSpec,
-    stem: &str,
-    row_vars: weavon_templates::Context,
-    shared: &RenderShared<'_>,
-    ctx: &mut Context,
-) -> Result<Vec<u8>> {
-    let mut row_vars = row_vars;
-    // The default templates write `<meta name="generator" content="pandoc
-    // $pandoc-version$">`, as a conversion of the command line does.
-    if row_vars.get("pandoc-version").is_none() {
-        row_vars.insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
-    }
-    if target_spec.name == "pdf" {
-        return write_pdf_document(doc, row_vars, shared, ctx);
-    }
-
-    let writer = formats::writer_with_mode(&target_spec.name, CompatMode::Native)
-        .ok_or_else(|| crate::unknown_writer_err(&target_spec.name))?;
-    let mut opts = WriterOptions::default();
-    opts.native_features = true;
-    opts.extensions = target_spec.extensions_with_mode(CompatMode::Native)?;
-    opts.variables = row_vars;
-
-    let is_html = matches!(target_spec.name.as_str(), "html" | "html5" | "html4");
-    let is_epub = matches!(target_spec.name.as_str(), "epub" | "epub2" | "epub3");
-    let wants_standalone = shared.standalone || shared.custom_layout_template.is_some() || is_epub;
-
-    if let Some(custom) = shared.custom_layout_template {
-        opts.template = Some(custom.clone());
-    } else if wants_standalone && writer.renders_template() {
-        let tpl_fmt = crate::template::default_template_format(&target_spec.name);
-        if weavon_data::default_template(tpl_fmt).is_some() {
-            opts.template = Some(load_cached_default_template(
-                tpl_fmt,
-                shared.cache,
-                ctx.limits.max_nesting_depth,
-            )?);
-        }
-    }
-
-    if is_html
-        && opts.template.is_some()
-        && doc.meta.get("title").is_none()
-        && doc.meta.get("pagetitle").is_none()
-        && opts.variables.get("pagetitle").is_none()
-    {
-        opts.variables.insert("pagetitle", Val::text(stem));
-    }
-
-    if !shared.css.is_empty() {
-        let list = shared.css.iter().map(|c| Val::text(c.as_str())).collect();
-        opts.variables.insert("css", Val::List(list));
-    }
-
-    Ok(writer.write(doc, &opts, ctx)?.into_bytes())
-}
-
-fn write_pdf_document(
-    doc: &Pandoc,
-    mut row_vars: weavon_templates::Context,
-    shared: &RenderShared<'_>,
-    ctx: &mut Context,
-) -> Result<Vec<u8>> {
-    if let Some(preset) = shared.pdf_preset {
-        row_vars.insert("pdf-preset", Val::text(preset));
-    }
-    if let Some(standard) = shared.pdf_standard {
-        row_vars.insert("pdf-standard", Val::text(standard));
-    }
-    if !shared.css.is_empty() {
-        if shared.css.len() == 1 {
-            row_vars.insert("pdf-css", Val::text(shared.css[0].as_str()));
-        } else {
-            let mut combined = String::new();
-            for css_path in shared.css {
-                if let Ok(bytes) = ctx.host().read_file_limited(css_path, 1 << 20) {
-                    combined.push_str(&String::from_utf8_lossy(&bytes));
-                    combined.push('\n');
-                }
-            }
-            if !combined.is_empty() {
-                row_vars.insert("pdf-css", Val::text(combined));
-            }
-        }
-    }
-
-    if shared.pdf_engine == weavon_pdf::EMBEDDED_ENGINE {
-        let mut opts = WriterOptions::default();
-        opts.native_features = true;
-        opts.extensions = default_extensions("latex");
-        opts.variables = row_vars;
-        return weavon_pdf::write_embedded_pdf_from_writer_options(doc, &opts, ctx);
-    }
-
-    let plan = weavon_pdf::resolve_pdf_plan(Some("pdf"), Some(shared.pdf_engine))?;
-    let writer_name = plan.writer();
-    let writer = formats::writer_with_mode(writer_name, CompatMode::Native)
-        .ok_or_else(|| crate::unknown_writer_err(writer_name))?;
-    let mut opts = WriterOptions::default();
-    opts.native_features = true;
-    opts.extensions = default_extensions(writer_name);
-    opts.variables = row_vars;
-    opts.template = match shared.custom_layout_template {
-        Some(tpl) => Some(tpl.clone()),
-        None if writer.renders_template() => Some(load_cached_default_template(
-            writer_name,
-            shared.cache,
-            ctx.limits.max_nesting_depth,
-        )?),
-        None => None,
-    };
-
-    let mut variables = std::collections::BTreeMap::new();
-    for (name, value) in &opts.variables.0 {
-        if let Val::Simple(text) = value {
-            variables.insert(name.as_str().into(), text.render(None).into());
-        }
-    }
-    weavon_pdf::make_pdf(
-        &plan,
-        doc,
-        &opts,
-        ctx,
-        &mut weavon::NativeHost,
-        weavon_pdf::PdfOptions {
-            engine_arguments: &[],
-            variables,
-            stderr: Some(&mut crate::stderr::Child),
-        },
-        |doc, options, context| writer.write(doc, options, context),
-    )
-}
-
-fn load_cached_default_template(
-    format: &str,
-    cache: &Arc<BatchCache>,
-    max_depth: usize,
-) -> Result<weavon_templates::Template> {
-    let data_key = crate::info::template_name(format);
-    let mut source = weavon_data::data_file(&data_key)
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .ok_or_else(|| crate::data_file_err(&data_key))?;
-    let cache_key = if matches!(format, "html" | "html5" | "html4") {
-        source = source.replacen(
-            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
-            &format!(
-                "<meta name=\"generator\" content=\"weavon {}\" />",
-                weavon::WEAVON_VERSION
-            ),
-            1,
-        );
-        weavon_data::concat2(&data_key, "#native")
-    } else {
-        data_key
-    };
-    let mut load_partial = |name: &str| -> Result<String> {
-        let partial_key =
-            weavon_data::concat2("templates/", name.rsplit('/').next().unwrap_or(name));
-        weavon_data::data_file(&partial_key)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .ok_or_else(|| crate::data_file_err(&partial_key))
-    };
-    let compiled =
-        cache.get_or_compile_template_source(&cache_key, &source, max_depth, &mut load_partial)?;
-    Ok((*compiled).clone())
-}
-
-fn planned_error_result(planned: &PlannedRow, message: &str) -> RowResult {
-    match planned {
-        PlannedRow::Ready(plan) => RowResult {
-            index: plan.index,
-            display_path: plan.display_path.clone(),
-            relative: plan.relative.clone(),
-            format: plan.target_format.clone(),
-            bytes: 0,
-            error: Some(message.to_owned()),
-        },
-        PlannedRow::Failed {
-            index,
-            relative,
-            display_path,
-            format,
-            error,
-        } => RowResult {
-            index: *index,
-            display_path: display_path.clone(),
-            relative: relative.clone(),
-            format: format.clone(),
-            bytes: 0,
-            error: Some(error.clone()),
-        },
-    }
-}
-
-fn collect_worker_results(
-    planned_rows: &[PlannedRow],
-    slots: Vec<Mutex<Option<RowResult>>>,
-    stopped_early: bool,
-    worker_panicked: bool,
-) -> Vec<RowResult> {
-    let mut results = Vec::with_capacity(planned_rows.len());
-    for (planned, slot) in planned_rows.iter().zip(slots) {
-        match slot.into_inner() {
-            Ok(Some(res)) => results.push(res),
-            Err(poisoned) => {
-                if let Some(res) = poisoned.into_inner() {
-                    results.push(res);
-                } else {
-                    results.push(planned_error_result(
-                        planned,
-                        "worker lock poisoned before recording row result",
-                    ));
-                }
-            }
-            Ok(None) if worker_panicked || !stopped_early => {
-                results.push(planned_error_result(
-                    planned,
-                    "worker failed to complete row",
-                ));
-            }
-            Ok(None) => {}
-        }
-    }
-    results
-}
-
-fn emit_summary(
-    results: &[RowResult],
-    total_planned: usize,
-    output_dir: &str,
-    dry_run: bool,
-    json: bool,
-    started: Instant,
-) -> Result<i32> {
-    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let total = total_planned;
-    let rendered = results.iter().filter(|r| r.error.is_none()).count();
-    let error_count = results.iter().filter(|r| r.error.is_some()).count();
-    let failed = if error_count == 0 && rendered < total {
-        total.saturating_sub(rendered)
-    } else {
-        error_count
-    };
-
-    if json {
-        let mut out = JsonWriter::pretty(2);
-        out.object(|w| {
-            w.field_usize("rendered", rendered)
-                .field_usize("failed", failed)
-                .field_usize("total", total)
-                .field_bool("dry_run", dry_run)
-                .field_str("output_dir", output_dir)
-                .field_u64("elapsed_ms", elapsed_ms)
-                .field("files", |w| {
-                    w.array(|w| {
-                        for item in results.iter().filter(|r| r.error.is_none()) {
-                            w.item(|w| {
-                                w.object(|w| {
-                                    w.field_usize("index", item.index)
-                                        .field_str("path", &item.display_path)
-                                        .field_str("relative", &item.relative)
-                                        .field_str("format", &item.format)
-                                        .field_usize("bytes", item.bytes);
-                                });
-                            });
-                        }
-                    });
-                });
-            if error_count > 0 {
-                w.field("errors", |w| {
-                    w.array(|w| {
-                        for item in results.iter().filter(|r| r.error.is_some()) {
-                            w.item(|w| {
-                                w.object(|w| {
-                                    w.field_usize("index", item.index)
-                                        .field_str("path", &item.display_path)
-                                        .field_str("error", item.error.as_deref().unwrap_or(""));
-                                });
-                            });
-                        }
-                    });
-                });
-            }
-        });
-        let mut text = out.into_string();
-        text.push('\n');
-        write_output(None, text.as_bytes())?;
-    } else if dry_run {
-        let mut text = String::new();
-        for item in results {
-            let _ = writeln!(text, "{}", item.display_path);
-        }
-        write_output(None, text.as_bytes())?;
-        note(&format!(
-            "Dry run: planned {rendered}/{total} documents into {output_dir} in {elapsed_ms} ms"
-        ));
-    } else {
-        for item in results {
-            if let Some(err) = &item.error {
-                note(&format!(
-                    "row {} ({}): {}",
-                    item.index + 1,
-                    item.relative,
-                    err.trim_end()
-                ));
-            }
-        }
-        note(&format!(
-            "Merged {rendered}/{total} documents ({failed} failed) into {output_dir} in {elapsed_ms} ms"
-        ));
-    }
-
-    Ok(i32::from(failed > 0 || rendered < total))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::render::{collect_worker_results, make_worker_context};
+    use super::rows::{PlannedRow, RowPlan, RowResult};
     use super::*;
 
     #[test]
@@ -1583,6 +501,18 @@ mod tests {
 
         let mut unsandboxed = make_worker_context(false, false, &cache);
         assert!(!unsandboxed.host().is_sandboxed());
+    }
+
+    #[test]
+    fn a_worker_context_refuses_private_and_metadata_addresses() {
+        let cache = BatchCache::new();
+        let mut context = make_worker_context(false, false, &cache);
+        let request = weavon::FetchRequest::new("http://169.254.169.254/latest/meta-data/", &[]);
+        let error = context.host().fetch(&request).unwrap_err();
+        assert!(
+            error.to_string().contains("not a public address"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1716,7 +646,7 @@ mod tests {
         .unwrap();
         assert_eq!(plans.len(), 2);
         assert!(
-            matches!(plans[0], PlannedRow::Failed { .. }),
+            matches!(plans[0], PlannedRow::Failed(_)),
             "row 1 should fail sandbox external PDF validation"
         );
         assert!(

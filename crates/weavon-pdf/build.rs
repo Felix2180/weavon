@@ -65,7 +65,7 @@ xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n\
 mod enc_src {
     include!("src/reader/encoding_tables_src.rs");
 
-    pub fn serialize() -> Vec<u8> {
+    pub(crate) fn serialize() -> Vec<u8> {
         let mut raw = Vec::with_capacity(4096);
         for slice in [
             CP1252_HIGH.as_slice(),
@@ -97,7 +97,7 @@ mod enc_src {
 mod vp8_src {
     include!("src/embedded/image_decode/vp8_tables_src.rs");
 
-    pub fn serialize() -> Vec<u8> {
+    pub(crate) fn serialize() -> Vec<u8> {
         let mut raw = Vec::with_capacity(256 + 256 + 1056 + 1056 + 900);
         for v in VP8_DC_QLOOKUP {
             raw.extend_from_slice(&v.to_le_bytes());

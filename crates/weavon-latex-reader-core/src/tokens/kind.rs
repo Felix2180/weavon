@@ -72,6 +72,9 @@ pub enum KindTag {
     TextRun = 19,
 }
 
+/// The payload of an open or a close that is a group word.
+const GROUP_WORD: u32 = 1;
+
 impl Kind {
     #[inline]
     fn encode(self) -> (KindTag, u32) {
@@ -211,6 +214,42 @@ impl Tok {
         let (tag, payload) = kind.encode();
         self.tag = tag;
         self.payload = payload;
+    }
+
+    /// Makes this token a group word such as `\begingroup`. The parser reads
+    /// it as an open or a close. A macro definition or argument reads it as
+    /// one word.
+    #[inline]
+    pub fn set_group_word(&mut self, open: bool) {
+        self.tag = if open { KindTag::Open } else { KindTag::Close };
+        self.payload = GROUP_WORD;
+    }
+
+    /// True for a group word such as `\begingroup` or `\egroup`.
+    #[inline]
+    pub fn is_group_word(&self) -> bool {
+        matches!(self.tag, KindTag::Open | KindTag::Close) && self.payload == GROUP_WORD
+    }
+
+    /// The kind of the token as a macro definition or a macro argument reads
+    /// it. There, a group word is a word, and only a `{` or a `}` is a brace.
+    #[inline]
+    pub fn literal_kind(&self) -> Kind {
+        if self.is_group_word() {
+            Kind::Word
+        } else {
+            self.kind()
+        }
+    }
+
+    /// The tag of [`Tok::literal_kind`].
+    #[inline]
+    pub fn literal_tag(&self) -> KindTag {
+        if self.is_group_word() {
+            KindTag::Word
+        } else {
+            self.tag
+        }
     }
 
     #[inline]

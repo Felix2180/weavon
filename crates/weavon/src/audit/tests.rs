@@ -94,27 +94,63 @@ fn a_math_fallback_is_a_math_loss_and_a_math_alphabet_fallback_is_not() {
 }
 
 #[test]
-fn a_writer_event_at_the_range_of_a_formula_gets_the_node_and_its_tex() {
-    let text = "Twice $\\xlongequal{abc}$ and $\\xlongequal{abc}$.\n";
-    let mut context = native(&[]);
-    let doc = read(text, &mut context);
-    let second = NodePath::from_indices([0, 6]);
-    let span = context
-        .span_table()
-        .get(&second)
-        .and_then(|span| context.source_map().map_reader_span(span))
-        .expect("the reader records the span of the second formula");
-    let diagnostic = Diagnostic::warning("W_PDF_MATH_FALLBACK", "x").with_span(span);
-    let mut events = fold_conversion_messages(&[], &[diagnostic], context.source_map());
-    attach_nodes(&mut events, &doc, &context);
-    let [event] = events.as_slice() else {
-        panic!("one event: {events:?}");
+fn a_diagnostic_about_a_math_node_gives_the_node_and_its_full_tex() {
+    let short = r"\xlongequal{abc}";
+    let long = format!(r"\xlongequal{{{}}}", "c".repeat(230));
+    let math = |tex: &str| Inline::Math(weavon_ast::MathType::InlineMath, tex.into());
+    let doc = Pandoc {
+        meta: Default::default(),
+        blocks: vec![Block::Para(vec![math(short), Inline::Space, math(&long)])],
     };
-    assert_eq!(event.category, LossCategory::Math);
-    assert_eq!(event.subject.as_deref(), Some(r"\xlongequal{abc}"));
-    assert_eq!(event.node_path, Some(second));
-    assert_eq!(event.node_kind, Some(NodeKind::Math));
-    assert_eq!(range(event), (1, 30, 1, 48, true));
+    let mut context = native(&[]);
+    for index in [0, 2] {
+        context.emit_node_diagnostic(
+            Diagnostic::warning("W_PDF_MATH_FALLBACK", "x"),
+            NodePath::from_indices([0, index]),
+        );
+    }
+    context.emit_diagnostic(Diagnostic::warning("W_PDF_GLYPH_MISSING", "x"));
+    let facts = |events: Vec<LossEvent>| -> Vec<_> {
+        events
+            .into_iter()
+            .map(|event| {
+                let path = event.node_path.map(|path| path.indices().to_vec());
+                (
+                    event.category,
+                    event.subject,
+                    path,
+                    event.node_kind,
+                    event.location,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        facts(fold_context_messages(&context, Some(&doc))),
+        [
+            (
+                LossCategory::Math,
+                Some(short.to_owned()),
+                Some(vec![0, 0]),
+                Some(NodeKind::Math),
+                None
+            ),
+            (
+                LossCategory::Math,
+                Some(long.clone()),
+                Some(vec![0, 2]),
+                Some(NodeKind::Math),
+                None
+            ),
+            (LossCategory::Font, None, None, None, None),
+        ]
+    );
+    // Without the document, the event has the path and nothing that the
+    // path would give.
+    assert_eq!(
+        facts(fold_context_messages(&context, None))[1],
+        (LossCategory::Math, None, Some(vec![0, 2]), None, None)
+    );
 }
 
 #[test]
@@ -252,6 +288,31 @@ fn each_pdf_engine_has_the_profile_of_its_writer() {
     assert_eq!(
         subjects("embedded"),
         ["raw-block-dropped:html", "citation-flattened:@doe"]
+    );
+}
+
+#[test]
+fn the_embedded_engine_keeps_the_metadata_settings_that_it_reads() {
+    let text = "---\npdf-css: a.css\nmainfont: Noto Serif\npdf-notes: endnotes\nnotes: endnote\n\
+                endnotes: true\ncustom_key: x\n---\n\nText\n";
+    let dropped = |target: &str| -> Vec<String> {
+        audit(text, target)
+            .iter()
+            .filter(|event| event.code == "metadata-dropped")
+            .map(|event| event.subject.clone().unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(dropped("embedded"), ["custom_key"]);
+    assert_eq!(
+        dropped("context"),
+        [
+            "custom_key",
+            "endnotes",
+            "mainfont",
+            "notes",
+            "pdf-css",
+            "pdf-notes"
+        ]
     );
 }
 
@@ -494,6 +555,116 @@ fn a_writer_raw_event_pairs_with_one_tree_event() {
         ["raw-block-dropped", "W_PDF_RAW_TEX_IGNORED"]
     );
     assert_eq!(report.summary().dropped, 2);
+}
+
+#[test]
+fn a_degraded_tree_event_pairs_only_with_a_writer_event_of_its_format() {
+    let raw = |code: &str, severity, origin, subject: &str| {
+        LossEvent::new(code, severity, LossCategory::RawContent, origin, "raw")
+            .with_subject(subject)
+    };
+    let report = LossReport::new(
+        "markdown",
+        "pdf",
+        vec![
+            raw(
+                "raw-block-degraded",
+                LossSeverity::Degraded,
+                LossOrigin::Target,
+                "html",
+            ),
+            raw(
+                "raw-block-dropped",
+                LossSeverity::Dropped,
+                LossOrigin::Target,
+                "rtf",
+            ),
+            raw(
+                "W_PDF_RAW_HTML_IGNORED",
+                LossSeverity::Dropped,
+                LossOrigin::Writer,
+                "",
+            ),
+        ],
+    );
+    assert_eq!(
+        codes(&report.events),
+        ["raw-block-degraded", "raw-block-dropped"]
+    );
+    let report = LossReport::new(
+        "markdown",
+        "pdf",
+        vec![
+            raw(
+                "raw-block-dropped",
+                LossSeverity::Dropped,
+                LossOrigin::Target,
+                "html",
+            ),
+            raw(
+                "W_PDF_RAW_TEX_IGNORED",
+                LossSeverity::Dropped,
+                LossOrigin::Writer,
+                "",
+            ),
+        ],
+    );
+    assert_eq!(
+        report.events.len(),
+        2,
+        "html never pairs with a TeX warning"
+    );
+}
+
+/// Returns `code:subject` of each event of `text` for the `embedded` target.
+#[cfg(feature = "reader-pdf")]
+fn embedded_events(text: &str, context: &mut Context) -> Vec<String> {
+    let doc = read(text, context);
+    let options = AuditOptions {
+        target: "embedded".to_owned(),
+        citations_processed: false,
+        media_dirs: vec![".".to_owned()],
+    };
+    analyze_document(&doc, &options, context)
+        .iter()
+        .map(|event| {
+            format!(
+                "{}:{}",
+                event.code,
+                event.subject.clone().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+#[cfg(feature = "reader-pdf")]
+#[test]
+fn the_embedded_engine_hides_no_loss_of_common_raw_html() {
+    let supported = "<div class=\"wrap\">\n<figure id=\"a\"><img src=\"here.png\" alt=\"one\" \
+                     width=\"24\"><figcaption>Cap **strong**</figcaption></figure>\n</div>\n\n\
+                     Go <a href=\"#a\">here *now*</a> <img src=\"here.png\" alt=\"two\">\n\n\
+                     <table><thead><tr><th>H</th></tr></thead><tbody><tr><td>x **y**</td></tr>\
+                     </tbody></table>\n";
+    assert!(embedded_events(supported, &mut native(&["here.png"])).is_empty());
+
+    let mut compat = native(&["here.png"]);
+    compat.set_compat_mode(CompatMode::Pandoc3_14);
+    let raw = embedded_events(supported, &mut compat);
+    assert_eq!(raw.len(), 22, "{raw:?}");
+    assert!(raw.iter().all(|event| event.starts_with("raw-")), "{raw:?}");
+
+    let mixed = "```{=html}\n<div><abbr>x</abbr> <img src=\"gone.png\" alt=\"g\"> \
+                 <a href=\"javascript:run()\">y</a></div>\n```\n\n\
+                 ```{=html}\n<section>z</section>\n```\n";
+    assert_eq!(
+        embedded_events(mixed, &mut native(&[])),
+        [
+            "media-missing:gone.png",
+            "link-destination-dropped:javascript:run()",
+            "raw-block-degraded:html",
+            "raw-block-dropped:html",
+        ]
+    );
 }
 
 #[test]

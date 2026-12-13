@@ -11,19 +11,19 @@ mod xhtml;
 
 use std::sync::Arc;
 
-use weavon_core::{Reader, Writer};
+use weavon_core::{FormatId, Reader, Writer};
 use weavon_html::EpubVersion;
 
 /// Returns the EPUB reader for EPUB 2 and EPUB 3 archives.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "epub").then(|| Reader::Binary(Arc::new(reader::EpubReader)))
+    (format == FormatId::Epub).then(|| Reader::Binary(Arc::new(reader::EpubReader)))
 }
 
 /// Returns the writer for the requested EPUB version.
 pub fn writer(format: &str) -> Option<Writer> {
-    let version = match format {
-        "epub2" => EpubVersion::Epub2,
-        "epub" | "epub3" => EpubVersion::Epub3,
+    let version = match FormatId::from_name(format) {
+        Some(FormatId::Epub2) => EpubVersion::Epub2,
+        Some(FormatId::Epub | FormatId::Epub3) => EpubVersion::Epub3,
         _ => return None,
     };
     Some(Writer::Binary(Arc::new(writer::EpubWriter(version))))
@@ -45,5 +45,7 @@ pub(crate) fn parse_err_fmt(args: std::fmt::Arguments<'_>) -> weavon_core::Error
 
 pub(crate) type CrateResult<T> = std::result::Result<T, BoxError>;
 
+#[cfg(test)]
+mod native_tests;
 #[cfg(test)]
 mod tests;

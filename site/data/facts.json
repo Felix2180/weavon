@@ -3,8 +3,8 @@
   "description": "An independent document converter in Rust compatible with Pandoc 3.14.",
   "url": "https://weavon.org/",
   "repository": "https://github.com/weavon/weavon",
-  "version": "0.3.0",
-  "release": "https://github.com/weavon/weavon/releases/tag/v0.3.0",
+  "version": "0.3.1",
+  "release": "https://github.com/weavon/weavon/releases/tag/v0.3.1",
   "compatibleWith": "Pandoc 3.14",
   "language": "Rust",
   "license": "MIT OR Apache-2.0",
@@ -15,11 +15,15 @@
   "issues": "https://github.com/weavon/weavon/issues",
   "values": {
     "weavonVersion": {
-      "value": "0.3.0",
+      "value": "0.3.1",
       "source": "Cargo.toml"
     },
+    "measuredVersion": {
+      "value": "0.3.0",
+      "source": "benchmarks/results/4aad83e-macos-arm64.json"
+    },
     "releaseDate": {
-      "value": "2026-12-07",
+      "value": "2026-12-12",
       "source": "CHANGELOG.md"
     },
     "pandocVersion": {
@@ -51,15 +55,15 @@
       "source": ".github/workflows/release.yml"
     },
     "conformancePassing": {
-      "value": 66997,
+      "value": 67041,
       "source": "spec/capabilities.json"
     },
     "conformanceTotal": {
-      "value": 67022,
+      "value": 67041,
       "source": "spec/capabilities.json"
     },
     "conformanceDeliberate": {
-      "value": 25,
+      "value": 0,
       "source": "spec/capabilities.json"
     },
     "inputFormats": {
@@ -119,19 +123,19 @@
       "source": "spec/pandoc-testsuite.json"
     },
     "serverMatrixEqual": {
-      "value": 67813,
+      "value": 67885,
       "source": "spec/server-summary.json"
     },
     "serverMatrixTotal": {
-      "value": 67828,
+      "value": 67900,
       "source": "spec/server-summary.json"
     },
     "serverParityGroups": {
-      "value": 25,
+      "value": 97,
       "source": "spec/server-summary.json"
     },
     "serverContractCases": {
-      "value": 120,
+      "value": 18,
       "source": "spec/server-summary.json"
     },
     "binaryBytes": {
@@ -149,19 +153,19 @@
   },
   "facts": [
     {
-      "claim": "66,997 of 67,022 conformance units give the same output, warnings, and exit code as Pandoc 3.14 (99.96%), and 66,864 of them are byte-identical.",
+      "claim": "67,041 of 67,041 conformance units give the same output, warnings, and exit code as Pandoc 3.14 (100.00%), and 66,908 of them are byte-identical.",
       "source": "spec/baseline.json"
     },
     {
-      "claim": "25 conformance units differ on purpose, and 0 units regress. Each deliberate unit is an oracle crash or a Haskell stack trace.",
+      "claim": "0 conformance units differ on purpose, and 0 units regress. Each deliberate unit is an oracle crash or a Haskell stack trace.",
       "source": "README.md"
     },
     {
-      "claim": "50 of 52 input formats and 75 of 77 output formats pass. No format fails.",
+      "claim": "52 of 52 input formats and 76 of 77 output formats pass. No format fails.",
       "source": "spec/capabilities.json"
     },
     {
-      "claim": "90 of 90 extensions and 102 of 109 options pass.",
+      "claim": "90 of 90 extensions and 108 of 109 options pass.",
       "source": "spec/capabilities.json"
     },
     {
@@ -173,7 +177,7 @@
       "source": "spec/corpus.json"
     },
     {
-      "claim": "25 of 25 server parity groups are equal over HTTP and CGI. The full server matrix has 67,813 of 67,828 equal units, and the 15 other units are deliberate, as recorded for v0.2.0 against Pandoc 3.13.",
+      "claim": "93 of 97 server parity groups pass over HTTP and CGI, and each unit of the other groups that differs is deliberate. The full server matrix has 67,885 of 67,900 equal units, and the 15 other units are deliberate, as recorded for v0.3.0 against Pandoc 3.14.",
       "source": "docs/SERVER.md"
     },
     {
@@ -197,7 +201,7 @@
       "source": "README.md"
     },
     {
-      "claim": "Weavon 0.3.0 targets Pandoc 3.14 in compat mode (--compat=pandoc). It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
+      "claim": "Weavon 0.3.1 targets Pandoc 3.14 in compat mode (--compat=pandoc). It adds CSS Paged Media and built-in PDF/A-2u and PDF/UA-1 structural compliance checks in the embedded PDF engine, live Word fields, Notion (-f notion), Confluence (-f confluence), and Google Docs (-f html) import, x_charts, weavon merge, weavon audit, cancellation in the bindings, crates.io packages, and static Linux musl binaries.",
       "source": "CHANGELOG.md"
     }
   ],

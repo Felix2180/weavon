@@ -337,6 +337,12 @@ pub(super) fn audit_resources_recursive(
     }
 }
 
+/// Returns the number of pages of a PDF.
+pub fn pdf_page_count(bytes: &[u8]) -> Result<usize> {
+    let context = Context::pure();
+    Ok(Document::open(bytes, &context)?.pages()?.len())
+}
+
 /// Extracts all inspectable text, metadata, structure-tree, annotation, and
 /// embedded JPEG surfaces from a PDF byte buffer for redaction verification.
 pub fn extract_pdf_audit_surface(bytes: &[u8]) -> Result<PdfAuditSurface> {

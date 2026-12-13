@@ -8,32 +8,22 @@
       "pointer": "/version"
     },
     {
-      "text": "v0.2.0",
-      "file": "spec/server-summary.json",
-      "pointer": "/recordedFor"
-    },
-    {
-      "text": "Pandoc 3.13",
-      "file": "spec/server-summary.json",
-      "pointer": "/oracle"
-    },
-    {
-      "text": "66,997",
+      "text": "67,041",
       "file": "spec/capabilities.json",
       "pointer": "/summary/units/passing"
     },
     {
-      "text": "67,022",
+      "text": "67,041",
       "file": "spec/capabilities.json",
       "pointer": "/summary/units/total"
     },
     {
-      "text": "66,864",
+      "text": "66,908",
       "file": "spec/capabilities.json",
       "pointer": "/summary/units/byte_identical"
     },
     {
-      "text": "67,022",
+      "text": "67,041",
       "file": "spec/capabilities.json",
       "pointer": "/summary/units/total"
     },
@@ -43,7 +33,7 @@
       "pointer": "/summary/units/regressions"
     },
     {
-      "text": "50",
+      "text": "52",
       "file": "spec/capabilities.json",
       "pointer": "/summary/input_formats/passing"
     },
@@ -53,7 +43,7 @@
       "pointer": "/input_formats"
     },
     {
-      "text": "75",
+      "text": "76",
       "file": "spec/capabilities.json",
       "pointer": "/summary/output_formats/passing"
     },
@@ -73,7 +63,7 @@
       "pointer": "/extensions"
     },
     {
-      "text": "102",
+      "text": "108",
       "file": "spec/capabilities.json",
       "pointer": "/summary/options/passing"
     },
@@ -108,14 +98,19 @@
       "pointer": "/totals/units"
     },
     {
-      "text": "67,813",
+      "text": "67,885",
       "file": "spec/server-summary.json",
       "pointer": "/matrixEqual"
     },
     {
-      "text": "67,828",
+      "text": "67,900",
       "file": "spec/server-summary.json",
       "pointer": "/matrixTotal"
+    },
+    {
+      "text": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+      "file": "benchmarks/results/4aad83e-macos-arm64.json",
+      "pointer": "/tools/weavon/version"
     },
     {
       "text": "macos15",
@@ -768,6 +763,11 @@
       "pointer": "/workloads/14/tools/pandoc-tectonic/median_ms"
     },
     {
+      "text": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+      "file": "benchmarks/results/4aad83e-linux-x86_64.json",
+      "pointer": "/tools/weavon/version"
+    },
+    {
       "text": "ubuntu24",
       "file": "benchmarks/results/4aad83e-linux-x86_64.json",
       "pointer": "/machine/ci_runner"
@@ -1416,6 +1416,11 @@
       "text": "1,689.51",
       "file": "benchmarks/results/4aad83e-linux-x86_64.json",
       "pointer": "/workloads/14/tools/pandoc-tectonic/median_ms"
+    },
+    {
+      "text": "weavon 0.3.0 (compatible with Pandoc 3.14)",
+      "file": "benchmarks/results/4aad83e-windows-x86_64.json",
+      "pointer": "/tools/weavon/version"
     },
     {
       "text": "win25-vs2026",

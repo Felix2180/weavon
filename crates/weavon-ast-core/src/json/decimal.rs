@@ -102,6 +102,14 @@ impl<'a> Decimal<'a> {
         i64::try_from(value).ok()
     }
 
+    /// Returns `true` when the conversion to an `Int` stops the Haskell
+    /// library `scientific` with `magnitude: with negative argument`. It
+    /// stops when the value is not zero and the exponent of `aeson` wraps
+    /// to `i64::MIN`.
+    pub fn stops_int_conversion(&self) -> bool {
+        !self.digits.is_empty() && self.exponent == i64::MIN
+    }
+
     /// The nearest `Double`. Zero is always positive.
     pub fn to_f64(&self) -> f64 {
         if self.digits.is_empty() {

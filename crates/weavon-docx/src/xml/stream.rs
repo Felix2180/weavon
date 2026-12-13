@@ -1,9 +1,15 @@
 use super::*;
 
 /// Result of inspecting the root of a streamed DOCX `document.xml`.
-pub enum StreamError<E> {
-    Xml(XmlError),
+pub(crate) enum StreamError<E> {
+    Xml(XmlParseError),
     App(E),
+}
+
+impl<E> StreamError<E> {
+    fn xml(error: impl Into<XmlParseError>) -> Self {
+        StreamError::Xml(error.into())
+    }
 }
 
 pub(crate) trait BodySink {
@@ -24,17 +30,17 @@ pub(crate) trait BodySink {
 /// an internal `<!DOCTYPE`.
 pub(crate) fn stream_docx_body<S: BodySink>(
     bytes: Vec<u8>,
-    limits: &XmlLimits,
+    limits: &XmlBudget,
     notes_or_comments_have_tables: bool,
     sink: &mut S,
 ) -> Result<bool, StreamError<S::Error>> {
-    let (source, start_offset) = decode_owned_utf8(bytes).map_err(StreamError::Xml)?;
+    let (source, start_offset) = decode_owned_utf8(bytes).map_err(StreamError::xml)?;
     if source.len() > MAX_INDEX {
-        return Err(StreamError::Xml(XmlError::DomBudget));
+        return Err(StreamError::xml(XmlError::DomBudget));
     }
     let content = &source[start_offset..];
     if let Some((idx, ch)) = first_invalid_xml_char(content) {
-        return Err(StreamError::Xml(syntax_at(
+        return Err(StreamError::xml(syntax_at(
             content,
             idx,
             idx + ch.len_utf8(),
@@ -44,7 +50,7 @@ pub(crate) fn stream_docx_body<S: BodySink>(
 
     if prolog_has_doctype(content) {
         let doc =
-            CompactDoc::parse_owned(source, start_offset, limits).map_err(StreamError::Xml)?;
+            CompactDoc::parse_owned(source, start_offset, limits).map_err(StreamError::xml)?;
         let root = doc.root();
         let w_uri = sink.root(root, doc.arena()).map_err(StreamError::App)?;
         let body = root
@@ -69,7 +75,7 @@ pub(crate) fn stream_docx_body<S: BodySink>(
     let mut state = ParserState::new(start_offset, limits.clone());
     state
         .charge_dom(0, source.len())
-        .map_err(StreamError::Xml)?;
+        .map_err(StreamError::xml)?;
     let mut stream = StreamState::new(notes_or_comments_have_tables);
     let streamed = state.stream_body(&source, &mut arena, &mut stream, sink)?;
     limits.commit(state.dom.used());
@@ -129,13 +135,13 @@ impl ParserState {
             if bytes[self.pos] != b'<' {
                 let materialize = st.in_body && self.stack.len() >= 3;
                 self.parse_text(source, arena, materialize)
-                    .map_err(StreamError::Xml)?;
+                    .map_err(StreamError::xml)?;
                 continue;
             }
             let tag_start = self.pos;
             self.pos += 1;
             if self.pos >= len {
-                return Err(StreamError::Xml(self.syntax(
+                return Err(StreamError::xml(self.syntax(
                     source,
                     tag_start,
                     len,
@@ -144,15 +150,15 @@ impl ParserState {
             }
             match bytes[self.pos] {
                 b'/' => self.stream_end_tag(source, arena, tag_start, st, sink)?,
-                b'?' => self.parse_pi(source, tag_start).map_err(StreamError::Xml)?,
+                b'?' => self.parse_pi(source, tag_start).map_err(StreamError::xml)?,
                 b'!' => {
                     let materialize = st.in_body && self.stack.len() >= 3;
                     if self
                         .parse_bang(source, arena, tag_start, materialize)
-                        .map_err(StreamError::Xml)?
+                        .map_err(StreamError::xml)?
                         .is_some()
                     {
-                        return Err(StreamError::Xml(self.syntax(
+                        return Err(StreamError::xml(self.syntax(
                             source,
                             tag_start,
                             self.pos,
@@ -177,14 +183,14 @@ impl ParserState {
                         // Inside `<w:body>` (depth >= 2): materialize this child subtree.
                         let (elem_id, empty) = self
                             .parse_start_tag(source, arena, tag_start, true)
-                            .map_err(StreamError::Xml)?;
+                            .map_err(StreamError::xml)?;
                         if empty && depth_before == 2 && elem_id != NONE && st.root_seen {
                             self.emit_body_child(source, arena, elem_id, st, sink)?;
                         }
                     } else {
                         // Outside `<w:body>`: validate XML well-formedness & limits without storing nodes.
                         self.parse_start_tag(source, arena, tag_start, false)
-                            .map_err(StreamError::Xml)?;
+                            .map_err(StreamError::xml)?;
                     }
                 }
             }
@@ -192,7 +198,7 @@ impl ParserState {
 
         if let Some(open) = self.stack.last() {
             let raw = &source[open.raw_start..open.raw_end];
-            return Err(StreamError::Xml(self.syntax(
+            return Err(StreamError::xml(self.syntax(
                 source,
                 len,
                 len,
@@ -200,7 +206,7 @@ impl ParserState {
             )));
         }
         if !self.seen_root {
-            return Err(StreamError::Xml(self.syntax(
+            return Err(StreamError::xml(self.syntax(
                 source,
                 len,
                 len,
@@ -221,7 +227,7 @@ impl ParserState {
         let closed_depth = self.stack.len();
         let closed_elem = self
             .parse_end_tag(source, arena, tag_start)
-            .map_err(StreamError::Xml)?;
+            .map_err(StreamError::xml)?;
         if st.in_body && closed_depth == 3 {
             if closed_elem != NONE && st.root_seen {
                 self.emit_body_child(source, arena, closed_elem, st, sink)?;
@@ -266,7 +272,7 @@ impl ParserState {
     ) -> Result<(), StreamError<S::Error>> {
         let (elem_id, empty) = self
             .parse_start_tag(source, arena, tag_start, true)
-            .map_err(StreamError::Xml)?;
+            .map_err(StreamError::xml)?;
         if !st.root_seen {
             let root_ref = ElemRef {
                 source,
@@ -294,7 +300,7 @@ impl ParserState {
     ) -> Result<(), StreamError<S::Error>> {
         let (elem_id, empty) = self
             .parse_start_tag(source, arena, tag_start, !st.found_body)
-            .map_err(StreamError::Xml)?;
+            .map_err(StreamError::xml)?;
         if st.found_body || elem_id == NONE {
             return Ok(());
         }
@@ -345,16 +351,16 @@ impl ParserState {
         sink: &mut S,
     ) -> Result<bool, StreamError<S::Error>> {
         if !(st.w_bound
-            && self.stack.len() + 6 < self.limits.max_depth
-            && self.limits.max_attr_bytes >= 8
+            && self.stack.len() + 6 < self.budget.limits.max_depth
+            && self.budget.limits.max_attr_bytes >= 8
             && eq5(source.as_bytes(), tag_start, b"<w:p>")
             && st.root_seen)
         {
             return Ok(false);
         }
-        let scan = st.fast_scan(source, self.limits.max_attr_bytes);
+        let scan = st.fast_scan(source, self.budget.limits.max_attr_bytes);
         let Some(para) = scan_fast_para(scan, tag_start, self.fast_budget(), &mut st.buffers)
-            .map_err(StreamError::Xml)?
+            .map_err(StreamError::xml)?
         else {
             return Ok(false);
         };
@@ -380,16 +386,16 @@ impl ParserState {
         sink: &mut S,
     ) -> Result<bool, StreamError<S::Error>> {
         if !(st.w_bound
-            && self.stack.len() + 8 < self.limits.max_depth
-            && self.limits.max_attr_bytes >= 8
+            && self.stack.len() + 8 < self.budget.limits.max_depth
+            && self.budget.limits.max_attr_bytes >= 8
             && eq7(source.as_bytes(), tag_start, b"<w:tbl>")
             && st.root_seen)
         {
             return Ok(false);
         }
-        let scan = st.fast_scan(source, self.limits.max_attr_bytes);
+        let scan = st.fast_scan(source, self.budget.limits.max_attr_bytes);
         let Some(table) = scan_fast_table(scan, tag_start, self.fast_budget(), &mut st.buffers)
-            .map_err(StreamError::Xml)?
+            .map_err(StreamError::xml)?
         else {
             return Ok(false);
         };
@@ -494,7 +500,7 @@ impl ParserState {
             texts: Vec::new(),
             root_ns_decls: Vec::new(),
         };
-        let mut look = ParserState::new(self.content_start, self.limits.clone());
+        let mut look = ParserState::new(self.content_start, self.budget.clone());
         look.pos = tag_start + 1;
         look.ns_bindings = self.ns_bindings.clone();
         look.w_binding = self.w_binding;
@@ -624,7 +630,7 @@ impl ParserState {
             texts: Vec::new(),
             root_ns_decls: Vec::new(),
         };
-        let mut look = ParserState::new(self.content_start, self.limits.clone());
+        let mut look = ParserState::new(self.content_start, self.budget.clone());
         look.pos = self.pos;
         look.ns_bindings = self.ns_bindings.clone();
         look.w_binding = self.w_binding;

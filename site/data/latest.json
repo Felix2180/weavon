@@ -1,11 +1,11 @@
 {
   "$schema": "./dashboard.schema.json",
   "schema": 1,
-  "weavonVersion": "0.3.0",
+  "weavonVersion": "0.3.1",
   "pandocVersion": "3.14",
   "siteCommit": "97ca2ee",
-  "measuredRelease": "v0.3.0",
-  "measuredDate": "2026-12-07",
+  "measuredRelease": "v0.3.1",
+  "measuredDate": "2026-12-12",
   "generatedDate": "2026-12-07",
   "sources": [
     "spec/capabilities.json",
@@ -18,23 +18,23 @@
   ],
   "summary": {
     "conformance": {
-      "passing": 66997,
-      "total": 67022,
-      "byteIdentical": 66864,
+      "passing": 67041,
+      "total": 67041,
+      "byteIdentical": 66908,
       "skipped": 0,
-      "deliberate": 25,
+      "deliberate": 0,
       "regressions": 0
     },
     "inputFormats": {
-      "passing": 50,
-      "partial": 2,
+      "passing": 52,
+      "partial": 0,
       "failing": 0,
       "notApplicable": 0,
       "total": 52
     },
     "outputFormats": {
-      "passing": 75,
-      "partial": 1,
+      "passing": 76,
+      "partial": 0,
       "failing": 0,
       "notApplicable": 1,
       "total": 77
@@ -47,8 +47,8 @@
       "total": 90
     },
     "options": {
-      "passing": 102,
-      "partial": 6,
+      "passing": 108,
+      "partial": 0,
       "failing": 0,
       "notApplicable": 1,
       "total": 109
@@ -72,35 +72,58 @@
       ]
     },
     "server": {
-      "recordedFor": "v0.2.0",
-      "oracle": "Pandoc 3.13",
-      "parityGroups": 25,
-      "parityGroupsEqual": 25,
-      "checks": 50,
-      "checksEqual": 50,
-      "contractCases": 120,
-      "contractCasesEqual": 120,
-      "matrixEqual": 67813,
-      "matrixTotal": 67828,
+      "recordedFor": "v0.3.0",
+      "oracle": "Pandoc 3.14",
+      "parityGroups": 97,
+      "parityGroupsPass": 93,
+      "checks": 195,
+      "checksPass": 188,
+      "contractCases": 18,
+      "contractCasesPass": 17,
+      "matrixEqual": 67885,
+      "matrixTotal": 67900,
+      "notComparable": 6,
+      "conversionTimeout": 30,
       "deliberate": 15,
       "deliberateGroups": [
         {
           "id": "I-JSON-01",
           "units": 6,
-          "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents."
+          "reason": "The oracle crashes in the Haskell library scientific on extreme JSON integer exponents.",
+          "unitIds": [
+            "http/e2e/json/numbers/int-36#e2e:json/json",
+            "http/e2e/json/numbers/int-36#e2e:json/text",
+            "http/e2e/json/numbers/int-42#e2e:json/json",
+            "http/e2e/json/numbers/int-42#e2e:json/text",
+            "http/e2e/json/numbers/int-43#e2e:json/json",
+            "http/e2e/json/numbers/int-43#e2e:json/text"
+          ]
         },
         {
           "id": "I-SERVER-04",
           "units": 8,
-          "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit."
+          "reason": "The server nesting limit of Weavon stops input that Pandoc reads without a limit.",
+          "unitIds": [
+            "cgi/e2e/csljson/rules/note-deep#e2e:csljson/json",
+            "cgi/e2e/csljson/rules/note-deep#e2e:csljson/text",
+            "cgi/e2e/html-writer/trees/tree-9000-nested-block-quotes#e2e:html/json",
+            "cgi/e2e/html-writer/trees/tree-9000-nested-block-quotes#e2e:html/text",
+            "http/e2e/csljson/rules/note-deep#e2e:csljson/json",
+            "http/e2e/csljson/rules/note-deep#e2e:csljson/text",
+            "http/e2e/html-writer/trees/tree-9000-nested-block-quotes#e2e:html/json",
+            "http/e2e/html-writer/trees/tree-9000-nested-block-quotes#e2e:html/text"
+          ]
         },
         {
           "id": "I-CLI-09",
           "units": 1,
-          "reason": "The version text names Weavon."
+          "reason": "The version text names Weavon.",
+          "unitIds": [
+            "cli/--version"
+          ]
         }
       ],
-      "measured_by": "unrecorded run, replace"
+      "measured_by": "tools/server/server.py --timeout 30 at 64b0b7a4, Apple M1 (arm64), 2026-12-12"
     },
     "lua": {
       "equal": 468,
@@ -329,8 +352,8 @@
       "checks": [
         {
           "kind": "read",
-          "passing": 10106,
-          "total": 10106
+          "passing": 10107,
+          "total": 10107
         }
       ]
     },
@@ -369,16 +392,16 @@
     },
     {
       "name": "json",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 13612,
+          "passing": 13615,
           "total": 13615
         },
         {
           "kind": "read",
-          "passing": 3306,
+          "passing": 3309,
           "total": 3309
         }
       ]
@@ -472,11 +495,11 @@
     },
     {
       "name": "mdoc",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "read",
-          "passing": 36,
+          "passing": 40,
           "total": 40
         }
       ]
@@ -1387,11 +1410,11 @@
     },
     {
       "name": "json",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "end_to_end",
-          "passing": 533,
+          "passing": 536,
           "total": 536
         },
         {
@@ -2981,11 +3004,11 @@
     },
     {
       "name": "bibliography",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 11,
+          "passing": 12,
           "total": 12
         }
       ]
@@ -3179,11 +3202,11 @@
     },
     {
       "name": "epub-embed-font",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 2,
+          "passing": 3,
           "total": 3
         }
       ]
@@ -3531,11 +3554,11 @@
     },
     {
       "name": "log",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 6,
+          "passing": 9,
           "total": 9
         }
       ]
@@ -3773,11 +3796,11 @@
     },
     {
       "name": "reference-doc",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 114,
+          "passing": 115,
           "total": 115
         }
       ]
@@ -3828,11 +3851,11 @@
     },
     {
       "name": "sandbox",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 84,
+          "passing": 87,
           "total": 87
         }
       ]
@@ -3916,11 +3939,11 @@
     },
     {
       "name": "syntax-definition",
-      "status": "partial",
+      "status": "passing",
       "checks": [
         {
           "kind": "units",
-          "passing": 2,
+          "passing": 3,
           "total": 3
         }
       ]
@@ -3997,8 +4020,8 @@
       "checks": [
         {
           "kind": "units",
-          "passing": 146,
-          "total": 146
+          "passing": 147,
+          "total": 147
         }
       ]
     },

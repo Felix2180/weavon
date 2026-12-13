@@ -339,11 +339,20 @@ impl<'d> Layout<'d, '_> {
         level: i64,
         attr: &Attr,
         inlines: &'d [Inline],
+        source: Option<BlockFormat>,
         x: f64,
         w: f64,
     ) -> Result<()> {
         let index = usize::try_from(level.clamp(1, 6)).unwrap_or(1) - 1;
-        let heading = self.s.headings[index].clone();
+        let mut heading = self.s.headings[index].clone();
+        if let Some(format) = source {
+            heading.size = format.size;
+            heading.line_height = format.line_height() / format.size;
+            heading.before = format.before;
+            heading.after = format.after;
+            heading.align = format.align;
+            heading.color = format.color.unwrap_or(heading.color);
+        }
         let size = heading.size;
         let lh = size * heading.line_height;
         if index < self.s.heading_break && !self.at_top() {
@@ -353,11 +362,11 @@ impl<'d> Layout<'d, '_> {
         self.gap(heading.before);
         self.flush_gap();
         let mut style = self.style(size);
-        style.bold = true;
+        style.bold = source.is_none_or(|format| format.bold);
+        style.italic |= source.is_some_and(|format| format.italic);
         style.color = heading.color;
         if let Some(family) = &heading.family {
-            style.mono = family.mono;
-            style.family = self.ts.fonts_mut().resolve_family(&family.names);
+            style.set_family(self.ts.fonts_mut(), family);
         }
         style.emphasis = self.s.sheet.body.text_emphasis.flatten();
         let mut counters = std::mem::take(&mut self.section_numbers);
@@ -383,6 +392,22 @@ impl<'d> Layout<'d, '_> {
         if (next_w - cur_w).abs() >= 0.5 {
             cur_w = next_w;
             lines = self.wrap_heading_lines(&pieces, cur_w, size, heading_align, heading_dir);
+        }
+        // The outline and the anchor go to the page of the first line, so
+        // the notes of that line must fit first. A note follows the open
+        // heading element.
+        const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
+        self.tags.begin(TAGS[index]);
+        while let Some(first) = lines.first() {
+            let (above, below) = first.line_vertical_extra(size, lh, &self.ts);
+            if self.admit_notes(first, lh + above.max(0.0) + below.max(0.0))? {
+                break;
+            }
+            let next_w = self.effective_width(x, w);
+            if (next_w - cur_w).abs() >= 0.5 {
+                cur_w = next_w;
+                lines = self.wrap_heading_lines(&pieces, cur_w, size, heading_align, heading_dir);
+            }
         }
         let page = self.page_index();
         let top = self.y;
@@ -415,42 +440,39 @@ impl<'d> Layout<'d, '_> {
         {
             self.anchor_at(&cat_u("__weavon_toc_h_", h_idx as u64, ""), sx, top);
         }
-        const TAGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
-        self.tagged(TAGS[index], |layout| {
-            let mut idx = 0;
-            while let Some(cur_line) = lines.get(idx) {
-                let page_before = layout.page;
-                let (above, below) = cur_line.line_vertical_extra(size, lh, &layout.ts);
-                let (above, below) = (above.max(0.0), below.max(0.0));
-                layout.ensure(lh + above + below)?;
-                if layout.page != page_before {
-                    let nw = layout.effective_width(x, w);
-                    if (nw - cur_w).abs() >= 0.5 {
-                        let remaining = layout.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
-                        cur_w = nw;
-                        lines = layout.wrap_heading_lines(
-                            &remaining,
-                            cur_w,
-                            size,
-                            heading_align,
-                            heading_dir,
-                        );
-                        idx = 0;
-                        continue;
-                    }
+        let mut idx = 0;
+        while let Some(cur_line) = lines.get(idx) {
+            let page_before = self.page;
+            let (above, below) = cur_line.line_vertical_extra(size, lh, &self.ts);
+            let (above, below) = (above.max(0.0), below.max(0.0));
+            self.ensure(lh + above + below)?;
+            let admitted = self.admit_notes(cur_line, lh + above + below)?;
+            if self.page != page_before {
+                let nw = self.effective_width(x, w);
+                if (nw - cur_w).abs() >= 0.5 {
+                    let remaining = self.lines_to_pieces(lines.get(idx..).unwrap_or(&[]));
+                    cur_w = nw;
+                    lines = self.wrap_heading_lines(
+                        &remaining,
+                        cur_w,
+                        size,
+                        heading_align,
+                        heading_dir,
+                    );
+                    idx = 0;
+                    continue;
                 }
-                let line_top = layout.y - above;
-                let baseline =
-                    layout.draw_line(cur_line, x, cur_w, line_top, lh, size, heading_align);
-                if let Some(marker) = layout.marker.take() {
-                    layout.draw_marker(&marker, baseline);
-                }
-                layout.y -= lh + above + below;
-                layout.check_size()?;
-                idx += 1;
             }
-            Ok(())
-        })?;
+            if !admitted {
+                continue;
+            }
+            let line_top = self.y - above;
+            self.draw_marked_line(cur_line, x, cur_w, line_top, lh, size, heading_align);
+            self.y -= lh + above + below;
+            self.check_size()?;
+            idx += 1;
+        }
+        self.tags.end();
         self.gap(heading.after);
         Ok(())
     }

@@ -46,7 +46,7 @@ struct CaseDef {
 
 /// What a unit checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UnitKind {
+pub(crate) enum UnitKind {
     /// The reader: `-f FROM -t json`. The comparison is on the document tree.
     Read,
     /// The writer: `-f json -t TO`, with the tree from the oracle as input.
@@ -59,7 +59,7 @@ pub enum UnitKind {
 
 /// Where the standard input of a unit comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stdin {
+pub(crate) enum Stdin {
     /// These bytes.
     Bytes(Vec<u8>),
     /// The standard output of the oracle for the read unit of the same case.
@@ -68,7 +68,7 @@ pub enum Stdin {
 
 /// One comparison between Weavon and the oracle.
 #[derive(Debug, Clone)]
-pub struct Unit {
+pub(crate) struct Unit {
     /// The full identifier: `SUITE/FILE/CASE#UNIT`.
     pub id: String,
     /// The case file key: `SUITE/FILE`.
@@ -114,7 +114,7 @@ impl Unit {
     /// Returns a value that changes when the command line, the standard input
     /// or the files of the unit change. A stored result with a different
     /// value is out of date.
-    pub fn fingerprint(&self, stdin: &[u8]) -> String {
+    pub(crate) fn fingerprint(&self, stdin: &[u8]) -> String {
         let mut hash = Fnv::default();
         for arg in &self.args {
             hash.field(arg.as_bytes());
@@ -143,7 +143,7 @@ impl Unit {
     }
 
     /// The local identifier of the read unit of the same case.
-    pub fn read_unit_id(&self) -> String {
+    pub(crate) fn read_unit_id(&self) -> String {
         let case = self.local_id.split('#').next().unwrap_or(&self.local_id);
         format!("{case}#read")
     }
@@ -229,7 +229,7 @@ fn collect_case_files(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String
 /// Loads each unit from the case files under `cases_dir`.
 ///
 /// `fixtures_dir` holds the files that `input_file` names.
-pub fn load_units(cases_dir: &Path, fixtures_dir: &Path) -> Result<Vec<Unit>, String> {
+pub(crate) fn load_units(cases_dir: &Path, fixtures_dir: &Path) -> Result<Vec<Unit>, String> {
     let mut files = Vec::new();
     collect_case_files(cases_dir, &mut files)?;
     files.sort();
@@ -540,7 +540,7 @@ impl OutputDigest {
 
 /// The result of one program run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Outcome {
+pub(crate) struct Outcome {
     /// The fingerprint of the unit input when the oracle result was recorded.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
@@ -556,7 +556,7 @@ pub struct Outcome {
 
 impl Outcome {
     /// Makes an outcome from raw process output.
-    pub fn new(exit: i32, stdout: Vec<u8>, stderr: Vec<u8>) -> Self {
+    pub(crate) fn new(exit: i32, stdout: Vec<u8>, stderr: Vec<u8>) -> Self {
         Outcome {
             key: String::new(),
             exit,
@@ -588,12 +588,12 @@ impl Outcome {
 
     /// Returns the standard output as bytes, or `None` when the stored
     /// result keeps only a digest.
-    pub fn stdout_bytes(&self) -> Option<Vec<u8>> {
+    pub(crate) fn stdout_bytes(&self) -> Option<Vec<u8>> {
         self.stdout.bytes()
     }
 
     /// Returns the standard error output as bytes.
-    pub fn stderr_bytes(&self) -> Vec<u8> {
+    pub(crate) fn stderr_bytes(&self) -> Vec<u8> {
         self.stderr.bytes()
     }
 
@@ -616,7 +616,7 @@ impl Outcome {
     ///
     /// `verify-oracle` stores it for each result that the oracle confirmed, and
     /// runs the oracle again only when the hash changes.
-    pub fn digest(&self, oracle: &str) -> String {
+    pub(crate) fn digest(&self, oracle: &str) -> String {
         let mut hash = Fnv::default();
         hash.field(oracle.as_bytes());
         hash.field(self.key.as_bytes());
@@ -663,7 +663,7 @@ impl Outcome {
     }
 
     /// Compares the exit code, both outputs and file changes. Ignores the fingerprint.
-    pub fn same_result(&self, other: &Outcome) -> bool {
+    pub(crate) fn same_result(&self, other: &Outcome) -> bool {
         self.exit == other.exit
             && self.stdout == other.stdout
             && self.stderr == other.stderr
@@ -694,7 +694,7 @@ fn from_hex(hex: &str) -> Vec<u8> {
 
 /// The oracle results for one case file.
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct ExpectedFile {
+pub(crate) struct ExpectedFile {
     /// The first line of `pandoc --version` for the oracle.
     pub oracle: String,
     /// Each outcome by the local unit identifier.
@@ -702,12 +702,12 @@ pub struct ExpectedFile {
 }
 
 /// Returns the path of the expected results for a case file key.
-pub fn expected_path(expected_dir: &Path, file_key: &str) -> PathBuf {
+pub(crate) fn expected_path(expected_dir: &Path, file_key: &str) -> PathBuf {
     expected_dir.join(format!("{file_key}.json"))
 }
 
 /// Loads the expected results for a case file key. A missing file gives an empty result.
-pub fn load_expected(expected_dir: &Path, file_key: &str) -> Result<ExpectedFile, String> {
+pub(crate) fn load_expected(expected_dir: &Path, file_key: &str) -> Result<ExpectedFile, String> {
     let path = expected_path(expected_dir, file_key);
     if !path.exists() {
         return Ok(ExpectedFile::default());
@@ -717,7 +717,7 @@ pub fn load_expected(expected_dir: &Path, file_key: &str) -> Result<ExpectedFile
 }
 
 /// Writes the expected results for a case file key.
-pub fn save_expected(
+pub(crate) fn save_expected(
     expected_dir: &Path,
     file_key: &str,
     expected: &ExpectedFile,

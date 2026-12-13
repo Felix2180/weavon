@@ -4,7 +4,7 @@ use weavon_ast::json::{JsonError, JsonTape, JsonWriter};
 use weavon_core::{CancelToken, Output};
 
 use crate::convert::{self, Conversion, Message};
-use crate::http::{Deadline, Request, Response};
+use crate::http::{self, Cors, Deadline, Request, Response};
 use crate::params::Params;
 use crate::{ServerConfig, ServerLimits};
 use weavon_core::shared::{Quotes, escape_html};
@@ -58,7 +58,18 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         && request.header("origin").is_some()
         && let Some(method) = request.header("access-control-request-method")
     {
-        return cap_response(preflight(request, method), limit);
+        let cors = scope.config.cors(request);
+        if cors.origin.is_none() {
+            let response = if scope.config.compat.is_native() && crate::v1::handles(path) {
+                crate::v1::forbidden_origin()
+            } else {
+                Response::empty(403)
+            };
+            let mut response = cap_response(response, limit);
+            response.cors(cors);
+            return response;
+        }
+        return cap_response(preflight(request, method, cors), limit);
     }
 
     let path = decode_path(path);
@@ -98,7 +109,7 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
         return if structured {
             crate::v1::timed_out()
         } else {
-            Response::empty(504)
+            Response::empty(http::timeout_status(scope.config.compat.is_native()))
         };
     }
     // A `/v1/` error body is a short JSON message, so it goes out even when
@@ -108,9 +119,10 @@ pub(crate) fn route_path(request: &Request, path: &str, query: &str, scope: &Sco
     } else {
         cap_response(response, limit)
     };
-    if request.header("origin").is_some() && !matches!(response.status, 503 | 504) {
-        response.allow_origin();
-        if structured {
+    if !matches!(response.status, 503 | 504) {
+        let cors = scope.config.cors(request);
+        response.cors(cors);
+        if structured && cors.origin.is_some() {
             response.headers.push((
                 "Access-Control-Expose-Headers".into(),
                 crate::v1::EXPOSED_HEADERS.into(),
@@ -136,7 +148,7 @@ fn cap_response(response: Response, limit: usize) -> Response {
     }
 }
 
-fn preflight(request: &Request, method: &str) -> Response {
+fn preflight(request: &Request, method: &str, cors: Cors<'_>) -> Response {
     if !matches!(method, "GET" | "HEAD" | "POST") {
         return Response::with_body(
             400,
@@ -168,7 +180,7 @@ fn preflight(request: &Request, method: &str) -> Response {
         );
     }
     let mut response = Response::empty(200);
-    response.allow_origin();
+    response.cors(cors);
     response
         .headers
         .push(("Access-Control-Allow-Methods".into(), CORS_METHODS.into()));
@@ -486,7 +498,9 @@ fn batch_response(body: &[u8], item_ranges: &[(usize, usize)], scope: &Scope) ->
     };
     match write() {
         Ok(()) => Response::with_body(200, JSON, bytes.body),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => Response::empty(504),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            Response::empty(http::timeout_status(scope.config.compat.is_native()))
+        }
         Err(_) => Response::empty(500),
     }
 }
@@ -749,10 +763,174 @@ fn cors_errors_escape_the_requested_method_and_headers() {
         assert_eq!(response.status, 400);
         String::from_utf8(response.body).unwrap_or_default()
     };
-    let method = body(preflight(&request("<script>", ""), "<script>"));
+    let wildcard = Cors {
+        origin: Some(crate::http::AllowedOrigin::Wildcard),
+        vary: false,
+    };
+    let method = body(preflight(&request("<script>", ""), "<script>", wildcard));
     assert!(method.contains("requested: &lt;script&gt;;"), "{method}");
     assert!(!method.contains("<script>"), "{method}");
-    let headers = body(preflight(&request("GET", "<script>"), "GET"));
+    let headers = body(preflight(&request("GET", "<script>"), "GET", wildcard));
     assert!(headers.contains("requested: &lt;script&gt;;"), "{headers}");
     assert!(!headers.contains("<script>"), "{headers}");
+}
+
+#[cfg(test)]
+#[test]
+fn native_mode_omits_wildcard_cors_by_default_while_compat_preserves_it() {
+    let scope = |config| Scope {
+        limits: ServerLimits::default(),
+        deadline: Deadline::new(std::time::Duration::from_secs(5)),
+        cancel: CancelToken::new(),
+        config,
+    };
+    let header = |response: &Response, key: &str| {
+        response
+            .headers
+            .iter()
+            .find_map(|(name, value)| name.eq_ignore_ascii_case(key).then_some(value.as_ref()))
+            .map(str::to_owned)
+    };
+    let get_version = |origin: &str| Request {
+        method: "GET".into(),
+        target: "/version".into(),
+        headers: vec![("origin".into(), origin.into())],
+        body: Vec::new(),
+        keep_alive: false,
+        http_1_1: true,
+    };
+    let preflight_req = |target: &str, origin: &str| Request {
+        method: "OPTIONS".into(),
+        target: target.into(),
+        headers: vec![
+            ("origin".into(), origin.into()),
+            ("access-control-request-method".into(), "POST".into()),
+            (
+                "access-control-request-headers".into(),
+                "content-type".into(),
+            ),
+        ],
+        body: Vec::new(),
+        keep_alive: false,
+        http_1_1: true,
+    };
+
+    let compat_cfg = ServerConfig::default();
+    let compat_reply = route_path(
+        &get_version("https://app.example"),
+        "/version",
+        "",
+        &scope(&compat_cfg),
+    );
+    assert_eq!(compat_reply.status, 200);
+    assert_eq!(
+        header(&compat_reply, "Access-Control-Allow-Origin").as_deref(),
+        Some("*")
+    );
+    assert_eq!(header(&compat_reply, "Vary"), None);
+
+    let compat_preflight = route_path(
+        &preflight_req("/", "https://app.example"),
+        "/",
+        "",
+        &scope(&compat_cfg),
+    );
+    assert_eq!(compat_preflight.status, 200);
+    assert_eq!(
+        header(&compat_preflight, "Access-Control-Allow-Origin").as_deref(),
+        Some("*")
+    );
+
+    let native_cfg = ServerConfig::default().with_compat(weavon_core::CompatMode::Native);
+    let native_reply = route_path(
+        &get_version("https://app.example"),
+        "/version",
+        "",
+        &scope(&native_cfg),
+    );
+    assert_eq!(native_reply.status, 200);
+    assert_eq!(header(&native_reply, "Access-Control-Allow-Origin"), None);
+    assert_eq!(header(&native_reply, "Vary"), None);
+
+    let native_preflight_root = route_path(
+        &preflight_req("/", "https://app.example"),
+        "/",
+        "",
+        &scope(&native_cfg),
+    );
+    assert_eq!(native_preflight_root.status, 403);
+    assert_eq!(
+        header(&native_preflight_root, "Access-Control-Allow-Origin"),
+        None
+    );
+
+    let native_preflight_v1 = route_path(
+        &preflight_req("/v1/convert", "https://app.example"),
+        "/v1/convert",
+        "",
+        &scope(&native_cfg),
+    );
+    assert_eq!(native_preflight_v1.status, 403);
+    assert_eq!(
+        header(&native_preflight_v1, "Access-Control-Allow-Origin"),
+        None
+    );
+    assert!(
+        String::from_utf8_lossy(&native_preflight_v1.body).contains("\"error\""),
+        "{}",
+        String::from_utf8_lossy(&native_preflight_v1.body)
+    );
+
+    let mut allow_cfg = ServerConfig::default().with_compat(weavon_core::CompatMode::Native);
+    allow_cfg.cors_allow_origins = vec!["https://app.example".into()];
+    let allowed = route_path(
+        &get_version("https://app.example"),
+        "/version",
+        "",
+        &scope(&allow_cfg),
+    );
+    assert_eq!(allowed.status, 200);
+    assert_eq!(
+        header(&allowed, "Access-Control-Allow-Origin").as_deref(),
+        Some("https://app.example")
+    );
+    assert_eq!(header(&allowed, "Vary").as_deref(), Some("Origin"));
+
+    let allowed_preflight = route_path(
+        &preflight_req("/v1/convert", "https://app.example"),
+        "/v1/convert",
+        "",
+        &scope(&allow_cfg),
+    );
+    assert_eq!(allowed_preflight.status, 200);
+    assert_eq!(
+        header(&allowed_preflight, "Access-Control-Allow-Origin").as_deref(),
+        Some("https://app.example")
+    );
+    assert_eq!(
+        header(&allowed_preflight, "Vary").as_deref(),
+        Some("Origin")
+    );
+
+    let blocked = route_path(
+        &get_version("https://other.example"),
+        "/version",
+        "",
+        &scope(&allow_cfg),
+    );
+    assert_eq!(blocked.status, 200);
+    assert_eq!(header(&blocked, "Access-Control-Allow-Origin"), None);
+    assert_eq!(header(&blocked, "Vary").as_deref(), Some("Origin"));
+
+    let blocked_preflight = route_path(
+        &preflight_req("/v1/convert", "https://other.example"),
+        "/v1/convert",
+        "",
+        &scope(&allow_cfg),
+    );
+    assert_eq!(blocked_preflight.status, 403);
+    assert_eq!(
+        header(&blocked_preflight, "Access-Control-Allow-Origin"),
+        None
+    );
 }

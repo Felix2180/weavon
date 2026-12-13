@@ -2,7 +2,7 @@
 //! encoding and common Wingdings / Webdings codepoints.
 
 /// Maps a WordprocessingML `<w:sym w:font="..." w:char="..."/>` to a Unicode string.
-pub fn decode_symbol(font: Option<&str>, hex_char: &str) -> Option<String> {
+pub(crate) fn decode_symbol(font: Option<&str>, hex_char: &str) -> Option<String> {
     let raw = u32::from_str_radix(hex_char.trim(), 16).ok()?;
     let byte = if (0xF000..=0xF0FF).contains(&raw) {
         (raw - 0xF000) as u8

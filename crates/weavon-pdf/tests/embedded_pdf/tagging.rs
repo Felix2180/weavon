@@ -170,6 +170,7 @@ fn writes_sample_files_for_external_validators() {
     )]));
     let pdf = render_with(&document, &mut context);
     std::fs::write(format!("{directory}/sample.pdf"), pdf).unwrap();
+    std::fs::write(format!("{directory}/notes.pdf"), render(&two_notes())).unwrap();
 }
 
 #[test]
@@ -289,11 +290,12 @@ fn stops_trying_image_sources_after_the_attempt_limit() {
 
 #[test]
 fn png_limits_apply_before_the_image_data_is_copied() {
-    // The header asks for 8192 x 8192 16-bit RGBA pixels: 512 MiB.
+    // The header asks for 16000 x 16000 16-bit RGBA pixels: 1.9 GiB, more
+    // than the decode work limit of 1 GiB.
     let mut huge = b"\x89PNG\r\n\x1a\n".to_vec();
     huge.extend(png_chunk(
         b"IHDR",
-        &[0, 0, 32, 0, 0, 0, 32, 0, 16, 6, 0, 0, 0],
+        &[0, 0, 0x3E, 0x80, 0, 0, 0x3E, 0x80, 16, 6, 0, 0, 0],
     ));
     huge.extend(png_chunk(b"IDAT", &vec![0u8; 1 << 20]));
     huge.extend(png_chunk(b"IEND", b""));
@@ -312,7 +314,7 @@ fn png_limits_apply_before_the_image_data_is_copied() {
     no_header.extend(png_chunk(b"IDAT", &zlib(&[0u8; 13])));
     no_header.extend(png_chunk(b"IEND", b""));
     let cases: [(&str, &[u8], &str); 4] = [
-        ("huge.png", &huge, "needs more than"),
+        ("huge.png", &huge, "tried to decode more than 1024 MiB"),
         ("long.png", &long, "longer than the header allows"),
         ("late.png", &late, "after the image data"),
         (
@@ -388,5 +390,121 @@ fn repeated_table_headers_make_no_extra_figure_elements() {
         body.matches("/S /Figure").count(),
         1,
         "one figure in the tree"
+    );
+}
+
+#[test]
+fn draws_each_list_marker_and_note_number_before_its_text() {
+    let list = |items: &[&str]| -> Vec<Vec<Block>> {
+        items
+            .iter()
+            .map(|item| vec![Block::Plain(words(item))])
+            .collect()
+    };
+    let document = doc(
+        &[],
+        vec![
+            Block::BulletList(list(&["first item", "second item"])),
+            Block::ordered_list(
+                ListAttributes {
+                    start: 1,
+                    style: ListNumberStyle::Decimal,
+                    delim: ListNumberDelim::Period,
+                },
+                list(&["one", "two"]),
+            ),
+            Block::Para(vec![
+                Inline::Str("Body".into()),
+                Inline::Note(vec![Block::Para(words("note text"))]),
+            ]),
+        ],
+    );
+    let mut native = Context::pure().with_compat(CompatMode::Native);
+    let footnotes =
+        write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut native).unwrap();
+    for pdf in [render(&document), footnotes] {
+        let page = &content_streams(&pdf)[0];
+        let mut from = 0;
+        for (marker, item) in [
+            ("•", "first"),
+            ("•", "second"),
+            ("1.", "one"),
+            ("2.", "two"),
+            ("1.", "note"),
+        ] {
+            let at = |needle: &str| {
+                page[from..]
+                    .find(&format!("({needle}"))
+                    .map(|offset| from + offset)
+                    .unwrap_or_else(|| panic!("{needle} after byte {from}"))
+            };
+            let (marker_at, item_at) = (at(marker), at(item));
+            assert!(marker_at < item_at, "{marker} is drawn after {item}");
+            from = item_at;
+        }
+    }
+}
+
+fn two_notes() -> Pandoc {
+    let note = |text: &str| Inline::Note(vec![Block::Para(words(text))]);
+    doc(
+        &[
+            ("title", meta_text("Two notes")),
+            ("pdf-standard", meta_text("pdfua-1")),
+        ],
+        vec![
+            Block::Para(vec![Inline::Str("One".into()), note("first note")]),
+            Block::Para(vec![Inline::Str("Two".into()), note("second note")]),
+        ],
+    )
+}
+
+#[test]
+fn gives_each_note_a_unique_id_in_the_id_tree() {
+    let mut native = Context::pure().with_compat(CompatMode::Native);
+    let footnotes =
+        write_embedded_pdf(&two_notes(), &EmbeddedPdfOptions::default(), &mut native).unwrap();
+    for pdf in [render(&two_notes()), footnotes] {
+        note_ids_are_unique(&pdf);
+    }
+}
+
+fn note_ids_are_unique(pdf: &[u8]) {
+    let body = text(pdf);
+    let notes: Vec<&str> = body
+        .split(" 0 obj\n")
+        .filter(|object| object.contains("/S /Note "))
+        .collect();
+    assert_eq!(notes.len(), 2, "{body}");
+    for (n, object) in notes.iter().enumerate() {
+        assert!(
+            object.contains(&format!("/ID (note-{}) ", n + 1)),
+            "{object}"
+        );
+    }
+    let id_tree = body
+        .split("/IDTree << /Names [")
+        .nth(1)
+        .and_then(|rest| rest.split("] >>").next())
+        .expect("an ID tree");
+    let names: Vec<&str> = id_tree.split(" 0 R").map(str::trim).collect();
+    assert_eq!(names.len(), 3, "{id_tree}");
+    assert!(names[0].starts_with("(note-1) ") && names[1].starts_with("(note-2) "));
+    for name in &names[..2] {
+        let id = name.rsplit(' ').next().unwrap();
+        let object = object_body(&body, id).unwrap();
+        assert!(object.contains("/S /Note "), "{object}");
+    }
+    let report = weavon_pdf::check_pdf_compliance(pdf, weavon_pdf::ComplianceStandard::PdfUa1);
+    assert!(report.passed, "{}", report.format_human());
+}
+
+#[test]
+fn a_document_without_notes_has_no_note_ids() {
+    let body = text(&render(&doc(&[], vec![para("No notes here.")])));
+    assert!(body.contains("/Type /StructTreeRoot"));
+    assert!(
+        !body.contains("/IDTree") && !body.contains(" /ID ("),
+        "{body}"
     );
 }

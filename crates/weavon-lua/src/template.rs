@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, Table, UserData, UserDataFields, Value};
 use weavon_ast::{Inline, MetaValue};
-use weavon_core::{Context, Error};
+use weavon_core::{Context, Error, FormatId};
 use weavon_templates::{Context as TemplateContext, Template, Val};
 
 use crate::construct::Call;
@@ -214,8 +214,16 @@ pub(crate) fn file(call: &Call, host: &mut Context) -> Peek<Value> {
     let limit = usize::try_from(host.limits.max_resource_size).unwrap_or(usize::MAX);
     let data_name = if call.name == "default" {
         if matches!(
-            name.as_str(),
-            "csljson" | "fb2" | "ipynb" | "json" | "native" | "pptx" | "xml"
+            FormatId::from_name(name.as_str()),
+            Some(
+                FormatId::Csljson
+                    | FormatId::Fb2
+                    | FormatId::Ipynb
+                    | FormatId::Json
+                    | FormatId::Native
+                    | FormatId::Pptx
+                    | FormatId::Xml
+            )
         ) {
             return Ok(push::text(cx.lua, "")?);
         }
@@ -233,18 +241,28 @@ pub(crate) fn file(call: &Call, host: &mut Context) -> Peek<Value> {
 }
 
 fn template_format(format: &str) -> &str {
-    match format {
-        "asciidoc_legacy" | "asciidoctor" => "asciidoc",
-        "bbcode_fluxbb" | "bbcode_hubzilla" | "bbcode_phpbb" | "bbcode_steam"
-        | "bbcode_xenforo" => "bbcode",
-        "commonmark_x" | "gfm" => "commonmark",
-        "docbook" => "docbook5",
-        "docx" => "openxml",
-        "epub" => "epub3",
-        "fodt" | "odt" => "opendocument",
-        "html" => "html5",
-        "jats" => "jats_archiving",
-        "markdown_github" | "markdown_mmd" | "markdown_phpextra" | "markdown_strict" => "markdown",
+    match FormatId::from_name(format) {
+        Some(FormatId::AsciidocLegacy | FormatId::Asciidoctor) => "asciidoc",
+        Some(
+            FormatId::BbcodeFluxbb
+            | FormatId::BbcodeHubzilla
+            | FormatId::BbcodePhpbb
+            | FormatId::BbcodeSteam
+            | FormatId::BbcodeXenforo,
+        ) => "bbcode",
+        Some(FormatId::CommonmarkX | FormatId::Gfm) => "commonmark",
+        Some(FormatId::Docbook) => "docbook5",
+        Some(FormatId::Docx) => "openxml",
+        Some(FormatId::Epub) => "epub3",
+        Some(FormatId::Fodt | FormatId::Odt) => "opendocument",
+        Some(FormatId::Html) => "html5",
+        Some(FormatId::Jats) => "jats_archiving",
+        Some(
+            FormatId::MarkdownGithub
+            | FormatId::MarkdownMmd
+            | FormatId::MarkdownPhpextra
+            | FormatId::MarkdownStrict,
+        ) => "markdown",
         _ => format,
     }
 }

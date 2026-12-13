@@ -19,6 +19,7 @@
 
 use weavon_ast::ucd::{GeneralCategory, general_category_15_1};
 use weavon_ast::{Block, Inline, MathType};
+use weavon_core::FormatId;
 
 /// The place of a format kind in the order of the quote substitutions.
 pub(super) const STRONG: u8 = 0;
@@ -376,7 +377,7 @@ impl Edges {
             // with a control character before the quote substitutions.
             Inline::Math(MathType::InlineMath, _) => Some(Edge::Text('\u{96}')),
             Inline::Math(MathType::DisplayMath, _) => Some(Edge::Text('\n')),
-            Inline::RawInline(b) if b.0.0.eq_ignore_ascii_case("asciidoc") => {
+            Inline::RawInline(b) if b.0.0.eq_ignore_ascii_case(FormatId::Asciidoc.as_str()) => {
                 let ch = if at_end {
                     b.1.chars().next_back()
                 } else {

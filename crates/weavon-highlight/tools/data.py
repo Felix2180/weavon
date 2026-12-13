@@ -143,6 +143,7 @@ SOURCE = (
 )
 
 COPYRIGHT_LINE = re.compile(r"^\s*(SPDX-FileCopyrightText:.*|Copyright\s*(\(c\)|\(C\)|©|\d).*)$")
+AUTHOR_LINE = re.compile(r"^\s*(Author:\s*\S.*)$")
 
 
 def licence_of(text):
@@ -205,7 +206,7 @@ def syntax_notice(chosen):
     for name, text, spdx, raw in chosen:
         lines = []
         for line in text.splitlines()[:80]:
-            m = COPYRIGHT_LINE.match(line)
+            m = COPYRIGHT_LINE.match(line) or AUTHOR_LINE.match(line)
             if m:
                 lines.append(m.group(1).strip())
         author = attr_of(text, "author")

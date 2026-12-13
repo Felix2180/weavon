@@ -100,6 +100,22 @@ Word and macOS have different versions of Arial and Times New Roman. The two ver
 
 This Mac has no Segoe UI and no Aptos Display, so the pairs for these fonts are not measured here.
 
+## The office font pack
+
+`weavon setup --fonts office` installs one open font for each of seven Office fonts. `crates/weavon-data/src/fonts/office.rs` pins the URL and the SHA-256 of each file. The strings equal are for Regular, Bold, Italic, and Bold Italic, measured on the installed files against the Word files, and against the macOS files for Courier New and Georgia.
+
+| Office font | Open font | Licence | Strings equal |
+| --- | --- | --- | --- |
+| Calibri | Carlito 1.104 | OFL-1.1 | 961, 961, 961, 961 |
+| Cambria | Caladea 1.002 | Apache-2.0 | 411, 333, 305, 230 |
+| Arial | Liberation Sans 2.1.5 | OFL-1.1 | 1000, 1000, 1000, 1000 |
+| Times New Roman | Liberation Serif 2.1.5 | OFL-1.1 | 1000, 1000, 1000, 1000 |
+| Courier New | Liberation Mono 2.1.5 | OFL-1.1 | 1000, 1000, 1000, 1000 |
+| Georgia | Gelasio 1.008 | OFL-1.1 | 783, 777, 701, 681 |
+| Segoe UI | Selawik 1.01 (Regular and Bold) | OFL-1.1 | not measured |
+
+A Word to PDF conversion uses the Regular and Bold faces of the open font of the body font. Aptos has no open font in the pack. A Word file in Aptos gets the core font of the PDF engine, and `W_FONT_SUBSTITUTED` names Aptos.
+
 ## The workflow on Windows
 
 The workflow `.github/workflows/font-metrics.yml` runs on a pull request that changes `tools/fonts/` or the workflow file, and on a manual start. It runs `scripts/gate.py --profile font-metrics` on `windows-latest`, which is Windows Server 2025. The image software list of `actions/runner-images` does not list fonts, so only a run of the workflow shows which Office fonts the image has. The workflow uploads the result as the artifact `font-metrics`. The profile passes when the tests pass and at least one pair is measured. On a machine with no Segoe UI, the Segoe UI rows are `no reference font` and the profile still passes.

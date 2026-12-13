@@ -43,6 +43,30 @@ fn a_ghcrts_error_comes_before_the_version() {
     }
 }
 
+#[test]
+fn a_program_file_named_pandoc_exe_gives_the_rts_errors_of_pandoc() {
+    let dir = std::env::temp_dir().join(format!("weavon-rts-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("pandoc.exe");
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_weavon"), &program).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_weavon"), &program).unwrap();
+    }
+    let output = Command::new(&program)
+        .args(["+RTS", "-M1k", "-RTS"])
+        .env("WEAVON_COMPAT", "pandoc-3.14")
+        .env_remove("GHCRTS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        SIZE_ERROR.replacen("weavon", "pandoc", 1)
+    );
+}
+
 #[cfg(feature = "server")]
 #[test]
 fn the_server_command_reads_the_rts_options() {

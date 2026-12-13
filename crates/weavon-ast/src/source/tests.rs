@@ -243,6 +243,88 @@ fn retain_valid_drops_entries_of_a_changed_tree() {
     assert!(map.is_empty());
 }
 
+/// Two paragraphs with the same emphasis, from the text `A *x*\n\nB *x*`.
+fn twin_paragraphs() -> (Vec<Block>, SourceMap) {
+    let para = |word: &str| {
+        Block::Para(vec![
+            str_(word),
+            Inline::Space,
+            Inline::Emph(vec![str_("x")]),
+        ])
+    };
+    let mut map = SourceMap::new();
+    map.insert(path(&[0]), NodeKind::Para, span(0, 5));
+    map.insert(path(&[0, 2]), NodeKind::Emph, span(2, 5));
+    map.insert(path(&[1]), NodeKind::Para, span(7, 12));
+    map.insert(path(&[1, 2]), NodeKind::Emph, span(9, 12));
+    (vec![para("A"), para("B")], map)
+}
+
+fn followed(map: &SourceMap, old: &[Block], new: &[Block]) -> Vec<(NodePath, SourceSpan)> {
+    let mut map = map.clone();
+    map.follow(old, new);
+    map.iter()
+        .map(|(path, entry)| (path.clone(), entry.span))
+        .collect()
+}
+
+#[test]
+fn follow_moves_the_entries_after_an_inserted_block() {
+    let (old, map) = twin_paragraphs();
+    let mut new = old.clone();
+    new.insert(0, Block::Para(vec![str_("New")]));
+    assert_eq!(
+        followed(&map, &old, &new),
+        [
+            (path(&[1]), span(0, 5)),
+            (path(&[1, 2]), span(2, 5)),
+            (path(&[2]), span(7, 12)),
+            (path(&[2, 2]), span(9, 12)),
+        ]
+    );
+}
+
+#[test]
+fn follow_keeps_the_entries_of_a_changed_block_and_its_kept_children() {
+    let (old, map) = twin_paragraphs();
+    let mut new = old.clone();
+    if let Block::Para(inlines) = &mut new[0] {
+        inlines[0] = str_("Changed");
+    }
+    assert_eq!(
+        followed(&map, &old, &new),
+        [
+            (path(&[0]), span(0, 5)),
+            (path(&[0, 2]), span(2, 5)),
+            (path(&[1]), span(7, 12)),
+            (path(&[1, 2]), span(9, 12)),
+        ]
+    );
+}
+
+#[test]
+fn follow_drops_the_entries_of_a_node_that_it_cannot_pair() {
+    let (old, map) = twin_paragraphs();
+    let second = [(path(&[0]), span(7, 12)), (path(&[0, 2]), span(9, 12))];
+    // A removed block takes its entries with it.
+    assert_eq!(followed(&map, &old, &old[1..]), second);
+    // Of two blocks that change places, only one keeps its entries.
+    assert_eq!(
+        followed(&map, &old, &[old[1].clone(), old[0].clone()]),
+        second
+    );
+    // A block of another kind and two merged blocks have no entry.
+    let Block::Para(inlines) = &old[0] else {
+        unreachable!("the sample starts with a paragraph")
+    };
+    let plain = [Block::Plain(inlines.clone()), old[1].clone()];
+    assert_eq!(
+        followed(&map, &old, &plain),
+        [(path(&[1]), span(7, 12)), (path(&[1, 2]), span(9, 12))]
+    );
+    assert!(followed(&map, &old, &[Block::Para(vec![str_("Merged")])]).is_empty());
+}
+
 #[test]
 fn invalid_spans_finds_spans_outside_the_text() {
     let mut map = SourceMap::new();

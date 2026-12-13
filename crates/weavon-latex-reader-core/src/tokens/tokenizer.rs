@@ -602,14 +602,16 @@ impl<'a> Tokenizer<'a, '_> {
         let name = &self.input[start + 1..end];
         if matches!(name, "begingroup" | "endgroup") {
             let after_spaces = self.skip_spaces_from(end);
-            let kind = if name == "begingroup" {
-                self.open_groups += 1;
-                Kind::Open
+            let open = name == "begingroup";
+            self.open_groups = if open {
+                self.open_groups + 1
             } else {
-                self.open_groups = self.open_groups.saturating_sub(1);
-                Kind::Close
+                self.open_groups.saturating_sub(1)
             };
-            self.push_ascii(kind, after_spaces - start);
+            self.push_ascii(Kind::Word, after_spaces - start);
+            if let Some(tok) = self.out.last_mut() {
+                tok.set_group_word(open);
+            }
             return;
         }
         if name == "par" {

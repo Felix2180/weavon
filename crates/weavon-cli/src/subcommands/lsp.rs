@@ -273,7 +273,10 @@ fn rewrite_text_field_object(object: weavon::ast::json::JsonValue<'_>, out: &mut
 
 #[cfg(all(test, feature = "server"))]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![allow(
+        clippy::expect_used,
+        reason = "a failed step stops the test with a panic"
+    )]
 
     use super::*;
 

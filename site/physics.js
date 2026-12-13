@@ -1,8 +1,3 @@
-// Shared demand-driven spring physics engine for every Weavon page.
-// Zero dependencies, 0% idle CPU, GPU-composited transforms only, batched
-// reads-before-writes inside rAF, scoped dynamic will-change, tactile press
-// springs on touch and pointer devices, and full prefers-reduced-motion support.
-
 const reduceQuery = matchMedia("(prefers-reduced-motion: reduce)");
 export const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
 const PASSIVE = { passive: true };
@@ -58,10 +53,33 @@ export function onFrame(writeFn, readFn) {
 }
 
 export function wake() {
-  if (reduceQuery.matches || rafId) return;
+  if (reduceQuery.matches || document.hidden || rafId) return;
   lastNow = 0;
   rafId = requestAnimationFrame(tick);
 }
+
+const settlers = [];
+export function onSettle(fn) {
+  settlers.push(fn);
+}
+reduceQuery.addEventListener("change", () => {
+  if (reduceQuery.matches) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+    for (const fn of settlers) fn();
+  } else {
+    wake();
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  } else {
+    wake();
+  }
+});
 
 function tick(now) {
   rafId = 0;
@@ -72,7 +90,7 @@ function tick(now) {
   for (const write of writeLoops) {
     if (write(dt, now)) keep = true;
   }
-  if (keep) rafId = requestAnimationFrame(tick);
+  if (keep && !rafId) rafId = requestAnimationFrame(tick);
 }
 
 // Snappy scale impulse for copy buttons, tabs, and tactile clicks.
@@ -105,6 +123,15 @@ onFrame((dt) => {
   }
   return activePops.size > 0;
 });
+onSettle(() => {
+  for (const entry of activePops) {
+    entry.s.x = 1;
+    entry.s.v = 0;
+    entry.el.style.transform = "";
+    entry.el.style.willChange = "";
+  }
+  activePops.clear();
+});
 
 // Tactile spring press feedback (scale 0.97 on press, crisp spring release).
 const PRESS_SEL = ".button,.btn,.copy-button,.copy-btn,.copy,.kbd,.icon-btn,.race-replay,.pane-button,.seg button,.tab-list button,.tabs button,.wl button,.race-wl button,.float-dock a,.float-dock button";
@@ -126,6 +153,15 @@ function setupTactilePress() {
       }
     }
     return activePress.size > 0;
+  });
+  onSettle(() => {
+    for (const entry of activePress) {
+      entry.s.x = entry.s.t = 1;
+      entry.s.v = 0;
+      entry.el.style.transform = "";
+      entry.el.style.willChange = "";
+    }
+    activePress.clear();
   });
 
   const release = (rebound) => {
@@ -211,6 +247,7 @@ function setupSpringScroll() {
   });
 
   const refresh = () => { measure(); syncTarget(); };
+  onSettle(syncTarget);
   window.addEventListener("scroll", syncTarget, PASSIVE);
   window.addEventListener("resize", refresh, PASSIVE);
   window.addEventListener("load", refresh, { once: true });
@@ -223,10 +260,6 @@ function setupSpringScroll() {
   syncTarget();
 }
 
-// The floating dock. Each entry is a mono index with a label that springs open:
-// the current entry always, every entry while a fine pointer or keyboard focus
-// is on the dock. Geometry is measured once (load, fonts, resize), so the frame
-// loop only writes label widths, the dock position, and the ink knob.
 function setupFloatingDock() {
   const dock = document.querySelector(".float-dock");
   if (!dock) return;
@@ -267,7 +300,7 @@ function setupFloatingDock() {
   const expandAll = () => (pointerIn || focusIn) && measured && totalOf("full") + 24 <= vw;
 
   const measure = () => {
-    for (const it of items) if (it.lbl) it.lbl.style.width = "0px";
+    for (const it of items) it.lbl?.classList.remove("expanded");
     const cs = getComputedStyle(dock);
     edges = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth);
     for (const it of items) {
@@ -289,9 +322,11 @@ function setupFloatingDock() {
     const on = current();
     const lead = hovered || on;
     for (const it of items) {
-      it.e.t = all || it === on || (it === hovered && !all) ? 1 : 0;
+      it.e.t = all || it === lead || (!focusIn && it === on) ? 1 : 0;
       it.el.classList.toggle("is-hot", it === lead);
+      it.lbl?.classList.toggle("expanded", Boolean(it.e.t));
     }
+    if (knob) knob.style.width = lead ? `${widthOf(lead, lead.e.t)}px` : "";
     if (snap || reduceQuery.matches) {
       for (const it of items) { it.e.x = it.e.t; it.e.v = 0; }
     }
@@ -309,38 +344,34 @@ function setupFloatingDock() {
     const held = anchorItem !== null;
     dx.t = held ? clamp(anchorLeft - offsetOf(anchorItem), 12, Math.max(12, vw - 12 - total)) : centred;
     if (held) { dx.x = dx.t; dx.v = 0; }
-    // Knob: the hovered entry, else the current one.
     const lead = hovered || current();
-    let x = 0;
-    let w = 0;
-    let acc = edges / 2;
-    for (const it of items) {
-      const iw = widthOf(it, it.e.x);
-      if (it === lead) { x = acc; w = iw; }
-      acc += iw;
-    }
-    kx.t = x;
-    kw.t = w;
+    kx.t = lead ? offsetOf(lead) : 0;
+    kw.t = lead ? widthOf(lead, lead.e.x) : 0;
     if (snap || reduceQuery.matches || dt === 0) {
       for (const s of [dx, kx, kw]) { s.x = s.t; s.v = 0; }
       snap = false;
     } else if (stepSprings([dx, kx, kw], dt, 0.05)) {
       active = true;
     }
+    let shift = 0;
     for (const it of items) {
-      if (!it.lbl) continue;
-      it.lbl.style.width = `${(it.lw * it.e.x).toFixed(2)}px`;
-      it.lbl.style.opacity = clamp(it.e.x * 1.4 - 0.2, 0, 1).toFixed(3);
+      it.el.style.translate = shift ? `${shift.toFixed(2)}px` : "";
+      shift += it.lw * (it.e.x - it.e.t);
+      if (it.lbl) {
+        it.lbl.style.clipPath = `inset(0 ${Math.max(0, it.lw * (1 - it.e.x)).toFixed(2)}px 0 0)`;
+        it.lbl.style.opacity = clamp(it.e.x * 1.4 - 0.2, 0, 1).toFixed(3);
+      }
     }
     dock.style.transform = `translate3d(${dx.x.toFixed(2)}px,0,0)`;
     if (knob) {
       knob.classList.toggle("is-live", Boolean(lead));
-      knob.style.width = `${Math.max(0, kw.x).toFixed(2)}px`;
-      knob.style.transform = `translate3d(${kx.x.toFixed(2)}px,0,0)`;
+      const scale = lead ? Math.max(0, kw.x) / widthOf(lead, lead.e.t) : 0;
+      knob.style.transform = `translate3d(${kx.x.toFixed(2)}px,0,0) scaleX(${scale})`;
     }
     return active;
   };
   onFrame(frame);
+  onSettle(retarget);
 
   const fine = (e) => e.pointerType !== "touch" && finePointer.matches;
   dock.addEventListener("pointerenter", (e) => {
@@ -363,9 +394,16 @@ function setupFloatingDock() {
       anchorLeft = dx.x + offsetOf(it);
       retarget();
     }, PASSIVE);
-    it.el.addEventListener("focus", () => { hovered = it; retarget(); });
+    it.el.addEventListener("focus", () => {
+      hovered = it;
+      focusIn = true;
+      snap = it.el.matches(":focus-visible");
+      retarget();
+      if (dock.scrollWidth > dock.clientWidth) {
+        it.el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      }
+    });
   }
-  dock.addEventListener("focusin", () => { focusIn = true; retarget(); });
   dock.addEventListener("focusout", () => {
     requestAnimationFrame(() => {
       if (dock.contains(document.activeElement)) return;
@@ -416,67 +454,70 @@ function setupFloatingDock() {
   document.fonts?.ready.then(measure);
 }
 
-// Spring-driven scroll motion for incoming elements (never hides opacity at 0).
+const entrances = new Map();
+const entranceObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) finishEntrance(entry.target);
+  }
+});
+
+function finishEntrance(el) {
+  el.style.transform = "";
+  el.style.willChange = "";
+  entranceObserver.unobserve(el);
+  entrances.delete(el);
+}
+
+function enter(el, springs, start, transform, epsilon) {
+  el.style.willChange = "transform";
+  el.style.transform = transform();
+  entrances.set(el, { springs, start, transform, epsilon });
+  entranceObserver.observe(el);
+  wake();
+}
+
+onFrame((dt, now) => {
+  for (const [el, item] of entrances) {
+    if (now < item.start) continue;
+    if (stepSprings(item.springs, dt, item.epsilon)) el.style.transform = item.transform();
+    else finishEntrance(el);
+  }
+  return entrances.size > 0;
+});
+
+onSettle(() => {
+  for (const el of entrances.keys()) finishEntrance(el);
+});
+
 function setupScrollSprings() {
-  if (reduceQuery.matches || !("IntersectionObserver" in window)) return;
+  if (!("IntersectionObserver" in window)) return;
   const sel = ".article>section,.v3-cell,.dl,.v3-log>.fold,.features>li,.metrics>li,.install-card,.choose-card,.checks>li,.table-scroll,.code-block,.svg-card,.compare,.related-grid>li,.steps>li,.proof>li,.lg-cell,.ring";
   const nodes = [...document.querySelectorAll(sel)];
   if (!nodes.length) return;
-
-  const active = new Set();
-  const seen = new WeakSet();
-
-  onFrame((dt) => {
-    if (!active.size) return false;
-    const now = performance.now();
-    let keep = false;
-    for (const item of [...active]) {
-      if (now < item.start) {
-        keep = true;
-        continue;
-      }
-      if (stepSprings([item.y, item.sc], dt, 0.02)) {
-        keep = true;
-        item.el.style.transform = `translate3d(0,${item.y.x.toFixed(2)}px,0) scale(${item.sc.x.toFixed(4)})`;
-      } else {
-        item.el.style.transform = "";
-        item.el.style.willChange = "";
-        active.delete(item);
-      }
-    }
-    return keep;
-  });
 
   const io = new IntersectionObserver((entries) => {
     let batch = 0;
     const now = performance.now();
     for (const entry of entries) {
       const el = entry.target;
-      if (!entry.isIntersecting || seen.has(el)) continue;
-      seen.add(el);
+      if (!entry.isIntersecting) continue;
       io.unobserve(el);
-      if (entry.boundingClientRect.top < window.innerHeight * 0.42) continue;
+      if (isReduced() || entry.boundingClientRect.top < window.innerHeight * 0.42) continue;
       const offset = 18 + clamp(Math.abs(scrollVel) * 6, 0, 14);
       const y = spring(offset, SNAPPY.k, SNAPPY.d);
       y.t = 0;
       const sc = spring(0.985, SNAPPY.k, SNAPPY.d);
       sc.t = 1;
-      el.style.willChange = "transform";
-      el.style.transform = `translate3d(0,${offset.toFixed(1)}px,0) scale(0.985)`;
-      active.add({ el, y, sc, start: now + Math.min(batch * 28, 160) });
+      enter(el, [y, sc], now + Math.min(batch * 28, 160),
+        () => `translate3d(0,${y.x.toFixed(2)}px,0) scale(${sc.x.toFixed(4)})`, 0.02);
       batch++;
-      wake();
     }
   }, { rootMargin: "0px 0px -4% 0px", threshold: 0.04 });
 
   for (const el of nodes) {
     if (el.getBoundingClientRect().top > window.innerHeight * 0.92) io.observe(el);
-    else seen.add(el);
   }
 }
-
-// Spring-animated benchmark bars on scroll into view and tab switch (batched reads before writes).
-const activeBars = new Set();
 
 export function animateBars(rootEl) {
   if (!rootEl || reduceQuery.matches) return;
@@ -484,7 +525,7 @@ export function animateBars(rootEl) {
   if (!fills.length) return;
   const targets = fills.map((fill) => {
     const raw = fill.style.getPropertyValue("--w") || fill.closest(".cbar")?.style.getPropertyValue("--v") || getComputedStyle(fill).getPropertyValue("--w") || getComputedStyle(fill).getPropertyValue("--v") || "1";
-    return clamp(parseFloat(raw) || 1, 0.01, 1);
+    return clamp(parseFloat(raw), 0, 1);
   });
   const now = performance.now();
   fills.forEach((fill, idx) => {
@@ -492,36 +533,13 @@ export function animateBars(rootEl) {
     const startVal = Math.min(target, 0.04);
     const s = spring(startVal, BAR.k, BAR.d);
     s.t = target;
-    fill.style.willChange = "transform";
-    fill.style.transform = `scaleX(${startVal.toFixed(4)})`;
-    activeBars.add({ el: fill, s, start: now + Math.min(idx * 22, 220) });
+    enter(fill, [s], now + Math.min(idx * 22, 220),
+      () => `scaleX(${clamp(s.x, 0, 1).toFixed(4)})`, 0.0015);
   });
-  wake();
 }
 
-onFrame((dt) => {
-  if (!activeBars.size) return false;
-  const now = performance.now();
-  let keep = false;
-  for (const item of [...activeBars]) {
-    if (now < item.start) {
-      keep = true;
-      continue;
-    }
-    if (stepSprings([item.s], dt, 0.0015)) {
-      keep = true;
-      item.el.style.transform = `scaleX(${clamp(item.s.x, 0, 1).toFixed(4)})`;
-    } else {
-      item.el.style.transform = "";
-      item.el.style.willChange = "";
-      activeBars.delete(item);
-    }
-  }
-  return keep;
-});
-
 function setupBarSprings() {
-  if (reduceQuery.matches || !("IntersectionObserver" in window)) return;
+  if (!("IntersectionObserver" in window)) return;
   const groups = [...document.querySelectorAll(".bars, .delta, .compare")];
   if (!groups.length) return;
   const io = new IntersectionObserver((entries) => {

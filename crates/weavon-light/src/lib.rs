@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use weavon_ast::{Attr, Block, Inline, MetaValue, Pandoc};
 use weavon_core::{
-    Context, Error, Reader, ReaderOptions, Result, Sources, TemplateWriter, Writer, WriterOptions,
+    Context, Error, FormatId, Reader, ReaderOptions, Result, Sources, TemplateWriter, Writer,
+    WriterOptions,
 };
 
 mod inline;
@@ -27,13 +28,13 @@ enum Format {
 
 impl Format {
     fn get(name: &str) -> Option<Self> {
-        Some(match name {
-            "textile" => Self::Textile,
-            "muse" => Self::Muse,
-            "t2t" => Self::T2t,
-            "haddock" => Self::Haddock,
-            "opml" => Self::Opml,
-            "vimdoc" => Self::Vimdoc,
+        Some(match FormatId::from_name(name) {
+            Some(FormatId::Textile) => Self::Textile,
+            Some(FormatId::Muse) => Self::Muse,
+            Some(FormatId::T2t) => Self::T2t,
+            Some(FormatId::Haddock) => Self::Haddock,
+            Some(FormatId::Opml) => Self::Opml,
+            Some(FormatId::Vimdoc) => Self::Vimdoc,
             _ => return None,
         })
     }

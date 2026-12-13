@@ -9,8 +9,8 @@ use weavon_ast::{Pandoc, Text};
 #[cfg(feature = "format-markdown")]
 use weavon_core::TemplateWriter;
 use weavon_core::{
-    CompatMode, Context, Error, Extension, FormatSpec, Output, Reader, ReaderOptions, Result,
-    SniffedFormat, Sources, TextReader, Writer, WriterOptions, default_extensions,
+    CompatMode, Context, Error, Extension, FormatId, FormatSpec, Output, Reader, ReaderOptions,
+    Result, SniffedFormat, Sources, TextReader, Writer, WriterOptions, default_extensions,
 };
 #[cfg(feature = "format-markdown")]
 use weavon_markdown_writer::SsgDialect;
@@ -309,9 +309,9 @@ fn native_writer(_name: &str) -> Option<Writer> {
 }
 
 fn native_reader(name: &str) -> Option<Reader> {
-    match name {
+    match FormatId::from_name(name) {
         #[cfg(feature = "format-markdown")]
-        "obsidian" => Some(Reader::Text(Arc::new(
+        Some(FormatId::Obsidian) => Some(Reader::Text(Arc::new(
             |sources: &Sources, options: &ReaderOptions, context: &mut Context| {
                 let source_name = sources
                     .0
@@ -322,11 +322,11 @@ fn native_reader(name: &str) -> Option<Reader> {
             },
         ))),
         #[cfg(all(feature = "format-markdown", feature = "format-html"))]
-        "notion" => Some(Reader::Binary(Arc::new(NotionReader))),
+        Some(FormatId::Notion) => Some(Reader::Binary(Arc::new(NotionReader))),
         #[cfg(feature = "format-html")]
-        "confluence" => Some(Reader::Binary(Arc::new(ConfluenceReader))),
+        Some(FormatId::Confluence) => Some(Reader::Binary(Arc::new(ConfluenceReader))),
         #[cfg(feature = "reader-pdf")]
-        "pdf" => Some(Reader::Binary(Arc::new(PdfReader))),
+        Some(FormatId::Pdf) => Some(Reader::Binary(Arc::new(PdfReader))),
         _ => None,
     }
 }
@@ -366,7 +366,7 @@ impl weavon_core::BinaryReader for PdfReader {
 
 #[cfg(feature = "format-markdown")]
 fn native_writer(name: &str) -> Option<Writer> {
-    if name == "llm-markdown" {
+    if name == FormatId::LlmMarkdown {
         return Some(Writer::Text(Arc::new(TemplateWriter::from_fn(
             weavon_markdown_writer::write_llm_markdown,
         ))));

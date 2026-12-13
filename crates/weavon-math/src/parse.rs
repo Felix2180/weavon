@@ -1,18 +1,35 @@
 //! The TeX math parser.
 
+mod arguments;
+mod columns;
 mod commands;
 mod failure;
 mod groups;
+mod hspace;
+mod num;
+mod operators;
 mod text;
 mod text_commands;
 
 use weavon_ast::Text;
 
 use self::commands::sym;
-use self::failure::{Expect, ParseFailure, Parsed, expecting};
-use self::groups::{Delimiter, word_at};
+use self::failure::{Braces, Expect, Follow, Lead, ParseFailure, Parsed, expecting};
+use self::groups::word_at;
+use self::operators::{classed, compound_operator};
 use crate::macros;
 use crate::tree::{Class, Exp};
+
+/// The renderers that read a tree. Pandoc drops some items that TeX
+/// typesets, so the two trees differ there.
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    /// The writers that match Pandoc: MathML, OMML, Typst, eqn, StarMath and
+    /// the inline list.
+    Writers,
+    /// The SVG renderer and the formula layout of the embedded PDF engine.
+    Layout,
+}
 
 /// Where a list of expressions ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,15 +37,28 @@ enum Stop {
     End,
     Brace,
     Bracket,
-    Right,
-    /// The end of a table cell: `&`, `\\` or `\end`.
-    Cell,
+    /// The `\right` that closes `\left`. `later`: the `\left` is an item of
+    /// a table cell after `&`, and the oracle reads the body like that cell.
+    Right {
+        later: bool,
+    },
+    /// The end of a table cell: `&`, `\\` or `\end`. `later`: the cell
+    /// comes after `&`. `opening`: the cell is the first cell of an
+    /// environment without a column description, before any `\hline`.
+    Cell {
+        later: bool,
+        opening: bool,
+    },
+    /// The end of the body of `equation`: `&`, `\\` or `\end`.
+    Equation,
     /// The `$` that ends math in text.
     Dollar,
     /// The `\)` that ends math in text.
     MathClose,
     /// The `\rVert` that closes `\lVert`.
     Bars,
+    /// The `}` that closes the argument of `\operatorname`.
+    OperatorName,
 }
 
 /// An infix fraction command, for example `\\over`.
@@ -75,6 +105,9 @@ const LIMIT_FUNCS: &[&str] = &[
 /// in a stack of 1 MB in a debug build.
 const COMMAND_LEVELS: usize = 4;
 
+/// The failure of a formula that nests deeper than the limit.
+const TOO_DEEP: &str = "maximum nesting depth exceeded";
+
 #[cfg(test)]
 thread_local! {
     /// The number of characters that the parser read on this thread: the
@@ -82,15 +115,16 @@ thread_local! {
     pub(crate) static PEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Parses a TeX math formula. Nesting deeper than `max_depth` is a failure.
-pub(crate) fn parse(tex: &str, max_depth: usize) -> Parsed<Vec<Exp>> {
+/// Parses a TeX math formula for `target`. Nesting deeper than `max_depth`
+/// is a failure.
+pub(crate) fn parse(tex: &str, max_depth: usize, target: Target) -> Parsed<Vec<Exp>> {
     let mut parser = Parser {
         chars: macros::expand(tex),
         pos: 0,
         depth: 0,
         max_depth,
         paired_bars: None,
-        in_operator_name: false,
+        target,
     };
     parser.list(Stop::End)
 }
@@ -139,7 +173,7 @@ struct Parser {
     /// The place of each `\lVert` that has its `\rVert`, in rising order.
     /// The parser finds the places when it reads the first `\lVert`.
     paired_bars: Option<Vec<usize>>,
-    in_operator_name: bool,
+    target: Target,
 }
 
 /// Reports whether the oracle reads `c` as white space: the line and
@@ -148,12 +182,41 @@ pub(crate) fn is_tex_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
+/// The names of the control characters in the messages of the oracle.
+const ESCAPES: [&str; 32] = [
+    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "a", "b", "t", "n", "v", "f", "r", "SO", "SI",
+    "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS",
+    "RS", "US",
+];
+
+/// The name of a control character in a message of the oracle.
+fn escape(c: char) -> Option<&'static str> {
+    match c {
+        '\u{7f}' => Some("DEL"),
+        c => ESCAPES.get(c as usize).copied(),
+    }
+}
+
+/// Reports whether `c` cannot stand in a list or as a script.
+fn is_stray(c: char) -> bool {
+    matches!(c, '}' | '&' | '$' | '#' | '"') || (escape(c).is_some() && !is_tex_space(c))
+}
+
 /// A character as the oracle shows it in a message.
 fn quoted(c: char) -> String {
-    match c {
-        '\\' => "\"\\\\\"".to_string(),
-        '"' => "\"\\\"\"".to_string(),
-        c => format!("\"{c}\""),
+    match (c, escape(c)) {
+        ('\\', _) => "\"\\\\\"".to_string(),
+        ('"', _) => "\"\\\"\"".to_string(),
+        (_, Some(name)) => format!("\"\\{name}\""),
+        (c, None) => format!("\"{c}\""),
+    }
+}
+
+/// A character as the oracle shows it in a message at the top level.
+fn char_literal(c: char) -> String {
+    match escape(c) {
+        Some(name) => format!("'\\{name}'"),
+        None => format!("'{c}'"),
     }
 }
 
@@ -190,6 +253,21 @@ impl Parser {
         ))
     }
 
+    /// The failure that names the character at the cursor.
+    #[cold]
+    #[inline(never)]
+    fn fail_at_cursor<T>(&self, expect: Expect) -> Parsed<T> {
+        self.fail_expect(&self.found(), expect)
+    }
+
+    /// The `unexpected` line for the character at the cursor.
+    fn found(&self) -> String {
+        match self.peek() {
+            None => "unexpected eof".to_string(),
+            Some(c) => format!("unexpected {}", quoted(c)),
+        }
+    }
+
     fn unexpected<T>(&self) -> Parsed<T> {
         match self.peek() {
             None => self.fail("unexpected eof"),
@@ -217,8 +295,11 @@ impl Parser {
     }
 
     /// Skips white space, comments and the commands that the oracle reads as
-    /// white space.
-    fn skip_space(&mut self) {
+    /// white space. A `\tag` or `\label` without its argument fails.
+    fn skip_space(&mut self) -> Parsed<()> {
+        // Each `\tag` (`true`) and `\label` that waits for its argument, with
+        // the place after its name. The oracle skips more before the argument.
+        let mut waiting = Vec::new();
         loop {
             match self.peek() {
                 Some(c) if is_tex_space(c) => self.pos += 1,
@@ -229,34 +310,53 @@ impl Parser {
                 }
                 Some('\\') if self.at_word("nonumber") => self.pos += 9,
                 Some('\\') if self.at_word("allowbreak") => self.pos += 11,
-                Some('\\') if self.at_word("label") || self.at_word("tag") => {
-                    let start = self.pos;
-                    let is_tag = self.at_word("tag");
-                    self.pos += if is_tag { 4 } else { 6 };
-                    let starred = if is_tag {
-                        self.skip_plain_space();
-                        if self.peek() == Some('*') {
-                            self.pos += 1;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if !self.skip_flat_group(!starred) {
-                        self.pos = start;
-                        return;
-                    }
+                Some('\\') if self.at_word("tag") => {
+                    self.pos += 4;
+                    waiting.push((true, self.pos));
                 }
-                _ => return,
+                Some('\\') if self.at_word("label") => {
+                    self.pos += 6;
+                    waiting.push((false, self.pos));
+                }
+                _ => match waiting.pop() {
+                    Some((tag, after_name)) => self.label_argument(tag, after_name)?,
+                    None => return Ok(()),
+                },
             }
         }
     }
 
+    /// The argument of `\tag` (`tag`) or `\label` in braces. `\tag` can have
+    /// a star before it.
+    fn label_argument(&mut self, tag: bool, after_name: usize) -> Parsed<()> {
+        let star = tag && self.peek() == Some('*');
+        if star {
+            self.pos += 1;
+        }
+        if self.peek() != Some('{') {
+            if star {
+                return self.fail_at_cursor(Expect::Bare(r#""{""#));
+            }
+            let next = if tag {
+                Follow::StarOrBrace
+            } else {
+                Follow::Brace
+            };
+            let letter = self.pos == after_name;
+            return self.fail_at_cursor(Expect::Follow { letter, next });
+        }
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if c == '}' {
+                return Ok(());
+            }
+        }
+        self.fail_at_cursor(Expect::Bare(r#"white space or "}""#))
+    }
+
     fn enter(&mut self) -> Parsed<()> {
         if self.depth >= self.max_depth {
-            return self.fail("maximum nesting depth exceeded");
+            return self.fail(TOO_DEEP);
         }
         self.depth += 1;
         Ok(())
@@ -285,7 +385,7 @@ impl Parser {
         };
         self.pos += len;
         let after_name = self.pos;
-        self.skip_space();
+        self.skip_space()?;
         if let Some(len) = self.style_command() {
             let name = self
                 .chars
@@ -296,10 +396,23 @@ impl Parser {
             return self.unknown(&name);
         }
         if self.at_list_end(stop) {
+            let expect = if self.pos == after_name {
+                Expect::Style
+            } else {
+                Expect::SpacedStyle
+            };
             return match self.peek() {
-                _ if self.pos != after_name => self.unexpected(),
-                None => self.fail_expect("unexpected eof", Expect::Style),
-                Some(c) => self.fail_expect(&format!("unexpected \"{c}\""), Expect::Style),
+                None => self.fail_expect("unexpected eof", expect),
+                // The oracle reads the command that ends the list as the
+                // item after the style command.
+                Some('\\') => {
+                    let start = self.pos;
+                    self.pos += 1;
+                    self.command()?;
+                    self.pos = start;
+                    self.unexpected()
+                }
+                Some(c) => self.fail_expect(&format!("unexpected {}", quoted(c)), expect),
             };
         }
         Ok(true)
@@ -326,8 +439,10 @@ impl Parser {
             Some('$') => stop == Stop::Dollar,
             Some('\\') => {
                 self.infix().is_some()
-                    || (stop == Stop::Cell && (row_end || self.at_word("end")))
-                    || (stop == Stop::Right && (self.at_word("right") || self.at_word("middle")))
+                    || (matches!(stop, Stop::Cell { .. } | Stop::Equation)
+                        && (row_end || self.at_word("end")))
+                    || (matches!(stop, Stop::Right { .. })
+                        && (self.at_word("right") || self.at_word("middle")))
                     || (stop == Stop::MathClose && self.peek_at(1) == Some(')'))
                     || (stop == Stop::Bars && self.at_word("rVert"))
             }
@@ -340,20 +455,26 @@ impl Parser {
         INFIX.iter().find(|infix| self.at_word(infix.name))
     }
 
-    fn list(&mut self, stop: Stop) -> Parsed<Vec<Exp>> {
+    fn list(&mut self, mut stop: Stop) -> Parsed<Vec<Exp>> {
         self.enter()?;
         let mut items = Vec::new();
         let mut over = None;
         loop {
-            let starts_with_space = self.peek().is_some_and(is_tex_space);
-            self.skip_space();
-            match self.peek() {
-                None if matches!(stop, Stop::End | Stop::Right) => break,
-                None => {
-                    let start = items.is_empty() && over.is_none();
-                    return self.list_eof(stop, start, starts_with_space);
+            let start = items.is_empty() && over.is_none();
+            let before = self.pos;
+            // The oracle skips only white space at the start of a bracket.
+            if stop == Stop::Bracket && start {
+                self.skip_plain_space();
+                if self.peek() == Some('%') {
+                    return self.fail_expect("unexpected \"%\"", self.bracketed(start, before));
                 }
-                Some('}') if stop == Stop::Brace => {
+            } else {
+                self.skip_space()?;
+            }
+            match self.peek() {
+                None if matches!(stop, Stop::End | Stop::Right { .. }) => break,
+                None => return self.list_eof(stop, start, before),
+                Some('}') if matches!(stop, Stop::Brace | Stop::OperatorName) => {
                     self.pos += 1;
                     break;
                 }
@@ -365,16 +486,22 @@ impl Parser {
                     self.pos += 1;
                     break;
                 }
-                Some('&') if stop == Stop::Cell => break,
-                Some(c @ ('}' | '&' | '$' | '#' | '"')) => {
-                    let start = items.is_empty() && over.is_none();
-                    return self.list_stray(stop, start, c);
-                }
+                Some('&') if matches!(stop, Stop::Cell { .. } | Stop::Equation) => break,
+                // The oracle closes a `\left` with no `\right` at the end of
+                // the list around it.
+                Some('}' | '&') if matches!(stop, Stop::Right { .. }) => break,
+                Some(c) if is_stray(c) => return self.list_stray(stop, start, before, c),
                 Some('\\') => {
-                    if stop == Stop::Cell && (self.row_end_len().is_some() || self.at_word("end")) {
+                    if matches!(stop, Stop::Cell { .. } | Stop::Equation)
+                        && (self.row_end_len().is_some() || self.at_word("end"))
+                    {
                         break;
                     }
-                    if stop == Stop::Right && self.at_word("right") {
+                    if matches!(stop, Stop::Right { .. })
+                        && (self.at_word("right")
+                            || self.row_end_len().is_some()
+                            || self.at_word("end"))
+                    {
                         break;
                     }
                     if stop == Stop::Bars && self.at_word("rVert") {
@@ -385,23 +512,38 @@ impl Parser {
                         self.pos += 2;
                         break;
                     }
-                    if stop == Stop::Cell && self.at_word("hline") {
+                    if let Stop::Cell { later, .. } = stop
+                        && self.at_word("hline")
+                    {
                         self.pos += 6;
-                    } else if stop == Stop::Right && self.at_word("middle") {
-                        items.push(self.middle()?);
+                        stop = Stop::Cell {
+                            later,
+                            opening: false,
+                        };
+                    } else if let Stop::Right { later } = stop
+                        && self.at_word("middle")
+                    {
+                        items.push(self.middle(later)?);
+                    } else if stop == Stop::OperatorName
+                        && (self.style_command().is_some() || self.at_word("operatorname"))
+                    {
+                        return self.command_in_operator_name();
                     } else if self.style_switch(stop)? {
                         continue;
                     } else if let Some(infix) = self.infix() {
                         if over.is_some() {
-                            return self.fail("unexpected control sequence");
+                            // The oracle does not know a second infix command.
+                            self.pos += 1;
+                            let name = self.control_name()?;
+                            return self.unknown(&name);
                         }
                         self.pos += infix.name.len() + 1;
                         over = Some((std::mem::take(&mut items), infix));
                     } else {
-                        items.push(self.scripted()?);
+                        items.push(self.item(stop)?);
                     }
                 }
-                Some(_) => items.push(self.scripted()?),
+                Some(_) => items.push(self.item(stop)?),
             }
         }
         self.depth -= 1;
@@ -409,49 +551,114 @@ impl Parser {
     }
 
     /// The error at the end of the input inside a list.
-    fn list_eof<T>(&self, stop: Stop, start: bool, starts_with_space: bool) -> Parsed<T> {
+    /// The expectation in a list in braces that ends at `stop`. `before`:
+    /// the place before the white space that the list skipped last.
+    fn braced(&self, stop: Stop, start: bool, before: usize) -> Expect {
+        let skipped = self.chars.get(before..self.pos).unwrap_or_default();
+        let spaced = skipped.first().is_some_and(|&c| is_tex_space(c));
+        let lead = if !start {
+            Lead::After
+        } else if stop == Stop::OperatorName || skipped.iter().all(|&c| is_tex_space(c)) {
+            if spaced {
+                Lead::SpacedStart
+            } else {
+                Lead::Start
+            }
+        } else {
+            Lead::Skipped
+        };
+        let braces = if stop == Stop::OperatorName {
+            Braces::OperatorName
+        } else {
+            Braces::Group
+        };
+        Expect::Braced { lead, braces }
+    }
+
+    /// The expectation in a list in brackets.
+    fn bracketed(&self, start: bool, before: usize) -> Expect {
+        let lead = match (start, self.pos > before) {
+            (false, _) => Lead::After,
+            (true, true) => Lead::SpacedStart,
+            (true, false) => Lead::Start,
+        };
+        Expect::Bracket { lead }
+    }
+
+    /// The error at the end of the input in a list that ends at `stop`.
+    /// `before`: the place before the white space that the list skipped
+    /// last.
+    fn list_eof<T>(&self, stop: Stop, start: bool, before: usize) -> Parsed<T> {
         let expect = match stop {
-            Stop::Brace if start && starts_with_space => Expect::BraceStartSpaced,
-            Stop::Brace if start => Expect::BraceStartPlain,
-            Stop::Brace => Expect::BraceAfter,
-            Stop::Bracket => Expect::Bracket,
-            Stop::Cell => Expect::Cell,
+            Stop::Brace | Stop::OperatorName => self.braced(stop, start, before),
+            Stop::Bracket => self.bracketed(start, before),
+            Stop::Cell {
+                later: false,
+                opening,
+            } if start => Expect::RowStart(self.row_start(opening, before)),
+            Stop::Cell { later: false, .. } => Expect::Cell,
+            Stop::Cell { later: true, .. } => Expect::LaterCell,
+            Stop::Equation if start => Expect::EquationStart,
+            Stop::Equation => Expect::EquationAfter,
             _ => return self.fail("unexpected eof"),
         };
         self.fail_expect("unexpected eof", expect)
     }
 
     /// The error of a character `c` that cannot stand in a list.
-    fn list_stray<T>(&self, stop: Stop, start: bool, c: char) -> Parsed<T> {
+    fn list_stray<T>(&self, stop: Stop, start: bool, before: usize, c: char) -> Parsed<T> {
         match stop {
-            Stop::End if start => self.fail_expect(&format!("unexpected '{c}'"), Expect::EndStart),
-            Stop::End => self.fail_expect(&format!("unexpected '{c}'"), Expect::EndAfter),
-            Stop::Dollar => self.fail_expect(&format!("unexpected \"{c}\""), Expect::Dollar),
-            Stop::Brace if !start && c == '$' => {
-                let expect = if self.in_operator_name {
-                    Expect::BraceAfterInOperatorName
-                } else {
-                    Expect::BraceAfter
-                };
-                self.fail_expect("unexpected \"$\"", expect)
+            Stop::End if start => {
+                self.fail_expect(&format!("unexpected {}", char_literal(c)), Expect::EndStart)
+            }
+            Stop::End => {
+                self.fail_expect(&format!("unexpected {}", char_literal(c)), Expect::EndAfter)
+            }
+            Stop::Dollar => self.fail_expect(&format!("unexpected {}", quoted(c)), Expect::Dollar),
+            Stop::Brace | Stop::OperatorName => self.fail_expect(
+                &format!("unexpected {}", quoted(c)),
+                self.braced(stop, start, before),
+            ),
+            Stop::Cell {
+                later: false,
+                opening,
+            } if start => self.fail_expect(
+                &format!("unexpected {}", quoted(c)),
+                Expect::RowStart(self.row_start(opening, before)),
+            ),
+            Stop::Cell { later: true, .. } | Stop::Right { later: true } => {
+                self.fail_expect(&format!("unexpected {}", quoted(c)), Expect::LaterCell)
             }
             _ => self.unexpected(),
         }
     }
 
-    /// A `\middle` delimiter, after the backslash.
-    fn middle(&mut self) -> Parsed<Exp> {
-        self.pos += 7;
-        let after = self.pos;
-        let delimiter = match self.delimiter(false)? {
-            Delimiter::Missing => {
-                self.pos = after;
-                return self.unknown("middle");
+    /// A command that the oracle does not read at the top level of the
+    /// argument of `\operatorname`: a style command or `\operatorname`.
+    fn command_in_operator_name<T>(&mut self) -> Parsed<T> {
+        self.pos += 1;
+        let name = self.control_name()?;
+        if name != "operatorname" {
+            return self.unknown(&name);
+        }
+        self.skip_space()?;
+        self.fail_at_cursor(Expect::Space)
+    }
+
+    /// One item of a list. At the top level of the argument of
+    /// `\operatorname`, a script has an empty base and a prime is an item.
+    fn item(&mut self, stop: Stop) -> Parsed<Exp> {
+        match stop {
+            Stop::OperatorName if !matches!(self.peek(), Some('^' | '_')) => self.atom(),
+            Stop::OperatorName => {
+                self.enter()?;
+                let result = self.scripts_on(sym(Class::Ord, ""));
+                self.depth -= 1;
+                result
             }
-            Delimiter::Invisible => Text::default(),
-            Delimiter::Visible(text) => text,
-        };
-        Ok(Exp::Middle(delimiter))
+            Stop::Cell { later: true, .. } | Stop::Right { later: true } => self.later_cell_item(),
+            _ => self.scripted(),
+        }
     }
 
     fn scripted(&mut self) -> Parsed<Exp> {
@@ -466,21 +673,83 @@ impl Parser {
         result
     }
 
+    /// One item of a table cell after `&`. The oracle reports a failed
+    /// command at its start and a failed script at its marker, and expects
+    /// the end of the cell there. A failure in `\operatorname` or
+    /// `\hyperref` stays at its place.
+    fn later_cell_item(&mut self) -> Parsed<Exp> {
+        let start = self.pos;
+        self.enter()?;
+        let base = if matches!(self.peek(), Some('^' | '_')) {
+            sym(Class::Ord, "")
+        } else if self.at_word("left") {
+            self.pos += "\\left".len();
+            if self.depth + COMMAND_LEVELS > self.max_depth {
+                return self.fail(TOO_DEEP);
+            }
+            self.depth += COMMAND_LEVELS;
+            let fence = self.later_cell_fence(start);
+            self.depth -= COMMAND_LEVELS;
+            fence?
+        } else {
+            let moves = self.peek() == Some('\\')
+                && !self.at_word("operatorname")
+                && !self.at_word("hyperref");
+            match self.atom() {
+                Err(failure) if moves => return self.cell_end_at(start, failure),
+                base => base?,
+            }
+        };
+        let result = self.scripts_with(base, Self::cell_script);
+        self.depth -= 1;
+        result
+    }
+
+    /// A script in a table cell after `&`.
+    fn cell_script(&mut self, marker: ScriptMarker) -> Parsed<Exp> {
+        let start = self.pos;
+        self.read_script(marker)
+            .or_else(|failure| self.cell_end_at(start, failure))
+    }
+
+    /// The failure of an item at `start` in a table cell after `&`. A failure
+    /// of the nesting limit stays as it is.
+    fn cell_end_at<T>(&mut self, start: usize, failure: ParseFailure) -> Parsed<T> {
+        if failure.message() == TOO_DEEP {
+            return Err(failure);
+        }
+        self.pos = start;
+        self.fail_at_cursor(Expect::LaterCell)
+    }
+
     fn scripts_on(&mut self, base: Exp) -> Parsed<Exp> {
+        self.scripts_with(base, Self::read_script)
+    }
+
+    /// The scripts after `base`, each read with `read`.
+    fn scripts_with(
+        &mut self,
+        base: Exp,
+        read: fn(&mut Self, ScriptMarker) -> Parsed<Exp>,
+    ) -> Parsed<Exp> {
         let mut limits = None;
-        self.skip_space();
+        self.skip_space()?;
         if self.peek() == Some('\\') && (self.at_word("limits") || self.at_word("nolimits")) {
             let on = self.at_word("limits");
             self.pos += if on { 7 } else { 9 };
             limits = Some(on);
-            self.skip_space();
+            self.skip_space()?;
         }
         let Some(marker) = self.script_marker() else {
             return Ok(base);
         };
-        let arg = self.read_script(marker)?;
-        self.skip_space();
-        let other = self.other_script(marker.side())?;
+        let arg = read(self, marker)?;
+        self.skip_space()?;
+        let other = self
+            .script_marker()
+            .filter(|other| other.side() != marker.side())
+            .map(|other| read(self, other))
+            .transpose()?;
         Ok(marker.side().apply(base, arg, other, limits))
     }
 
@@ -516,7 +785,7 @@ impl Parser {
     /// A style command is not an argument: the oracle reports it after the
     /// white space that follows it.
     fn script_argument(&mut self) -> Parsed<Exp> {
-        self.skip_space();
+        self.skip_space()?;
         if let Some(len) = self.style_command() {
             let name: String = self
                 .chars
@@ -525,7 +794,7 @@ impl Parser {
                 .iter()
                 .collect();
             self.pos += len;
-            self.skip_space();
+            self.skip_space()?;
             return self.fail_expect(
                 &format!("unexpected control sequence \\{name}"),
                 Expect::Space,
@@ -533,6 +802,9 @@ impl Parser {
         }
         match self.peek() {
             None => self.fail_expect("unexpected eof", Expect::Script),
+            Some(c) if is_stray(c) => {
+                self.fail_expect(&format!("unexpected {}", quoted(c)), Expect::Script)
+            }
             Some('^' | '_') => {
                 self.enter()?;
                 let result = self.scripts_on(sym(Class::Ord, ""));
@@ -540,96 +812,6 @@ impl Parser {
                 result
             }
             _ => self.expression(),
-        }
-    }
-
-    fn other_script(&mut self, side: ScriptSide) -> Parsed<Option<Exp>> {
-        self.script_marker()
-            .filter(|m| m.side() != side)
-            .map(|marker| self.read_script(marker))
-            .transpose()
-    }
-
-    /// One argument of a command: a group, one digit, one character or one
-    /// control sequence that takes no argument.
-    fn argument(&mut self) -> Parsed<Exp> {
-        self.argument_with(false)
-    }
-
-    fn argument_with(&mut self, text_command: bool) -> Parsed<Exp> {
-        self.skip_space();
-        let start = self.pos;
-        if self.peek().is_none() {
-            // Right after a command name the oracle names the command.
-            let letters = self.chars[..start]
-                .iter()
-                .rev()
-                .take_while(|c| c.is_alphabetic())
-                .count();
-            let name_start = start - letters;
-            let found =
-                if letters > 0 && name_start > 0 && self.chars.get(name_start - 1) == Some(&'\\') {
-                    let name: String = self.chars[name_start..start].iter().collect();
-                    format!("unexpected control sequence \\{name}")
-                } else {
-                    "unexpected eof".to_string()
-                };
-            return self.fail_expect(&found, Expect::Argument);
-        }
-        let exp = self.expression()?;
-        if self.chars.get(start) == Some(&'\\') {
-            if !text_command && matches!(exp, Exp::Sym(Class::Text, _) | Exp::PaddedText(_)) {
-                return self.refuse_text_argument(start);
-            }
-            let mut end = start + 1;
-            while self.chars.get(end).is_some_and(|c| c.is_alphabetic()) {
-                end += 1;
-            }
-            if end > start + 1 && self.pos != end {
-                let name: String = self
-                    .chars
-                    .get(start + 1..end)
-                    .unwrap_or_default()
-                    .iter()
-                    .collect();
-                self.pos = end;
-                return self.unknown(&name);
-            }
-        }
-        Ok(exp)
-    }
-
-    fn refuse_text_argument<T>(&mut self, start: usize) -> Parsed<T> {
-        self.pos = start + 1;
-        self.control_name()?;
-        self.skip_plain_space();
-        let found = self.peek().map_or_else(
-            || "unexpected eof".to_string(),
-            |c| format!("unexpected {}", quoted(c)),
-        );
-        self.fail_expect(&found, Expect::Space)
-    }
-
-    /// A group, one digit or one atom with its own arguments.
-    fn expression(&mut self) -> Parsed<Exp> {
-        self.skip_space();
-        match self.peek() {
-            None => self.fail("unexpected eof"),
-            Some('{') => {
-                self.pos += 1;
-                Ok(single(self.list(Stop::Brace)?))
-            }
-            Some('^' | '_' | '}' | '&') => self.unexpected(),
-            Some(c) if c.is_ascii_digit() => {
-                self.pos += 1;
-                Ok(Exp::Num(char_text(c)))
-            }
-            // One argument is one character: `.5` is a point and a digit.
-            Some('.') => {
-                self.pos += 1;
-                Ok(sym(Class::Ord, "."))
-            }
-            Some(_) => self.atom(),
         }
     }
 
@@ -662,29 +844,6 @@ impl Parser {
                 }
             }
         }
-    }
-
-    /// Skips a flat `{...}` group up to the first `}` without tracking nested
-    /// braces or backslash escapes, matching Pandoc/texmath `\label`, `\tag`,
-    /// and `\tag*`.
-    fn skip_flat_group(&mut self, allow_leading_space: bool) -> bool {
-        let saved = self.pos;
-        if allow_leading_space {
-            self.skip_plain_space();
-        }
-        if self.peek() != Some('{') {
-            self.pos = saved;
-            return false;
-        }
-        self.pos += 1;
-        while let Some(c) = self.peek() {
-            self.pos += 1;
-            if c == '}' {
-                return true;
-            }
-        }
-        self.pos = saved;
-        false
     }
 
     fn skip_plain_space(&mut self) {
@@ -729,7 +888,7 @@ impl Parser {
     /// The failure for a control sequence that the oracle does not know. The
     /// oracle reports it after the white space that follows the name.
     fn unknown<T>(&mut self, name: &str) -> Parsed<T> {
-        self.skip_plain_space();
+        self.skip_space()?;
         self.fail_expect(
             &format!("unexpected control sequence \\{name}"),
             Expect::Space,
@@ -741,7 +900,7 @@ impl Parser {
         let name = self.control_name()?;
         let after_name = self.pos;
         if self.depth + COMMAND_LEVELS > self.max_depth {
-            return self.fail("maximum nesting depth exceeded");
+            return self.fail(TOO_DEEP);
         }
         self.depth += COMMAND_LEVELS;
         let result = self.known_command(&name);
@@ -786,14 +945,14 @@ fn finish_list(mut items: Vec<Exp>, over: Option<(Vec<Exp>, &'static Infix)>) ->
     }]
 }
 
-/// The class of a character that is not ASCII. `None`: the crate has no
-/// oracle result for the character.
-fn char_class(c: char) -> Option<Class> {
+/// The class of a character that is not ASCII. A character that the
+/// oracle results do not name is an identifier when it is a letter, and
+/// otherwise an ordinary symbol.
+fn char_class(c: char) -> Class {
     match crate::symbols::char_class(c) {
-        Some(class) => Some(class),
-        None if c.is_alphabetic() => Some(Class::Ident),
-        None if c.is_numeric() => Some(Class::Ord),
-        None => None,
+        Some(class) => class,
+        None if c.is_alphabetic() => Class::Ident,
+        None => Class::Ord,
     }
 }
 
@@ -805,26 +964,6 @@ pub(crate) fn single(mut items: Vec<Exp>) -> Exp {
         return exp;
     }
     Exp::Group(items)
-}
-
-/// The argument of a class command as one symbol of `class`: a symbol, or
-/// text with its edge spaces and its style. `None`: the argument keeps its
-/// own items.
-fn classed(class: Class, arg: &Exp) -> Option<Exp> {
-    match arg {
-        Exp::Sym(old, text) if !matches!(old, Class::Func | Class::FuncLimits) => {
-            Some(Exp::Sym(class, text.clone()))
-        }
-        Exp::Text(None, text) => Some(Exp::Sym(class, text.clone())),
-        Exp::Text(Some(style), text) => {
-            Some(Exp::Styled(style, vec![Exp::Sym(class, text.clone())]))
-        }
-        Exp::PaddedText(items) => items.iter().find_map(|item| match item {
-            Exp::Text(..) => classed(class, item),
-            _ => None,
-        }),
-        _ => None,
-    }
 }
 
 fn flatten(exp: Exp) -> Vec<Exp> {

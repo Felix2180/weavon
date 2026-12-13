@@ -294,6 +294,22 @@ fn typesets_tex_math_as_vector_formulas() {
     assert!(text(&pdf).contains("/F3 "), "the fallback text is italic");
 }
 
+/// Returns the node path and the source span of each `W_PDF_MATH_FALLBACK`.
+fn math_fallbacks(context: &Context) -> Vec<(Vec<u32>, Option<weavon_core::ByteSpan>)> {
+    context
+        .diagnostics()
+        .iter()
+        .enumerate()
+        .filter(|(_, diagnostic)| diagnostic.code == "W_PDF_MATH_FALLBACK")
+        .map(|(index, diagnostic)| {
+            let node = context
+                .diagnostic_node(index)
+                .expect("the node of the formula");
+            (node.indices().to_vec(), diagnostic.primary)
+        })
+        .collect()
+}
+
 #[test]
 fn each_math_fallback_points_at_the_source_of_its_own_formula() {
     use weavon_core::{ByteSpan, FileId, NodeKind, NodePath, SourceSpan};
@@ -320,39 +336,78 @@ fn each_math_fallback_points_at_the_source_of_its_own_formula() {
         ])],
     );
     write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
-    let spans: Vec<Option<ByteSpan>> = context
-        .diagnostics()
-        .iter()
-        .filter(|diagnostic| diagnostic.code == "W_PDF_MATH_FALLBACK")
-        .map(|diagnostic| diagnostic.primary)
-        .collect();
     assert_eq!(
-        spans,
+        math_fallbacks(&context),
         [
-            Some(ByteSpan::new(FileId(0), 0, 9)),
-            Some(ByteSpan::new(FileId(0), 10, 19)),
+            (vec![0, 0], Some(ByteSpan::new(FileId(0), 0, 9))),
+            (vec![0, 2], Some(ByteSpan::new(FileId(0), 10, 19))),
         ]
     );
 }
 
 #[test]
-fn typesets_mathop_with_an_enclosed_base() {
+fn each_math_fallback_names_its_own_node_without_source_spans() {
+    let inline = |tex: &str| math(weavon_ast::MathType::InlineMath, tex);
+    // Two long formulas that differ only at the end.
+    let long = |last: char| format!(r"\frac{{{}{last}", "c".repeat(229));
     let document = doc(
         &[],
-        vec![Block::Para(vec![math(
-            weavon_ast::MathType::InlineMath,
-            r"\mathop{\boxed{x}}\limits^{1}",
-        )])],
+        vec![
+            Block::Para(vec![
+                inline(r"\frac{a"),
+                Inline::Space,
+                inline("x^2"),
+                Inline::Space,
+                inline(r"\frac{a"),
+            ]),
+            Block::Para(vec![Inline::Strong(vec![inline(r"\frac{a")])]),
+            Block::BlockQuote(vec![Block::Para(vec![inline(&long('c'))])]),
+            Block::BulletList(vec![vec![Block::Plain(vec![inline(&long('d'))])]]),
+            Block::Para(vec![
+                Inline::Str("Note".into()),
+                Inline::Note(vec![Block::Para(vec![inline(r"\frac{a")])]),
+            ]),
+        ],
+    );
+    let mut context = Context::pure();
+    write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
+    let mut nodes = math_fallbacks(&context);
+    nodes.sort_by(|(a, _), (b, _)| a.cmp(b));
+    assert_eq!(
+        nodes,
+        [
+            (vec![0, 0], None),
+            (vec![0, 4], None),
+            (vec![1, 0, 0], None),
+            (vec![2, 0, 0], None),
+            (vec![3, 0, 0, 0], None),
+            (vec![4, 1, 0, 0], None),
+        ]
+    );
+}
+
+#[test]
+fn typesets_mathop_with_a_compound_base() {
+    let formulas = [
+        r"\mathop{\boxed{x}}\limits^{1}",
+        r"\mathop{\frac{x}{2}}\limits_n",
+        r"\mathop{\sqrt{x}}_n^m",
+        r"\mathop{\left(x\right)}\limits_n",
+    ];
+    let document = doc(
+        &[],
+        vec![Block::Para(
+            formulas
+                .iter()
+                .map(|tex| math(weavon_ast::MathType::InlineMath, tex))
+                .collect(),
+        )],
     );
     let mut context = Context::pure();
     let pdf = write_embedded_pdf(&document, &EmbeddedPdfOptions::default(), &mut context).unwrap();
     check_structure(&pdf);
-    assert!(
-        !codes(&context).contains(&"W_PDF_MATH_FALLBACK".to_owned()),
-        "{:?}",
-        codes(&context)
-    );
-    assert!(text(&pdf).contains("/S /Formula"));
+    assert!(context.diagnostics().is_empty(), "{:?}", codes(&context));
+    assert_eq!(text(&pdf).matches("/S /Formula").count(), formulas.len());
 }
 
 #[test]

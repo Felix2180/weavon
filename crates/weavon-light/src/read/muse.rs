@@ -2,11 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use weavon_ast::{Attr, Block, Inline};
+use weavon_ast::{Attr, Block, Format as RawFormat, Inline};
 
-use super::State;
+use super::{State, collect_delimited, joined, paragraph_end, strip_shared_margin};
 use crate::CrateResult as Result;
 use crate::Format;
+use crate::inline::muse_literal_open;
 
 impl State<'_> {
     /// Parses text whose line starts are the first column of a source line,
@@ -19,6 +20,85 @@ impl State<'_> {
         let xs = self.inline.parse(text, depth);
         self.inline.anchor_depth = outer;
         xs
+    }
+
+    pub(super) fn muse_line(
+        &mut self,
+        lines: &[&str],
+        mut i: usize,
+        trim: &str,
+        depth: usize,
+        out: &mut Vec<Block>,
+        last_example_close: Option<usize>,
+    ) -> Result<Option<usize>> {
+        let format = self.inline.format;
+        if format == Format::Muse
+            && let Some(region) = MuseRegion::from_open_tag(trim)
+        {
+            let close = region.close_tag();
+            let (text, end) = collect_delimited(lines, i, "", close);
+            let text = text.trim_matches('\n');
+            let block = match region {
+                MuseRegion::Example => Block::code_block(
+                    Attr::default(),
+                    weavon_core::shared::text_owned(strip_shared_margin(text)),
+                ),
+                MuseRegion::Verse => {
+                    let mut verse = Vec::new();
+                    for line in text.lines() {
+                        let text = verse_line(line);
+                        verse.push(self.muse_text(&text, depth + 1)?);
+                    }
+                    Block::LineBlock(verse)
+                }
+            };
+            out.push(block);
+            i = end.unwrap_or(lines.len());
+            return Ok(Some(i));
+        }
+        if format == Format::Muse
+            && let Some(first) = trim.strip_prefix("{{{")
+            && last_example_close.is_some_and(|last| last > i || last == i && first.contains("}}}"))
+        {
+            let (text, end) = collect_delimited(lines, i, first, "}}}");
+            if let Some(end) = end {
+                out.push(Block::code_block(
+                    Attr::default(),
+                    weavon_core::shared::text_owned(strip_shared_margin(text.trim_matches('\n'))),
+                ));
+                i = end;
+                if let Some((_, tail)) = lines[end - 1].split_once("}}}")
+                    && !tail.trim().is_empty()
+                {
+                    i = paragraph_end(format, lines, i);
+                    let text = joined(tail.trim(), lines.get(end..i).unwrap_or_default());
+                    out.push(Block::Para(self.inline.parse(&text, depth)?));
+                }
+                return Ok(Some(i));
+            }
+        }
+        if format == Format::Muse
+            && let Some((raw_format, "")) = muse_literal_open(trim)
+        {
+            let (text, end) = collect_delimited(lines, i, "", "</literal>");
+            out.push(Block::raw_block(
+                RawFormat::new(raw_format),
+                weavon_core::shared::text_from(text.trim_matches('\n')),
+            ));
+            i = end.unwrap_or(lines.len());
+            return Ok(Some(i));
+        }
+        if format == Format::Muse && lines[i].starts_with("> ") {
+            let mut verse = Vec::new();
+            while let Some(text) = lines.get(i).and_then(|line| line.strip_prefix("> ")) {
+                let text = verse_line(text);
+                verse.push(self.inline.parse(&text, depth)?);
+                i += 1;
+            }
+            out.push(Block::LineBlock(verse));
+            return Ok(Some(i));
+        }
+        Ok(None)
     }
 }
 

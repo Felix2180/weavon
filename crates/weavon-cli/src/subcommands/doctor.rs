@@ -76,19 +76,16 @@ impl Pandoc {
     fn line(&self) -> String {
         match self {
             Pandoc::Missing => {
-                "not found\n  hint: run weavon setup --as-pandoc to turn drop-in mode on".to_owned()
+                "not found\n  hint: run weavon setup pandoc to turn drop-in mode on".to_owned()
             }
             Pandoc::Weavon(path) => format!(
-                "{} (weavon, drop-in mode is on)\n  hint: run weavon setup --unlink --dir {} \
-                 to turn drop-in mode off",
-                path.display(),
-                super::setup::quote(folder_of(path))
+                "{} (weavon, drop-in mode is on)\n  hint: run weavon setup pandoc --undo to turn \
+                 drop-in mode off",
+                path.display()
             ),
             Pandoc::Other(path) => format!(
-                "{} (another program)\n  hint: run weavon setup --as-pandoc --dir DIR with a \
-                 folder DIR before {} on the PATH to turn drop-in mode on",
-                path.display(),
-                folder_of(path).display()
+                "{} (another program)\n  hint: run weavon setup pandoc to turn drop-in mode on",
+                path.display()
             ),
         }
     }
@@ -101,18 +98,30 @@ pub(super) fn folder_of(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// Returns whether `path` runs this program: the same file after the links
-/// are resolved, or a copy with the same bytes (a Windows `pandoc.exe`).
-pub(super) fn is_this_program(path: &Path) -> bool {
-    let Ok(this) = std::env::current_exe().and_then(std::fs::canonicalize) else {
-        return false;
-    };
+/// Returns the resolved file of `path` and the resolved file of this
+/// program. On Windows the PATH search gives the name without `.exe`.
+fn resolved_with_this(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let this = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
     let candidate = if path.is_file() {
         path.to_path_buf()
     } else {
         path.with_extension("exe")
     };
-    let Ok(candidate) = std::fs::canonicalize(candidate) else {
+    Some((std::fs::canonicalize(candidate).ok()?, this))
+}
+
+/// Returns whether `path` is the file of this program after the symbolic
+/// links are resolved. A hard link or a copy is another file.
+pub(super) fn is_this_file(path: &Path) -> bool {
+    resolved_with_this(path).is_some_and(|(candidate, this)| candidate == this)
+}
+
+/// Returns whether `path` runs this program: the same file after the links
+/// are resolved, or a copy with the same bytes (a Windows `pandoc.exe`).
+pub(super) fn is_this_program(path: &Path) -> bool {
+    let Some((candidate, this)) = resolved_with_this(path) else {
         return false;
     };
     if candidate == this {
@@ -182,10 +191,17 @@ fn collect() -> Report {
     }
 }
 
+/// Returns the absolute folders of `path`, in order. A relative entry, such
+/// as `.` or an empty entry, names the working folder, which can hold
+/// untrusted files, so weavon never uses one.
+pub(super) fn path_dirs(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute())
+}
+
 /// Returns the path of an executable file with the name in a folder of
 /// `path`.
 pub(super) fn find_program(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path).find_map(|dir| {
+    path_dirs(path).find_map(|dir| {
         let candidate = dir.join(name);
         is_executable(&candidate).then_some(candidate)
     })

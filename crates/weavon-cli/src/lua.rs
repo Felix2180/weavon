@@ -56,7 +56,7 @@ fn request_headers(settings: &Settings) -> Vec<(weavon::ast::Text, weavon::ast::
     not(feature = "lua"),
     expect(dead_code, reason = "without Lua no script reads the options")
 )]
-pub struct Options<'a> {
+pub(crate) struct Options<'a> {
     /// The options of the reader.
     pub reader: &'a ReaderOptions,
     /// The options of the writer, with the template and the variables.
@@ -339,7 +339,7 @@ fn with_sandbox_deadline<T>(
 /// Runs the Lua filter `path` on the document. `format` is the output
 /// format without extensions, the value of `FORMAT`.
 #[cfg(feature = "lua")]
-pub fn run(
+pub(crate) fn run(
     path: &str,
     doc: &mut Pandoc,
     format: &str,
@@ -477,7 +477,7 @@ fn max_script_bytes(context: &Context) -> usize {
 /// A custom reader or writer script (`-f FILE.lua`, `-t FILE.lua`) with
 /// its Lua state: the program uses one state for all calls, as Pandoc does.
 #[cfg(feature = "lua")]
-pub struct CustomScript {
+pub(crate) struct CustomScript {
     script: Box<weavon_lua::CustomScript>,
     filter_api: crate::native::FilterApiVersion,
     sandboxed: bool,
@@ -486,12 +486,12 @@ pub struct CustomScript {
 
 /// The kind of a custom reader or writer script.
 #[cfg(feature = "lua")]
-pub use weavon_lua::ScriptKind;
+pub(crate) use weavon_lua::ScriptKind;
 
 /// Loads the custom reader or writer script `path`: it runs the top-level
 /// code one time.
 #[cfg(feature = "lua")]
-pub fn load_custom(
+pub(crate) fn load_custom(
     path: &str,
     settings: &Settings,
     data_dir: &str,
@@ -545,18 +545,18 @@ pub fn load_custom(
 #[cfg(feature = "lua")]
 impl CustomScript {
     /// The kind of the reader; an error when the script has no reader.
-    pub fn reader_kind(&self) -> Result<ScriptKind> {
+    pub(crate) fn reader_kind(&self) -> Result<ScriptKind> {
         self.script.reader_kind()
     }
 
     /// The kind of the writer; an error when the script has no writer.
-    pub fn writer_kind(&self) -> Result<ScriptKind> {
+    pub(crate) fn writer_kind(&self) -> Result<ScriptKind> {
         self.script.writer_kind()
     }
 
     /// The names that `opts.extensions` shows and the known extensions,
     /// for the extension changes of the format.
-    pub fn extensions(
+    pub(crate) fn extensions(
         &self,
         spec: &weavon::FormatSpec,
     ) -> Result<(Vec<weavon::ast::Text>, weavon::Extensions)> {
@@ -576,7 +576,7 @@ impl CustomScript {
     }
 
     /// The text of the global `Template`, or `None` without it.
-    pub fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
+    pub(crate) fn template(&mut self, context: &mut Context) -> Result<Option<String>> {
         self.run_scoped(context, |script, context| {
             Ok(script
                 .template(context)?
@@ -585,7 +585,7 @@ impl CustomScript {
     }
 
     /// Reads text sources with `Reader`.
-    pub fn read_text(
+    pub(crate) fn read_text(
         &mut self,
         sources: &weavon::Sources,
         options: &ReaderOptions,
@@ -598,7 +598,7 @@ impl CustomScript {
     }
 
     /// Reads the bytes of one input with `ByteStringReader`.
-    pub fn read_binary(
+    pub(crate) fn read_binary(
         &mut self,
         bytes: &[u8],
         options: &ReaderOptions,
@@ -611,7 +611,7 @@ impl CustomScript {
     }
 
     /// Writes the document with `Writer` or `ByteStringWriter`.
-    pub fn write(
+    pub(crate) fn write(
         &mut self,
         kind: ScriptKind,
         doc: &Pandoc,
@@ -628,7 +628,7 @@ impl CustomScript {
 /// Runs the Lua interpreter as `pandoc lua [OPTIONS] [SCRIPT ARGS]` does.
 /// `program` is `pandoc lua`, or `pandoc-lua` for a program of that name.
 #[cfg(feature = "lua")]
-pub fn interpreter(program: &str, args: &[String]) -> Result<()> {
+pub(crate) fn interpreter(program: &str, args: &[String]) -> Result<()> {
     use std::io::IsTerminal as _;
 
     let request = weavon_lua::parse_interpreter_args(program, args)?;
@@ -687,7 +687,7 @@ pub fn interpreter(program: &str, args: &[String]) -> Result<()> {
 /// A program without the Cargo feature `lua` (for example a WebAssembly
 /// build) gives the error of a Pandoc without Lua.
 #[cfg(not(feature = "lua"))]
-pub fn run(
+pub(crate) fn run(
     _path: &str,
     _doc: &mut Pandoc,
     _format: &str,
@@ -703,7 +703,7 @@ pub fn run(
 #[cfg(not(feature = "lua"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(dead_code, reason = "without Lua no script exists")]
-pub enum ScriptKind {
+pub(crate) enum ScriptKind {
     /// A text reader or writer.
     Text,
     /// A binary reader or writer.
@@ -711,26 +711,26 @@ pub enum ScriptKind {
 }
 
 #[cfg(feature = "lua")]
-pub fn enable_thread_pool() -> weavon_lua::ThreadPoolGuard {
+pub(crate) fn enable_thread_pool() -> weavon_lua::ThreadPoolGuard {
     weavon_lua::enable_thread_pool()
 }
 
 #[cfg(not(feature = "lua"))]
-pub struct ThreadPoolGuard;
+pub(crate) struct ThreadPoolGuard;
 
 #[cfg(not(feature = "lua"))]
-pub fn enable_thread_pool() -> ThreadPoolGuard {
+pub(crate) fn enable_thread_pool() -> ThreadPoolGuard {
     ThreadPoolGuard
 }
 
 /// Without Lua, no custom script can exist.
 #[cfg(not(feature = "lua"))]
-pub enum CustomScript {}
+pub(crate) enum CustomScript {}
 
 /// Without Lua, a custom reader or writer gives the error of a Pandoc
 /// without Lua.
 #[cfg(not(feature = "lua"))]
-pub fn load_custom(
+pub(crate) fn load_custom(
     _path: &str,
     _settings: &Settings,
     _data_dir: &str,
@@ -743,17 +743,17 @@ pub fn load_custom(
 #[cfg(not(feature = "lua"))]
 impl CustomScript {
     /// No script exists without Lua.
-    pub fn reader_kind(&self) -> Result<ScriptKind> {
+    pub(crate) fn reader_kind(&self) -> Result<ScriptKind> {
         match *self {}
     }
 
     /// No script exists without Lua.
-    pub fn writer_kind(&self) -> Result<ScriptKind> {
+    pub(crate) fn writer_kind(&self) -> Result<ScriptKind> {
         match *self {}
     }
 
     /// No script exists without Lua.
-    pub fn extensions(
+    pub(crate) fn extensions(
         &self,
         _spec: &weavon::FormatSpec,
     ) -> Result<(Vec<weavon::ast::Text>, weavon::Extensions)> {
@@ -761,12 +761,12 @@ impl CustomScript {
     }
 
     /// No script exists without Lua.
-    pub fn template(&mut self, _context: &mut Context) -> Result<Option<String>> {
+    pub(crate) fn template(&mut self, _context: &mut Context) -> Result<Option<String>> {
         match *self {}
     }
 
     /// No script exists without Lua.
-    pub fn read_text(
+    pub(crate) fn read_text(
         &mut self,
         _sources: &weavon::Sources,
         _options: &ReaderOptions,
@@ -777,7 +777,7 @@ impl CustomScript {
     }
 
     /// No script exists without Lua.
-    pub fn read_binary(
+    pub(crate) fn read_binary(
         &mut self,
         _bytes: &[u8],
         _options: &ReaderOptions,
@@ -788,7 +788,7 @@ impl CustomScript {
     }
 
     /// No script exists without Lua.
-    pub fn write(
+    pub(crate) fn write(
         &mut self,
         _kind: ScriptKind,
         _doc: &Pandoc,
@@ -802,7 +802,7 @@ impl CustomScript {
 
 /// Without Lua, `pandoc lua` gives the error of a Pandoc without Lua.
 #[cfg(not(feature = "lua"))]
-pub fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
+pub(crate) fn interpreter(_program: &str, _args: &[String]) -> Result<()> {
     Err(weavon::Error::NoScriptingEngine)
 }
 

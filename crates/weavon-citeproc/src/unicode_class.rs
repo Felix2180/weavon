@@ -1,6 +1,6 @@
 //! Haskell character classes from Unicode 16.0.0.
 
-pub use weavon_ast::ucd::{
+pub(crate) use weavon_ast::ucd::{
     is_alphanumeric as is_alpha_num, is_letter, is_lowercase as is_lower, is_punctuation,
     is_uppercase as is_upper,
 };

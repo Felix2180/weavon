@@ -1,7 +1,9 @@
 //! Expands the include directives of a document, one file at a time.
 
 use weavon_ast::{Attr, Block, Meta};
-use weavon_core::{CompatMode, Context, Error, ReaderOptions, Source, Sources, default_extensions};
+use weavon_core::{
+    CompatMode, Context, Error, FormatId, ReaderOptions, Source, Sources, default_extensions,
+};
 
 use crate::WeavonResult as Result;
 use crate::formats;
@@ -396,7 +398,7 @@ impl State<'_> {
         let reader = formats::text_reader_with_mode(format, CompatMode::Native)
             .ok_or_else(|| Error::UnknownReader(weavon_core::shared::text_from(format)))?;
         let mut options = self.reader_options.clone();
-        if format != "markdown" {
+        if format != FormatId::Markdown {
             options.extensions = default_extensions(format);
         }
         let sources = Sources(vec![Source {

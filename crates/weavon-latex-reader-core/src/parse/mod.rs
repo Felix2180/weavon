@@ -3,19 +3,22 @@
 pub mod arguments;
 pub mod inline_content;
 pub mod known_words;
+pub mod options;
 pub mod raw_fast;
 pub mod sections;
 pub mod stream;
 
 pub use arguments::{
-    name_in, name_in_cow, parameter_count, skip_option_gap, tokens_text_in, unescape,
-    unescape_owned, without_comments,
+    name_in, name_in_cow, parameter_count, skip_option_gap, tokens_text_in, without_comments,
 };
-pub use inline_content::{letter_symbol, push_extracting_spaces_from};
+pub use inline_content::{
+    URL_ESCAPES, is_declaration, letter_symbol, push_extracting_spaces_from, unescape,
+};
 pub use known_words::is_maybe_known_word;
-pub use raw_fast::code_inlines_into;
+pub use options::option_end;
+pub use raw_fast::{code_inlines_into, is_option_space};
 pub use sections::{FloatKey, FloatKind, SectionCounter, SectionUnit, Sectioning};
-pub use stream::{Rounds, after_document, match_environments, match_groups};
+pub use stream::{GroupDepths, Rounds, after_document, match_environments, match_groups};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -44,6 +47,10 @@ pub const BASE_ROUNDS: usize = 100_000;
 pub const COPIES_PER_TOKEN: usize = 1;
 /// Base copy budget.
 pub const BASE_COPIES: usize = 50_000;
+/// Budget per input token for the scans of [`Parser::group_close_in_expansion`].
+pub const EXPANSION_SCANS_PER_TOKEN: usize = 16;
+/// Base budget for the scans of [`Parser::group_close_in_expansion`].
+pub const BASE_EXPANSION_SCANS: usize = 1 << 20;
 
 /// Why the parser stopped before the end of the input.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,10 +130,6 @@ pub enum Until {
     Bracket,
 }
 
-/// The body of an environment, from the token after `\begin{NAME}`.
-/// Pandoc reads an environment as raw TeX when its body fails before the
-/// first element of the body is complete. An option or a space is such an
-/// element. A failure after it stops the document.
 /// The text of the tokens read since each open recording started. The
 /// recordings share one log, so a token is copied once however many are open.
 #[derive(Debug, Default)]
@@ -134,6 +137,16 @@ pub struct Recorders {
     log: Text,
     /// The start in `log` and the prefix of each open recording.
     open: Vec<(usize, Text)>,
+}
+
+/// True when `text` ends with a control word such as `\alpha`. As Pandoc
+/// joins tokens, a space comes between such a word and a letter after it.
+fn ends_with_control_word(text: &str) -> bool {
+    if !text.ends_with(char::is_alphabetic) {
+        return false;
+    }
+    let before = text.trim_end_matches(|ch: char| ch.is_alphabetic() || ch == '@');
+    (before.len() - before.trim_end_matches('\\').len()) % 2 == 1
 }
 
 /// The state of [`Recorders`] that [`Recorders::truncate`] goes back to.
@@ -157,6 +170,32 @@ impl Recorders {
         }
     }
 
+    /// Adds the text of one token to every open recording. As Pandoc joins
+    /// tokens, a space comes between a control word and a letter after it.
+    /// A recording that holds no token yet ends with its prefix, so it gets
+    /// the space from its prefix and not from the log.
+    pub fn push_token(&mut self, text: &str) {
+        if self.open.is_empty() {
+            return;
+        }
+        if text.starts_with(char::is_alphabetic) {
+            let len = self.log.len();
+            let spaced = ends_with_control_word(&self.log);
+            if spaced {
+                self.log.push(' ');
+            }
+            let empty = self.open.iter_mut().rev();
+            for (start, prefix) in empty.take_while(|(start, _)| *start == len) {
+                match (spaced, ends_with_control_word(prefix)) {
+                    (true, false) => *start += 1,
+                    (false, true) => prefix.push(' '),
+                    _ => {}
+                }
+            }
+        }
+        self.log.push_str(text);
+    }
+
     pub fn mark(&self) -> RecordMark {
         RecordMark {
             open: self.open.len(),
@@ -168,6 +207,14 @@ impl Recorders {
     pub fn truncate(&mut self, mark: RecordMark) {
         self.open.truncate(mark.open);
         self.log.truncate(mark.len);
+    }
+
+    /// Drops the newest open recording without building its text.
+    pub fn discard(&mut self) {
+        self.open.pop();
+        if self.open.is_empty() {
+            self.log.clear();
+        }
     }
 
     fn start(&mut self, prefix: &str) {
@@ -186,6 +233,10 @@ impl Recorders {
     }
 }
 
+/// The body of an environment, from the token after `\begin{NAME}`.
+/// Pandoc reads an environment as raw TeX when its body fails before the
+/// first element of the body is complete. An option or a space is such an
+/// element. A failure after it stops the document.
 #[derive(Clone, Copy, Debug)]
 pub struct Body {
     /// The count of consumed tokens at the start of the body.
@@ -237,6 +288,9 @@ impl Float {
 pub enum Origin {
     Token(Tok),
     Pos(u32, u32),
+    /// Tokens with their own positions, such as the tokens of an included
+    /// file or of the body of an environment.
+    Included,
 }
 
 /// LaTeX xparse signature data types (methods live in cold `weavon-latex-reader`).
@@ -283,6 +337,8 @@ pub struct Macro {
     pub signature: Option<Arc<Signature>>,
     pub body: Arc<[Tok]>,
     pub delimiters: Option<Arc<Delimiters>>,
+    /// True when a `\usepackage` file defined the macro.
+    pub from_package: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -294,31 +350,65 @@ pub struct Delimiters {
 #[derive(Debug, Clone)]
 pub struct Delimiter {
     pub tokens: Vec<Tok>,
+    keys: Vec<DelimiterKey>,
     pub prefix: Vec<usize>,
 }
 
+/// A token of a delimiter as it matches the input. A word of letters
+/// matches only the same whole word. Each other token matches by its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DelimiterKey {
+    Word(Text),
+    Kind(Kind),
+}
+
+impl DelimiterKey {
+    fn matches(&self, kind: Kind, text: &str) -> bool {
+        match self {
+            Self::Word(word) => kind == Kind::Letters && word == text,
+            Self::Kind(want) => *want == kind,
+        }
+    }
+}
+
 impl Delimiter {
-    pub fn new(tokens: Vec<Tok>) -> Self {
-        let mut prefix = vec![0; tokens.len()];
+    pub fn new(tokens: Vec<Tok>, text_of: impl Fn(&Tok) -> Text) -> Self {
+        let keys: Vec<DelimiterKey> = tokens
+            .iter()
+            .map(|tok| match tok.literal_kind() {
+                Kind::Letters => DelimiterKey::Word(text_of(tok)),
+                kind => DelimiterKey::Kind(kind),
+            })
+            .collect();
+        let mut prefix = vec![0; keys.len()];
         let mut length = 0;
-        for index in 1..tokens.len() {
-            let kind = tokens[index].kind();
-            while length > 0 && tokens[length].kind() != kind {
+        for index in 1..keys.len() {
+            while length > 0 && keys[length] != keys[index] {
                 length = prefix[length - 1];
             }
-            if tokens[length].kind() == kind {
+            if keys[length] == keys[index] {
                 length += 1;
             }
             prefix[index] = length;
         }
-        Self { tokens, prefix }
+        Self {
+            tokens,
+            keys,
+            prefix,
+        }
     }
 
-    pub fn advance(&self, mut length: usize, kind: Kind) -> usize {
-        while length > 0 && self.tokens[length].kind() != kind {
+    /// True when the input token of `kind` and `text` is the delimiter
+    /// token at `index`.
+    pub fn matches(&self, index: usize, kind: Kind, text: &str) -> bool {
+        self.keys[index].matches(kind, text)
+    }
+
+    pub fn advance(&self, mut length: usize, kind: Kind, text: &str) -> usize {
+        while length > 0 && !self.matches(length, kind, text) {
             length = self.prefix[length - 1];
         }
-        length + usize::from(self.tokens[length].kind() == kind)
+        length + usize::from(self.matches(length, kind, text))
     }
 }
 
@@ -389,11 +479,12 @@ pub struct ColdHooks {
     pub consume_field_definition: for<'a, 'c> fn(&mut Parser<'a, 'c>, &str) -> R<()>,
     pub group_holds_block: for<'a, 'c> fn(&Parser<'a, 'c>) -> bool,
     pub color_holds_block: for<'a, 'c> fn(&Parser<'a, 'c>) -> bool,
-    pub raw_inline_suffix: for<'a, 'c> fn(&mut Parser<'a, 'c>, bool) -> R<()>,
+    pub raw_inline_suffix: for<'a, 'c> fn(&mut Parser<'a, 'c>) -> R<()>,
     pub expands_raw_token: for<'a, 'c> fn(&Parser<'a, 'c>, &Tok) -> bool,
     pub is_inline_environment: fn(&str) -> bool,
     pub is_latex_block_only: fn(&str) -> bool,
     pub block_command: for<'a, 'c> fn(&mut Parser<'a, 'c>, &str, &mut Vec<Block>) -> R<bool>,
+    pub raw_block_command: for<'a, 'c> fn(&mut Parser<'a, 'c>, &mut Vec<Block>) -> R<bool>,
     pub begin_environment:
         for<'a, 'c> fn(&mut Parser<'a, 'c>, &str, &mut Vec<Block>, bool) -> R<bool>,
 }
@@ -435,9 +526,17 @@ pub struct Parser<'a, 'c> {
     pub pending_origins: Vec<(usize, Origin)>,
     pub last_origin: Option<Origin>,
     pub expansion_call: Option<(Tok, Origin, bool)>,
+    /// The expansion depth of the last consumed token.
+    pub last_depth: u16,
     pub after_newcommand_at: Option<usize>,
     pub block_start: bool,
     pub overlay_end: usize,
+    /// The spaces between a control word and the overlay after it.
+    pub overlay_spaces: Text,
+    /// For each group word of the paragraph that Pandoc first tries to read
+    /// as a group, the messages of the word itself. A message hold of the
+    /// context collects the messages after it.
+    pub group_trials: Vec<Vec<LogMessage>>,
     pub fi_profile: Vec<(i64, i64)>,
     pub profile_valid: usize,
     pub macros: Scoped<Macro>,
@@ -491,6 +590,10 @@ pub struct Parser<'a, 'c> {
     pub failed_tables: HashSet<(u32, u32)>,
     pub closed_begins: std::cell::OnceCell<HashSet<usize>>,
     pub group_ends: std::cell::OnceCell<HashMap<usize, usize>>,
+    /// The [`GroupDepths`] of the input tokens.
+    pub group_depths: std::cell::OnceCell<GroupDepths>,
+    /// The `option_ends` of the input tokens.
+    pub option_ends: std::cell::OnceCell<Vec<u32>>,
     /// For each input token, the index of the next token that starts a block.
     pub next_block_tokens: std::cell::OnceCell<Vec<u32>>,
     pub failed_arguments: Option<(usize, usize, usize)>,
@@ -501,6 +604,9 @@ pub struct Parser<'a, 'c> {
     pub cell_copies: usize,
     pub top_depth: usize,
     pub in_preamble: bool,
+    /// The end of the package file that the parser reads, or `None` outside
+    /// a package file. An error at the end of a package file names it.
+    pub package_end: Option<SourcePos>,
     pub file_contents: HashMap<Text, Text>,
     pub flags: Scoped<bool>,
     pub toggles: Scoped<bool>,
@@ -516,6 +622,8 @@ pub struct Parser<'a, 'c> {
     pub case_depth: usize,
     pub translation_tables: TranslationTables,
     pub scanned: std::cell::Cell<usize>,
+    /// The tokens that [`Parser::group_close_in_expansion`] read so far.
+    pub expansion_scans: std::cell::Cell<usize>,
 }
 
 impl<'a, 'c> Parser<'a, 'c> {
@@ -557,9 +665,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             pending_origins: Vec::new(),
             last_origin: None,
             expansion_call: None,
+            last_depth: 0,
             after_newcommand_at: None,
             block_start: false,
             overlay_end: usize::MAX,
+            overlay_spaces: Text::default(),
+            group_trials: Vec::new(),
             fi_profile: Vec::new(),
             profile_valid: 0,
             macros: Scoped::default(),
@@ -609,6 +720,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             failed_tables: HashSet::new(),
             closed_begins: std::cell::OnceCell::new(),
             group_ends: std::cell::OnceCell::new(),
+            group_depths: std::cell::OnceCell::new(),
+            option_ends: std::cell::OnceCell::new(),
             next_block_tokens: std::cell::OnceCell::new(),
             failed_arguments: None,
             failed_delimiters: HashMap::new(),
@@ -618,8 +731,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             cell_copies: 0,
             top_depth: 0,
             in_preamble: false,
+            package_end: None,
             file_contents: HashMap::new(),
             scanned: std::cell::Cell::new(0),
+            expansion_scans: std::cell::Cell::new(0),
             quote_kinds: Vec::new(),
             titlecase_exclusions: HashSet::new(),
             case_depth: 0,

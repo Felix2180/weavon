@@ -127,7 +127,9 @@ pub(super) fn load(package: &SourcePackage, context: &Context) -> Result<Referen
         }
         elements.extend(element.elements());
     }
-    let limits = weavon_archive::xml::XmlLimits::from_limits(&context.limits);
+    let limits = weavon_archive::xml::XmlBudget::new(
+        weavon_archive::xml::XmlLimits::from_conversion_limits(&context.conversion_limits()),
+    );
     let compact = package
         .get(&main)
         .and_then(|bytes| CompactDoc::parse_bytes(bytes.to_vec(), &limits).ok());

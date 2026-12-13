@@ -3,7 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 use weavon_archive::opc::parse_relationships;
 use weavon_archive::xml::{XmlLimits, XmlOptions, parse};
-use weavon_core::Limits;
+use weavon_core::ConversionLimits;
 
 fuzz_target!(|data: &[u8]| {
     let Some((&option_byte, rest)) = data.split_first() else {
@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
         html_entities: option_byte & 1 == 1,
         ..XmlOptions::default()
     };
-    let limits = XmlLimits::from_limits(&Limits::restricted());
+    let limits = XmlLimits::from_conversion_limits(&ConversionLimits::restricted());
     if let Ok(doc) = parse(text, &limits, options) {
         let _ = parse_relationships(&doc);
     }

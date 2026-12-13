@@ -1,4 +1,4 @@
-use weavon_core::{Error, FormatSpec, Result, Text};
+use weavon_core::{Error, FormatId, FormatSpec, Result, Text};
 
 macro_rules! engines {
     ($($variant:ident => $name:literal),+ $(,)?) => {
@@ -86,12 +86,12 @@ impl Engine {
 
 impl Family {
     fn from_writer(writer: &str) -> Option<Self> {
-        match writer {
-            "latex" | "beamer" => Some(Self::Latex),
-            "html" | "html5" => Some(Self::Html),
-            "ms" => Some(Self::Ms),
-            "typst" => Some(Self::Typst),
-            "context" => Some(Self::Context),
+        match FormatId::from_name(writer) {
+            Some(FormatId::Latex | FormatId::Beamer) => Some(Self::Latex),
+            Some(FormatId::Html | FormatId::Html5) => Some(Self::Html),
+            Some(FormatId::Ms) => Some(Self::Ms),
+            Some(FormatId::Typst) => Some(Self::Typst),
+            Some(FormatId::Context) => Some(Self::Context),
             _ => None,
         }
     }
@@ -165,7 +165,7 @@ fn program_stem(program: &str) -> &str {
 /// parsing for command-line values. Pass defaults-file values here directly.
 pub fn resolve_pdf_plan(writer: Option<&str>, program: Option<&str>) -> Result<PdfPlan> {
     let explicit_engine = program.and_then(Engine::from_program);
-    let writer = writer.filter(|writer| *writer != "pdf");
+    let writer = writer.filter(|writer| *writer != FormatId::Pdf);
     let Some(writer) = writer else {
         let family = explicit_engine.map_or(Family::Latex, Engine::family);
         let (program, engine) = match (program, explicit_engine) {
@@ -193,7 +193,7 @@ pub fn resolve_pdf_plan(writer: Option<&str>, program: Option<&str>) -> Result<P
                 "pdf-engine {program} is not compatible with output format {base}"
             ))));
         }
-        (None, _) if base == "pdf" => {
+        (None, _) if base == FormatId::Pdf => {
             return Err(Error::App(weavon_core::shared::text_from("pdf writer")));
         }
         (None, _) => family.map(Family::default_program).ok_or_else(|| {

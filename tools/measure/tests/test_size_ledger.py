@@ -1,0 +1,272 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/measure"))
+import size_ledger
+
+TOOL = ROOT / "tools/measure/size_ledger.py"
+TARGET = "x86_64-unknown-linux-gnu"
+WINDOWS = "x86_64-pc-windows-msvc"
+
+
+def budgets(**changes) -> dict:
+    raw = {
+        "about": "test",
+        "growth_limit": 16000,
+        "goal_from": "0.3.2",
+        "reference_from": "0.4.0",
+        "reference_record": "none",
+        "targets": {
+            TARGET: {"budget": {"default": 40000, "next": 50000}, "goal": 30000, "reference": 20000},
+            WINDOWS: {"budget": {"default": 40000, "next": 40000}, "goal": 30000, "reference": 20000},
+        },
+        "probe_targets": [TARGET, WINDOWS],
+        "probes": {
+            "trim": {"kind": "step", "about": "a saving", "bytes": {}},
+            "extra": {"kind": "core", "about": "a cost", "bytes": {}},
+        },
+    }
+    raw.update(changes)
+    return raw
+
+
+class Checkout:
+    def __init__(self, version: str = "0.3.1", raw: dict | None = None):
+        self._tmp = tempfile.TemporaryDirectory(prefix="weavon-size-ledger-")
+        self.root = Path(self._tmp.name)
+        (self.root / "spec").mkdir()
+        (self.root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8")
+        self.budgets = self.root / "spec/size-budgets.json"
+        self.budgets.write_text(size_ledger.dump_budgets(raw or budgets()), encoding="utf-8")
+
+    def binary(self, rel: str, size: int) -> Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+        return path
+
+    def run(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-B", str(TOOL), "--root", str(self.root), *args], capture_output=True, text=True
+        )
+
+    def measured(self, target: str, base: int, candidate: int) -> None:
+        folder = self.root / "measured"
+        folder.mkdir(exist_ok=True)
+        record = {"target": target, "base": {"bytes": base}, "candidate": {"bytes": candidate}}
+        (folder / f"{target}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def probe(self, name: str, *args: str) -> subprocess.CompletedProcess:
+        return self.run("--probe", name, "--measurements", str(self.root / "measured"), *args)
+
+    def private(self, probes: dict) -> Path:
+        path = self.root / "private.json"
+        path.write_text(json.dumps({"about": "test", "probes": probes}), encoding="utf-8")
+        return path
+
+    def check(self, size: int, *args: str) -> subprocess.CompletedProcess:
+        return self.run(str(self.binary("head/weavon", size)), "--target", TARGET, *args)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._tmp.cleanup()
+
+
+class RepositoryFile(unittest.TestCase):
+    def test_the_file_parses_and_a_write_keeps_its_text(self):
+        text = (ROOT / "spec/size-budgets.json").read_text(encoding="utf-8")
+        raw = json.loads(text)
+        size_ledger.parse_budgets(raw)
+        self.assertEqual(size_ledger.dump_budgets(raw), text)
+
+    def test_each_reference_size_is_the_size_of_the_release_asset(self):
+        raw = json.loads((ROOT / "spec/size-budgets.json").read_text(encoding="utf-8"))
+        record = json.loads((ROOT / raw["reference_record"]).read_text(encoding="utf-8"))
+        assets = {a["target"]: a["binary_bytes"] for a in record["release_assets"]["targets"]}
+        self.assertEqual({t: e["reference"] for t, e in raw["targets"].items()}, assets)
+
+
+class Limits(unittest.TestCase):
+    def test_a_binary_above_its_budget_fails_and_at_its_budget_passes(self):
+        with Checkout() as c:
+            over = c.check(40001)
+            self.assertEqual(over.returncode, 1, over.stdout)
+            self.assertIn(f"FAIL: stripped size {40_001:,} B, budget {40_000:,} B", over.stderr)
+            self.assertEqual(c.check(40000).returncode, 0)
+
+    def test_the_next_feature_set_has_its_own_budget(self):
+        with Checkout() as c:
+            self.assertEqual(c.check(45000, "--features", "next").returncode, 0)
+            self.assertEqual(c.check(45000).returncode, 1)
+
+    def test_the_goal_applies_from_its_version(self):
+        with Checkout("0.3.1") as c:
+            self.assertEqual(c.check(35000).returncode, 0)
+        with Checkout("0.3.2") as c:
+            result = c.check(35000)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"goal under {30_000:,} B", result.stderr)
+            self.assertEqual(c.check(30000).returncode, 1)
+            self.assertEqual(c.check(29999).returncode, 0)
+
+    def test_from_its_version_each_binary_is_under_its_reference_size(self):
+        with Checkout("0.4.0") as c:
+            result = c.check(25000)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"reference under {20_000:,} B", result.stderr)
+            self.assertEqual(c.check(19999).returncode, 0)
+
+    def test_a_target_with_no_limits_is_an_error(self):
+        with Checkout() as c:
+            result = c.run(str(c.binary("head/weavon", 1)), "--target", "riscv64gc-unknown-linux-gnu")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("no limits for riscv64gc-unknown-linux-gnu", result.stderr)
+
+    def test_a_malformed_budgets_file_is_an_error(self):
+        raw = budgets()
+        raw["targets"][TARGET]["budget"] = {"default": 1}
+        with Checkout(raw=raw) as c:
+            result = c.check(1)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("feature sets default, next", result.stderr)
+
+
+class Growth(unittest.TestCase):
+    def test_a_17_kb_blob_over_the_base_fails_and_16_kb_passes(self):
+        with Checkout() as c:
+            base = c.binary("base/weavon", 20000)
+            result = c.check(37000, "--base-binary", str(base))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"FAIL: growth {17_000:+,} B over the base ({20_000:,} B), limit {16_000:+,} B", result.stderr)
+            self.assertEqual(c.check(36000, "--base-binary", str(base)).returncode, 0)
+
+    def test_a_saving_above_the_growth_limit_must_lower_the_budget(self):
+        with Checkout() as c:
+            base = c.binary("base/weavon", 39000)
+            result = c.check(20000, "--base-binary", str(base))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"Set targets.{TARGET}.budget.default in spec/size-budgets.json to {36_000:,} B or less", result.stderr)
+            self.assertEqual(c.check(30000, "--base-binary", str(base)).returncode, 0)
+        raw = budgets()
+        raw["targets"][TARGET]["budget"]["default"] = 36000
+        with Checkout(raw=raw) as c:
+            base = c.binary("base/weavon", 39000)
+            self.assertEqual(c.check(20000, "--base-binary", str(base)).returncode, 0)
+
+    def test_a_missing_base_binary_is_an_error(self):
+        with Checkout() as c:
+            result = c.check(1, "--base-binary", str(c.root / "absent"))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("binary not found", result.stderr)
+
+
+class Probes(unittest.TestCase):
+    def test_a_probe_with_no_entry_fails(self):
+        with Checkout() as c:
+            result = c.probe("absent")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("no probe 'absent'", result.stderr)
+
+    def test_a_probe_prints_and_records_the_bytes_of_each_target(self):
+        with Checkout() as c:
+            c.measured(TARGET, 3000, 2500)
+            c.measured(WINDOWS, 4000, 4100)
+            result = c.probe("trim", "--write")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"trim {TARGET}: base {3_000:,} B, candidate {2_500:,} B, -500 B", result.stdout)
+            written = c.budgets.read_text(encoding="utf-8")
+            self.assertEqual(json.loads(written)["probes"]["trim"]["bytes"], {TARGET: -500, WINDOWS: 100})
+            self.assertEqual(c.probe("trim", "--write").returncode, 0)
+            self.assertEqual(c.budgets.read_text(encoding="utf-8"), written)
+
+    def test_a_target_with_no_record_fails_and_keeps_the_numbers_of_the_others(self):
+        raw = budgets()
+        raw["probes"]["extra"]["bytes"] = {WINDOWS: 7}
+        with Checkout(raw=raw) as c:
+            c.measured(TARGET, 1000, 1900)
+            result = c.probe("extra", "--write")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"extra {WINDOWS}: not measured", result.stdout)
+            self.assertEqual(json.loads(c.budgets.read_text())["probes"]["extra"]["bytes"], {TARGET: 900, WINDOWS: 7})
+
+    def test_the_record_of_another_target_is_an_error(self):
+        with Checkout() as c:
+            c.measured(TARGET, 1000, 900)
+            (c.root / "measured" / f"{TARGET}.json").rename(c.root / "measured" / f"{WINDOWS}.json")
+            result = c.probe("trim")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(f"is the record of {TARGET}", result.stderr)
+
+
+class PrivateProbes(unittest.TestCase):
+    def test_a_private_probe_records_its_numbers_in_its_own_file(self):
+        with Checkout() as c:
+            private = c.private({"secret": {"kind": "core", "about": "a cost", "bytes": {}}})
+            public = c.budgets.read_text(encoding="utf-8")
+            c.measured(TARGET, 1000, 1300)
+            c.measured(WINDOWS, 1000, 1200)
+            result = c.probe("secret", "--probes", str(private), "--write")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(private.read_text())["probes"]["secret"]["bytes"], {TARGET: 300, WINDOWS: 200})
+            self.assertEqual(c.budgets.read_text(encoding="utf-8"), public)
+
+    def test_a_private_probe_is_unknown_without_its_file(self):
+        with Checkout() as c:
+            c.private({"secret": {"kind": "core", "about": "a cost", "bytes": {}}})
+            self.assertEqual(c.probe("secret").returncode, 1)
+
+    def test_a_private_probe_with_the_name_of_a_public_probe_is_an_error(self):
+        with Checkout() as c:
+            private = c.private({"trim": {"kind": "step", "about": "again", "bytes": {}}})
+            result = c.run("--check", "--probes", str(private))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("repeats probes of spec/size-budgets.json: trim", result.stderr)
+
+    def test_check_counts_the_private_probes(self):
+        raw = budgets()
+        for probe in raw["probes"].values():
+            probe["bytes"] = {TARGET: 0, WINDOWS: 0}
+        with Checkout(raw=raw) as c:
+            private = c.private({"secret": {"kind": "core", "about": "a cost", "bytes": {TARGET: 900}}})
+            self.assertEqual(c.run("--check").returncode, 0)
+            result = c.run("--check", "--probes", str(private))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"secret (core): no number for {WINDOWS}", result.stdout)
+            self.assertIn(f"{TARGET}: budget {40_000:,} B, steps {0:+,} B, core {900:+,} B", result.stdout)
+
+
+class Check(unittest.TestCase):
+    def test_check_fails_for_each_probe_with_no_number(self):
+        raw = budgets()
+        raw["probes"]["trim"]["bytes"] = {TARGET: -500, WINDOWS: -400}
+        raw["probes"]["extra"]["bytes"] = {TARGET: 900}
+        with Checkout(raw=raw) as c:
+            result = c.run("--check")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"extra (core): no number for {WINDOWS}", result.stdout)
+            self.assertNotIn("trim (step)", result.stdout)
+            self.assertIn(
+                f"{TARGET}: budget {40_000:,} B, steps {-500:+,} B, core {900:+,} B, after {40_400:,} B, "
+                f"goal under {30_000:,} B ({10_400:+,} B)",
+                result.stdout,
+            )
+
+    def test_check_passes_when_each_probe_has_each_number(self):
+        raw = budgets()
+        for probe in raw["probes"].values():
+            probe["bytes"] = {TARGET: 0, WINDOWS: 0}
+        with Checkout(raw=raw) as c:
+            result = c.run("--check")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("PASS: each of 2 probes has a measured number on each target", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

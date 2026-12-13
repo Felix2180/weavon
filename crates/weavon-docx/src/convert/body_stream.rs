@@ -8,6 +8,7 @@ pub(super) struct BodyStream<'c, 'a, 'b> {
     pub(super) streamed_blocks: Vec<Block>,
     pub(super) list_counters: ListCounters,
     pub(super) raw_xml: Option<Vec<Option<Arc<str>>>>,
+    pub(super) scene: Option<SceneFill>,
     pub(super) doc_rels: &'c parts::RelsIndex,
     pub(super) rels_part: &'c str,
 }
@@ -29,6 +30,9 @@ impl BodySink for BodyStream<'_, '_, '_> {
     }
 
     fn try_fast_para(&mut self, view: FastParaView<'_>) -> Result<bool> {
+        if self.scene.is_some() {
+            return Ok(false);
+        }
         self.conv.page_width = self.page_width;
         self.conv.depth = 1;
         let direct = if self.raw_xml.is_none() {
@@ -51,7 +55,7 @@ impl BodySink for BodyStream<'_, '_, '_> {
     }
 
     fn try_fast_table(&mut self, view: FastTableView<'_>) -> Result<bool> {
-        if self.raw_xml.is_some() {
+        if self.keeps_raw_items() {
             return Ok(false);
         }
         self.conv.page_width = self.page_width;
@@ -64,9 +68,10 @@ impl BodySink for BodyStream<'_, '_, '_> {
     }
 
     fn body_child(&mut self, child: ElemRef<'_>) -> Result<()> {
+        let keeps_raw_items = self.keeps_raw_items();
         let ns = &self.ns;
         let raw_items = &mut self.raw_items;
-        let empty = self.raw_xml.is_none()
+        let empty = !keeps_raw_items
             && ns.is_w(child, "p")
             && !child.has_element_children()
             && self.conv.drops_empty_paragraph();
@@ -98,6 +103,16 @@ impl BodySink for BodyStream<'_, '_, '_> {
                 raw.resize(raw_items.len(), None);
             }
         }
+        if let Some(scene) = self.scene.as_mut() {
+            let added = raw_items.len().saturating_sub(start);
+            scene.body_child(ns, child, added, self.doc_rels, self.rels_part);
+        }
         res
+    }
+}
+
+impl BodyStream<'_, '_, '_> {
+    pub(super) fn keeps_raw_items(&self) -> bool {
+        self.raw_xml.is_some() || self.scene.is_some()
     }
 }

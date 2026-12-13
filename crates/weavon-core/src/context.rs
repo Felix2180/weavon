@@ -1,4 +1,6 @@
 mod access;
+#[cfg(test)]
+mod diagnostic_tests;
 mod files;
 mod host;
 mod lent;
@@ -26,7 +28,7 @@ use crate::control::{CancelToken, ProgressEvent, ProgressSink};
 use crate::diagnostics::Diagnostic;
 use crate::error::{Error, Result};
 use crate::logging::{LogMessage, Verbosity};
-use crate::spans::{SourceMap, SpanTable};
+use crate::spans::{NodePath, SourceMap, SpanTable};
 
 pub use access::{
     Accounts, EntryAccess, Principal, UnixAccounts, UnixEntry, UnixGroup, WindowsAccount,
@@ -41,8 +43,10 @@ pub use host::{
     StandardStream, Timestamp,
 };
 pub use lent::LentHost;
-pub use limits::{LOCAL_SERVER_INPUT, Limits, XmlMemory};
-pub use native::{ConfiguredNativeHost, NativeHost, NetworkPolicy};
+pub use limits::{ConversionLimits, LOCAL_SERVER_INPUT, Limits, XmlMemory};
+pub use native::{
+    ConfiguredNativeHost, GuardedNativeHost, NativeHost, NetworkPolicy, set_stream_writer,
+};
 pub use net::{
     AddressPolicy, NetworkGuard, check_address, effective_address_policy, follow_redirects,
     resolve_redirect, resolve_resource_url,
@@ -304,6 +308,10 @@ pub struct Context {
     /// native mode for lossless round-trip writes (ADR 43). Always `None` in
     /// compat mode.
     pub office_shadow: Option<crate::OfficeShadow>,
+    /// The layout model of the source document, which a native DOCX reader
+    /// fills when [`Context::capture_scene`] is `true`. A page writer links
+    /// the filtered tree to it with `weavon_align::link`.
+    pub scene: Option<Arc<weavon_scene::SceneDoc>>,
     inner: Box<ContextPrivate>,
 }
 
@@ -326,6 +334,8 @@ struct ContextPrivate {
     /// Readers record source spans (see [`Context::set_track_source_spans`]).
     track_source_spans: bool,
     diagnostics: Vec<Diagnostic>,
+    /// The node that a diagnostic is about, by the index of the diagnostic.
+    diagnostic_nodes: BTreeMap<usize, NodePath>,
     cancel_token: Option<CancelToken>,
     progress_sink: Option<Arc<dyn ProgressSink>>,
     /// `Some` after [`Context::set_source_date_epoch`]: the value replaces
@@ -335,7 +345,9 @@ struct ContextPrivate {
     /// and preserve round-trip style scaffolding. Enabled only when the
     /// conversion target is the matching Office format.
     preserve_office_shadow: bool,
+    capture_scene: bool,
     xml_memory: XmlMemory,
+    max_xml_memory: Option<u64>,
     /// Trusted PDF fallback mode set explicitly by the CLI, a trusted project
     /// configuration, or the embedding application. Document metadata never
     /// populates this field.
@@ -512,6 +524,7 @@ impl Context {
             media: MediaBag::default(),
             limits: Limits::default(),
             office_shadow: None,
+            scene: None,
             inner: Box::new(ContextPrivate {
                 host: start::GuardedHost { host, guard: None },
                 deadline: None,
@@ -526,11 +539,14 @@ impl Context {
                 span_table: SpanTable::new(),
                 track_source_spans: false,
                 diagnostics: Vec::new(),
+                diagnostic_nodes: BTreeMap::new(),
                 cancel_token: None,
                 progress_sink: None,
                 source_date_epoch: None,
                 preserve_office_shadow: false,
+                capture_scene: false,
                 xml_memory: XmlMemory::default(),
+                max_xml_memory: None,
                 trusted_pdf_fallback: None,
             }),
         }
@@ -540,6 +556,25 @@ impl Context {
     /// size of each XML tree that they make to it.
     pub fn xml_memory(&self) -> XmlMemory {
         self.inner.xml_memory.clone()
+    }
+
+    /// Returns [`Self::limits`] and the XML memory limit of this conversion.
+    /// Until [`Self::set_conversion_limits`] sets an XML memory limit, it
+    /// follows [`Self::limits`] as [`ConversionLimits`] describes.
+    pub fn conversion_limits(&self) -> ConversionLimits {
+        match self.inner.max_xml_memory {
+            Some(max_xml_memory) => ConversionLimits {
+                limits: self.limits,
+                max_xml_memory,
+            },
+            None => ConversionLimits::new(self.limits),
+        }
+    }
+
+    /// Sets [`Self::limits`] and the XML memory limit of this conversion.
+    pub fn set_conversion_limits(&mut self, limits: ConversionLimits) {
+        self.limits = limits.limits;
+        self.inner.max_xml_memory = Some(limits.max_xml_memory);
     }
 
     /// Controls whether native DOCX and PPTX readers capture
@@ -552,6 +587,18 @@ impl Context {
     /// round-trip shadow. Always `false` in compat mode.
     pub fn preserve_office_shadow(&self) -> bool {
         self.inner.preserve_office_shadow && self.inner.compat.is_native()
+    }
+
+    /// Controls whether the native DOCX reader fills [`Self::scene`]. A
+    /// caller enables it when the output is a page format, for example PDF.
+    pub fn set_capture_scene(&mut self, enable: bool) {
+        self.inner.capture_scene = enable;
+    }
+
+    /// Returns `true` when the native DOCX reader fills [`Self::scene`].
+    /// Always `false` in compat mode.
+    pub fn capture_scene(&self) -> bool {
+        self.inner.capture_scene && self.inner.compat.is_native()
     }
 
     /// Sets the trusted PDF fallback mode (`off`, `fragment`, or `document`)
@@ -644,14 +691,37 @@ impl Context {
         self.inner.diagnostics.push(diagnostic);
     }
 
+    /// Records a structured diagnostic about one node of the document that
+    /// the writer got. `node` is the path of the node in that document.
+    pub fn emit_node_diagnostic(&mut self, diagnostic: Diagnostic, node: NodePath) {
+        self.inner
+            .diagnostic_nodes
+            .insert(self.inner.diagnostics.len(), node);
+        self.inner.diagnostics.push(diagnostic);
+    }
+
     /// Returns each structured diagnostic in emit order.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.inner.diagnostics
     }
 
+    /// Returns the node of the diagnostic at `index` of
+    /// [`Context::diagnostics`], when [`Context::emit_node_diagnostic`]
+    /// recorded it.
+    pub fn diagnostic_node(&self, index: usize) -> Option<&NodePath> {
+        self.inner.diagnostic_nodes.get(&index)
+    }
+
     /// Removes each structured diagnostic.
     pub fn clear_diagnostics(&mut self) {
-        self.inner.diagnostics.clear();
+        self.truncate_diagnostics(0);
+    }
+
+    /// Keeps the first `len` structured diagnostics with their nodes, and
+    /// removes the others.
+    pub fn truncate_diagnostics(&mut self, len: usize) {
+        self.inner.diagnostics.truncate(len);
+        self.inner.diagnostic_nodes.retain(|&index, _| index < len);
     }
 
     /// Sets or removes the cancel token that [`Context::check_deadline`]

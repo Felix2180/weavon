@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use weavon_ast::{Inline, Pandoc, Text};
 use weavon_core::{
-    Context, Diagnostic, Error, Extension, Extensions, Limits, Reader, ReaderOptions, Result,
-    Sources,
+    Context, Diagnostic, Error, Extension, Extensions, FormatId, Limits, Reader, ReaderOptions,
+    Result, Sources,
 };
 
 use crate::parse::{Cold, Stop, new_parser};
@@ -34,7 +34,7 @@ pub use crate::raw::{
 
 /// Returns the reader when the format name is `latex`.
 pub fn reader(format: &str) -> Option<Reader> {
-    (format == "latex").then(|| Reader::Text(Arc::new(read)))
+    (format == FormatId::Latex).then(|| Reader::Text(Arc::new(read)))
 }
 
 fn read(sources: &Sources, options: &ReaderOptions, context: &mut Context) -> Result<Pandoc> {
@@ -1245,6 +1245,47 @@ mod tests {
             .expect("no stack overflow");
     }
 
+    /// A paragraph of links whose macro opens a group that an inner macro
+    /// closes: each link gives its text, and four times the links takes at
+    /// most five times the steps.
+    #[test]
+    fn links_with_macro_closed_groups_take_linear_steps() {
+        const MACROS: &str = "\\providecommand\\href[0]{\\begingroup \\hrefa}\\providecommand\\hrefa[1]{\\hrefb}\\providecommand\\hrefb[1]{\\endgroup#1}\n";
+        for native in [false, true] {
+            let steps = |n: usize| {
+                let links: Vec<String> = (0..n)
+                    .map(|i| format!("a \\href{{u{i}}}{{t{i}}} b"))
+                    .collect();
+                let input = format!("{MACROS}{}\n", links.join(" "));
+                let mut context = Context::pure();
+                let mut parser =
+                    new_parser(&input, options("latex").extensions, &mut context).expect("parser");
+                parser.native_features = native;
+                let blocks = Cold(&mut parser).document().expect("document");
+                let mut text = Vec::new();
+                for i in 0..n {
+                    if i > 0 {
+                        text.push(Inline::Space);
+                    }
+                    text.extend([
+                        Inline::Str("a".into()),
+                        Inline::Space,
+                        Inline::Str(format!("t{i}").into()),
+                        Inline::Space,
+                        Inline::Str("b".into()),
+                    ]);
+                }
+                assert_eq!(blocks, vec![Block::Para(text)], "native={native} n={n}");
+                Cold(&mut parser).steps()
+            };
+            let (small, large) = (steps(1_000).max(1), steps(4_000));
+            assert!(
+                large <= small * 5,
+                "native={native}: {small} steps, then {large}"
+            );
+        }
+    }
+
     /// Rule 15: each cache and index gives the result of its plain scan,
     /// on documents made of the constructs that use them.
     #[test]
@@ -1273,6 +1314,12 @@ mod tests {
             "\\documentclass{a}",
             "\\begin{document}",
             "\\end{document}",
+            "\\newcommand{\\bg}{\\begingroup}",
+            "\\newcommand{\\eg}{\\endgroup}",
+            "\\bg ",
+            "\\eg ",
+            "\\begingroup ",
+            "\\endgroup ",
         ];
         let mut state = 12_345u64;
         let mut next = |bound: usize| {

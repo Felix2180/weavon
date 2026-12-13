@@ -272,7 +272,8 @@ const NESTING_FORMS: &[(&str, &str)] = &[
     ("x_{a}^{", "}"),
     (r"\mathbf{", "}"),
     (r"\mathrm{", "}"),
-    (r"\operatorname{", "}"),
+    // The oracle refuses `\operatorname` directly in its own argument.
+    (r"\operatorname{{", "}}"),
     (r"\hat{", "}"),
     (r"\acute{", "}"),
     (r"\overline{", "}"),

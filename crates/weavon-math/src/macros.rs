@@ -2,8 +2,10 @@
 //! relatives) and their expansion.
 //!
 //! The oracle reads the definitions, removes them, and replaces each use in
-//! the rest of the text by the body in braces. It reports a parse error at
-//! its place in the expanded text.
+//! the rest of the text by the body in braces. It removes each comment with
+//! its line end, but keeps the comments at the end of the text. It keeps the
+//! name of a use that it cannot expand, and reads on after the name. It
+//! reports a parse error at its line and column in the expanded text.
 
 /// The largest number of passes over the text. One pass expands each use
 /// that the text holds at its start; a body that uses a macro needs one more.
@@ -17,6 +19,9 @@ struct Macro {
     params: usize,
     default: Option<Vec<char>>,
     body: Vec<char>,
+    /// A use becomes a group in braces. The use of a `\DeclareMathOperator`
+    /// is not a group.
+    braced: bool,
 }
 
 struct Reader<'a> {
@@ -154,21 +159,27 @@ impl<'a> Reader<'a> {
     }
 
     /// One argument of a macro: a group, a control sequence or a character.
+    /// A brace with no closing brace is a character, and so is a closing
+    /// brace. `None`: the text ends, or a comment with no line end comes.
     fn argument(&mut self) -> Option<Vec<char>> {
         self.skip_space();
         match self.peek()? {
-            '{' => self.group(),
+            '{' => self.group().or_else(|| self.character()),
             '\\' => {
                 let start = self.pos;
                 self.control()?;
                 self.chars.get(start..self.pos).map(<[char]>::to_vec)
             }
-            '}' => None,
-            c => {
-                self.pos += 1;
-                Some(vec![c])
-            }
+            '%' => None,
+            _ => self.character(),
         }
+    }
+
+    /// The character at the cursor as an argument.
+    fn character(&mut self) -> Option<Vec<char>> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(vec![c])
     }
 
     /// One definition at the cursor. On `None` the cursor has no meaning.
@@ -227,6 +238,7 @@ impl<'a> Reader<'a> {
             params,
             default,
             body,
+            braced: !operator,
         };
         Some((name, definition))
     }
@@ -279,6 +291,7 @@ fn pass(text: &[char], macros: &[(Vec<char>, Macro)], limit: usize) -> Option<(V
     let mut out = Vec::with_capacity(text.len());
     let mut changed = false;
     let mut reader = Reader::new(text);
+    let kept = final_comments(text);
     // The characters that a search for a closing delimiter read after the
     // end of its macro use. The limit keeps the time linear when many uses
     // search to the end of the text.
@@ -286,6 +299,14 @@ fn pass(text: &[char], macros: &[(Vec<char>, Macro)], limit: usize) -> Option<(V
     while let Some(c) = reader.peek() {
         if out.len() > limit || wasted > limit {
             return None;
+        }
+        if c == '%' && reader.pos < kept {
+            while reader.peek().is_some_and(|c| c != '\n') {
+                reader.pos += 1;
+            }
+            reader.pos += 1;
+            changed = true;
+            continue;
         }
         if c != '\\' {
             out.push(c);
@@ -298,29 +319,58 @@ fn pass(text: &[char], macros: &[(Vec<char>, Macro)], limit: usize) -> Option<(V
             .and_then(|name| macros.iter().find(|(k, _)| k == &name).map(|(_, v)| v));
         let after_name = reader.pos.max(start + 1);
         reader.reach = after_name;
-        if let Some(found) = found
-            && let Some(args) = arguments(&mut reader, found)
-        {
-            out.push('{');
-            substitute(&found.body, &args, &mut out, limit)?;
-            out.push('}');
-            changed = true;
-        } else {
+        let Some((found, args)) =
+            found.and_then(|found| Some((found, arguments(&mut reader, found)?)))
+        else {
+            wasted += reader.reach.saturating_sub(after_name);
             reader.pos = after_name;
             out.extend(text.get(start..after_name).unwrap_or_default());
+            continue;
+        };
+        if found.braced {
+            out.push('{');
         }
+        substitute(&found.body, &args, &mut out, limit)?;
+        if found.braced {
+            out.push('}');
+        }
+        changed = true;
         wasted += reader.reach.saturating_sub(reader.pos);
     }
     Some((out, changed))
 }
 
-/// The arguments of one use. `None`: the text does not hold all of them.
+/// The start of the line where the comments at the end of `chars` start.
+/// Each later line starts with `%`, and the last line can be empty.
+fn final_comments(chars: &[char]) -> usize {
+    let mut end = chars.len();
+    loop {
+        let before = chars.get(..end).unwrap_or_default();
+        let start = before
+            .iter()
+            .rposition(|c| *c == '\n')
+            .map_or(0, |at| at + 1);
+        let line = before.get(start..).unwrap_or_default();
+        let comment = line.first() == Some(&'%') || (line.is_empty() && end == chars.len());
+        if !comment || start == 0 {
+            return start;
+        }
+        end = start - 1;
+    }
+}
+
+/// The arguments of one use, after the white space that follows the name.
+/// `None`: the text does not hold all of them, or a comment with no line end
+/// follows the name.
 fn arguments(reader: &mut Reader, found: &Macro) -> Option<Vec<Vec<char>>> {
+    reader.skip_space();
+    if reader.peek() == Some('%') {
+        return None;
+    }
     let mut args = Vec::with_capacity(found.params);
     if found.params > 0
         && let Some(default) = &found.default
     {
-        reader.skip_space();
         let given = if reader.peek() == Some('[') {
             reader.bracket_argument()
         } else {
