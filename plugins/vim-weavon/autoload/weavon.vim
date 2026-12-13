@@ -38,6 +38,19 @@ let s:diff_extensions = {
 let s:standalone = {'html': 1, 'latex': 1}
 let s:signs_ready = 0
 let s:engine_warned = 0
+let s:preview_job = 0
+let s:preview_token = 0
+let s:preview_stopping = 0
+let s:preview_buffer = 0
+let s:preview_port = 0
+let s:preview_stderr = ''
+let s:preview_sse = 0
+let s:preview_sse_buffer = ''
+let s:preview_sse_ready = 0
+let s:preview_send_timer = -1
+let s:preview_connect_timer = -1
+let s:preview_pending = 0
+let s:preview_suppress_until = 0.0
 
 function! s:notify(message, hl) abort
   execute 'echohl ' . (a:hl ==# '' ? 'None' : a:hl)
@@ -82,6 +95,13 @@ function! weavon#source(buf) abort
   return {'args': [file], 'stdin': v:null, 'cwd': cwd, 'file': file}
 endfunction
 
+function! s:on_stderr(state, message) abort
+  call add(a:state.stderr, a:message)
+  if type(a:state.on_stderr) == v:t_func
+    call call(a:state.on_stderr, [a:message])
+  endif
+endfunction
+
 function! s:finish(state, code) abort
   if a:state.done
     return
@@ -96,7 +116,8 @@ endfunction
 
 function! weavon#run(args, opts, on_exit) abort
   let cmd = [s:cmd()] + a:args
-  let state = {'stdout': [], 'stderr': [], 'on_exit': a:on_exit, 'done': 0}
+  let state = {'stdout': [], 'stderr': [], 'on_exit': a:on_exit, 'done': 0,
+        \ 'on_stderr': get(a:opts, 'on_stderr', v:null)}
   let options = {
         \ 'cwd': a:opts.cwd,
         \ 'out_mode': 'raw',
@@ -104,7 +125,7 @@ function! weavon#run(args, opts, on_exit) abort
         \ 'in_io': 'pipe',
         \ 'in_mode': 'raw',
         \ 'out_cb': {channel, message -> add(state.stdout, message)},
-        \ 'err_cb': {channel, message -> add(state.stderr, message)},
+        \ 'err_cb': {channel, message -> s:on_stderr(state, message)},
         \ 'exit_cb': {job, code -> s:finish(state, code)},
         \ }
   try
@@ -112,17 +133,18 @@ function! weavon#run(args, opts, on_exit) abort
   catch
     call s:error(printf('Weavon could not start %s. Install weavon or set g:weavon_cmd. %s',
           \ s:cmd(), v:exception))
-    return
+    return 0
   endtry
   if job_status(job) ==# 'fail'
     call s:error(printf('Weavon could not start %s. Install weavon or set g:weavon_cmd.', s:cmd()))
-    return
+    return 0
   endif
   let channel = job_getchannel(job)
   if type(a:opts.stdin) == type('') && a:opts.stdin !=# ''
     call ch_sendraw(channel, a:opts.stdin)
   endif
   call ch_close_in(channel)
+  return job
 endfunction
 
 function! s:failed(result) abort
@@ -289,6 +311,310 @@ function! weavon#fmt(buf) abort
         \ function('s:on_fmt', [buf, text, tick]))
 endfunction
 
+function! s:now_ms() abort
+  return reltimefloat(reltime()) * 1000.0
+endfunction
+
+function! s:preview_running() abort
+  return type(s:preview_job) == v:t_job && job_status(s:preview_job) ==# 'run'
+endfunction
+
+function! weavon#preview_request(path, body, port) abort
+  return printf("POST %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        \ a:path, a:port, strlen(a:body), a:body)
+endfunction
+
+function! weavon#preview_send(path, payload) abort
+  if s:preview_port <= 0
+    return 0
+  endif
+  let body = json_encode(a:payload)
+  let request = weavon#preview_request(a:path, body, s:preview_port)
+  try
+    " Vim frees a channel without callbacks at once, before the server answers.
+    let channel = ch_open('127.0.0.1:' . s:preview_port, {
+          \ 'mode': 'raw',
+          \ 'timeout': 200,
+          \ 'close_cb': {_ -> 0},
+          \ })
+    call ch_sendraw(channel, request)
+    call ch_close_in(channel)
+    return 1
+  catch
+    return 0
+  endtry
+endfunction
+
+function! weavon#preview_sync(line) abort
+  if !get(g:, 'weavon_preview_sync', 1)
+    return
+  endif
+  if !s:preview_running() || s:preview_buffer != bufnr('%')
+    return
+  endif
+  if s:now_ms() < s:preview_suppress_until
+    return
+  endif
+  let s:preview_pending = a:line
+  if s:preview_send_timer != -1
+    call timer_stop(s:preview_send_timer)
+  endif
+  let s:preview_send_timer = timer_start(120, {-> s:preview_flush()})
+endfunction
+
+function! s:preview_flush() abort
+  let s:preview_send_timer = -1
+  if !s:preview_running() || s:preview_buffer != bufnr('%')
+    return
+  endif
+  if s:now_ms() < s:preview_suppress_until
+    return
+  endif
+  call weavon#preview_send('/sync', {'line': s:preview_pending})
+endfunction
+
+function! weavon#preview_sse_events(buffer) abort
+  let events = []
+  let rest = substitute(a:buffer, "\r\n", "\n", 'g')
+  while 1
+    let index = stridx(rest, "\n\n")
+    if index < 0
+      break
+    endif
+    let frame = rest[: index - 1]
+    let rest = rest[index + 2 :]
+    let event = ''
+    let data = []
+    for raw in split(frame, "\n")
+      let line = substitute(raw, '\r$', '', '')
+      if line =~# '^event:'
+        let event = substitute(line[6:], '^ ', '', '')
+      elseif line =~# '^data:'
+        call add(data, substitute(line[5:], '^ ', '', ''))
+      endif
+    endfor
+    if event !=# '' || !empty(data)
+      call add(events, {'event': event, 'data': join(data, "\n")})
+    endif
+  endwhile
+  return [events, rest]
+endfunction
+
+function! s:preview_on_cursor(data) abort
+  try
+    let message = json_decode(a:data)
+  catch
+    return
+  endtry
+  if type(message) != v:t_dict
+    return
+  endif
+  let line = get(message, 'line', 0)
+  if type(line) != v:t_number || line <= 0
+    return
+  endif
+  if s:preview_buffer <= 0 || bufnr('%') != s:preview_buffer || !bufloaded(s:preview_buffer)
+    return
+  endif
+  let line = min([line, line('$')])
+  let s:preview_suppress_until = s:now_ms() + 400.0
+  if get(message, 'jump', 0)
+    call cursor(line, 1)
+  else
+    let view = winsaveview()
+    let view.topline = line
+    call winrestview(view)
+  endif
+endfunction
+
+function! s:is_sse(channel) abort
+  return type(s:preview_sse) == v:t_channel && a:channel == s:preview_sse
+endfunction
+
+function! s:preview_on_sse(channel, message) abort
+  if !s:is_sse(a:channel)
+    return
+  endif
+  let s:preview_sse_buffer .= a:message
+  if !s:preview_sse_ready
+    let index = stridx(s:preview_sse_buffer, "\r\n\r\n")
+    if index < 0
+      return
+    endif
+    let s:preview_sse_buffer = s:preview_sse_buffer[index + 4 :]
+    let s:preview_sse_ready = 1
+  endif
+  let [events, rest] = weavon#preview_sse_events(s:preview_sse_buffer)
+  let s:preview_sse_buffer = rest
+  for event in events
+    if event.event ==# 'cursor'
+      call s:preview_on_cursor(event.data)
+    endif
+  endfor
+endfunction
+
+function! s:preview_sse_closed(channel) abort
+  if s:is_sse(a:channel)
+    let s:preview_sse = 0
+    call s:preview_schedule_connect()
+  endif
+endfunction
+
+function! s:preview_schedule_connect() abort
+  if s:preview_stopping || !s:preview_running() || !get(g:, 'weavon_preview_sync', 1)
+    return
+  endif
+  if s:preview_connect_timer != -1
+    call timer_stop(s:preview_connect_timer)
+  endif
+  let s:preview_connect_timer = timer_start(200, {-> s:preview_connect_events()})
+endfunction
+
+function! s:preview_connect_events() abort
+  let s:preview_connect_timer = -1
+  if s:preview_stopping || !s:preview_running() || s:preview_port <= 0
+        \ || !get(g:, 'weavon_preview_sync', 1)
+    return
+  endif
+  if type(s:preview_sse) == v:t_channel
+    return
+  endif
+  try
+    let s:preview_sse = ch_open('127.0.0.1:' . s:preview_port, {
+          \ 'mode': 'raw',
+          \ 'callback': function('s:preview_on_sse'),
+          \ 'close_cb': function('s:preview_sse_closed'),
+          \ 'timeout': 500,
+          \ })
+    let s:preview_sse_buffer = ''
+    let s:preview_sse_ready = 0
+    call ch_sendraw(s:preview_sse,
+          \ "GET /cursor/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n")
+  catch
+    let s:preview_sse = 0
+    call s:preview_schedule_connect()
+  endtry
+endfunction
+
+function! s:preview_bound(port) abort
+  if !s:preview_running()
+    return
+  endif
+  let s:preview_port = a:port
+  call s:notify(printf('preview at http://127.0.0.1:%d/', a:port), '')
+  call s:preview_connect_events()
+  call weavon#preview_sync(line('.'))
+endfunction
+
+function! s:on_preview_stderr(token, message) abort
+  if a:token != s:preview_token || s:preview_port > 0
+    return
+  endif
+  let lines = split(s:preview_stderr . a:message, "\n", 1)
+  let s:preview_stderr = lines[-1]
+  for line in lines[:-2]
+    let port = str2nr(matchstr(line, ' at http://127\.0\.0\.1:\zs\d\+\ze/\r\=$'))
+    if port > 0
+      let s:preview_stderr = ''
+      return s:preview_bound(port)
+    endif
+  endfor
+endfunction
+
+function! s:preview_close() abort
+  if s:preview_send_timer != -1
+    call timer_stop(s:preview_send_timer)
+    let s:preview_send_timer = -1
+  endif
+  if s:preview_connect_timer != -1
+    call timer_stop(s:preview_connect_timer)
+    let s:preview_connect_timer = -1
+  endif
+  if type(s:preview_sse) == v:t_channel
+    let channel = s:preview_sse
+    let s:preview_sse = 0
+    if ch_status(channel) !=# 'closed'
+      call ch_close(channel)
+    endif
+  endif
+  let s:preview_sse_buffer = ''
+  let s:preview_sse_ready = 0
+  let s:preview_buffer = 0
+  let s:preview_port = 0
+  let s:preview_stderr = ''
+  let s:preview_pending = 0
+  let s:preview_suppress_until = 0.0
+endfunction
+
+function! s:on_preview_exit(token, result) abort
+  if a:token != s:preview_token
+    return
+  endif
+  let s:preview_job = 0
+  call s:preview_close()
+  if s:preview_stopping
+    let s:preview_stopping = 0
+    return
+  endif
+  if a:result.code != 0
+    call s:failed(a:result)
+  endif
+endfunction
+
+function! weavon#preview(buf, format) abort
+  let buf = a:buf <= 0 ? bufnr('%') : a:buf
+  let file = s:buf_file(buf)
+  if file ==# ''
+    return s:error('save the buffer before :WeavonPreview.')
+  endif
+  let format = a:format ==# '' ? 'html' : a:format
+  if index(['html', 'pdf', 'slides'], format) < 0
+    return s:error(printf('%s is not a preview format. Use html, pdf or slides.', format))
+  endif
+  if getbufvar(buf, '&modified')
+    call s:notify('the buffer has unsaved changes. The preview shows the saved file. Use :WeavonPreview! to write first.', 'WarningMsg')
+  endif
+  let path = fnamemodify(file, ':p')
+  let port = get(g:, 'weavon_preview_port', 0)
+  let args = ['preview', path, '--format', format, '--port', string(port)]
+  if get(g:, 'weavon_preview_open', 1)
+    call add(args, '--open')
+  endif
+  call extend(args, get(g:, 'weavon_preview_args', []))
+  call weavon#preview_stop()
+  let s:preview_token += 1
+  let s:preview_stopping = 0
+  let s:preview_buffer = buf
+  let s:preview_job = weavon#run(args, {'cwd': fnamemodify(path, ':h'), 'stdin': v:null,
+        \ 'on_stderr': function('s:on_preview_stderr', [s:preview_token])},
+        \ function('s:on_preview_exit', [s:preview_token]))
+  if type(s:preview_job) != v:t_job
+    let s:preview_buffer = 0
+  endif
+endfunction
+
+function! weavon#preview_stop() abort
+  let s:preview_stopping = 1
+  call s:preview_close()
+  if type(s:preview_job) != v:t_job
+    let s:preview_job = 0
+    let s:preview_stopping = 0
+    return
+  endif
+  call job_stop(s:preview_job)
+  let s:preview_job = 0
+endfunction
+
+function! s:preview_wipeout(buf) abort
+  if a:buf > 0 && a:buf == s:preview_buffer
+    call weavon#preview_stop()
+  endif
+endfunction
+
+function! weavon#complete_preview(arglead, cmdline, cursorpos) abort
+  return filter(['html', 'pdf', 'slides'], 'stridx(v:val, a:arglead) == 0')
+endfunction
+
 function! s:on_convert(out, result) abort
   if a:result.code != 0
     return s:failed(a:result)
@@ -397,6 +723,22 @@ function! s:command_diff(...) abort
   endif
 endfunction
 
+function! s:command_preview(bang, ...) abort
+  let buf = bufnr('%')
+  if a:bang && getbufvar(buf, '&modified')
+    if s:buf_file(buf) ==# ''
+      return s:error('save the buffer before :WeavonPreview.')
+    endif
+    silent write
+  endif
+  call weavon#preview(buf, a:0 >= 1 ? a:1 : '')
+endfunction
+
+function! s:command_preview_sync() abort
+  let g:weavon_preview_sync = !get(g:, 'weavon_preview_sync', 1)
+  call s:notify('preview sync is ' . (g:weavon_preview_sync ? 'on' : 'off'), '')
+endfunction
+
 function! weavon#complete_convert(arglead, cmdline, cursorpos) abort
   let words = split(strpart(a:cmdline, 0, a:cursorpos), '\s\+')
   let limit = a:arglead ==# '' ? 1 : 2
@@ -413,6 +755,10 @@ function! weavon#create_commands() abort
   command! -nargs=0 WeavonLint call s:command_lint()
   command! -nargs=0 WeavonFmt call s:command_fmt()
   command! -nargs=+ -complete=file WeavonDiff call s:command_diff(<f-args>)
+  command! -nargs=? -bang -complete=customlist,weavon#complete_preview
+        \ WeavonPreview call s:command_preview(<bang>0, <f-args>)
+  command! -nargs=0 WeavonPreviewStop call weavon#preview_stop()
+  command! -nargs=0 WeavonPreviewSync call s:command_preview_sync()
 endfunction
 
 function! weavon#create_autocmd() abort
@@ -425,6 +771,12 @@ function! weavon#create_autocmd() abort
             \ | call weavon#lint(str2nr(expand('<abuf>')), 0)
             \ | endif
     endif
+    autocmd CursorMoved,CursorMovedI * call weavon#preview_sync(line('.'))
+    if exists('##WinScrolled')
+      autocmd WinScrolled * call weavon#preview_sync(line('w0'))
+    endif
+    autocmd BufWipeout * call s:preview_wipeout(str2nr(expand('<abuf>')))
+    autocmd VimLeavePre * call weavon#preview_stop()
   augroup END
 endfunction
 
@@ -437,6 +789,18 @@ function! weavon#setup(opts) abort
   endif
   if has_key(a:opts, 'pdf_args')
     let g:weavon_pdf_args = a:opts.pdf_args
+  endif
+  if has_key(a:opts, 'preview_args')
+    let g:weavon_preview_args = a:opts.preview_args
+  endif
+  if has_key(a:opts, 'preview_port')
+    let g:weavon_preview_port = a:opts.preview_port
+  endif
+  if has_key(a:opts, 'preview_open')
+    let g:weavon_preview_open = a:opts.preview_open
+  endif
+  if has_key(a:opts, 'preview_sync')
+    let g:weavon_preview_sync = a:opts.preview_sync
   endif
   call weavon#create_commands()
   call weavon#create_autocmd()
