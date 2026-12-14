@@ -167,6 +167,8 @@ impl<'a, 'd> State<'a, 'd> {
             }
             _ => false,
         };
+        let t2t_indent = 2 * self.list.len();
+        let t2t_lead = t2t_indent + 2;
         for (term, definitions) in items {
             let term = match (self.format, term.as_slice()) {
                 (Format::Vimdoc, [Inline::Code(b)]) if !b.0.id.is_empty() => {
@@ -195,7 +197,10 @@ impl<'a, 'd> State<'a, 'd> {
             };
             let mut row = match self.format {
                 Format::Textile => literal("<dt>") + term + literal("</dt>"),
-                Format::T2t => literal(": **") + term + literal("**"),
+                Format::T2t => {
+                    self.charge_generated(t2t_indent)?;
+                    literal(" ".repeat(t2t_indent) + ": **") + term + literal("**")
+                }
                 Format::Haddock => literal("[") + term + literal("]"),
                 Format::Muse => literal(" ") + term + literal(" :: "),
                 _ => term,
@@ -213,14 +218,15 @@ impl<'a, 'd> State<'a, 'd> {
                         let rendered = self.block(block)?;
                         body = if i == 0 {
                             if matches!(block, Block::OrderedList(..) | Block::BulletList(_)) {
-                                // A list that opens a definition indents only its
-                                // first line two more spaces.
-                                self.charge_generated(2)?;
-                                body.above(layout::nest(2, literal("  ") + rendered))
+                                self.charge_generated(t2t_lead)?;
+                                let lead = literal(" ".repeat(t2t_lead));
+                                body.above(layout::nest(2, lead + rendered))
                             } else {
                                 let text = self.render_unwrapped(&rendered)?;
                                 let trimmed = text.trim_end_matches([' ', '\n']);
-                                body.above(literal("  ") + literal(trimmed))
+                                self.charge_generated(t2t_lead)?;
+                                let lead = literal(" ".repeat(t2t_lead));
+                                body.above(lead + literal(trimmed))
                             }
                         } else if matches!(block, Block::BlockQuote(_)) {
                             body.above_blank(rendered)
