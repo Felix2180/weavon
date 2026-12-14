@@ -13,7 +13,13 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use weavon_ast::SortCold as _;
 
+use crate::json::Json;
+use crate::locator::Loc;
 use crate::spans::{ByteSpan, SourceMap, SourceRange};
+
+mod envelope;
+
+pub use envelope::{DiagnosticEntry, DiagnosticFix, FixKind, render_diagnostics_envelope};
 
 /// The severity of a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -176,6 +182,16 @@ impl Diagnostic {
     pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
         self.suggestion = Some(suggestion.into());
         self
+    }
+
+    /// Returns the diagnostic with the part of the input that it is about.
+    pub fn with_loc(self, loc: Loc) -> DiagnosticEntry {
+        DiagnosticEntry::from(self).with_loc(loc)
+    }
+
+    /// Returns the diagnostic with the change that removes the problem.
+    pub fn with_fix(self, fix: DiagnosticFix) -> DiagnosticEntry {
+        DiagnosticEntry::from(self).with_fix(fix)
     }
 }
 
@@ -516,86 +532,6 @@ fn render_snippet(
 // ---------------------------------------------------------------------------
 // JSON form
 
-/// A JSON value for the writers of this module. Object keys keep their
-/// order, so the output is deterministic.
-enum Json {
-    Null,
-    Number(u64),
-    String(String),
-    Array(Vec<Json>),
-    Object(Vec<(&'static str, Json)>),
-}
-
-impl Json {
-    fn string(text: &str) -> Json {
-        Json::String(text.to_owned())
-    }
-
-    fn optional(text: Option<&str>) -> Json {
-        text.map_or(Json::Null, Json::string)
-    }
-
-    fn write(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Number(number) => {
-                let _ = write!(out, "{number}");
-            }
-            Json::String(text) => write_json_string(out, text),
-            Json::Array(items) => {
-                out.push('[');
-                for (index, item) in items.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    item.write(out);
-                }
-                out.push(']');
-            }
-            Json::Object(fields) => {
-                out.push('{');
-                for (index, (key, value)) in fields.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    write_json_string(out, key);
-                    out.push(':');
-                    value.write(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-
-    fn render(&self) -> String {
-        let mut out = String::new();
-        self.write(&mut out);
-        out.push('\n');
-        out
-    }
-}
-
-/// Writes a JSON string literal with the escapes of RFC 8259.
-fn write_json_string(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if terminal_char(c).is_some() => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 fn json_location(range: &SourceRange) -> Json {
     Json::Object(vec![
         ("file", Json::string(&range.file_name)),
@@ -618,40 +554,64 @@ pub fn render_json(diagnostics: &[Diagnostic], sources: &SourceMap) -> String {
     let items = diagnostics
         .iter()
         .map(|diagnostic| {
-            let location = diagnostic
-                .primary
-                .and_then(|span| sources.lookup_range(span))
-                .map_or(Json::Null, |range| json_location(&range));
             let secondary = diagnostic
                 .secondary
                 .iter()
-                .map(|labeled| {
-                    Json::Object(vec![
-                        (
-                            "location",
-                            sources
-                                .lookup_range(labeled.span)
-                                .map_or(Json::Null, |range| json_location(&range)),
-                        ),
-                        ("label", Json::string(&labeled.label)),
-                    ])
-                })
+                .map(|labeled| secondary_json(sources, Some(labeled.span), None, &labeled.label))
                 .collect();
-            Json::Object(vec![
-                ("code", Json::string(&diagnostic.code)),
-                ("severity", Json::string(diagnostic.severity.as_str())),
-                ("message", Json::string(&diagnostic.message)),
-                ("location", location),
-                ("secondary", Json::Array(secondary)),
-                ("help", Json::optional(diagnostic.help.as_deref())),
-                (
-                    "suggestion",
-                    Json::optional(diagnostic.suggestion.as_deref()),
-                ),
-            ])
+            diagnostic_json(
+                diagnostic,
+                sources,
+                Vec::new(),
+                secondary,
+                diagnostic.suggestion.as_deref(),
+            )
         })
         .collect();
-    Json::Array(items).render()
+    Json::Array(items).render_line()
+}
+
+fn secondary_json(
+    sources: &SourceMap,
+    span: Option<ByteSpan>,
+    loc: Option<&Loc>,
+    label: &str,
+) -> Json {
+    let location = span
+        .and_then(|span| sources.lookup_range(span))
+        .map_or(Json::Null, |range| json_location(&range));
+    let mut fields = vec![("location", location)];
+    if let Some(loc) = loc {
+        fields.push(("loc", Json::String(loc.to_string())));
+    }
+    fields.push(("label", Json::string(label)));
+    Json::Object(fields)
+}
+
+fn diagnostic_json(
+    diagnostic: &Diagnostic,
+    sources: &SourceMap,
+    after_message: Vec<(&'static str, Json)>,
+    secondary: Vec<Json>,
+    suggestion: Option<&str>,
+) -> Json {
+    let location = diagnostic
+        .primary
+        .and_then(|span| sources.lookup_range(span))
+        .map_or(Json::Null, |range| json_location(&range));
+    let mut fields = vec![
+        ("code", Json::string(&diagnostic.code)),
+        ("severity", Json::string(diagnostic.severity.as_str())),
+        ("message", Json::string(&diagnostic.message)),
+    ];
+    fields.extend(after_message);
+    fields.extend([
+        ("location", location),
+        ("secondary", Json::Array(secondary)),
+        ("help", Json::optional(diagnostic.help.as_deref())),
+        ("suggestion", Json::optional(suggestion)),
+    ]);
+    Json::Object(fields)
 }
 
 // ---------------------------------------------------------------------------
@@ -795,7 +755,7 @@ pub fn render_sarif(diagnostics: &[Diagnostic], sources: &SourceMap, tool_versio
             ])]),
         ),
     ])
-    .render()
+    .render_line()
 }
 
 // ---------------------------------------------------------------------------
@@ -890,6 +850,7 @@ pub fn did_you_mean<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json::write_json_string;
     use crate::spans::FileId;
 
     fn sample() -> (SourceMap, Vec<Diagnostic>) {

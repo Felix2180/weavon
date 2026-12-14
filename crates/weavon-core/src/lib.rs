@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 mod bwt;
+pub mod byte_source;
 pub mod cfb;
 pub mod compat;
 mod context;
@@ -22,10 +23,13 @@ mod extensions;
 mod extensions_data;
 mod format;
 mod format_id;
+mod json;
+pub mod locator;
 mod logging;
 pub mod memory;
 pub mod office_shadow;
 pub mod options;
+pub mod revision;
 pub mod search_path;
 pub mod shared;
 pub mod sniff;
@@ -48,8 +52,9 @@ pub use context::{
 };
 pub use control::{CancelToken, ProgressEvent, ProgressSink, Stage};
 pub use diagnostics::{
-    Diagnostic, DiagnosticFormat, LabeledSpan, Paint, Severity, TerminalText, did_you_mean,
-    render_human, render_json, render_sarif, render_terminal, terminal_bytes, terminal_text,
+    Diagnostic, DiagnosticEntry, DiagnosticFix, DiagnosticFormat, FixKind, LabeledSpan, Paint,
+    Severity, TerminalText, did_you_mean, render_diagnostics_envelope, render_human, render_json,
+    render_sarif, render_terminal, terminal_bytes, terminal_text,
 };
 pub use error::{DEADLINE_MESSAGE, Error, Result, Uncaught};
 pub use extensions::{
