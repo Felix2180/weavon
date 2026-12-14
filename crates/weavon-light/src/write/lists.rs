@@ -75,10 +75,30 @@ impl<'a, 'd> State<'a, 'd> {
                 continue;
             }
             let mut item = Doc::default();
+            let mut started = false;
             for (i, block) in blocks.iter().enumerate() {
                 let body = self.block(block)?;
+                // A Vimdoc item skips the empty blocks other than paragraphs
+                // at its start, as long as some block other than a table
+                // follows.
+                if self.format == Vimdoc
+                    && !started
+                    && body.is_empty()
+                    && !matches!(block, Block::Para(_))
+                    && blocks[i + 1..]
+                        .first()
+                        .is_some_and(|next| !matches!(next, Block::Table(_)))
+                {
+                    continue;
+                }
+                let first = if self.format == Vimdoc {
+                    !started
+                } else {
+                    i == 0
+                };
+                started = true;
                 let nested = matches!(block, Block::BulletList(_) | Block::OrderedList(..));
-                if i == 0 {
+                if first {
                     item = if nested && self.format == T2t {
                         literal(prefix.as_str()) + body
                     } else if nested && matches!(self.format, Muse | Vimdoc) {
