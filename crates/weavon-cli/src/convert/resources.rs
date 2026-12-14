@@ -253,9 +253,6 @@ fn fetch_media_for_url(
             }
         };
     }
-    if has_uri_scheme(&url) {
-        return MediaFetch::Skipped;
-    }
     let remote_from_source = context
         .state
         .source_url
@@ -266,7 +263,7 @@ fn fetch_media_for_url(
         return match fetch_media_url(&resolved, remaining, context) {
             Ok((bytes, response_mime)) => {
                 *fetched_total = fetched_total.saturating_add(bytes.len() as u64);
-                let path = percent_decode(&url);
+                let path = weavon::shared::percent_decode(&url);
                 let (_, sniffed_mime) =
                     weavon_archive::media::image_size_and_mime(&bytes, Some(&path));
                 let mime = response_mime
@@ -308,10 +305,35 @@ fn fetch_media_for_url(
             }
         };
     }
+    let mode = context.compat_mode();
+    let classified = weavon::local_resource(&url, mode);
+    let path = match &classified {
+        weavon::LocalResource::Path(path) | weavon::LocalResource::FileUri { path, .. } => {
+            path.as_str()
+        }
+        weavon::LocalResource::InvalidScheme => {
+            context.report(LogMessage::CouldNotFetchResource(
+                url.as_str().into(),
+                format!(
+                    "{}\nReplacing image with description.",
+                    weavon::invalid_scheme_message(&url)
+                )
+                .into(),
+            ));
+            return MediaFetch::Missing(url);
+        }
+        weavon::LocalResource::InvalidFileUri => {
+            context.report(LogMessage::CouldNotFetchResource(
+                url.as_str().into(),
+                "replacing image with description".into(),
+            ));
+            return MediaFetch::Missing(url);
+        }
+    };
     let limit = usize::try_from(remaining).unwrap_or(usize::MAX);
     let mut loaded: Option<Vec<u8>> = None;
-    let path = percent_decode(&url);
-    for candidate in resource_candidates(&path, &settings.resource_path) {
+    let mime_src = classified.mime_source(&url, mode);
+    for candidate in resource_candidates(path, &settings.resource_path) {
         if let Ok(bytes) = context.host().read_file_limited(&candidate, limit) {
             loaded = Some(bytes);
             break;
@@ -319,17 +341,17 @@ fn fetch_media_for_url(
     }
     if let Some(bytes) = loaded {
         *fetched_total = fetched_total.saturating_add(bytes.len() as u64);
-        let (_, mime) = weavon_archive::media::image_size_and_mime(&bytes, Some(&path));
+        let (_, mime) = weavon_archive::media::image_size_and_mime(&bytes, Some(mime_src));
         let key = if weavon_archive::media::is_safe_media_path(stripped)
             && !stripped.contains(['%', ' ', '[', ']'])
         {
             stripped.to_owned()
         } else if let Some(ext) =
-            weavon_archive::media::mime_from_extension(&path).and_then(extension_for_mime)
+            weavon_archive::media::mime_from_extension(mime_src).and_then(extension_for_mime)
         {
             weavon_data::concat3(&(weavon_archive::media::sha1_hex(&bytes)), ".", ext)
         } else {
-            let key = weavon_archive::media::hashed_media_path(&path, &bytes);
+            let key = weavon_archive::media::hashed_media_path(mime_src, &bytes);
             if key.contains('.') {
                 key.into_string()
             } else {
@@ -442,22 +464,6 @@ fn rewrite_media_urls(
         };
         weavon::ast::walk::walk_mut(doc, &mut rewriter);
     }
-}
-
-fn has_uri_scheme(url: &str) -> bool {
-    let Some((scheme, _)) = url.split_once(':') else {
-        return false;
-    };
-    scheme.len() >= 2
-        && scheme.as_bytes()[0].is_ascii_alphabetic()
-        && scheme
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-}
-
-pub(super) fn percent_decode(url: &str) -> String {
-    let bytes = weavon_archive::media::decode_percent_bytes(url, url.len()).unwrap_or_default();
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn extension_for_mime(mime: &str) -> Option<&'static str> {

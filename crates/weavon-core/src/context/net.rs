@@ -255,6 +255,154 @@ pub fn resolve_resource_url(source_url: Option<&str>, source: &str) -> Option<St
     resolve_redirect(base, source).filter(|url| http_scheme(url).is_some())
 }
 
+/// Result of classifying a non-web resource reference for local lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalResource {
+    /// A plain relative or absolute path with `%XX` escapes decoded.
+    Path(String),
+    /// A path extracted from a valid `file:` URI.
+    FileUri {
+        /// The filesystem path to open.
+        path: String,
+        /// `true` when the URI carried an authority (`file://...`) or an
+        /// absolute path.
+        absolute: bool,
+    },
+    /// A `file:` URI that cannot resolve to a local file (malformed percent
+    /// escape, missing path after authority, or non-local authority in native
+    /// mode).
+    InvalidFileUri,
+    /// A syntactically valid URI with an unsupported non-web, non-file scheme
+    /// (for example `zzz:a%20b.png`).
+    InvalidScheme,
+}
+
+impl LocalResource {
+    /// Returns the filesystem path when the reference resolved to a local file.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Path(path) | Self::FileUri { path, .. } => Some(path),
+            Self::InvalidFileUri | Self::InvalidScheme => None,
+        }
+    }
+
+    /// Returns the path used to infer the file extension and MIME type of a
+    /// local resource.
+    ///
+    /// For a plain local reference (`a%2epng`), extension inference reads the
+    /// decoded name (`a.png`). For a `file:` URI in compat mode
+    /// (`file:///w/a%20b.png?q#f`), <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact -->
+    /// inspects the raw URI including any query or fragment, while native mode
+    /// inspects the decoded path.
+    pub fn mime_source<'a>(&'a self, raw: &'a str, mode: CompatMode) -> &'a str {
+        match self {
+            Self::Path(path) => path,
+            Self::FileUri { path, .. } => {
+                if mode.is_native() {
+                    path
+                } else {
+                    raw
+                }
+            }
+            Self::InvalidFileUri | Self::InvalidScheme => raw,
+        }
+    }
+}
+
+/// Returns Pandoc's `InvalidUrlException` detail for an unsupported URI scheme.
+pub fn invalid_scheme_message(url: &str) -> String {
+    format!(
+        "InvalidUrlException {} \"Invalid scheme\"",
+        crate::shared::show_string(url)
+    )
+}
+
+/// Classifies a non-web resource reference for local filesystem lookup, as
+/// <!-- fact:pandoc_version -->Pandoc 3.14<!-- /fact --> and RFC 8089 specify.
+///
+/// A plain reference has each `%XX` escape decoded so `a%20b/1.png` names
+/// `a b/1.png` and `a%2epng` names `a.png`. Single-letter prefixes such as
+/// `C:/a%20b.png` and colons after a path separator (`sub/a:b.png`) stay plain
+/// local paths.
+///
+/// A `file:` URI requires valid `%XX` escapes. Compat mode drops the authority
+/// and keeps percent escapes as Pandoc does. Native mode enforces RFC 8089
+/// authority rules (only an empty authority or `localhost`, case-insensitive,
+/// refers to the local filesystem) and decodes `%XX` escapes.
+///
+/// Any other syntactically valid URI scheme of two or more characters returns
+/// [`LocalResource::InvalidScheme`].
+pub fn local_resource(source: &str, mode: CompatMode) -> LocalResource {
+    let scheme_parts = source.split_once(':').filter(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    let Some((scheme, rest)) = scheme_parts else {
+        return LocalResource::Path(crate::shared::percent_decode(source));
+    };
+    if !scheme.eq_ignore_ascii_case("file") {
+        if has_valid_uri_escapes(rest) {
+            return LocalResource::InvalidScheme;
+        }
+        return LocalResource::Path(crate::shared::percent_decode(source));
+    }
+    if !has_valid_uri_escapes(rest) {
+        return LocalResource::InvalidFileUri;
+    }
+    let path_part = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (raw_path, has_authority) = if let Some(after_slashes) = path_part.strip_prefix("//") {
+        let Some(start) = after_slashes.find('/') else {
+            return LocalResource::InvalidFileUri;
+        };
+        let authority = &after_slashes[..start];
+        if mode.is_native() && !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost")
+        {
+            return LocalResource::InvalidFileUri;
+        }
+        (&after_slashes[start..], true)
+    } else {
+        (path_part, false)
+    };
+    let raw_path = without_root_before_drive(raw_path);
+    let path = if mode.is_native() {
+        crate::shared::percent_decode(raw_path)
+    } else {
+        raw_path.replace(' ', "%20")
+    };
+    let absolute =
+        has_authority || path.starts_with('/') || std::path::Path::new(&path).is_absolute();
+    LocalResource::FileUri { path, absolute }
+}
+
+fn has_valid_uri_escapes(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if !bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                || !bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+            {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+/// On Windows the path `/C:/a` of `file:///C:/a` names `C:/a`.
+fn without_root_before_drive(path: &str) -> &str {
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    }
+}
+
 /// Returns `true` when `policy` permits a connection to `ip`.
 ///
 /// [`AddressPolicy::Public`] refuses the unspecified, private, shared
@@ -1049,6 +1197,145 @@ mod tests {
         assert_eq!(resolve_resource_url(base, "data:image/png;base64,AA"), None);
         assert_eq!(resolve_resource_url(base, "https://x.example/a.png"), None);
         assert_eq!(resolve_resource_url(None, "img.png"), None);
+    }
+
+    #[test]
+    fn local_resource_classifies_plain_file_uri_and_invalid_schemes() {
+        let compat = CompatMode::Pandoc3_14;
+        let native = CompatMode::Native;
+        for (source, expected_compat, expected_native) in [
+            (
+                "./%E6%88%AA/Split%20Images.png",
+                LocalResource::Path("./截/Split Images.png".into()),
+                LocalResource::Path("./截/Split Images.png".into()),
+            ),
+            (
+                "a+b%25.png?v=1#x",
+                LocalResource::Path("a+b%.png?v=1#x".into()),
+                LocalResource::Path("a+b%.png?v=1#x".into()),
+            ),
+            (
+                "a%2epng",
+                LocalResource::Path("a.png".into()),
+                LocalResource::Path("a.png".into()),
+            ),
+            (
+                "%2e%2e%2fsecret.png",
+                LocalResource::Path("../secret.png".into()),
+                LocalResource::Path("../secret.png".into()),
+            ),
+            (
+                "%252e%252e%252f",
+                LocalResource::Path("%2e%2e%2f".into()),
+                LocalResource::Path("%2e%2e%2f".into()),
+            ),
+            (
+                "C:/a%20b.png",
+                LocalResource::Path("C:/a b.png".into()),
+                LocalResource::Path("C:/a b.png".into()),
+            ),
+            (
+                "sub/a:b.png",
+                LocalResource::Path("sub/a:b.png".into()),
+                LocalResource::Path("sub/a:b.png".into()),
+            ),
+            (
+                "file:///w/a%20b/1.png",
+                LocalResource::FileUri {
+                    path: "/w/a%20b/1.png".into(),
+                    absolute: true,
+                },
+                LocalResource::FileUri {
+                    path: "/w/a b/1.png".into(),
+                    absolute: true,
+                },
+            ),
+            (
+                "FILE://LOCALHOST/w/a b.png?q#f",
+                LocalResource::FileUri {
+                    path: "/w/a%20b.png".into(),
+                    absolute: true,
+                },
+                LocalResource::FileUri {
+                    path: "/w/a b.png".into(),
+                    absolute: true,
+                },
+            ),
+            (
+                "file://server.example/w/a%20b.png",
+                LocalResource::FileUri {
+                    path: "/w/a%20b.png".into(),
+                    absolute: true,
+                },
+                LocalResource::InvalidFileUri,
+            ),
+            (
+                "file://host",
+                LocalResource::InvalidFileUri,
+                LocalResource::InvalidFileUri,
+            ),
+            (
+                "file:///w/%ZZ.png",
+                LocalResource::InvalidFileUri,
+                LocalResource::InvalidFileUri,
+            ),
+            (
+                "file:///w/a%2.png",
+                LocalResource::InvalidFileUri,
+                LocalResource::InvalidFileUri,
+            ),
+            (
+                "file:%ZZ.png",
+                LocalResource::InvalidFileUri,
+                LocalResource::InvalidFileUri,
+            ),
+            (
+                "file:a%20b.png",
+                LocalResource::FileUri {
+                    path: "a%20b.png".into(),
+                    absolute: false,
+                },
+                LocalResource::FileUri {
+                    path: "a b.png".into(),
+                    absolute: false,
+                },
+            ),
+            (
+                "zzz:a%20b.png",
+                LocalResource::InvalidScheme,
+                LocalResource::InvalidScheme,
+            ),
+            (
+                "zzz:a%ZZ.png",
+                LocalResource::Path("zzz:a%ZZ.png".into()),
+                LocalResource::Path("zzz:a%ZZ.png".into()),
+            ),
+        ] {
+            assert_eq!(local_resource(source, compat), expected_compat, "{source}");
+            assert_eq!(local_resource(source, native), expected_native, "{source}");
+        }
+        let drive = if cfg!(windows) {
+            "C:/a%20b"
+        } else {
+            "/C:/a%20b"
+        };
+        assert_eq!(
+            local_resource("file:///C:/a%20b", compat),
+            LocalResource::FileUri {
+                path: drive.into(),
+                absolute: true,
+            }
+        );
+        let file_q = local_resource("file:///w/a%20b.png?q#f", compat);
+        assert_eq!(
+            file_q.mime_source("file:///w/a%20b.png?q#f", compat),
+            "file:///w/a%20b.png?q#f"
+        );
+        let file_q_native = local_resource("file:///w/a%20b.png?q#f", native);
+        assert_eq!(
+            file_q_native.mime_source("file:///w/a%20b.png?q#f", native),
+            "/w/a b.png"
+        );
     }
 
     #[test]

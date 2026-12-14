@@ -48,69 +48,63 @@ pub fn fetch_resource(
         weavon_core::resolve_resource_url(context.state.source_url.as_deref(), source)
     };
     let location = absolute_url.as_deref().unwrap_or(source);
-    let scheme = location.split_once(':').filter(|(scheme, _)| {
-        let mut bytes = scheme.bytes();
-        scheme.len() > 1
-            && bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-            && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    let web = location.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     });
-    let path = match scheme {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => {
-            let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-            let path = rest.strip_prefix("//").map_or(rest, |authority| {
-                authority.find('/').map_or("", |i| &authority[i..])
+    if web {
+        let url = location
+            .split('#')
+            .next()
+            .unwrap_or(location)
+            .replace(' ', "%20");
+        context.report(LogMessage::Fetching(url.clone().into()));
+        let (bytes, mime) = context.host().fetch_url(&url, headers)?;
+        if bytes.len() > limit {
+            return Err(too_large());
+        }
+        return Ok((bytes, mime.unwrap_or_default()));
+    }
+    let mode = context.compat_mode();
+    let resource = weavon_core::local_resource(source, mode);
+    let path = match &resource {
+        weavon_core::LocalResource::Path(path)
+        | weavon_core::LocalResource::FileUri { path, .. } => path.as_str(),
+        weavon_core::LocalResource::InvalidFileUri => {
+            return Err(Error::ResourceNotFound(source.into()));
+        }
+        weavon_core::LocalResource::InvalidScheme => {
+            return Err(Error::Http {
+                url: source.into(),
+                message: weavon_core::invalid_scheme_message(source).into(),
             });
-            path.replace(' ', "%20")
         }
-        Some(_) => {
-            let url = location
-                .split('#')
-                .next()
-                .unwrap_or(location)
-                .replace(' ', "%20");
-            context.report(LogMessage::Fetching(url.clone().into()));
-            let (bytes, mime) = context.host().fetch_url(&url, headers)?;
-            if bytes.len() > limit {
-                return Err(too_large());
-            }
-            return Ok((bytes, mime.unwrap_or_default()));
-        }
-        None => decode_percent_bytes(source, source.len())
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(|| Error::ResourceNotFound(source.into()))?,
     };
-    let missing = || {
-        let name = if scheme.is_some() {
-            path.as_str()
-        } else {
-            source
-        };
-        Error::ResourceNotFound(name.into())
-    };
-    let absolute = Path::new(&path).is_absolute();
-    let path_text = Text::from(path.as_str());
+    let missing = || Error::ResourceNotFound(path.into());
+    let absolute = Path::new(path).is_absolute();
+    let path_text = Text::from(path);
     let candidates = if absolute || resource_path.is_empty() {
         std::slice::from_ref(&path_text)
     } else {
         resource_path
     };
+    let mime_src = resource.mime_source(source, mode);
     for directory in candidates {
         let candidate =
             if absolute || resource_path.is_empty() || matches!(directory.as_str(), "" | ".") {
-                path.clone()
+                path.to_owned()
             } else {
                 format!("{}/{path}", directory.trim_end_matches('/'))
             };
         match context.host().read_file_limited(&candidate, limit) {
             Ok(bytes) => {
                 context.report(LogMessage::LoadedResource(
-                    Text::new(&path),
+                    Text::new(path),
                     Text::new(&candidate),
                 ));
-                let mime_path = path
+                let mime_path = mime_src
                     .rsplit_once('.')
                     .filter(|(_, ext)| ext.eq_ignore_ascii_case("gz"))
-                    .map_or(path.as_str(), |(base, _)| base);
+                    .map_or(mime_src, |(base, _)| base);
                 return Ok((
                     bytes,
                     crate::mime::by_path(mime_path).unwrap_or_default().into(),
