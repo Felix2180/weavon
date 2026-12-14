@@ -18,7 +18,7 @@ use super::{
 
 /// How an [`Archive`] found its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Layout {
+pub(super) enum Layout {
     /// The central directory from the end record names each entry. A read
     /// checks the local header, the size and the CRC-32 of the entry.
     Directory,
@@ -29,9 +29,9 @@ enum Layout {
 
 /// A bounded, read-only ZIP archive backed by an in-memory byte slice.
 pub struct Archive<'a> {
-    bytes: &'a [u8],
+    pub(super) bytes: &'a [u8],
     limits: ArchiveLimits,
-    layout: Layout,
+    pub(super) layout: Layout,
     pub(super) entries: Vec<Entry<'a>>,
     index: HashMap<&'a str, usize>,
     used: u64,
@@ -156,6 +156,10 @@ impl<'a> Archive<'a> {
         self.index.contains_key(name)
     }
 
+    pub(super) fn position(&self, name: &str) -> Option<usize> {
+        self.index.get(name).copied()
+    }
+
     /// Returns all addressable entry names in archive order.
     pub fn entry_names(&self) -> Vec<&str> {
         self.entries.iter().filter_map(|entry| entry.name).collect()
@@ -180,7 +184,7 @@ impl<'a> Archive<'a> {
     /// Reads an entry by exact raw name. Returns `Ok(None)` if absent or not
     /// addressable. Enforces `max_entry`, `max_total`, and `max_ratio`.
     pub fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, ArchiveError> {
-        let Some(&idx) = self.index.get(name) else {
+        let Some(idx) = self.position(name) else {
             return Ok(None);
         };
         self.read_index(idx).map(Some)
@@ -199,8 +203,9 @@ impl<'a> Archive<'a> {
                 if entry.flags & FLAG_ENCRYPTED != 0 {
                     return Err(corrupt(name, "encrypted entries are not supported"));
                 }
-                let data =
-                    entry_data(self.bytes, &entry).map_err(|detail| corrupt(name, detail))?;
+                let data = local_record(self.bytes, &entry)
+                    .map_err(|detail| corrupt(name, detail))?
+                    .data;
                 (data, Some((entry.uncompressed, entry.crc)))
             }
             Layout::Sequential => (
@@ -432,20 +437,26 @@ impl<'a> Archive<'a> {
     }
 }
 
-/// Returns the compressed bytes of `entry` after its local header.
-///
+pub(super) struct LocalRecord<'a> {
+    pub(super) header: &'a [u8],
+    pub(super) data: &'a [u8],
+    pub(super) after_data: &'a [u8],
+}
+
 /// The local header must agree with the central directory: the signature,
 /// the compression method, the flag bits of [`FLAGS_MUST_MATCH`], the name,
 /// and the CRC and sizes. With flag bit 3, the local CRC and sizes may be
 /// zero, and the central directory values apply. The whole compressed range
 /// must end before the next entry or the central directory.
-fn entry_data<'a>(bytes: &'a [u8], entry: &Entry<'_>) -> Result<&'a [u8], &'static str> {
+pub(super) fn local_record<'a>(
+    bytes: &'a [u8],
+    entry: &Entry<'_>,
+) -> Result<LocalRecord<'a>, &'static str> {
     const OUT_OF_BOUNDS: &str = "local file header is invalid or out of bounds";
     let start = usize::try_from(entry.header_start).map_err(|_| OUT_OF_BOUNDS)?;
     let end = usize::try_from(entry.end).map_err(|_| OUT_OF_BOUNDS)?;
-    let mut fields = Fields {
-        rest: bytes.get(start..end).ok_or(OUT_OF_BOUNDS)?,
-    };
+    let record = bytes.get(start..end).ok_or(OUT_OF_BOUNDS)?;
+    let mut fields = Fields { rest: record };
     let mut header = || -> Option<_> {
         if fields.u32()? != LOCAL_SIG {
             return None;
@@ -465,6 +476,9 @@ fn entry_data<'a>(bytes: &'a [u8], entry: &Entry<'_>) -> Result<&'a [u8], &'stat
     };
     let (flags, method, crc, compressed, uncompressed, name, extra) =
         header().ok_or(OUT_OF_BOUNDS)?;
+    let header = record
+        .get(..record.len() - fields.rest.len())
+        .ok_or(OUT_OF_BOUNDS)?;
     if method != entry.method {
         return Err("local header compression method does not match the central directory");
     }
@@ -494,9 +508,14 @@ fn entry_data<'a>(bytes: &'a [u8], entry: &Entry<'_>) -> Result<&'a [u8], &'stat
         return Err("local header CRC-32 or sizes do not match the central directory");
     }
     let len = usize::try_from(entry.compressed).map_err(|_| OUT_OF_BOUNDS)?;
-    fields
+    let data = fields
         .take(len)
-        .ok_or("compressed data runs past the next entry or the central directory")
+        .ok_or("compressed data runs past the next entry or the central directory")?;
+    Ok(LocalRecord {
+        header,
+        data,
+        after_data: fields.rest,
+    })
 }
 
 /// Decodes a DOS date and time into year, month, day, hour, minute, and
