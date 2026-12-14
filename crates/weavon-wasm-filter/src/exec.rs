@@ -4,14 +4,15 @@ use std::time::Instant;
 
 use weavon_core::{CancelToken, Context};
 
-use crate::decode::{ConstExpr, Mode, Module, Res, memory_op};
+use crate::decode::{ConstExpr, FuncType, Mode, Module, Res, memory_op};
+use crate::plugin::PluginIo;
 use crate::validate::{Code, Op};
 use crate::wasi::{HostFn, Wasi};
 use crate::{WasmError, WasmFilterLimits};
 
 mod numeric;
 
-const PAGE: u64 = 65_536;
+pub(crate) const PAGE: u64 = 65_536;
 /// The number of fuel units between two checks of the cancel token and the
 /// deadline.
 const POLL: u64 = crate::POLL;
@@ -74,6 +75,7 @@ pub(crate) struct Instance<'m> {
     pub(crate) memory: Vec<u8>,
     max_pages: u64,
     pub(crate) memory_limit_hit: bool,
+    pub(crate) fuel_exhausted: bool,
     globals: Vec<u64>,
     tables: Vec<Vec<u64>>,
     /// The number of elements of all tables together.
@@ -87,6 +89,7 @@ pub(crate) struct Instance<'m> {
     cancel: Option<CancelToken>,
     deadline: Option<Instant>,
     pub(crate) wasi: Wasi<'m>,
+    pub(crate) plugin: Option<PluginIo<'m>>,
 }
 
 impl<'m> Instance<'m> {
@@ -99,10 +102,38 @@ impl<'m> Instance<'m> {
         wasi: Wasi<'m>,
         context: &Context,
     ) -> Res<Self> {
+        let mut instance = Instance::instantiate(module, codes, limits, wasi, None)?;
+        instance.cancel = context.cancel_token().cloned();
+        instance.deadline = context.deadline();
+        Ok(instance)
+    }
+
+    pub(crate) fn with_plugin(
+        module: &'m Module<'m>,
+        codes: &'m [Code],
+        limits: &WasmFilterLimits,
+        io: PluginIo<'m>,
+    ) -> Res<Self> {
+        let wasi = Wasi::new(&[], &[], &[], 0);
+        Instance::instantiate(module, codes, limits, wasi, Some(io))
+    }
+
+    fn instantiate(
+        module: &'m Module<'m>,
+        codes: &'m [Code],
+        limits: &WasmFilterLimits,
+        wasi: Wasi<'m>,
+        plugin: Option<PluginIo<'m>>,
+    ) -> Res<Self> {
+        let link: fn(&str, &str, &FuncType) -> Res<HostFn> = if plugin.is_some() {
+            crate::plugin::link
+        } else {
+            crate::wasi::link
+        };
         let mut hosts = Vec::with_capacity(module.imports.len());
         for (index, import) in module.imports.iter().enumerate() {
             let ty = module.func_type(index as u32);
-            hosts.push(crate::wasi::link(import.module, import.name, ty)?);
+            hosts.push(link(import.module, import.name, ty)?);
         }
         let (memory, max_pages) = match &module.memory {
             Some(memory) => {
@@ -140,6 +171,7 @@ impl<'m> Instance<'m> {
             memory,
             max_pages,
             memory_limit_hit: false,
+            fuel_exhausted: false,
             globals: Vec::with_capacity(module.globals.len()),
             tables,
             table_elements,
@@ -149,9 +181,10 @@ impl<'m> Instance<'m> {
             fuel: limits.max_fuel,
             next_poll: limits.max_fuel.saturating_sub(POLL),
             limits: *limits,
-            cancel: context.cancel_token().cloned(),
-            deadline: context.deadline(),
+            cancel: None,
+            deadline: None,
             wasi,
+            plugin,
         };
         for global in &module.globals {
             let value = instance.eval(global.init);
@@ -233,7 +266,8 @@ impl<'m> Instance<'m> {
         self.stack.push(u64::from(value));
     }
 
-    fn out_of_fuel<T>(&self) -> Res<T> {
+    fn out_of_fuel<T>(&mut self) -> Res<T> {
+        self.fuel_exhausted = true;
         Err(crate::limit_error(
             "the fuel use (instructions)",
             self.limits.max_fuel,
@@ -514,6 +548,7 @@ impl<'m> Instance<'m> {
                 self.poll()?;
             }
         }
+        self.memory_limit_hit = false;
         Ok(old as u32)
     }
 
