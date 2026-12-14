@@ -56,12 +56,14 @@ pub(super) fn write(
     };
     let mut body = chomp(render.blocks(blocks));
     let has_notes = !render.notes.is_empty();
+    // With notes, the output ends in a line break when the last note does.
+    let notes_break = render.notes.last().is_some_and(|note| note.2);
     if has_notes {
         body += blankline() + render.separator() + blankline();
         let items = std::mem::take(&mut render.notes)
             .into_iter()
             .enumerate()
-            .map(|(index, (note, bare))| {
+            .map(|(index, (note, bare, _))| {
                 let end = if bare { "." } else { ". " };
                 hang(
                     5,
@@ -115,7 +117,12 @@ pub(super) fn write(
             "The ANSI output exceeds the size limit.",
         )));
     }
-    let output = if options.template.is_none() && !has_notes && ends_with_line_break(&doc.blocks) {
+    let breaks = if has_notes {
+        notes_break
+    } else {
+        ends_with_line_break(&doc.blocks)
+    };
+    let output = if options.template.is_none() && breaks {
         output + literal("\n")
     } else {
         output
@@ -251,8 +258,9 @@ struct Renderer<'a> {
     context: &'a mut Context,
     options: &'a WriterOptions,
     width: usize,
-    /// Each note's body, and whether it has no text at all.
-    notes: Vec<(Doc, bool)>,
+    /// Each note's body, whether it has no text at all, and whether it ends
+    /// with a line break.
+    notes: Vec<(Doc, bool, bool)>,
     registry: Option<Cow<'static, weavon_highlight::Registry>>,
     padding: usize,
     table_limit_exceeded: bool,
@@ -658,14 +666,17 @@ impl Renderer<'_> {
             }
             Inline::Note(blocks) => {
                 let index = self.notes.len();
-                self.notes.push((Doc::default(), false));
+                self.notes.push((Doc::default(), false, false));
                 let note = chomp(self.blocks(blocks));
                 // A note without any text ends at its number. White space
                 // still counts as text.
                 let bare =
                     note.is_empty() && weavon_core::shared::stringify_blocks(blocks).is_empty();
                 if let Some(slot) = self.notes.get_mut(index) {
-                    *slot = (note, bare);
+                    // An empty code block at the end of a note adds no line.
+                    let breaks = ends_with_line_break(blocks)
+                        && !matches!(blocks.last(), Some(Block::CodeBlock(b)) if b.1.is_empty());
+                    *slot = (note, bare, breaks);
                 }
                 let label = (index + 1).to_string();
                 text(script(&label, true).unwrap_or(label))
