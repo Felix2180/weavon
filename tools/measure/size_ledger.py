@@ -3,7 +3,7 @@
 
 Measures the exact stripped binary size (with Apple Silicon 16 KiB ad-hoc
 codesign when on macOS ARM64), Mach-O segment/section sizes via `size -m`,
-and optional per-crate symbol totals from a linker map (`-Wl,-map,FILE`).
+and the code bytes of each crate from a linker map (see size_breakdown.py).
 `spec/size-budgets.json` holds the limits of each target.
 
     size_ledger.py BINARY                                  measure only
@@ -13,6 +13,7 @@ and optional per-crate symbol totals from a linker map (`-Wl,-map,FILE`).
     size_ledger.py --probe NAME --measurements DIR [--probes FILE] [--write]
                                                            bytes that a change adds on each target
     size_ledger.py --check [--probes FILE]                 probes with no number, and the path to each goal
+                                                           from the release sizes of measured_record
 
 tools/measure/size_compare.py writes DIR/TARGET.json, one record for each target.
 --probes FILE reads more probes from a file outside the repository. It has the
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -38,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools/measure"), str(ROOT / "tools")]
 import dist_build  # noqa: E402
 import paths as repo_paths  # noqa: E402
+import size_breakdown  # noqa: E402
 
 BUDGETS = Path("spec/size-budgets.json")
 FEATURE_SETS = ("default", "next")
@@ -45,7 +47,6 @@ PROBE_KINDS = ("step", "core", "outside")
 
 SECTION_RE = re.compile(r"^\s*Section\s+(\S+):\s+(\d+)")
 SEGMENT_RE = re.compile(r"^Segment\s+(\S+):\s+(\d+)")
-MAP_SYM_RE = re.compile(r"^0x[0-9a-fA-F]+\s+0x([0-9a-fA-F]+)\s+\[\s*\d+\]\s+(.+)$")
 
 
 class BudgetError(ValueError):
@@ -74,9 +75,15 @@ class Budgets:
     growth_limit: int
     goal_from: Version
     reference_from: Version
+    measured_record: Path
     targets: dict[str, Target]
-    probe_targets: tuple[str, ...]
     probes: dict[str, Probe]
+
+
+@dataclass(frozen=True)
+class Release:
+    tag: str
+    bytes: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -124,18 +131,13 @@ def parse_budgets(raw: dict) -> Budgets:
                 goal=_int(entry["goal"], f"targets.{name}.goal"),
                 reference=_int(entry["reference"], f"targets.{name}.reference"),
             )
-        probe_targets = tuple(raw["probe_targets"])
-        unknown = sorted(set(probe_targets) - set(targets))
-        if unknown:
-            raise BudgetError(f"probe_targets names targets with no limits: {', '.join(unknown)}")
-        probes = parse_probes(raw["probes"], probe_targets)
         return Budgets(
             growth_limit=_int(raw["growth_limit"], "growth_limit"),
             goal_from=parse_version(raw["goal_from"]),
             reference_from=parse_version(raw["reference_from"]),
+            measured_record=Path(raw["measured_record"]),
             targets=targets,
-            probe_targets=probe_targets,
-            probes=probes,
+            probes=parse_probes(raw["probes"], targets),
         )
     except KeyError as missing:
         raise BudgetError(f"missing key {missing}") from None
@@ -143,14 +145,14 @@ def parse_budgets(raw: dict) -> Budgets:
         raise BudgetError(f"unexpected value: {error}") from None
 
 
-def parse_probes(entries: dict, probe_targets: tuple[str, ...]) -> dict[str, Probe]:
+def parse_probes(entries: dict, targets: Collection[str]) -> dict[str, Probe]:
     probes = {}
     for name, entry in entries.items():
         if entry["kind"] not in PROBE_KINDS:
             raise BudgetError(f"probes.{name}.kind must be one of {', '.join(PROBE_KINDS)}")
-        stray = sorted(set(entry["bytes"]) - set(probe_targets))
+        stray = sorted(set(entry["bytes"]) - set(targets))
         if stray:
-            raise BudgetError(f"probes.{name}.bytes names targets outside probe_targets: {', '.join(stray)}")
+            raise BudgetError(f"probes.{name}.bytes names targets with no limits: {', '.join(stray)}")
         for target, value in entry["bytes"].items():
             if not isinstance(value, int) or isinstance(value, bool):
                 raise BudgetError(f"probes.{name}.bytes.{target} must be a whole number, not {value!r}")
@@ -164,7 +166,7 @@ def read_probe_file(path: Path, budgets: Budgets) -> tuple[ProbeFile, dict[str, 
         extra = sorted(set(raw) - {"about", "probes"})
         if extra:
             raise BudgetError(f"unknown keys: {', '.join(extra)}")
-        probes = parse_probes(raw["probes"], budgets.probe_targets)
+        probes = parse_probes(raw["probes"], budgets.targets)
     except KeyError as missing:
         raise BudgetError(f"missing key {missing}") from None
     except (AttributeError, TypeError) as error:
@@ -173,6 +175,20 @@ def read_probe_file(path: Path, budgets: Budgets) -> tuple[ProbeFile, dict[str, 
     if again:
         raise BudgetError(f"repeats probes of {BUDGETS.as_posix()}: {', '.join(again)}")
     return ProbeFile(path, raw), probes
+
+
+def read_release(path: Path) -> Release:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        assets = raw["release_assets"]
+        return Release(
+            tag=str(assets["tag"]),
+            bytes={str(a["target"]): _int(a["binary_bytes"], f"{a['target']}.binary_bytes") for a in assets["targets"]},
+        )
+    except KeyError as missing:
+        raise BudgetError(f"missing key {missing}") from None
+    except TypeError as error:
+        raise BudgetError(f"unexpected value: {error}") from None
 
 
 def read_measurement(path: Path) -> Measurement:
@@ -253,28 +269,31 @@ def size_verdicts(
     return verdicts
 
 
-def record_probe(raw: dict, name: str, deltas: dict[str, int], probe_targets: tuple[str, ...]) -> None:
+def record_probe(raw: dict, name: str, deltas: dict[str, int], targets: Collection[str]) -> None:
     merged = {**raw["probes"][name]["bytes"], **deltas}
-    raw["probes"][name]["bytes"] = {t: merged[t] for t in probe_targets if t in merged}
+    raw["probes"][name]["bytes"] = {t: merged[t] for t in targets if t in merged}
 
 
 def missing_numbers(budgets: Budgets) -> dict[str, list[str]]:
     return {
         name: missing
         for name, probe in budgets.probes.items()
-        if (missing := [t for t in budgets.probe_targets if t not in probe.bytes])
+        if (missing := [t for t in budgets.targets if t not in probe.bytes])
     }
 
 
-def goal_path(budgets: Budgets) -> list[str]:
+def goal_path(budgets: Budgets, release: Release) -> list[str]:
+    absent = [t for t in budgets.targets if t not in release.bytes]
+    if absent:
+        raise BudgetError(f"has no release asset of {', '.join(absent)}")
     lines = []
-    for target in budgets.probe_targets:
-        limits = budgets.targets[target]
+    for target, limits in budgets.targets.items():
+        measured = release.bytes[target]
         steps = sum(p.bytes.get(target, 0) for p in budgets.probes.values() if p.kind == "step")
         core = sum(p.bytes.get(target, 0) for p in budgets.probes.values() if p.kind == "core")
-        after = limits.budget["default"] + steps + core
+        after = measured + steps + core
         lines.append(
-            f"{target}: budget {limits.budget['default']:,} B, steps {steps:+,} B, core {core:+,} B, "
+            f"{target}: {release.tag} {measured:,} B, steps {steps:+,} B, core {core:+,} B, "
             f"after {after:,} B, goal under {limits.goal:,} B ({after - limits.goal:+,} B)"
         )
     return lines
@@ -322,55 +341,6 @@ def stripped_codesigned_size(binary: Path) -> int:
         return copy.stat().st_size
 
 
-def parse_ld_map(map_path: Path) -> dict[str, int]:
-    """Aggregates symbol bytes by crate prefix from a macOS ld64 `-map` file."""
-    totals: dict[str, int] = defaultdict(int)
-    in_symbols = False
-    for line in map_path.read_text(errors="replace").splitlines():
-        if line.startswith("# Symbols:"):
-            in_symbols = True
-            continue
-        if not in_symbols:
-            continue
-        if line.startswith("# Dead Stripped Symbols:"):
-            break
-        m = MAP_SYM_RE.match(line)
-        if not m:
-            continue
-        size = int(m.group(1), 16)
-        sym = m.group(2).strip()
-        crate = classify_symbol(sym)
-        totals[crate] += size
-    return dict(sorted(totals.items(), key=lambda kv: -kv[1]))
-
-
-def classify_symbol(sym: str) -> str:
-    """Extracts a rough crate or subsystem bucket from a mangled/raw symbol."""
-    s = sym.lstrip("_")
-    # Rust v0 mangling: _RNv... or legacy _ZN...
-    if s.startswith("ZN"):
-        parts = re.findall(r"(\d+)([A-Za-z_][A-Za-z0-9_$]*)", s[2:])
-        for length_s, ident in parts:
-            n = int(length_s)
-            name = ident[:n]
-            if name in ("core", "alloc", "std", "hashbrown", "gimli", "object", "zlib_rs"):
-                return name
-            if name.startswith("weavon"):
-                return name
-            return name
-    if s.startswith("R"):
-        m = re.search(r"(weavon_[a-z0-9_]+|weavon|core|alloc|std|hashbrown|zlib_rs|mlua|zip|serde_json)", s)
-        if m:
-            return m.group(1)
-    if s.startswith(("lua", "lpeg", "lp_", "mlua")):
-        return "lua_c_and_lpeg"
-    if "weavon" in s:
-        m = re.search(r"(weavon_[a-z0-9_]+|weavon)", s)
-        if m:
-            return m.group(1)
-    return "other"
-
-
 def probe(step: str, target: str | None, as_json: bool) -> int:
     """Builds the dist binary without and with `step`. Exit 1 when the step saves no byte."""
     triple = target or dist_build.host_triple() or ""
@@ -403,7 +373,7 @@ def run_probe(args: argparse.Namespace, files: list[ProbeFile], budgets: Budgets
         return 1
     deltas: dict[str, int] = {}
     missing = []
-    for target in budgets.probe_targets:
+    for target in budgets.targets:
         record = args.measurements / f"{target}.json"
         if not record.is_file():
             missing.append(target)
@@ -420,21 +390,27 @@ def run_probe(args: argparse.Namespace, files: list[ProbeFile], budgets: Budgets
         deltas[target] = measured.candidate - measured.base
         print(f"{name} {target}: base {measured.base:,} B, candidate {measured.candidate:,} B, {deltas[target]:+,} B")
     if args.write and deltas:
-        record_probe(owner.raw, name, deltas, budgets.probe_targets)
+        record_probe(owner.raw, name, deltas, budgets.targets)
         owner.path.write_text(dump_budgets(owner.raw), encoding="utf-8")
-        print(f"wrote probe {name} for {len(deltas)} of {len(budgets.probe_targets)} targets to {owner.path.as_posix()}")
+        print(f"wrote probe {name} for {len(deltas)} of {len(budgets.targets)} targets to {owner.path.as_posix()}")
     if missing:
-        print(f"FAIL: probe {name} has no number for {len(missing)} of {len(budgets.probe_targets)} targets", file=sys.stderr)
+        print(f"FAIL: probe {name} has no number for {len(missing)} of {len(budgets.targets)} targets", file=sys.stderr)
         return 1
     return 0
 
 
-def run_check(budgets: Budgets) -> int:
+def run_check(budgets: Budgets, root: Path) -> int:
+    record = root / budgets.measured_record
+    try:
+        path = goal_path(budgets, read_release(record))
+    except (OSError, json.JSONDecodeError, BudgetError) as error:
+        print(f"error: measured_record {record}: {error}", file=sys.stderr)
+        return 2
     missing = missing_numbers(budgets)
     for name, targets in missing.items():
         probe = budgets.probes[name]
         print(f"{name} ({probe.kind}): no number for {', '.join(targets)}")
-    for line in goal_path(budgets):
+    for line in path:
         print(line)
     if missing:
         print(f"FAIL: {len(missing)} of {len(budgets.probes)} probes have a target with no measured number", file=sys.stderr)
@@ -455,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--probes", type=Path, metavar="FILE", help="More probes, from a file outside the repository")
     parser.add_argument("--write", action="store_true", help="Record the numbers of --probe in the file that holds the probe")
     parser.add_argument("--check", action="store_true", help="List the probes with no number and the path to each goal")
-    parser.add_argument("--map", type=Path, help="Optional ld64 -Wl,-map file")
+    parser.add_argument("--map", type=Path, help="Linker map of the binary, in a format that size_breakdown.py reads")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--tsv", type=Path, help="Write per-crate TSV ledger when --map is given")
     args = parser.parse_args(argv)
@@ -486,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         files.append(private)
         budgets = replace(budgets, probes={**budgets.probes, **probes})
     if args.check:
-        return run_check(budgets)
+        return run_check(budgets, args.root)
     if args.probe:
         return run_probe(args, files, budgets)
 
@@ -501,7 +477,11 @@ def main(argv: list[str] | None = None) -> int:
     raw_bytes = args.binary.stat().st_size
     stripped_bytes = stripped_codesigned_size(args.binary)
     segments, sections = parse_macho_sections(args.binary)
-    crates = parse_ld_map(args.map) if args.map and args.map.is_file() else {}
+    try:
+        crates = size_breakdown.crate_bytes(size_breakdown.parse_map(args.map.read_text(errors="replace"))) if args.map else {}
+    except (OSError, size_breakdown.BreakdownError) as error:
+        print(f"error: {args.map}: {error}", file=sys.stderr)
+        return 2
 
     if args.tsv and crates:
         lines = ["crate\tbytes"] + [f"{k}\t{v}" for k, v in crates.items()]
