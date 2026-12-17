@@ -78,13 +78,10 @@ impl<'a, 'd> State<'a, 'd> {
             let mut started = false;
             for (i, block) in blocks.iter().enumerate() {
                 let body = self.block(block)?;
-                // A Vimdoc item skips the empty blocks other than paragraphs
-                // at its start, as long as some block other than a table
-                // follows.
                 if self.format == Vimdoc
                     && !started
                     && body.is_empty()
-                    && !matches!(block, Block::Para(_))
+                    && !writes_blank_line_when_empty(block)
                     && blocks[i + 1..]
                         .first()
                         .is_some_and(|next| !matches!(next, Block::Table(_)))
@@ -495,4 +492,22 @@ fn haddock_ends_plain(blocks: &[Block]) -> bool {
             .is_some_and(|blocks| haddock_ends_plain(blocks)),
         _ => false,
     }
+}
+
+fn writes_blank_line_when_empty(block: &Block) -> bool {
+    let mut pending = vec![block];
+    while let Some(block) = pending.pop() {
+        match block {
+            Block::Para(_)
+            | Block::BlockQuote(_)
+            | Block::BulletList(_)
+            | Block::OrderedList(..)
+            | Block::DefinitionList(_)
+            | Block::Table(_) => return true,
+            Block::Div(b) => pending.extend(&b.1),
+            Block::Figure(b) => pending.extend(&b.2),
+            _ => {}
+        }
+    }
+    false
 }
