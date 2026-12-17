@@ -1,6 +1,6 @@
 //! Checks that the ANSI writer ends the output with an extra line break when
-//! the last block with text of the last note, or of the document, ends with
-//! one, as Pandoc does.
+//! the last block with text ends with one, as Pandoc does. The writer checks
+//! the last note, or the document when it has no notes.
 
 use weavon_ast::{Attr, Block, Caption, Format, Inline, Meta, Pandoc};
 use weavon_core::{Context, Output, WriterOptions};
