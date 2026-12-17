@@ -1,7 +1,8 @@
 //! Checks that the Vimdoc writer starts a list item at its first block with
-//! text when empty blocks come before it, as Pandoc does.
+//! text when empty blocks come before it, and keeps an empty first block that
+//! writes a blank line, as Pandoc does.
 
-use weavon_ast::{Attr, Block, Format, Inline, ListAttributes, Meta, Pandoc};
+use weavon_ast::{Attr, Block, Caption, Format, Inline, ListAttributes, Meta, Pandoc};
 use weavon_core::{Context, WriterOptions};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -74,5 +75,35 @@ fn vimdoc_writer_keeps_empty_item_and_empty_first_para() -> TestResult {
         ]))?,
         "- \n\n  x\n"
     );
+    Ok(())
+}
+
+#[test]
+fn vimdoc_writer_keeps_first_block_that_writes_a_blank_line_like_pandoc() -> TestResult {
+    let div = |blocks| Block::Div(Box::new((Attr::default(), blocks)));
+    let kept = "- \n\n  x\n";
+    let cases = [
+        (div(vec![Block::Para(vec![])]), kept),
+        (div(vec![div(vec![Block::Para(vec![])])]), kept),
+        (div(vec![Block::Plain(vec![]), Block::Para(vec![])]), kept),
+        (div(vec![Block::Plain(vec![])]), "- x\n"),
+        (Block::BlockQuote(vec![]), kept),
+        (Block::BulletList(vec![]), kept),
+        (
+            Block::Figure(Box::new((
+                Attr::default(),
+                Caption::default(),
+                vec![Block::Para(vec![])],
+            ))),
+            kept,
+        ),
+    ];
+    for (first, expected) in cases {
+        assert_eq!(
+            write(bullet(vec![first.clone(), plain("x")]))?,
+            expected,
+            "{first:?}"
+        );
+    }
     Ok(())
 }
